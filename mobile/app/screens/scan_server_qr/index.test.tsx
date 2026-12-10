@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {useCameraPermissions, type PermissionResponse} from 'expo-camera';
-import {router} from 'expo-router';
+import {router, useNavigation} from 'expo-router';
 import React from 'react';
 import {AppState, Linking, type AppStateStatus} from 'react-native';
 
@@ -228,6 +228,55 @@ describe('ScanServerQr screen', () => {
         });
         expect(getByTestId('scan_server_qr.camera')).toBeTruthy();
         expect(getByTestId('scan_server_qr.camera').props.enableTorch).toBe(false);
+    });
+
+    it('unmounts CameraView, disables torch, and ignores scans when navigation blurs, then remounts on focus', () => {
+        const navListeners: Record<string, () => void> = {};
+        const expoRouter = jest.requireMock('expo-router');
+        const originalUseNavigation = expoRouter.useNavigation;
+        expoRouter.useNavigation = jest.fn(() => ({
+            ...originalUseNavigation(),
+            isFocused: jest.fn(() => true),
+            addListener: jest.fn((event: string, cb: () => void) => {
+                navListeners[event] = cb;
+                return jest.fn();
+            }),
+        }));
+
+        try {
+            const onScanned = jest.fn();
+            const {getByTestId, queryByTestId} = renderWithIntl(
+                <ScanServerQr
+                    onClose={jest.fn()}
+                    onScanned={onScanned}
+                    theme={Preferences.THEMES.denim}
+                />,
+            );
+
+            expect(useNavigation).toBeDefined();
+            const staleBarcodeHandler = getByTestId('scan_server_qr.camera').props.onBarcodeScanned;
+            fireEvent.press(getByTestId('scan_server_qr.torch.button'));
+            expect(getByTestId('scan_server_qr.camera').props.enableTorch).toBe(true);
+
+            act(() => {
+                navListeners.blur?.();
+            });
+            expect(queryByTestId('scan_server_qr.camera')).toBeNull();
+
+            // Even if a native barcode callback fires right after blur, it must be ignored.
+            act(() => {
+                staleBarcodeHandler({type: 'qr', data: 'https://chat.example.com'});
+            });
+            expect(onScanned).not.toHaveBeenCalled();
+
+            act(() => {
+                navListeners.focus?.();
+            });
+            expect(getByTestId('scan_server_qr.camera')).toBeTruthy();
+            expect(getByTestId('scan_server_qr.camera').props.enableTorch).toBe(false);
+        } finally {
+            expoRouter.useNavigation = originalUseNavigation;
+        }
     });
 
     it('re-checks camera permission when returning to foreground while denied', () => {

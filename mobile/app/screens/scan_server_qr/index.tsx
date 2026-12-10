@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {CameraView, useCameraPermissions, type BarcodeScanningResult, type BarcodeSettings} from 'expo-camera';
+import {useNavigation} from 'expo-router';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {defineMessages, useIntl} from 'react-intl';
 import {AppState, Linking, Pressable, StyleSheet, Text, View} from 'react-native';
@@ -274,16 +275,22 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 
 const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps) => {
     const intl = useIntl();
+    const navigation = useNavigation();
     const theme = useThemeByAppearanceWithDefault(themeProp);
     const styles = getStyleSheet(theme);
     const [permission, requestPermission, getPermission] = useCameraPermissions();
 
     const [torchEnabled, setTorchEnabled] = useState(false);
     const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
+    const [isFocused, setIsFocused] = useState(() => (typeof navigation?.isFocused === 'function' ? navigation.isFocused() : true));
     const [invalidError, setInvalidError] = useState<string | undefined>();
     const [scanLocked, setScanLocked] = useState(false);
     const [cameraMountError, setCameraMountError] = useState(false);
     const [requestingPermission, setRequestingPermission] = useState(false);
+
+    const isCameraActive = isAppActive && isFocused;
+    const isCameraActiveRef = useRef(isCameraActive);
+    isCameraActiveRef.current = isCameraActive;
 
     const scanLockRef = useRef(false);
     const hasAutoRequestedRef = useRef(false);
@@ -324,6 +331,24 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
         };
     }, [handleAppStateChange]);
 
+    useEffect(() => {
+        if (!navigation?.addListener) {
+            return undefined;
+        }
+        const unsubscribeFocus = navigation.addListener('focus', () => {
+            setIsFocused(true);
+        });
+        const unsubscribeBlur = navigation.addListener('blur', () => {
+            setIsFocused(false);
+            setTorchEnabled(false);
+        });
+
+        return () => {
+            unsubscribeFocus();
+            unsubscribeBlur();
+        };
+    }, [navigation]);
+
     const handleRequestPermission = useCallback(async () => {
         if (requestingPermission) {
             return;
@@ -353,7 +378,7 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
     }, [clearCooldownTimer]);
 
     const handleBarcodeScanned = useCallback((result: BarcodeScanningResult) => {
-        if (scanLockRef.current) {
+        if (scanLockRef.current || !isCameraActiveRef.current) {
             return;
         }
 
@@ -533,9 +558,9 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
             style={styles.container}
             testID='scan_server_qr.screen'
         >
-            {isAppActive && (
+            {isCameraActive && (
                 <CameraView
-                    active={isAppActive && !scanLocked}
+                    active={isCameraActive && !scanLocked}
                     barcodeScannerSettings={BARCODE_SCANNER_SETTINGS}
                     enableTorch={torchEnabled}
                     facing='back'

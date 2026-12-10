@@ -30,10 +30,6 @@ describe('parseServerQrPayload', () => {
                 `http://192.168.1.10:8065/login/mobile_qr?t=${validToken}`,
                 '192.168.1.10:8065',
             ],
-            [
-                `  https://chat.example.com/login/mobile_qr?t=${validToken}  `,
-                'chat.example.com',
-            ],
         ])('classifies %s as mobile_qr_login', (payload, expectedServerUrl) => {
             const result = parseServerQrPayload(payload);
 
@@ -78,7 +74,6 @@ describe('parseServerQrPayload', () => {
             ['https://chat.example.com/signup_user_complete/?id=invite123', 'https://chat.example.com'],
             ['https://chat.example.com/tenant.v2/landing', 'https://chat.example.com/tenant.v2'],
             ['https://chat.example.com/myteam/channels/town-square', 'https://chat.example.com'],
-            ['  https://chat.example.com/landing  ', 'https://chat.example.com'],
             ['HTTPS://CHAT.EXAMPLE.COM/landing', 'https://chat.example.com'],
             ['https://intranet:8065', 'https://intranet:8065'],
             ['chat.example.com', 'chat.example.com'],
@@ -87,7 +82,10 @@ describe('parseServerQrPayload', () => {
             ['192.168.1.10:8065', '192.168.1.10:8065'],
             ['localhost:8065', 'localhost:8065'],
             ['[::1]:8065', '[::1]:8065'],
+            ['[2001:db8::1]', '[2001:db8::1]'],
+            ['[2001:0db8:85a3:0000:0000:8a2e:0370:7334]:8065', '[2001:0db8:85a3:0000:0000:8a2e:0370:7334]:8065'],
             ['https://[::1]:8065/landing', 'https://[::1]:8065'],
+            ['https://[2001:db8::1]/landing', 'https://[2001:db8::1]'],
         ])('classifies %s as server (%s)', (payload, expectedServerUrl) => {
             const result = parseServerQrPayload(payload);
 
@@ -108,6 +106,13 @@ describe('parseServerQrPayload', () => {
         it.each([
             '',
             '   ',
+            ' https://chat.example.com/landing',
+            'https://chat.example.com/landing ',
+            '\thttps://chat.example.com/landing',
+            'https://chat.example.com/landing\n',
+            'https://chat.example.com/landing\r',
+            '\u0000https://chat.example.com/landing',
+            `  https://chat.example.com/login/mobile_qr?t=${validToken}  `,
             'hello',
             'hello world',
             'not-a-valid-server',
@@ -146,6 +151,14 @@ describe('parseServerQrPayload', () => {
             'https://chat.example.com:70000',
             'chat.example.com:99999',
             '999.999.999.999',
+            '[1:2:3]',
+            'https://[1:2:3]/landing',
+            '[::1::2]',
+            '[1:2:3:4:5:6:7:8:9]',
+            '[gggg::1]',
+            '[12345::1]',
+            '[:1]',
+            '[::ffff:999.1.1.1]',
             '12345',
             '3.14',
             'foo.123',

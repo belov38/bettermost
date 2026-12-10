@@ -855,6 +855,54 @@ describe('mobile QR login deep link', () => {
             );
         });
 
+        it('should show EMM denial alert before already-signed-in when an existing session is disallowed by live EMM policy', async () => {
+            const searchSpy = jest.spyOn(DatabaseManager, 'searchUrl').mockReturnValue('https://disallowed.example.com');
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://corp.example.com',
+            });
+
+            try {
+                const result = await parseAndHandleDeepLink(`bettermost://disallowed.example.com/login/mobile_qr?t=${nextToken()}`, intl);
+
+                expect(result).toEqual({error: true, alertShown: true, signedIn: false});
+                expect(getMobileQrLoginPreview).not.toHaveBeenCalled();
+                expect(mobileQrLogin).not.toHaveBeenCalled();
+                expect(Alert.alert).toHaveBeenCalledWith(
+                    '',
+                    'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                    [{text: 'OK'}],
+                );
+            } finally {
+                searchSpy.mockRestore();
+                emmSpy.mockRestore();
+            }
+        });
+
+        it('should show EMM denial alert before already-signed-in when an existing HTTP session violates managed HTTPS policy', async () => {
+            const searchSpy = jest.spyOn(DatabaseManager, 'searchUrl').mockReturnValue('http://corp.example.com');
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://corp.example.com',
+            });
+
+            try {
+                const result = await parseAndHandleDeepLink(`bettermost://corp.example.com/login/mobile_qr?t=${nextToken()}`, intl);
+
+                expect(result).toEqual({error: true, alertShown: true, signedIn: false});
+                expect(getMobileQrLoginPreview).not.toHaveBeenCalled();
+                expect(mobileQrLogin).not.toHaveBeenCalled();
+                expect(Alert.alert).toHaveBeenCalledWith(
+                    '',
+                    'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                    [{text: 'OK'}],
+                );
+            } finally {
+                searchSpy.mockRestore();
+                emmSpy.mockRestore();
+            }
+        });
+
         it('should not alert and should mark needsEntry when signed in but loading the server data failed', async () => {
             jest.mocked(mobileQrLogin).mockResolvedValue({error: 'entry failed', failed: false, redeemAttempted: true});
             const result = await parseAndHandleDeepLink(`bettermost://newserver.com/login/mobile_qr?t=${nextToken()}`, intl);

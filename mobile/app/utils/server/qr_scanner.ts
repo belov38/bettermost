@@ -30,7 +30,8 @@ const ALLOWED_SCHEMES = new Set(['https', 'http', 'bettermost']);
 const UNSAFE_CHARS_REGEX = /[\s\u0000-\u001F\u007F\\]/;
 const DNS_LABEL_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
 const IPV4_REGEX = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const BRACKETED_IPV6_REGEX = /^\[([0-9a-fA-F:]+)\](?::(\d+))?$/;
+const BRACKETED_IPV6_REGEX = /^\[([0-9a-fA-F:.]+)\](?::(\d+))?$/;
+const IPV6_HEX_GROUP_REGEX = /^[0-9a-fA-F]{1,4}$/;
 const TLD_REGEX = /^(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9-]{2,})$/;
 
 function isValidPort(rawPort: string): boolean {
@@ -88,6 +89,46 @@ function isValidHostname(host: string, requireQualifiedOrSpecial: boolean): bool
     return true;
 }
 
+function isValidIpv6(addr: string): boolean {
+    if (!addr || !addr.includes(':')) {
+        return false;
+    }
+
+    const hasDoubleColon = addr.includes('::');
+    let left: string[];
+    let right: string[];
+
+    if (hasDoubleColon) {
+        const parts = addr.split('::');
+        if (parts.length !== 2) {
+            return false;
+        }
+        left = parts[0] ? parts[0].split(':') : [];
+        right = parts[1] ? parts[1].split(':') : [];
+    } else {
+        left = addr.split(':');
+        right = [];
+    }
+
+    let ipv4Groups = 0;
+    const trailingList = hasDoubleColon ? right : left;
+    const lastSegment = trailingList.length > 0 ? trailingList[trailingList.length - 1] : undefined;
+    if (lastSegment && lastSegment.includes('.')) {
+        if (!isValidIpv4(lastSegment)) {
+            return false;
+        }
+        trailingList.pop();
+        ipv4Groups = 2;
+    }
+
+    if (!left.every((group) => IPV6_HEX_GROUP_REGEX.test(group)) || !right.every((group) => IPV6_HEX_GROUP_REGEX.test(group))) {
+        return false;
+    }
+
+    const totalGroups = left.length + right.length + ipv4Groups;
+    return hasDoubleColon ? totalGroups < 8 : totalGroups === 8;
+}
+
 function isValidAuthority(authority: string, requireQualifiedOrSpecial: boolean): boolean {
     if (!authority || authority.includes('@') || /%40|%2f|%5c/i.test(authority)) {
         return false;
@@ -99,7 +140,7 @@ function isValidAuthority(authority: string, requireQualifiedOrSpecial: boolean)
             return false;
         }
         const [, ipv6Addr, port] = ipv6Match;
-        if (!ipv6Addr.includes(':')) {
+        if (!isValidIpv6(ipv6Addr)) {
             return false;
         }
         if (port !== undefined && !isValidPort(port)) {
@@ -159,23 +200,22 @@ export function parseServerQrPayload(rawPayload: string): ScannedQrResult {
         return {type: 'invalid', rawPayload: ''};
     }
 
-    const trimmed = rawPayload.trim();
-    if (!trimmed || UNSAFE_CHARS_REGEX.test(trimmed)) {
+    if (!rawPayload || UNSAFE_CHARS_REGEX.test(rawPayload)) {
         return {type: 'invalid', rawPayload};
     }
 
     let explicitScheme: 'http' | 'https' | 'bettermost' | undefined;
-    let remainder = trimmed;
+    let remainder = rawPayload;
 
-    const schemeMatch = EXPLICIT_SCHEME_REGEX.exec(trimmed);
+    const schemeMatch = EXPLICIT_SCHEME_REGEX.exec(rawPayload);
     if (schemeMatch) {
         const scheme = schemeMatch[1].toLowerCase();
         if (!ALLOWED_SCHEMES.has(scheme)) {
             return {type: 'invalid', rawPayload};
         }
         explicitScheme = scheme as 'http' | 'https' | 'bettermost';
-        remainder = trimmed.slice(schemeMatch[0].length);
-    } else if (/^[/?#.-]/.test(trimmed)) {
+        remainder = rawPayload.slice(schemeMatch[0].length);
+    } else if (/^[/?#.-]/.test(rawPayload)) {
         return {type: 'invalid', rawPayload};
     }
 
@@ -193,7 +233,7 @@ export function parseServerQrPayload(rawPayload: string): ScannedQrResult {
         return {type: 'invalid', rawPayload};
     }
 
-    const candidateUrl = explicitScheme ? `${explicitScheme}://${remainder}` : `https://${trimmed}`;
+    const candidateUrl = explicitScheme ? `${explicitScheme}://${remainder}` : `https://${rawPayload}`;
     const parsed = parseDeepLink(candidateUrl, true);
 
     if (parsed.type === DeepLink.Invalid || !parsed.data?.serverUrl) {
