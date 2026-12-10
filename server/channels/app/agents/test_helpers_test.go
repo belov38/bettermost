@@ -18,6 +18,8 @@ import (
 // memHarnessStore is a thread-safe in-memory implementation of store.AgentHarnessStore for unit tests.
 type memHarnessStore struct {
 	mu             sync.RWMutex
+	envTxMu        sync.Mutex
+	envTxLocks     map[string]*sync.Mutex
 	envs           map[string]*model.AgentEnvironment
 	providers      map[string][]*model.AgentProviderInstance
 	threads        map[string]*model.AgentThread
@@ -36,7 +38,8 @@ type memHarnessStore struct {
 
 func newMemHarnessStore() *memHarnessStore {
 	return &memHarnessStore{
-		envs:      make(map[string]*model.AgentEnvironment),
+		envTxLocks: make(map[string]*sync.Mutex),
+		envs:       make(map[string]*model.AgentEnvironment),
 		providers: make(map[string][]*model.AgentProviderInstance),
 		threads:   make(map[string]*model.AgentThread),
 		runs:      make(map[string]*model.AgentRun),
@@ -157,7 +160,25 @@ func (m *memHarnessStore) RotateEnvironmentTokenHash(_ request.CTX, envID string
 	return nil
 }
 
+func (m *memHarnessStore) envTxMutex(envID string) *sync.Mutex {
+	m.envTxMu.Lock()
+	defer m.envTxMu.Unlock()
+	if m.envTxLocks == nil {
+		m.envTxLocks = make(map[string]*sync.Mutex)
+	}
+	mu := m.envTxLocks[envID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.envTxLocks[envID] = mu
+	}
+	return mu
+}
+
 func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
+	emu := m.envTxMutex(id)
+	emu.Lock()
+	defer emu.Unlock()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	existing, ok := m.envs[id]
@@ -738,6 +759,9 @@ func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model
 	run.Status = status
 	run.ErrorCode = errorCode
 	run.ErrorMessage = errorMessage
+	if status != model.AgentRunStatusQueued {
+		run.Dispatched = false
+	}
 	if nativeTurnID != "" {
 		run.NativeTurnId = nativeTurnID
 	}
@@ -907,7 +931,46 @@ func (m *memHarnessStore) InterruptRunIfEnvNodeMatches(_ request.CTX, runID stri
 	return true, nil
 }
 
-func (m *memHarnessStore) ListRunsPendingPostFinalization(_ request.CTX, errorCode string, limit int) ([]*model.AgentRun, error) {
+func (m *memHarnessStore) MarkQueuedRunDispatched(_ request.CTX, runID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok || run == nil || run.Status != model.AgentRunStatusQueued {
+		return false, nil
+	}
+	run.Dispatched = true
+	return true, nil
+}
+
+func (m *memHarnessStore) ClearQueuedRunDispatched(_ request.CTX, runID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok || run == nil || run.Status != model.AgentRunStatusQueued || !run.Dispatched {
+		return false, nil
+	}
+	run.Dispatched = false
+	return true, nil
+}
+
+func (m *memHarnessStore) CancelUndispatchedQueuedRun(_ request.CTX, runID string, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok || run == nil || run.Status != model.AgentRunStatusQueued || run.Dispatched {
+		return false, nil
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+	run.Status = model.AgentRunStatusInterrupted
+	run.ErrorCode = errorCode
+	run.ErrorMessage = errorMessage
+	run.CompletedAt = completedAt
+	return true, nil
+}
+
+func (m *memHarnessStore) ListRunsPendingPostFinalization(_ request.CTX, errorCode string, afterCompletedAt int64, afterID string, limit int) ([]*model.AgentRun, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if errorCode == "" {
@@ -918,9 +981,13 @@ func (m *memHarnessStore) ListRunsPendingPostFinalization(_ request.CTX, errorCo
 	}
 	out := make([]*model.AgentRun, 0)
 	for _, run := range m.runs {
-		if run != nil && run.Status == model.AgentRunStatusInterrupted && run.ErrorCode == errorCode {
-			out = append(out, run.Clone())
+		if run == nil || run.Status != model.AgentRunStatusInterrupted || run.ErrorCode != errorCode {
+			continue
 		}
+		if afterID != "" && !(run.CompletedAt > afterCompletedAt || (run.CompletedAt == afterCompletedAt && run.Id > afterID)) {
+			continue
+		}
+		out = append(out, run.Clone())
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CompletedAt != out[j].CompletedAt {
@@ -1171,6 +1238,55 @@ func (m *memHarnessStore) MarkRuntimeRequestDelivered(_ request.CTX, id string, 
 	}
 	req, ok := m.requests[id]
 	if !ok || req.Status != expectedStatus || req.DeliveryClaimToken != expectedClaimToken {
+		return false, nil
+	}
+	req.DeliveryState = ""
+	req.DeliveryClaimToken = ""
+	return true, nil
+}
+
+func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
+	_ request.CTX,
+	envID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	requestID string,
+	expectedStatus model.AgentRuntimeRequestStatus,
+	expectedClaimToken string,
+	deliverFn func() error,
+) (bool, error) {
+	if envID == "" || requestID == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedClaimToken == "" || deliverFn == nil {
+		return false, nil
+	}
+	emu := m.envTxMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	m.mu.RLock()
+	env, envOK := m.envs[envID]
+	owned := envOK && env.DeleteAt == 0
+	if owned {
+		if requireNodeMatch {
+			owned = expectedNodeID != "" && env.ConnectedNodeId == expectedNodeID
+		} else if expectedNodeID != "" && env.ConnectedNodeId != "" && env.ConnectedNodeId != expectedNodeID {
+			owned = false
+		}
+	}
+	req, reqOK := m.requests[requestID]
+	matched := owned && reqOK && req != nil && req.Status == expectedStatus && req.DeliveryClaimToken == expectedClaimToken
+	m.mu.RUnlock()
+
+	if !matched {
+		return false, nil
+	}
+	if err := deliverFn(); err != nil {
+		return false, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	req, reqOK = m.requests[requestID]
+	if !reqOK || req == nil || req.Status != expectedStatus || req.DeliveryClaimToken != expectedClaimToken {
 		return false, nil
 	}
 	req.DeliveryState = ""

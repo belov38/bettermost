@@ -179,7 +179,19 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 
 func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload) (uint64, bool, error) {
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		gen, err := o.gateway.SendCommandSyncWithGen(ctx, envID, MsgServerStartTurn, payload)
+		if payload.RunID != "" {
+			marked, markErr := o.store.MarkQueuedRunDispatched(masterCtx, payload.RunID)
+			if markErr != nil {
+				return 0, false, markErr
+			}
+			if !marked {
+				return 0, false, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+payload.RunID)
+			}
+		}
+		gen, outcome, err := o.gateway.SendCommandSyncWithGenOutcome(ctx, envID, MsgServerStartTurn, payload)
+		if err != nil && outcome == CommandRejectedPreWrite && payload.RunID != "" {
+			_, _ = o.store.ClearQueuedRunDispatched(masterCtx, payload.RunID)
+		}
 		return gen, false, err
 	}
 	if target := o.resolvePresentPeerForEnv(masterCtx, envID); target != "" {
@@ -418,14 +430,15 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 		}
 	}
 
+	var logger mlog.LoggerIFace
+	if o.host != nil {
+		logger = o.host.Logger()
+	}
+	masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
+
 	var run *model.AgentRun
 	var thread *model.AgentThread
 	if o.store != nil && (payload.RunID != "" || payload.ThreadID != "") {
-		var logger mlog.LoggerIFace
-		if o.host != nil {
-			logger = o.host.Logger()
-		}
-		masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
 		if payload.RunID != "" {
 			r, err := o.store.GetRun(masterCtx, payload.RunID)
 			if err != nil {
@@ -497,8 +510,20 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 		}
 	}
 
-	gen, err := o.gateway.SendCommandSyncWithGen(ctx, envID, MsgServerStartTurn, payload)
+	if payload.RunID != "" {
+		marked, markErr := o.store.MarkQueuedRunDispatched(masterCtx, payload.RunID)
+		if markErr != nil {
+			return 0, markErr
+		}
+		if !marked {
+			return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+payload.RunID)
+		}
+	}
+	gen, outcome, err := o.gateway.SendCommandSyncWithGenOutcome(ctx, envID, MsgServerStartTurn, payload)
 	if err != nil {
+		if outcome == CommandRejectedPreWrite && payload.RunID != "" {
+			_, _ = o.store.ClearQueuedRunDispatched(masterCtx, payload.RunID)
+		}
 		return 0, err
 	}
 	if run != nil && thread != nil {

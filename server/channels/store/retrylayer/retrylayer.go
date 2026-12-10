@@ -2092,11 +2092,79 @@ func (s *RetryLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.
 
 }
 
-func (s *RetryLayerAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, limit int) ([]*model.AgentRun, error) {
+func (s *RetryLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func() error) (bool, error) {
+	// Never retry blindly because deliverFn performs a side-effecting WebSocket write.
+	return s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
+}
+
+func (s *RetryLayerAgentHarnessStore) MarkQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
 
 	tries := 0
 	for {
-		result, err := s.AgentHarnessStore.ListRunsPendingPostFinalization(rctx, errorCode, limit)
+		result, err := s.AgentHarnessStore.MarkQueuedRunDispatched(rctx, runID)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) ClearQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ClearQueuedRunDispatched(rctx, runID)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) CancelUndispatchedQueuedRun(rctx request.CTX, runID string, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.CancelUndispatchedQueuedRun(rctx, runID, errorCode, errorMessage, completedAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, afterCompletedAt int64, afterID string, limit int) ([]*model.AgentRun, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ListRunsPendingPostFinalization(rctx, errorCode, afterCompletedAt, afterID, limit)
 		if err == nil {
 			return result, nil
 		}

@@ -849,13 +849,26 @@ func (p *Projector) HandleRequestOpened(meta RunProjectionMeta, req *model.Agent
 }
 
 func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.AgentRuntimeRequest) {
-	p.HandleRequestResolvedWithPending(meta, req, false)
+	p.HandleRequestResolvedWithSiblings(meta, req, false, "", nil)
 }
 
 // HandleRequestResolvedWithPending records a resolved runtime request and publishes stream updates.
 // When keepWaiting is true (another sibling request is still pending or sibling lookup failed),
 // the live stream status remains in its waiting state and the WS "continue" control event is withheld.
 func (p *Projector) HandleRequestResolvedWithPending(meta RunProjectionMeta, req *model.AgentRuntimeRequest, keepWaiting bool) {
+	p.HandleRequestResolvedWithSiblings(meta, req, keepWaiting, "", nil)
+}
+
+// HandleRequestResolvedWithSiblings records a resolved/expired runtime request while preserving
+// waiting state and hydrating any cold-owner stream from waitingStatus + pendingSiblings so
+// GetRunStreamSnapshot never loses the live waiting status or remaining pending siblings.
+func (p *Projector) HandleRequestResolvedWithSiblings(
+	meta RunProjectionMeta,
+	req *model.AgentRuntimeRequest,
+	keepWaiting bool,
+	waitingStatus model.AgentRunStatus,
+	pendingSiblings []*model.AgentRuntimeRequest,
+) {
 	if req == nil {
 		return
 	}
@@ -864,8 +877,43 @@ func (p *Projector) HandleRequestResolvedWithPending(meta RunProjectionMeta, req
 
 	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
+	_, existed := p.streams[meta.RunID]
 	st := p.getOrCreateLocked(meta)
-	if !keepWaiting {
+	if keepWaiting {
+		if !existed || st.status == "" || st.status == model.AgentRunStatusRunning {
+			resolvedWait := waitingStatus
+			if resolvedWait != model.AgentRunStatusWaitingApproval && resolvedWait != model.AgentRunStatusWaitingInput {
+				for _, sib := range pendingSiblings {
+					if sib == nil {
+						continue
+					}
+					if sib.Kind == model.AgentRuntimeRequestKindApproval {
+						resolvedWait = model.AgentRunStatusWaitingApproval
+						break
+					}
+					if sib.Kind == model.AgentRuntimeRequestKindUserInput {
+						resolvedWait = model.AgentRunStatusWaitingInput
+					}
+				}
+			}
+			if resolvedWait != model.AgentRunStatusWaitingApproval && resolvedWait != model.AgentRunStatusWaitingInput {
+				if req.Kind == model.AgentRuntimeRequestKindUserInput {
+					resolvedWait = model.AgentRunStatusWaitingInput
+				} else {
+					resolvedWait = model.AgentRunStatusWaitingApproval
+				}
+			}
+			st.status = resolvedWait
+		}
+		for _, sib := range pendingSiblings {
+			if sib == nil {
+				continue
+			}
+			for _, stc := range runtimeRequestToToolCalls(sib) {
+				upsertToolCallLocked(st, sanitizeToolCallForProjection(stc))
+			}
+		}
+	} else {
 		st.status = model.AgentRunStatusRunning
 	}
 	for _, tc := range tcs {
@@ -1012,6 +1060,29 @@ func (p *Projector) PersistRunTerminal(
 	}
 
 	return fullText, nil
+}
+
+// DropRunStream marks any local in-memory stream entry for runID finalized and removes it from
+// p.streams without publishing WebSocket events. Used by terminal post repairs so an overlapping
+// repair never resurrects a live snapshot for a terminal run.
+func (p *Projector) DropRunStream(runID string) {
+	if p == nil || runID == "" {
+		return
+	}
+	p.mu.Lock()
+	st, ok := p.streams[runID]
+	p.mu.Unlock()
+	if !ok || st == nil {
+		return
+	}
+	st.postMu.Lock()
+	p.mu.Lock()
+	st.finalized = true
+	if cur, exists := p.streams[runID]; exists && cur == st {
+		delete(p.streams, runID)
+	}
+	p.mu.Unlock()
+	st.postMu.Unlock()
 }
 
 // PublishRunTerminal clears in-memory stream state and publishes WS end/cancel + conversation_updated.

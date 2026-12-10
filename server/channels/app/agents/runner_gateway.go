@@ -35,10 +35,11 @@ const (
 )
 
 var (
-	ErrRunnerNotConnected = errors.New("runner is not connected")
-	ErrRunnerConnChanged  = errors.New("runner connection generation changed")
-	ErrRunnerQueueFull    = errors.New("runner outbound queue is full")
-	ErrRunnerWriteTimeout = errors.New("runner write timed out")
+	ErrRunnerNotConnected   = errors.New("runner is not connected")
+	ErrRunnerConnChanged    = errors.New("runner connection generation changed")
+	ErrRunnerQueueFull      = errors.New("runner outbound queue is full")
+	ErrRunnerWriteTimeout   = errors.New("runner write timed out")
+	ErrTransientRunnerEvent = errors.New("transient runner event error")
 
 	// errPreWriteClosed is an internal sentinel sent by writePump's defer drain when a queued
 	// message was never written to the WebSocket (definite pre-write rejection).
@@ -233,9 +234,10 @@ const (
 )
 
 type outboundMsg struct {
-	data  []byte
-	done  chan error    // nil for fire-and-forget; buffered(1) for SendCommandSync
-	state *atomic.Int32 // non-nil for SendCommandSync: prevents writing canceled/timed-out items
+	data          []byte
+	done          chan error    // nil for fire-and-forget; buffered(1) for SendCommandSync
+	state         *atomic.Int32 // non-nil for SendCommandSync: prevents writing canceled/timed-out items
+	writeDeadline time.Time     // optional tighter write deadline for bounded fenced delivery writes
 }
 
 type runnerConn struct {
@@ -266,6 +268,21 @@ func (c *runnerConn) closeGoingAway() {
 func (c *runnerConn) close() {
 	c.closeOnce.Do(func() {
 		close(c.doneCh)
+		_ = c.ws.Close()
+	})
+}
+
+// closeWithCode closes doneCh synchronously (so readPump stops before reading any pipelined frame),
+// sends a bounded WebSocket Close control frame with the specified RFC 6455 close code, and closes
+// the underlying socket so the runner reconnects and replays unacknowledged frames in order.
+func (c *runnerConn) closeWithCode(code int, reason string) {
+	c.closeOnce.Do(func() {
+		close(c.doneCh)
+		_ = c.ws.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(code, reason),
+			time.Now().Add(wsGoingAwayWriteDeadline),
+		)
 		_ = c.ws.Close()
 	})
 }
@@ -722,6 +739,12 @@ func (g *RunnerGateway) SendCommandSyncWithGen(ctx context.Context, envID string
 	return gen, err
 }
 
+// SendCommandSyncWithGenOutcome synchronously writes a Server -> Runner command and returns both
+// the receiving connection generation and structured delivery outcome (pre-write vs uncertain).
+func (g *RunnerGateway) SendCommandSyncWithGenOutcome(ctx context.Context, envID string, msgType MessageType, payload any) (uint64, CommandDeliveryOutcome, error) {
+	return g.sendCommandSyncInternal(ctx, envID, 0, msgType, payload)
+}
+
 // SendCommandSyncForGen synchronously writes a Server -> Runner command ONLY if the environment's
 // currently attached runner matches expectedGen (checked and enqueued atomically under g.mu).
 func (g *RunnerGateway) SendCommandSyncForGen(ctx context.Context, envID string, expectedGen uint64, msgType MessageType, payload any) error {
@@ -769,7 +792,11 @@ func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID strin
 	}
 	state := &atomic.Int32{}
 	done := make(chan error, 1)
-	enqueueErr := conn.enqueue(outboundMsg{data: data, done: done, state: state})
+	var writeDeadline time.Time
+	if dl, ok := ctx.Deadline(); ok {
+		writeDeadline = dl
+	}
+	enqueueErr := conn.enqueue(outboundMsg{data: data, done: done, state: state, writeDeadline: writeDeadline})
 	connGen := conn.gen
 	g.mu.Unlock()
 
@@ -981,7 +1008,11 @@ func (g *RunnerGateway) writePump(conn *runnerConn) {
 			if msg.state != nil && !msg.state.CompareAndSwap(outboundStatePending, outboundStateWriting) {
 				continue // Caller canceled/timed out before write started; never write to socket.
 			}
-			_ = conn.ws.SetWriteDeadline(time.Now().Add(runnerWriteWait))
+			deadline := time.Now().Add(runnerWriteWait)
+			if !msg.writeDeadline.IsZero() && msg.writeDeadline.Before(deadline) {
+				deadline = msg.writeDeadline
+			}
+			_ = conn.ws.SetWriteDeadline(deadline)
 			err := conn.ws.WriteMessage(websocket.TextMessage, msg.data)
 			if msg.done != nil {
 				msg.done <- err
@@ -1413,7 +1444,7 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 				mlog.Err(verifyErr),
 			)
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "temporary lookup error"})
-			conn.close()
+			conn.closeWithCode(websocket.CloseTryAgainLater, "temporary lookup error")
 			return
 		} else if !owned {
 			g.logger().Warn("Rejected unauthorized run-scoped runner.event",
@@ -1442,7 +1473,7 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 				mlog.Err(verifyErr),
 			)
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "temporary lookup error"})
-			conn.close()
+			conn.closeWithCode(websocket.CloseTryAgainLater, "temporary lookup error")
 			return
 		}
 		if !owned {
@@ -1513,6 +1544,17 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			eventErr = onEvent(context.Background(), conn.envID, &evt, envMsg.Seq)
 		}
 		if eventErr != nil {
+			if errors.Is(eventErr, ErrTransientRunnerEvent) {
+				g.logger().Warn("Transient runner event lookup failure; closing connection for ordered reconnect replay",
+					mlog.String("env_id", conn.envID),
+					mlog.String("run_id", evt.RunID),
+					mlog.String("kind", string(evt.Kind)),
+					mlog.Err(eventErr),
+				)
+				g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, RefID: envMsg.ID, Error: "temporary lookup error"})
+				conn.closeWithCode(websocket.CloseTryAgainLater, "temporary event lookup error")
+				return
+			}
 			g.logger().Warn("Runner event handler failed; withholding positive ACK",
 				mlog.String("env_id", conn.envID),
 				mlog.String("run_id", evt.RunID),

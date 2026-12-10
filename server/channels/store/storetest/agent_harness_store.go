@@ -1229,6 +1229,9 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	if rawDB := ss.GetInternalMasterDB(); rawDB != nil {
 		tx, txErr := rawDB.Begin()
 		require.NoError(t, txErr)
+		defer func() { _ = tx.Rollback() }()
+		var holderPID int
+		require.NoError(t, tx.QueryRow("SELECT pg_backend_pid()").Scan(&holderPID))
 		var lockedNode string
 		require.NoError(t, tx.QueryRow("SELECT connectednodeid FROM agentenvironments WHERE id = $1 FOR UPDATE", env1).Scan(&lockedNode))
 		require.Equal(t, envOwnerNode, lockedNode)
@@ -1245,18 +1248,17 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 			}{ok: ok, err: iErr}
 		}()
 
-		// Poll pg_locks until the concurrent InterruptRunIfEnvNodeMatches transaction is deterministically
-		// blocked waiting on the agentenvironments row lock (no arbitrary sleep!).
+		// Poll pg_blocking_pids(pid) until our exact holding transaction backend PID is
+		// deterministically blocking the concurrent InterruptRunIfEnvNodeMatches query.
 		require.Eventually(t, func() bool {
 			var waiters int
 			qErr := rawDB.QueryRow(`
 				SELECT COUNT(*)
-				FROM pg_locks
-				WHERE NOT granted
-				  AND (relation = 'agentenvironments'::regclass OR locktype = 'transactionid')
-			`).Scan(&waiters)
+				FROM pg_stat_activity
+				WHERE $1 = ANY(pg_blocking_pids(pid))
+			`, holderPID).Scan(&waiters)
 			return qErr == nil && waiters > 0
-		}, 3*time.Second, 5*time.Millisecond, "expected concurrent InterruptRunIfEnvNodeMatches to block waiting on FOR UPDATE lock")
+		}, 3*time.Second, 5*time.Millisecond, "expected concurrent InterruptRunIfEnvNodeMatches to be blocked by our FOR UPDATE backend PID")
 		_, updErr := tx.Exec("UPDATE agentenvironments SET connectednodeid = $1 WHERE id = $2", "pod-new", env1)
 		require.NoError(t, updErr)
 		require.NoError(t, tx.Commit())
@@ -1287,8 +1289,8 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	require.NoError(t, err)
 	assert.False(t, intAlreadyTerminal)
 
-	// Durable orphan post repair query & CAS transition (Major #7).
-	pendingPostRuns, err := hs.ListRunsPendingPostFinalization(rctx, "runner_disconnected_post_pending", 50)
+	// Durable orphan post repair query, cursor pagination, and CAS transition (Major #7).
+	pendingPostRuns, err := hs.ListRunsPendingPostFinalization(rctx, "runner_disconnected_post_pending", 0, "", 50)
 	require.NoError(t, err)
 	var foundPendingPost bool
 	for _, r := range pendingPostRuns {
@@ -1298,6 +1300,14 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 		}
 	}
 	assert.True(t, foundPendingPost, "ListRunsPendingPostFinalization must find orphan run with pending post error code")
+	// Advancing cursor past fencedRun excludes fencedRun (no starvation on failing head rows).
+	fencedRow, err := hs.GetRun(rctx, fencedRun.Id)
+	require.NoError(t, err)
+	afterCursorRuns, err := hs.ListRunsPendingPostFinalization(rctx, "runner_disconnected_post_pending", fencedRow.CompletedAt, fencedRow.Id, 50)
+	require.NoError(t, err)
+	for _, r := range afterCursorRuns {
+		assert.NotEqual(t, fencedRun.Id, r.Id, "cursor-paginated query must skip runs at or before cursor")
+	}
 	finalizedPost, err := hs.FinalizeOrphanPostPersisted(rctx, fencedRun.Id, "runner_disconnected_post_pending", "runner_disconnected")
 	require.NoError(t, err)
 	assert.True(t, finalizedPost)
@@ -1307,6 +1317,63 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	fencedRunFinal, err := hs.GetRun(rctx, fencedRun.Id)
 	require.NoError(t, err)
 	assert.Equal(t, "runner_disconnected", fencedRunFinal.ErrorCode)
+
+	// Durable queued-run dispatch sentinel + CAS offline cancel (Major #5).
+	qRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th1.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusQueued,
+	})
+	require.NoError(t, err)
+	assert.False(t, qRun.Dispatched)
+	markedDisp, err := hs.MarkQueuedRunDispatched(rctx, qRun.Id)
+	require.NoError(t, err)
+	assert.True(t, markedDisp)
+	loadedDisp, err := hs.GetRun(rctx, qRun.Id)
+	require.NoError(t, err)
+	assert.True(t, loadedDisp.Dispatched)
+	assert.Empty(t, loadedDisp.ErrorCode, "internal dispatch sentinel must never leak into ErrorCode")
+	cancelledWhileDisp, err := hs.CancelUndispatchedQueuedRun(rctx, qRun.Id, "user_stopped", "stopped", model.GetMillis())
+	require.NoError(t, err)
+	assert.False(t, cancelledWhileDisp, "CancelUndispatchedQueuedRun must refuse a dispatched queued run")
+	clearedDisp, err := hs.ClearQueuedRunDispatched(rctx, qRun.Id)
+	require.NoError(t, err)
+	assert.True(t, clearedDisp)
+	cancelledUndisp, err := hs.CancelUndispatchedQueuedRun(rctx, qRun.Id, "user_stopped", "stopped", model.GetMillis())
+	require.NoError(t, err)
+	assert.True(t, cancelledUndisp, "CancelUndispatchedQueuedRun must cancel an undispatched queued run")
+
+	// ConfirmRuntimeRequestDeliveryFenced (Major #1): verifies ownership + token under FOR UPDATE before deliverFn.
+	fencedReq, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           run1ID,
+		AgentThreadId:   th1.Id,
+		NativeRequestId: "toolu_fenced_confirm",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Payload:         json.RawMessage(`{"tool":"bash"}`),
+	})
+	require.NoError(t, err)
+	fencedTok := model.NewId()
+	okClaim, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, fencedReq.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`), fencedTok, model.GetMillis())
+	require.NoError(t, err)
+	require.True(t, okClaim)
+	deliverCalls := 0
+	wrongOwnerConfirmed, err := hs.ConfirmRuntimeRequestDeliveryFenced(rctx, env1, "other-node", true, fencedReq.Id, model.AgentRuntimeRequestStatusApproved, fencedTok, func() error {
+		deliverCalls++
+		return nil
+	})
+	require.NoError(t, err)
+	assert.False(t, wrongOwnerConfirmed)
+	assert.Equal(t, 0, deliverCalls, "ConfirmRuntimeRequestDeliveryFenced must not invoke deliverFn when ownership does not match")
+	rightOwnerConfirmed, err := hs.ConfirmRuntimeRequestDeliveryFenced(rctx, env1, envOwnerNode, true, fencedReq.Id, model.AgentRuntimeRequestStatusApproved, fencedTok, func() error {
+		deliverCalls++
+		return nil
+	})
+	require.NoError(t, err)
+	assert.True(t, rightOwnerConfirmed)
+	assert.Equal(t, 1, deliverCalls)
+	fencedReqAfter, err := hs.GetRuntimeRequest(rctx, fencedReq.Id)
+	require.NoError(t, err)
+	assert.True(t, fencedReqAfter.IsDelivered())
 
 	// ExpireAllPendingRequests expires req2 on env1, leaves req1 (approved) and reqOtherEnv (env2) intact
 	expiredAt := model.GetMillis()
