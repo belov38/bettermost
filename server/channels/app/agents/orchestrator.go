@@ -505,6 +505,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	proj := NewProjector(ProjectorConfig{
 		Publisher:          cfg.Host,
 		PostUpdater:        cfg.Host,
+		PostReader:         cfg.Host,
 		CheckpointInterval: cfg.PostCheckpointEvery,
 	})
 
@@ -2310,26 +2311,35 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 	// Capture warm un-checkpointed local streamed text BEFORE committing the terminal CAS and
 	// flush any un-checkpointed suffix to shared Posts.Message (props == nil so active/streaming
 	// props stay untouched) so even an indeterminate CAS commit error, pod crash, or a DIFFERENT
-	// pod winning repairPendingOrphanPosts preserves the exact full streamed output (Major #4).
-	localText, hasLocalStream := o.projector.CaptureStreamText(freshRun.Id)
+	// pod winning repairPendingOrphanPosts preserves the exact full streamed output.
+	// Respect startsFromBeginning so an un-hydrated cold resuming tail is appended to persisted
+	// post text rather than overwriting or being skipped by length comparison (Major #4).
+	localText, hasLocalStream, startsFromBeginning := o.projector.CaptureStreamTextWithOrigin(freshRun.Id)
 	if hasLocalStream && localText != "" {
-		o.setPendingFinalText(freshRun.Id, localText)
+		mergedText := localText
 		if freshRun.ResponsePostId != "" && o.host != nil {
 			post, postErr := o.host.GetPost(masterCtx, freshRun.ResponsePostId)
 			if postErr != nil && !isStoreNotFound(postErr) {
-				o.clearPendingFinalText(freshRun.Id)
 				return postErr
 			}
-			if post != nil && post.DeleteAt == 0 && len(localText) > len(post.Message) {
+			if post != nil && post.DeleteAt == 0 {
+				if startsFromBeginning {
+					if len(post.Message) > len(localText) {
+						mergedText = post.Message
+					}
+				} else if post.Message != "" && !strings.HasPrefix(localText, post.Message) {
+					mergedText = post.Message + localText
+				}
 				statusStr, _ := post.GetProp("harness_status").(string)
-				if !model.AgentRunStatus(statusStr).IsTerminal() {
-					if flushErr := o.host.UpdateResponsePost(masterCtx, freshRun.ResponsePostId, localText, nil, false); flushErr != nil && !isStoreNotFound(flushErr) {
-						o.clearPendingFinalText(freshRun.Id)
+				if mergedText != post.Message && !model.AgentRunStatus(statusStr).IsTerminal() {
+					if flushErr := o.host.UpdateResponsePost(masterCtx, freshRun.ResponsePostId, mergedText, nil, false); flushErr != nil && !isStoreNotFound(flushErr) {
 						return flushErr
 					}
 				}
 			}
 		}
+		localText = mergedText
+		o.setPendingFinalText(freshRun.Id, mergedText)
 	}
 
 	repairMarker := model.EncodePostRepairMarker(reason)
@@ -4805,6 +4815,21 @@ func (o *Orchestrator) applyRuntimeRequestDeliveredSideEffects(
 	}
 	hasOtherPending := len(pendingSiblings) > 0
 
+	if !runIsTerminal && o.store != nil {
+		// Re-check authoritative run status while still holding o.lockRun(run.Id) so an
+		// environment-wide force-suspend / delete (InterruptAllActiveRuns) that committed after
+		// ConfirmRuntimeRequestDeliveryFenced can NEVER be followed by a stale approval projection
+		// recreating a live running stream or emitting "continue" after "cancel" (Major #2).
+		var logger mlog.LoggerIFace
+		if o.host != nil {
+			logger = o.host.Logger()
+		}
+		checkCtx := store.RequestContextWithMaster(request.EmptyContext(logger))
+		if freshRun, gErr := o.store.GetRun(checkCtx, run.Id); gErr == nil && freshRun != nil && freshRun.Status.IsTerminal() {
+			runIsTerminal = true
+		}
+	}
+
 	if !runIsTerminal {
 		run.Status = derivedStatus
 		if len(resolvedSiblings) == 0 {
@@ -5364,7 +5389,6 @@ func (o *Orchestrator) onRunnerDisconnect(_ context.Context, envID string, connG
 	if o.providerAuth != nil {
 		o.providerAuth.invalidateEnvGen(envID, connGen)
 	}
-	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 	o.mu.Lock()
 	if gen, ok := o.incompleteHelloGen[envID]; ok && gen <= connGen {
 		delete(o.incompleteHelloGen, envID)
@@ -5372,23 +5396,11 @@ func (o *Orchestrator) onRunnerDisconnect(_ context.Context, envID string, connG
 	if gen, ok := o.helloCompletedGen[envID]; ok && gen <= connGen {
 		delete(o.helloCompletedGen, envID)
 	}
-	envRunIDs := make([]string, 0, len(o.activeEnvRuns[envID]))
-	for runID := range o.activeEnvRuns[envID] {
-		if dispatchedGen, ok := o.dispatchedRuns[runID]; ok && dispatchedGen <= connGen {
-			envRunIDs = append(envRunIDs, runID)
-		}
-	}
+	// Retain dispatchedRuns[runID] for queued runs across socket disconnects so single-node
+	// cancel paths cannot unilaterally mark a previously dispatched queued run interrupted while
+	// the runner is still executing it during the reconnect grace period; stale entries are
+	// cleared only when a replacement runner.hello confirms absence or the run finishes (Major #1).
 	o.mu.Unlock()
-
-	for _, runID := range envRunIDs {
-		if run, err := o.store.GetRun(masterCtx, runID); err == nil && run.Status == model.AgentRunStatusQueued {
-			o.mu.Lock()
-			if curGen, ok := o.dispatchedRuns[runID]; ok && curGen <= connGen {
-				delete(o.dispatchedRuns, runID)
-			}
-			o.mu.Unlock()
-		}
-	}
 }
 
 func (o *Orchestrator) checkSingleNodeQueuedCancel(envID, runID string) (fencedGen uint64, canCancelLocally bool, err error) {
@@ -7590,7 +7602,14 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 		}
 	}
 
-	o.projector.CancelRuns(rctx, metas, reason)
+	// Serialize each run's terminal cancellation projection under o.lockRun(meta.RunID) so
+	// environment-wide force-suspend / delete / disconnect cleanup can NEVER interleave with
+	// an in-flight approval/request projection and allow a delayed "continue" after "cancel" (Major #2).
+	for _, meta := range metas {
+		unlockRun := o.lockRun(meta.RunID)
+		o.projector.CancelRuns(rctx, []RunProjectionMeta{meta}, reason)
+		unlockRun()
+	}
 }
 
 // sanitizeRunErrorMessage maps machine error codes to safe, generic user-facing strings

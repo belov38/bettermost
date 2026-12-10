@@ -160,6 +160,10 @@ type PostUpdater interface {
 	UpdateResponsePost(rctx request.CTX, postID string, message string, props model.StringInterface, final bool) error
 }
 
+type PostReader interface {
+	GetPost(rctx request.CTX, postID string) (*model.Post, error)
+}
+
 // RunProjectionMeta identifies the post and owner associated with an active run stream.
 type RunProjectionMeta struct {
 	RunID          string
@@ -171,6 +175,7 @@ type RunProjectionMeta struct {
 type ProjectorConfig struct {
 	Publisher          EventPublisher
 	PostUpdater        PostUpdater
+	PostReader         PostReader
 	CheckpointInterval time.Duration
 	Now                func() time.Time
 }
@@ -452,8 +457,10 @@ type runStreamState struct {
 
 	// postMu serializes all UpdateResponsePost writes for this run so a periodic checkpoint
 	// can never overwrite a finalized post.
-	postMu    sync.Mutex
-	finalized bool
+	postMu           sync.Mutex
+	finalized        bool
+	startedFresh     bool
+	hydratedFromPost bool
 }
 
 // Projector translates runner events into Agents 2.x + Harness WebSocket events,
@@ -461,6 +468,7 @@ type runStreamState struct {
 type Projector struct {
 	publisher          EventPublisher
 	postUpdater        PostUpdater
+	postReader         PostReader
 	checkpointInterval time.Duration
 	nowFn              func() time.Time
 
@@ -480,6 +488,7 @@ func NewProjector(cfg ProjectorConfig) *Projector {
 	return &Projector{
 		publisher:          cfg.Publisher,
 		postUpdater:        cfg.PostUpdater,
+		postReader:         cfg.PostReader,
 		checkpointInterval: interval,
 		nowFn:              nowFn,
 		streams:            make(map[string]*runStreamState),
@@ -620,6 +629,8 @@ func (p *Projector) HandleRunStarted(meta RunProjectionMeta) {
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
 	st.status = model.AgentRunStatusRunning
+	st.startedFresh = true
+	st.hydratedFromPost = true
 	st.seq++
 	seq := st.seq
 	p.mu.Unlock()
@@ -699,8 +710,48 @@ func (p *Projector) HandleTextDelta(rctx request.CTX, meta RunProjectionMeta, de
 	var fullText string
 	var seq int64
 
+	// On a cold resuming pod (stream not yet created or not yet hydrated from shared storage),
+	// hydrate the persisted response post prefix outside p.mu BEFORE appending post-reconnect
+	// deltas so accumulated text is ALWAYS persistedPrefix + newDeltas (never overwriting a
+	// longer prefix or dropping a shorter tail, Major #4).
+	p.mu.Lock()
+	existingStream := p.streams[meta.RunID]
+	needsHydrate := existingStream == nil || !existingStream.hydratedFromPost
+	p.mu.Unlock()
+
+	var (
+		hydratedMsg     string
+		hydrateResolved bool
+	)
+	if needsHydrate {
+		if p.postReader != nil && meta.ResponsePostID != "" {
+			post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID)
+			if postErr == nil {
+				if post != nil && post.DeleteAt == 0 {
+					hydratedMsg = post.Message
+				}
+				hydrateResolved = true
+			} else if isStoreNotFound(postErr) {
+				hydrateResolved = true
+			}
+		} else {
+			hydrateResolved = true
+		}
+	}
+
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
+	if !st.hydratedFromPost && hydrateResolved {
+		if hydratedMsg != "" {
+			cur := st.text.String()
+			if !strings.HasPrefix(cur, hydratedMsg) {
+				st.text.Reset()
+				st.text.WriteString(hydratedMsg)
+				st.text.WriteString(cur)
+			}
+		}
+		st.hydratedFromPost = true
+	}
 	st.text.WriteString(delta)
 	fullText = st.text.String()
 	st.seq++
@@ -1143,16 +1194,26 @@ func (p *Projector) FinalizeTerminalPostWithoutLiveStream(
 // stream WITHOUT inserting a new stream entry. Used by local offline cancellation before dropping
 // the stream so un-checkpointed streamed deltas are preserved in the finalized response post.
 func (p *Projector) CaptureStreamText(runID string) (string, bool) {
+	text, ok, _ := p.CaptureStreamTextWithOrigin(runID)
+	return text, ok
+}
+
+// CaptureStreamTextWithOrigin returns the buffered streamed text of an existing local live stream
+// along with whether the buffer starts from the beginning of the turn (either started fresh on
+// this pod or hydrated from the persisted response post). When startsFromBeginning is false (a
+// cold stream whose hydration GetPost transiently failed), callers must append the captured tail
+// to the persisted post message rather than replacing it by length comparison (Major #4).
+func (p *Projector) CaptureStreamTextWithOrigin(runID string) (text string, hasStream bool, startsFromBeginning bool) {
 	if p == nil || runID == "" {
-		return "", false
+		return "", false, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st, ok := p.streams[runID]
 	if !ok || st == nil {
-		return "", false
+		return "", false, false
 	}
-	return st.text.String(), true
+	return st.text.String(), true, st.startedFresh || st.hydratedFromPost
 }
 
 // DropRunStream marks any local in-memory stream entry for runID finalized and removes it from

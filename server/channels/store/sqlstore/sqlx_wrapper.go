@@ -194,9 +194,10 @@ func (w *sqlxDBWrapper) BeginWithContext(ctx context.Context, opts *sql.TxOption
 
 // BeginBounded acquires a dedicated pool connection bounded by acquireCtx (so exhausted DB pools
 // fail fast rather than hanging indefinitely), enforces a real TCP transport deadline across BEGIN
-// on the underlying net.Conn (clearing it immediately after BEGIN so deliverFn owns the fence with
-// zero async rollback), and attaches the tracked driver connection so CommitWithDeadline and
-// RollbackWithDeadline enforce real transport deadlines and discard poisoned connections (Major #3).
+// on the underlying net.Conn, and attaches the tracked driver connection so lock acquisition,
+// confirmation SQL, Commit, and Rollback enforce real transport deadlines and discard poisoned
+// connections. Callers MUST clear the transport deadline via ClearTransportDeadline before
+// invoking non-DB I/O (such as a WebSocket write) while holding the transaction open (Major #3).
 func (w *sqlxDBWrapper) BeginBounded(acquireCtx context.Context, txCtx context.Context, opts *sql.TxOptions) (*sqlxTxWrapper, func(), error) {
 	if acquireCtx == nil {
 		acquireCtx = context.Background()
@@ -229,9 +230,6 @@ func (w *sqlxDBWrapper) BeginBounded(acquireCtx context.Context, txCtx context.C
 		}
 		_ = conn.Close()
 		return nil, nil, w.checkErr(err)
-	}
-	if tracked != nil {
-		tracked.clearNetDeadline()
 	}
 	tw := newSqlxTxWrapper(tx, w.queryTimeout, w.trace, w)
 	tw.ctx = txCtx
@@ -480,6 +478,32 @@ func (w *sqlxTxWrapper) Commit() error {
 	return w.tx.Commit()
 }
 
+// SetTransportDeadline enforces a real TCP net.Conn deadline on the transaction's dedicated
+// PostgreSQL connection so withheld server replies during lock acquisition, confirmation SQL, or
+// COMMIT unblock promptly instead of hanging on a dead socket (Major #3).
+func (w *sqlxTxWrapper) SetTransportDeadline(deadline time.Time) {
+	if w.trackedConn != nil {
+		w.trackedConn.setNetDeadline(deadline)
+	}
+}
+
+// ClearTransportDeadline clears any active TCP net.Conn deadline on the transaction's dedicated
+// PostgreSQL connection (used before entering non-DB I/O such as deliverFn so the transaction
+// fence cannot experience an unsolicited transport timeout mid-write).
+func (w *sqlxTxWrapper) ClearTransportDeadline() {
+	if w.trackedConn != nil {
+		w.trackedConn.clearNetDeadline()
+	}
+}
+
+// PoisonAndClose marks the underlying driver connection invalid and closes its TCP socket so
+// database/sql immediately discards it from the pool instead of reusing a desynchronized socket.
+func (w *sqlxTxWrapper) PoisonAndClose() {
+	if w.trackedConn != nil {
+		w.trackedConn.poisonAndClose()
+	}
+}
+
 // CommitWithDeadline enforces a real TCP net.Conn deadline across COMMIT (plus txCancel as
 // defense-in-depth). On any commit error (including a withheld TCP response timing out), it
 // poisons and closes the underlying connection so it is NEVER returned dirty to the pool (Major #3).
@@ -487,12 +511,28 @@ func (w *sqlxTxWrapper) CommitWithDeadline(timeout time.Duration, txCancel conte
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
+	return w.CommitWithAbsoluteDeadline(time.Now().Add(timeout), txCancel)
+}
+
+// CommitWithAbsoluteDeadline enforces an absolute TCP net.Conn deadline shared with preceding
+// confirmation SQL statements so the entire post-delivery SQL + COMMIT phase is strictly bounded.
+func (w *sqlxTxWrapper) CommitWithAbsoluteDeadline(deadline time.Time, txCancel context.CancelFunc) error {
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		if w.trackedConn != nil {
+			w.trackedConn.poisonAndClose()
+		}
+		if txCancel != nil {
+			txCancel()
+		}
+		return context.DeadlineExceeded
+	}
 	if w.trackedConn != nil {
-		w.trackedConn.setNetDeadline(time.Now().Add(timeout))
+		w.trackedConn.setNetDeadline(deadline)
 	}
 	var timer *time.Timer
 	if txCancel != nil {
-		timer = time.AfterFunc(timeout, txCancel)
+		timer = time.AfterFunc(rem, txCancel)
 	}
 	err := w.tx.Commit()
 	if timer != nil {

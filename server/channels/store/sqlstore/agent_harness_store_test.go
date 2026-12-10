@@ -6,6 +6,7 @@ package sqlstore
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1331,178 +1332,342 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			origDSN := *sqlStore.settings.DataSource
 			targetHostPort, rewriteDSN := parseAndRewritePostgresDSN(t, origDSN)
 
-			var withholdCommit atomic.Bool
-			var sawCommit atomic.Bool
-			releaseProxy := make(chan struct{})
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			require.NoError(t, err)
-			var proxyWG sync.WaitGroup
-			t.Cleanup(func() {
-				close(releaseProxy)
-				_ = ln.Close()
-				proxyWG.Wait()
-			})
+			type proxyScenario struct {
+				name               string
+				matchSubstring     string
+				useLockTimeout     bool
+				expectCommitted    bool
+				expectDeliverCalls int
+			}
+			scenarios := []proxyScenario{
+				{
+					// Minor #5: forward COMMIT to PostgreSQL, suppress ONLY the server's reply,
+					// verify PostgreSQL actually committed on a separate connection, verify the
+					// client socket closes promptly, and verify pg_backend_pid() changes!
+					name:               "forwarded_commit_suppressed_reply",
+					matchSubstring:     "COMMIT",
+					useLockTimeout:     false,
+					expectCommitted:    true,
+					expectDeliverCalls: 1,
+				},
+				{
+					// Major #3: suppress server reply on post-delivery confirmation UPDATE SQL!
+					name:               "confirmation_update_suppressed_reply",
+					matchSubstring:     "UPDATE agentruntimerequests",
+					useLockTimeout:     false,
+					expectCommitted:    false,
+					expectDeliverCalls: 1,
+				},
+				{
+					// Major #3: suppress server reply on Phase 1 FOR UPDATE lock query!
+					name:               "lock_phase_for_update_suppressed_reply",
+					matchSubstring:     "FOR UPDATE",
+					useLockTimeout:     true,
+					expectCommitted:    false,
+					expectDeliverCalls: 0,
+				},
+			}
 
-			proxyWG.Go(func() {
-				for {
-					clientConn, acceptErr := ln.Accept()
-					if acceptErr != nil {
-						return
-					}
-					cc := clientConn
+			for _, sc := range scenarios {
+				t.Run(sc.name, func(t *testing.T) {
+					var (
+						armMatch        atomic.Bool
+						matchedWire     atomic.Bool
+						clientClosedCh  = make(chan struct{})
+						clientCloseOnce sync.Once
+					)
+					releaseProxy := make(chan struct{})
+					ln, err := net.Listen("tcp", "127.0.0.1:0")
+					require.NoError(t, err)
+					var proxyWG sync.WaitGroup
+					t.Cleanup(func() {
+						close(releaseProxy)
+						_ = ln.Close()
+						proxyWG.Wait()
+					})
+
 					proxyWG.Go(func() {
-						defer cc.Close()
-						serverConn, dialErr := net.DialTimeout("tcp", targetHostPort, 5*time.Second)
-						if dialErr != nil {
-							return
-						}
-						defer serverConn.Close()
-
-						// Server -> Client transparent copy
-						go func() {
-							_, _ = io.Copy(cc, serverConn)
-							_ = cc.Close()
-						}()
-
-						// Client -> Server copy; intercept PostgreSQL simple-query COMMIT when armed
-						// and hold the TCP connection open without forwarding or replying!
-						buf := make([]byte, 4096)
 						for {
-							n, readErr := cc.Read(buf)
-							if n > 0 {
-								chunk := buf[:n]
-								if withholdCommit.Load() && bytes.Contains(chunk, []byte("COMMIT\x00")) {
-									sawCommit.Store(true)
-									// Hold the socket open without forwarding COMMIT until the
-									// client times out and closes its connection (or test exits).
-									drain := make([]byte, 64)
-									readDone := make(chan struct{})
-									go func() {
-										defer close(readDone)
-										for {
-											if _, rErr := cc.Read(drain); rErr != nil {
+							clientConn, acceptErr := ln.Accept()
+							if acceptErr != nil {
+								return
+							}
+							cc := clientConn
+							proxyWG.Go(func() {
+								defer cc.Close()
+								serverConn, dialErr := net.DialTimeout("tcp", targetHostPort, 5*time.Second)
+								if dialErr != nil {
+									return
+								}
+								defer serverConn.Close()
+
+								var suppressReply atomic.Bool
+								var connTriggered atomic.Bool
+
+								// Server -> Client copy: forwards transparently until suppressReply
+								// is armed for a matched frontend message, then withholds ONLY the
+								// server reply while leaving the client TCP socket open until the
+								// client's net.Conn deadline fires and closes the socket!
+								proxyWG.Go(func() {
+									buf := make([]byte, 4096)
+									for {
+										n, rErr := serverConn.Read(buf)
+										if n > 0 && !suppressReply.Load() {
+											if _, wErr := cc.Write(buf[:n]); wErr != nil {
 												return
 											}
 										}
-									}()
-									select {
-									case <-readDone:
-									case <-releaseProxy:
+										if rErr != nil {
+											if !suppressReply.Load() {
+												_ = cc.Close()
+											}
+											return
+										}
 									}
-									return
+								})
+
+								// Client -> Server: parse PostgreSQL v3 startup packet(s), then
+								// parse framed v3 frontend messages (1-byte type + 4-byte length).
+								// Forward every message cleanly (handling split TCP reads via io.ReadFull!).
+								var hdr4 [4]byte
+								for {
+									if _, rErr := io.ReadFull(cc, hdr4[:]); rErr != nil {
+										return
+									}
+									pktLen := int(binary.BigEndian.Uint32(hdr4[:]))
+									if pktLen < 4 || pktLen > 1<<20 {
+										return
+									}
+									body := make([]byte, pktLen-4)
+									if _, rErr := io.ReadFull(cc, body); rErr != nil {
+										return
+									}
+									pkt := append(hdr4[:], body...)
+									if _, wErr := serverConn.Write(pkt); wErr != nil {
+										return
+									}
+									// SSLRequest (8 bytes, code 80877103) is followed by another startup packet.
+									if pktLen == 8 && binary.BigEndian.Uint32(body) == 80877103 {
+										continue
+									}
+									break
 								}
-								if _, wErr := serverConn.Write(chunk); wErr != nil {
-									return
+
+								var msgHdr [5]byte
+								for {
+									if _, rErr := io.ReadFull(cc, msgHdr[:]); rErr != nil {
+										if connTriggered.Load() {
+											clientCloseOnce.Do(func() { close(clientClosedCh) })
+										}
+										return
+									}
+									msgType := msgHdr[0]
+									msgLen := int(binary.BigEndian.Uint32(msgHdr[1:5]))
+									if msgLen < 4 || msgLen > 16<<20 {
+										return
+									}
+									payload := make([]byte, msgLen-4)
+									if _, rErr := io.ReadFull(cc, payload); rErr != nil {
+										if connTriggered.Load() {
+											clientCloseOnce.Do(func() { close(clientClosedCh) })
+										}
+										return
+									}
+
+									// Inspect Simple Query ('Q') or Extended Parse ('P') SQL text.
+									shouldSuppress := false
+									if armMatch.Load() && (msgType == 'Q' || msgType == 'P') {
+										sqlText := string(payload)
+										if msgType == 'P' {
+											// Parse payload: stmtName\0query\0...
+											if idx := bytes.IndexByte(payload, 0); idx >= 0 && idx+1 < len(payload) {
+												sqlText = string(payload[idx+1:])
+											}
+										}
+										if strings.Contains(sqlText, sc.matchSubstring) {
+											shouldSuppress = true
+										}
+									}
+
+									if shouldSuppress {
+										// Arm reply suppression BEFORE forwarding so PostgreSQL
+										// actually receives and executes the message while ONLY the
+										// server's reply back to the client is withheld!
+										suppressReply.Store(true)
+										connTriggered.Store(true)
+										matchedWire.Store(true)
+									}
+
+									fullMsg := append(msgHdr[:], payload...)
+									if _, wErr := serverConn.Write(fullMsg); wErr != nil {
+										return
+									}
+
+									if shouldSuppress {
+										// Keep draining clientConn until client closes its socket
+										// (proving net.Conn.SetDeadline + poisonAndClose actually
+										// tore down the TCP connection) or test ends!
+										drainDone := make(chan struct{})
+										go func() {
+											defer close(drainDone)
+											buf := make([]byte, 256)
+											for {
+												if _, dErr := cc.Read(buf); dErr != nil {
+													return
+												}
+											}
+										}()
+										select {
+										case <-drainDone:
+											clientCloseOnce.Do(func() { close(clientClosedCh) })
+										case <-releaseProxy:
+										}
+										return
+									}
 								}
-							}
-							if readErr != nil {
-								return
-							}
+							})
 						}
 					})
-				}
-			})
 
-			proxiedDSN := rewriteDSN(ln.Addr().String())
-			proxiedSettings := *sqlStore.settings
-			proxiedSettings.DataSource = &proxiedDSN
-			maxOpen := 4
-			maxIdle := 2
-			proxiedSettings.MaxOpenConns = &maxOpen
-			proxiedSettings.MaxIdleConns = &maxIdle
-			proxiedRawDB, err := openTrackedPostgresMasterDB(sqlStore.logger, proxiedDSN, &proxiedSettings, 1)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = proxiedRawDB.Close() })
+					proxiedDSN := rewriteDSN(ln.Addr().String())
+					proxiedSettings := *sqlStore.settings
+					proxiedSettings.DataSource = &proxiedDSN
+					// MaxOpenConns=1 so SELECT pg_backend_pid() before vs after proves the
+					// poisoned connection was discarded and replaced by a fresh backend PID!
+					maxOpen := 1
+					maxIdle := 1
+					proxiedSettings.MaxOpenConns = &maxOpen
+					proxiedSettings.MaxIdleConns = &maxIdle
+					proxiedRawDB, err := openTrackedPostgresMasterDB(sqlStore.logger, proxiedDSN, &proxiedSettings, 1)
+					require.NoError(t, err)
+					t.Cleanup(func() { _ = proxiedRawDB.Close() })
 
-			proxiedSqlStore := &SqlStore{
-				masterX: newSqlxDBWrapper(
-					sqlx.NewDb(proxiedRawDB, sqlStore.DriverName()),
-					time.Duration(*sqlStore.settings.QueryTimeout)*time.Second,
-					*sqlStore.settings.Trace,
-				),
-				settings:       &proxiedSettings,
-				logger:         sqlStore.logger,
-				lockedToMaster: true,
+					proxiedSqlStore := &SqlStore{
+						masterX: newSqlxDBWrapper(
+							sqlx.NewDb(proxiedRawDB, sqlStore.DriverName()),
+							time.Duration(*sqlStore.settings.QueryTimeout)*time.Second,
+							*sqlStore.settings.Trace,
+						),
+						settings:       &proxiedSettings,
+						logger:         sqlStore.logger,
+						lockedToMaster: true,
+					}
+					proxiedHS := &SqlAgentHarnessStore{SqlStore: proxiedSqlStore}
+
+					now := model.GetMillis()
+					env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+						OwnerUserId:     model.NewId(),
+						Name:            "Round11 Proxy " + sc.name,
+						ProvisionerKind: model.AgentProvisionerExternal,
+						Status:          model.AgentEnvStatusReady,
+						ConnectedNodeId: "pod-a",
+						LastHeartbeatAt: now,
+						AuthTokenHash:   "h-" + model.NewId(),
+						WorkspaceRoot:   "/workspace",
+					})
+					require.NoError(t, err)
+					th, err := hs.SaveThread(rctx, &model.AgentThread{
+						OwnerUserId:   env.OwnerUserId,
+						EnvironmentId: env.Id,
+						ChannelId:     model.NewId(),
+						RootPostId:    model.NewId(),
+						BotUserId:     model.NewId(),
+						DriverKind:    model.AgentDriverCodex,
+					})
+					require.NoError(t, err)
+					run, err := hs.SaveRun(rctx, &model.AgentRun{
+						AgentThreadId: th.Id,
+						DriverKind:    model.AgentDriverCodex,
+						Status:        model.AgentRunStatusWaitingApproval,
+					})
+					require.NoError(t, err)
+					req, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+						RunId:           run.Id,
+						AgentThreadId:   th.Id,
+						NativeRequestId: "nat_proxy_" + model.NewId(),
+						Kind:            model.AgentRuntimeRequestKindApproval,
+						Status:          model.AgentRuntimeRequestStatusPending,
+						Payload:         json.RawMessage(`{}`),
+					})
+					require.NoError(t, err)
+					tok := model.NewId()
+					claimed, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(
+						rctx, req.Id, env.Id, "pod-a", true,
+						model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok, now,
+					)
+					require.NoError(t, err)
+					require.True(t, claimed)
+
+					// Capture the lone pooled connection's PostgreSQL backend PID BEFORE triggering timeout.
+					var pidBefore int
+					require.NoError(t, proxiedRawDB.QueryRowContext(context.Background(), "SELECT pg_backend_pid()").Scan(&pidBefore))
+					require.Greater(t, pidBefore, 0)
+
+					opts := model.ConfirmRuntimeRequestDeliveryOptions{
+						EnvID:              env.Id,
+						ExpectedNodeID:     "pod-a",
+						RequireNodeMatch:   true,
+						ThreadID:           th.Id,
+						RunID:              run.Id,
+						RequestID:          req.Id,
+						ExpectedStatus:     model.AgentRuntimeRequestStatusApproved,
+						ExpectedClaimToken: tok,
+						ResolvedAt:         now,
+					}
+					if sc.useLockTimeout {
+						opts.LockTimeout = 250 * time.Millisecond
+					} else {
+						opts.CommitTimeout = 250 * time.Millisecond
+					}
+
+					var deliverCalls atomic.Int32
+					armMatch.Store(true)
+					start := time.Now()
+					_, fencedErr := proxiedHS.ConfirmRuntimeRequestDeliveryFenced(
+						rctx,
+						opts,
+						func(context.Context) error {
+							deliverCalls.Add(1)
+							return nil
+						},
+					)
+					elapsed := time.Since(start)
+					armMatch.Store(false)
+
+					require.True(t, matchedWire.Load(), "wire v3 proxy must have matched %q", sc.matchSubstring)
+					require.Error(t, fencedErr, "suppressed server reply on %q must return a transport deadline error", sc.matchSubstring)
+					assert.Less(t, elapsed, 2*time.Second, "transport deadline must bound %q promptly", sc.matchSubstring)
+					assert.Equal(t, int32(sc.expectDeliverCalls), deliverCalls.Load())
+
+					// Directly observe that the timed-out client TCP socket was closed by poisonAndClose!
+					select {
+					case <-clientClosedCh:
+					case <-time.After(2 * time.Second):
+						t.Fatalf("timed-out client TCP socket was not closed promptly for %s", sc.name)
+					}
+
+					// For forwarded COMMIT with suppressed reply, verify on the independent hs DB
+					// connection that PostgreSQL actually committed the confirmation!
+					if sc.expectCommitted {
+						require.Eventually(t, func() bool {
+							gotReq, gErr := hs.GetRuntimeRequest(rctx, req.Id)
+							return gErr == nil && gotReq != nil && gotReq.IsDelivered()
+						}, 2*time.Second, 20*time.Millisecond,
+							"forwarded COMMIT with suppressed reply must actually commit in PostgreSQL")
+						gotRun, rErr := hs.GetRun(rctx, run.Id)
+						require.NoError(t, rErr)
+						assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status)
+					}
+
+					// With MaxOpenConns=1, assert the next query executes on a brand-new physical
+					// PostgreSQL backend PID (proving the poisoned socket was discarded!).
+					var pidAfter int
+					require.NoError(t, proxiedRawDB.QueryRowContext(context.Background(), "SELECT pg_backend_pid()").Scan(&pidAfter))
+					assert.Greater(t, pidAfter, 0)
+					assert.NotEqual(t, pidBefore, pidAfter,
+						"poisoned connection must be discarded from MaxOpenConns=1 pool and replaced by a fresh backend PID")
+				})
 			}
-			proxiedHS := &SqlAgentHarnessStore{SqlStore: proxiedSqlStore}
-
-			now := model.GetMillis()
-			env, err := proxiedHS.SaveEnvironment(rctx, &model.AgentEnvironment{
-				OwnerUserId:     model.NewId(),
-				Name:            "Round11 Proxy Commit Timeout Env",
-				ProvisionerKind: model.AgentProvisionerExternal,
-				Status:          model.AgentEnvStatusReady,
-				ConnectedNodeId: "pod-a",
-				LastHeartbeatAt: now,
-				AuthTokenHash:   "h-" + model.NewId(),
-				WorkspaceRoot:   "/workspace",
-			})
-			require.NoError(t, err)
-			th, err := proxiedHS.SaveThread(rctx, &model.AgentThread{
-				OwnerUserId:   env.OwnerUserId,
-				EnvironmentId: env.Id,
-				ChannelId:     model.NewId(),
-				RootPostId:    model.NewId(),
-				BotUserId:     model.NewId(),
-				DriverKind:    model.AgentDriverCodex,
-			})
-			require.NoError(t, err)
-			run, err := proxiedHS.SaveRun(rctx, &model.AgentRun{
-				AgentThreadId: th.Id,
-				DriverKind:    model.AgentDriverCodex,
-				Status:        model.AgentRunStatusWaitingApproval,
-			})
-			require.NoError(t, err)
-			req, err := proxiedHS.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
-				RunId:           run.Id,
-				AgentThreadId:   th.Id,
-				NativeRequestId: "nat_proxy_commit_" + model.NewId(),
-				Kind:            model.AgentRuntimeRequestKindApproval,
-				Status:          model.AgentRuntimeRequestStatusPending,
-				Payload:         json.RawMessage(`{}`),
-			})
-			require.NoError(t, err)
-			tok := model.NewId()
-			claimed, err := proxiedHS.ResolveRuntimeRequestIfEnvNodeMatches(
-				rctx, req.Id, env.Id, "pod-a", true,
-				model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok, now,
-			)
-			require.NoError(t, err)
-			require.True(t, claimed)
-
-			// Arm the TCP proxy to withhold COMMIT, then run ConfirmRuntimeRequestDeliveryFenced
-			// with a tight CommitTimeout. Real net.Conn.SetDeadline MUST abort COMMIT promptly
-			// instead of hanging indefinitely, and poison/close the broken connection!
-			withholdCommit.Store(true)
-			start := time.Now()
-			_, commitErr := proxiedHS.ConfirmRuntimeRequestDeliveryFenced(
-				rctx,
-				model.ConfirmRuntimeRequestDeliveryOptions{
-					EnvID:              env.Id,
-					ExpectedNodeID:     "pod-a",
-					RequireNodeMatch:   true,
-					ThreadID:           th.Id,
-					RunID:              run.Id,
-					RequestID:          req.Id,
-					ExpectedStatus:     model.AgentRuntimeRequestStatusApproved,
-					ExpectedClaimToken: tok,
-					ResolvedAt:         now,
-					CommitTimeout:      250 * time.Millisecond,
-				},
-				func(context.Context) error { return nil },
-			)
-			elapsed := time.Since(start)
-			withholdCommit.Store(false)
-
-			require.True(t, sawCommit.Load(), "TCP proxy must have intercepted the PostgreSQL COMMIT message")
-			require.Error(t, commitErr, "withheld COMMIT must fail with a transport deadline error")
-			assert.Less(t, elapsed, 2*time.Second, "CommitWithDeadline must bound stalled COMMIT promptly via net.Conn.SetDeadline")
-
-			// Verify the poisoned connection was discarded from the pool and a fresh pooled
-			// connection serves subsequent queries cleanly!
-			gotEnv, err := proxiedHS.GetEnvironment(rctx, env.Id)
-			require.NoError(t, err, "pool must discard poisoned connection and serve subsequent queries cleanly")
-			assert.Equal(t, env.Id, gotEnv.Id)
 		})
 
 		t.Run("round11_major5_deleted_environment_rejects_run_and_request_admission", func(t *testing.T) {

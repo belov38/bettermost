@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -3682,22 +3684,40 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		}
 	}
 
+	lockTimeout := opts.LockTimeout
+	if lockTimeout <= 0 {
+		lockTimeout = fencedDeliveryLockTimeout
+	}
 	commitTimeout := opts.CommitTimeout
 	if commitTimeout <= 0 {
 		commitTimeout = fencedDeliveryConfirmTimeout
 	}
 
 	// Phase 0: Acquire a dedicated master connection bounded by acquireCtx (fails fast on
-	// exhausted DB pool or caller cancel), then open the SQL transaction with a fence-owned
+	// exhausted DB pool or caller cancel), open the SQL transaction with a fence-owned
 	// cancellable context with NO timer so Go's database/sql NEVER rolls back asynchronously
-	// while deliverFn is executing, while tx.Commit() is explicitly bounded by commitTimer (Major #6).
-	acquireCtx, acquireCancel := context.WithTimeout(parentCtx, fencedDeliveryLockTimeout)
+	// while deliverFn is executing, and keep a real TCP transport deadline active across BEGIN
+	// AND all Phase 1 FOR UPDATE lock statements (Major #3).
+	lockCtx, lockCancel := context.WithTimeout(parentCtx, lockTimeout)
+	lockDeadline, hasLockDL := lockCtx.Deadline()
+	if !hasLockDL {
+		lockDeadline = time.Now().Add(lockTimeout)
+	}
 	txCtx, txCancel := context.WithCancel(context.Background())
-	tx, closeConn, err := s.GetMaster().BeginBounded(acquireCtx, txCtx, nil)
-	acquireCancel()
+	tx, closeConn, err := s.GetMaster().BeginBounded(lockCtx, txCtx, nil)
 	if err != nil {
+		lockCancel()
 		txCancel()
 		return nil, errors.Wrap(err, "begin_transaction")
+	}
+	poisonOnTransportErr := func(opErr error) {
+		if opErr == nil {
+			return
+		}
+		var netErr net.Error
+		if errors.As(opErr, &netErr) || errors.Is(opErr, context.DeadlineExceeded) || errors.Is(opErr, os.ErrDeadlineExceeded) {
+			tx.PoisonAndClose()
+		}
 	}
 	defer func() {
 		finalizeTransactionX(tx, &err)
@@ -3707,15 +3727,19 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 
 	// Phase 1: Bounded lock acquisition in strict order:
 	// AgentEnvironments -> AgentThreads (optional) -> AgentRuns -> AgentRuntimeRequests.
-	lockCtx, lockCancel := context.WithTimeout(parentCtx, fencedDeliveryLockTimeout)
+	// Real TCP net.Conn deadline stays armed through the entire lock phase so a withheld server
+	// reply on any FOR UPDATE statement unblocks promptly and discards the broken socket.
+	tx.SetTransportDeadline(lockDeadline)
 	tx.ctx = lockCtx
 
 	owned, err := s.lockAndVerifyEnvNodeTx(tx, opts.EnvID, opts.ExpectedNodeID, opts.RequireNodeMatch)
 	if err != nil {
+		poisonOnTransportErr(err)
 		lockCancel()
 		return nil, err
 	}
 	if !owned {
+		tx.ClearTransportDeadline()
 		lockCancel()
 		return &model.RuntimeRequestDeliveryResult{Confirmed: false}, nil
 	}
@@ -3736,9 +3760,11 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		if err = tx.GetBuilder(&meta, metaQuery); err != nil {
 			lockCancel()
 			if err == sql.ErrNoRows {
+				tx.ClearTransportDeadline()
 				err = nil
 				return &model.RuntimeRequestDeliveryResult{Confirmed: false}, nil
 			}
+			poisonOnTransportErr(err)
 			return nil, errors.Wrapf(err, "failed to look up AgentRuntimeRequest parents id=%s", opts.RequestID)
 		}
 		if threadID == "" {
@@ -3757,6 +3783,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 			Suffix("FOR UPDATE")
 		var lockedThreadID string
 		if thErr := tx.GetBuilder(&lockedThreadID, lockThreadQuery); thErr != nil && thErr != sql.ErrNoRows {
+			poisonOnTransportErr(thErr)
 			lockCancel()
 			err = errors.Wrapf(thErr, "failed to lock AgentThread for mode promotion id=%s", threadID)
 			return nil, err
@@ -3773,6 +3800,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 			Suffix("FOR UPDATE")
 		if rErr := tx.GetBuilder(&rawStatus, lockRunQuery); rErr != nil {
 			if rErr != sql.ErrNoRows {
+				poisonOnTransportErr(rErr)
 				lockCancel()
 				err = errors.Wrapf(rErr, "failed to lock AgentRun for fenced delivery id=%s", runID)
 				return nil, err
@@ -3800,19 +3828,26 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if err = tx.GetBuilder(&matchedID, checkQuery); err != nil {
 		lockCancel()
 		if err == sql.ErrNoRows {
+			tx.ClearTransportDeadline()
 			err = nil
 			return &model.RuntimeRequestDeliveryResult{Confirmed: false}, nil
 		}
+		poisonOnTransportErr(err)
 		return nil, errors.Wrapf(err, "failed to lock AgentRuntimeRequest for fenced delivery id=%s", opts.RequestID)
 	}
+	// Clear the transport deadline immediately after lock acquisition so deliverFn owns the
+	// PostgreSQL FOR UPDATE fence with ZERO unsolicited transport timeout and ZERO async rollback!
+	tx.ClearTransportDeadline()
 	lockCancel()
 	tx.ctx = nil
 
 	// If the parent AgentRun is ALREADY terminal, NEVER invoke deliverFn and NEVER promote
 	// RuntimeMode; retire/expire the undelivered claim atomically under lock instead (Major #3).
 	if curRunStatus.IsTerminal() {
-		retireCtx, retireCancel := context.WithTimeout(context.Background(), commitTimeout)
+		retireDeadline := time.Now().Add(commitTimeout)
+		retireCtx, retireCancel := context.WithDeadline(context.Background(), retireDeadline)
 		defer retireCancel()
+		tx.SetTransportDeadline(retireDeadline)
 		tx.ctx = retireCtx
 		retireQuery := s.getQueryBuilder().
 			Update(agentRuntimeRequestsTable).
@@ -3830,9 +3865,10 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 				),
 			})
 		if _, err = tx.ExecBuilder(retireQuery); err != nil {
+			tx.PoisonAndClose()
 			return nil, errors.Wrapf(err, "failed to retire undelivered AgentRuntimeRequest id=%s on terminal run", opts.RequestID)
 		}
-		if commitErr := tx.CommitWithDeadline(commitTimeout, txCancel); commitErr != nil {
+		if commitErr := tx.CommitWithAbsoluteDeadline(retireDeadline, txCancel); commitErr != nil {
 			err = errors.Wrap(commitErr, "commit_transaction")
 			return nil, err
 		}
@@ -3869,9 +3905,12 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	}
 
 	// Phase 3: Atomic confirmation + sibling promotion + AgentRuns status reconciliation +
-	// optional AgentThreads runtime_mode promotion + Commit under a detached confirmation timeout.
-	confirmCtx, confirmCancel := context.WithTimeout(context.Background(), commitTimeout)
+	// optional AgentThreads runtime_mode promotion + Commit under ONE shared real TCP transport
+	// deadline (cleared ONLY after Commit succeeds; poisoned & closed on any failure, Major #3).
+	confirmDeadline := time.Now().Add(commitTimeout)
+	confirmCtx, confirmCancel := context.WithDeadline(context.Background(), confirmDeadline)
 	defer confirmCancel()
+	tx.SetTransportDeadline(confirmDeadline)
 	tx.ctx = confirmCtx
 
 	updateQuery := s.getQueryBuilder().
@@ -3891,13 +3930,16 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		})
 	res, err := tx.ExecBuilder(updateQuery)
 	if err != nil {
+		tx.PoisonAndClose()
 		return nil, errors.Wrapf(err, "failed to confirm fenced delivery for AgentRuntimeRequest id=%s", opts.RequestID)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
+		tx.PoisonAndClose()
 		return nil, errors.Wrap(err, "failed to read RowsAffected on ConfirmRuntimeRequestDeliveryFenced")
 	}
 	if n == 0 {
+		tx.ClearTransportDeadline()
 		return &model.RuntimeRequestDeliveryResult{Confirmed: false}, nil
 	}
 
@@ -3923,6 +3965,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 			Suffix("FOR UPDATE")
 		var sibRows []agentRuntimeRequestRow
 		if err = tx.SelectBuilder(&sibRows, sibSel); err != nil {
+			tx.PoisonAndClose()
 			return nil, errors.Wrapf(err, "failed to lock sibling approvals for acceptForSession run_id=%s", runID)
 		}
 		if len(sibRows) > 0 {
@@ -3940,6 +3983,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 					"status": string(model.AgentRuntimeRequestStatusPending),
 				})
 			if _, err = tx.ExecBuilder(updSibs); err != nil {
+				tx.PoisonAndClose()
 				return nil, errors.Wrapf(err, "failed to promote sibling approvals in tx run_id=%s", runID)
 			}
 			resolvedSiblings = make([]*model.AgentRuntimeRequest, 0, len(sibRows))
@@ -3963,6 +4007,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 				})
 			thRes, thUpdErr := tx.ExecBuilder(updTh)
 			if thUpdErr != nil {
+				tx.PoisonAndClose()
 				err = errors.Wrapf(thUpdErr, "failed to promote AgentThread runtime_mode in tx thread_id=%s", threadID)
 				return nil, err
 			}
@@ -3982,11 +4027,12 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if runID != "" {
 		remainingPending, derivedStatus, err = s.reconcileRunWaitingStatusTx(tx, runID, curRunStatus)
 		if err != nil {
+			tx.PoisonAndClose()
 			return nil, err
 		}
 	}
 
-	if commitErr := tx.CommitWithDeadline(commitTimeout, txCancel); commitErr != nil {
+	if commitErr := tx.CommitWithAbsoluteDeadline(confirmDeadline, txCancel); commitErr != nil {
 		err = errors.Wrap(commitErr, "commit_transaction")
 		return nil, err
 	}
