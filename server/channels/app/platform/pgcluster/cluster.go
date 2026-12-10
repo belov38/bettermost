@@ -141,6 +141,7 @@ type Cluster struct {
 	suppressedBestEffortDrops   atomic.Int64
 
 	fastLaneQueues []chan *wireEnvelope
+	p2pQueues      []chan *wireEnvelope
 	cacheHealCh    chan struct{}
 	helloWakeCh    chan struct{}
 	rpcSem         chan struct{}
@@ -424,10 +425,13 @@ func (c *Cluster) StartInterNodeCommunication() {
 
 	workerCount := max(runtime.NumCPU(), 4)
 	fastLaneQueues := make([]chan *wireEnvelope, workerCount)
+	p2pQueues := make([]chan *wireEnvelope, workerCount)
 	for i := range workerCount {
 		fastLaneQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
+		p2pQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
 	}
 	c.fastLaneQueues = fastLaneQueues
+	c.p2pQueues = p2pQueues
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
 	cacheHealDone := make(chan struct{})
@@ -488,9 +492,16 @@ func (c *Cluster) StartInterNodeCommunication() {
 		go c.fastLaneWorker(runCtx, shardQ)
 	}
 
+	// Start dedicated sharded P2P workers (1 worker per per-sender FIFO shard queue) so P2P
+	// overflow reads preserve strict per-sender FIFO ordering without blocking cache/WS fast lanes.
+	for _, p2pQ := range p2pQueues {
+		c.wg.Add(1)
+		go c.p2pWorker(runCtx, p2pQ)
+	}
+
 	// Start listener notification reader (strictly draining notifyCh; never calls listener.Ping).
 	c.wg.Add(1)
-	go c.listenerLoop(runCtx, listener, fastLaneQueues, cacheHealCh, nodeID)
+	go c.listenerLoop(runCtx, listener, fastLaneQueues, p2pQueues, cacheHealCh, nodeID)
 
 	// Start separate periodic listener Ping loop so Ping() can never deadlock listenerLoop.
 	c.wg.Add(1)
@@ -1310,6 +1321,7 @@ func (c *Cluster) listenerLoop(
 	ctx context.Context,
 	listener *pq.Listener,
 	fastLaneQueues []chan *wireEnvelope,
+	p2pQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1328,7 +1340,7 @@ func (c *Cluster) listenerLoop(
 				// lib/pq emits a nil notification after ListenerEventReconnected.
 				continue
 			}
-			c.routeNotification(ctx, n, fastLaneQueues, cacheHealCh, selfNodeID)
+			c.routeNotification(ctx, n, fastLaneQueues, p2pQueues, cacheHealCh, selfNodeID)
 		}
 	}
 }
@@ -1373,6 +1385,7 @@ func (c *Cluster) routeNotification(
 	ctx context.Context,
 	n *pq.Notification,
 	fastLaneQueues []chan *wireEnvelope,
+	p2pQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1417,11 +1430,11 @@ func (c *Cluster) routeNotification(
 			)
 			return
 		}
-		q := fastLaneQueues[fastLaneShardIndex(env.SourceID, len(fastLaneQueues))]
+		q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
 		select {
 		case q <- env:
 		default:
-			c.logWarn("Cluster inbound fast-lane queue full; dropping P2P notification",
+			c.logWarn("Cluster inbound P2P queue full; dropping P2P notification",
 				mlog.String("source_id", env.SourceID),
 			)
 		}
@@ -1447,6 +1460,24 @@ func (c *Cluster) routeNotification(
 			mlog.String("kind", env.Kind),
 			mlog.String("source_id", env.SourceID),
 		)
+	}
+}
+
+func (c *Cluster) p2pWorker(ctx context.Context, p2pCh <-chan *wireEnvelope) {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case env := <-p2pCh:
+			if ctx.Err() != nil {
+				return
+			}
+			if env == nil {
+				continue
+			}
+			c.handleP2PEnvelope(ctx, *env)
+		}
 	}
 }
 

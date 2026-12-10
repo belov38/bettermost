@@ -578,18 +578,28 @@ func (o *Orchestrator) GetRunStreamSnapshotWithContext(rctx request.CTX, runID s
 	ctx := rctx.Context()
 	if ctx == nil {
 		ctx = context.Background()
-		rctx = rctx.WithContext(ctx)
 	}
-	masterCtx := store.RequestContextWithMaster(rctx)
+	// Start one single end-to-end 500 ms budget right at the local projector miss so DB lookups
+	// (run, thread, environment) and the cross-pod RPC share the same bounded deadline.
+	snapCtx, cancel := context.WithTimeout(ctx, o.streamSnapshotBudget())
+	defer cancel()
+
+	masterCtx := store.RequestContextWithMaster(rctx.WithContext(snapCtx))
 	run, err := o.store.GetRun(masterCtx, runID)
 	if err != nil || run == nil || !run.Status.IsActive() {
+		return nil, false
+	}
+	if snapCtx.Err() != nil {
 		return nil, false
 	}
 	thread, err := o.store.GetThread(masterCtx, run.AgentThreadId)
 	if err != nil || thread == nil {
 		return nil, false
 	}
-	return o.getRunStreamSnapshotForEnv(ctx, masterCtx, thread.EnvironmentId, runID)
+	if snapCtx.Err() != nil {
+		return nil, false
+	}
+	return o.getRunStreamSnapshotForEnv(snapCtx, masterCtx, thread.EnvironmentId, runID)
 }
 
 // AccumulatedText returns the current accumulated streaming text for a run, if tracked.

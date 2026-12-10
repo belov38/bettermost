@@ -162,6 +162,28 @@ func (c *Cluster) upsertPeer(info *model.ClusterInfo, caps map[string]struct{}, 
 	c.peersMu.Unlock()
 }
 
+// HasLivePeer reports whether nodeID is a live non-self peer in the in-memory presence
+// table (zero database queries, never refreshes schema version).
+func (c *Cluster) HasLivePeer(nodeID string) bool {
+	nodeID = strings.TrimSpace(nodeID)
+	selfID := c.GetClusterId()
+	if nodeID == "" || nodeID == selfID {
+		return false
+	}
+	now := time.Now()
+	c.peersMu.Lock()
+	defer c.peersMu.Unlock()
+	entry, ok := c.peers[nodeID]
+	if !ok {
+		return false
+	}
+	if now.Sub(entry.lastSeen) > c.peerTTL {
+		delete(c.peers, nodeID)
+		return false
+	}
+	return entry.info != nil && strings.TrimSpace(entry.info.IPAddress) != ""
+}
+
 // PeerSupportsCapability reports whether nodeID is a live non-self peer whose latest
 // presence beacon advertised capability.
 func (c *Cluster) PeerSupportsCapability(nodeID, capability string) bool {

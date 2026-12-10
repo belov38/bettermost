@@ -295,34 +295,9 @@ func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
 		return
 	}
 
-	if env.Overflow && env.RefID != "" {
-		// Offload overflow PostgreSQL reads off the shared fast-lane shard worker so slow
-		// clusterevents SELECTs never stall cache invalidations or WebSocket broadcasts.
-		if ctx.Err() != nil {
-			return
-		}
-		select {
-		case c.rpcReplySem <- struct{}{}:
-			rpcWG := c.rpcWG
-			if rpcWG != nil {
-				rpcWG.Add(1)
-			}
-			go func() {
-				if rpcWG != nil {
-					defer rpcWG.Done()
-				}
-				defer func() { <-c.rpcReplySem }()
-				c.processP2PEnvelope(ctx, p2pKey, env)
-			}()
-		default:
-			c.logWarn("Dropping overflow P2P cluster message: worker lane full",
-				mlog.String("source_id", env.SourceID),
-				mlog.String("ref_id", env.RefID),
-			)
-		}
-		return
-	}
-
+	// Executes on the dedicated per-sender p2pWorker shard: overflow SELECTs stay off the
+	// shared cache/WS fast lane while preserving strict per-sender FIFO ordering across
+	// interleaved overflow and inline P2P messages.
 	c.processP2PEnvelope(ctx, p2pKey, env)
 }
 
@@ -371,14 +346,30 @@ func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wir
 		)
 		return
 	}
-	// Dispatch before best-effort overflow DELETE so a slow cleanup query cannot delay
-	// latency-sensitive replies (e.g. 500ms live stream snapshot RPCs).
+	// Dispatch before best-effort async overflow DELETE so cleanup never delays
+	// latency-sensitive replies or subsequent P2P messages from this sender.
 	c.dispatchClusterMessage(msg)
 
 	if fetchedOverflow && ctx.Err() == nil {
-		delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
-		c.deleteOverflowPayload(delCtx, env.RefID)
-		delCancel()
+		select {
+		case c.rpcReplySem <- struct{}{}:
+			refID := env.RefID
+			rpcWG := c.rpcWG
+			if rpcWG != nil {
+				rpcWG.Add(1)
+			}
+			go func() {
+				if rpcWG != nil {
+					defer rpcWG.Done()
+				}
+				defer func() { <-c.rpcReplySem }()
+				delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
+				defer delCancel()
+				c.deleteOverflowPayload(delCtx, refID)
+			}()
+		default:
+			// Cleanup lane busy; periodic TTL sweep will collect this row.
+		}
 	}
 }
 

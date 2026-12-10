@@ -1555,3 +1555,98 @@ func TestSendClusterMessageToNodeRollingUpgradeFallbackAndAgentFailClosed(t *tes
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "does not support encrypted")
 }
+
+func TestP2PEncryptedOverflowPreservesPerSenderFIFOOrderAndHasLivePeer(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-fifo-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	var (
+		mu          sync.Mutex
+		orderEvents []string
+		inHandler   atomic.Int32
+		overlap     atomic.Bool
+		firstStart  = make(chan struct{})
+		releaseOne  = make(chan struct{})
+		doneSecond  = make(chan struct{})
+	)
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {
+		if inHandler.Add(1) > 1 {
+			overlap.Store(true)
+		}
+		defer inHandler.Add(-1)
+
+		seq := msg.Props["seq"]
+		mu.Lock()
+		orderEvents = append(orderEvents, "start:"+seq)
+		mu.Unlock()
+
+		if seq == "1" {
+			close(firstStart)
+			<-releaseOne
+		}
+
+		mu.Lock()
+		orderEvents = append(orderEvents, "end:"+seq)
+		mu.Unlock()
+
+		if seq == "2" {
+			close(doneSecond)
+		}
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	// Verify in-memory HasLivePeer checks (zero DB queries required).
+	assert.True(t, nodeA.HasLivePeer(nodeB.GetClusterId()))
+	assert.False(t, nodeA.HasLivePeer(nodeA.GetClusterId()))
+	assert.False(t, nodeA.HasLivePeer("non-existent-peer"))
+
+	// Send message 1 (>10 KB encrypted overflow) followed immediately by message 2 (small inline)
+	// from the same sender. Message 2 MUST wait for message 1's handler to finish!
+	largePayload := bytes.Repeat([]byte("OVERFLOW-FIFO-"), 1024) // >14 KB -> encrypted overflow row
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "1"},
+		Data:  largePayload,
+	}))
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "2"},
+		Data:  []byte("small-inline-second"),
+	}))
+
+	select {
+	case <-firstStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for overflow message 1 handler to start")
+	}
+
+	// Hold message 1 open long enough that message 2's inline NOTIFY has already arrived on nodeB.
+	time.Sleep(150 * time.Millisecond)
+	close(releaseOne)
+
+	select {
+	case <-doneSecond:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for inline message 2 handler to complete")
+	}
+
+	assert.False(t, overlap.Load(), "handlers for messages from the same sender must never overlap concurrently")
+	mu.Lock()
+	gotOrder := append([]string(nil), orderEvents...)
+	mu.Unlock()
+	assert.Equal(t, []string{"start:1", "end:1", "start:2", "end:2"}, gotOrder,
+		"encrypted overflow message 1 must complete before subsequent inline message 2 from the same sender executes")
+}

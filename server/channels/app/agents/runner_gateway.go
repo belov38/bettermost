@@ -779,6 +779,14 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 			g.mu.Unlock()
 			return false
 		}
+		if !intentionalSuspend {
+			// Token rotation (non-suspend close): leave conn in g.conns and hand off synchronously
+			// to generation-checked handleDisconnect(conn) so the environment transitions to Degraded
+			// in Postgres and arms disconnect grace recovery instead of remaining falsely Ready.
+			g.mu.Unlock()
+			g.handleDisconnect(conn)
+			return true
+		}
 		delete(g.conns, envID)
 	}
 	if entry, ok := g.graceTimers[envID]; ok {
@@ -786,8 +794,12 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 			g.mu.Unlock()
 			return false
 		}
-		entry.timer.Stop()
-		delete(g.graceTimers, envID)
+		if intentionalSuspend {
+			entry.timer.Stop()
+			delete(g.graceTimers, envID)
+		}
+		// For !intentionalSuspend (token rotation), preserve matching disconnect grace recovery
+		// already underway so active runs/requests still clean up on grace expiry.
 	}
 	if intentionalSuspend {
 		g.suspendingEnvs[envID] = struct{}{}

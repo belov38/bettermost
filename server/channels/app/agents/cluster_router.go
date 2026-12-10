@@ -43,6 +43,7 @@ const (
 	routerOpStartTurn            = "start_turn"
 	routerOpRespondRequest       = "respond_request"
 	routerOpInterruptTurnSync    = "interrupt_turn_sync"
+	routerOpCancelRun            = "cancel_run"
 	routerOpStartProviderAuth    = "provider_auth_start"
 	routerOpSubmitProviderAuth   = "provider_auth_submit"
 	routerOpCancelProviderAuth   = "provider_auth_cancel"
@@ -56,12 +57,28 @@ const (
 	routerOpCloseEnvironment   = "close_environment"
 )
 
+var (
+	// ErrPeerUnavailable indicates the target cluster node is not currently present in local
+	// cluster discovery (e.g. cold start before beacons arrive, or transient partition). It is
+	// distinct from ErrRunnerNotConnected, which is confirmed by the socket-owning pod.
+	ErrPeerUnavailable = errors.New("cluster peer is currently unreachable")
+
+	// ErrPeerRoutingUnsupported indicates the target cluster node is live in discovery
+	// (e.g. an older Slice 1A pod during a rolling upgrade) but does not advertise Slice 1B
+	// cross-pod agent routing support.
+	ErrPeerRoutingUnsupported = errors.New("cluster peer does not support cross-pod agent routing")
+)
+
 type contextNodeClusterTransport interface {
 	SendClusterMessageToNodeContext(ctx context.Context, nodeID string, msg *model.ClusterMessage) error
 }
 
 type peerCapabilityTransport interface {
 	PeerSupportsCapability(nodeID, capability string) bool
+}
+
+type livePeerPresenceTransport interface {
+	HasLivePeer(nodeID string) bool
 }
 
 // RunnerClusterTransport is the narrow ClusterInterface subset required by ClusterRunnerRouter.
@@ -77,13 +94,20 @@ type RunnerClusterTransport interface {
 type RunnerCommandRouter interface {
 	ProviderAuthCommandRouter
 
+	// IsPeerPresent reports whether nodeID is a live non-self peer in cluster discovery,
+	// regardless of whether it advertises Slice 1B agent routing support.
+	IsPeerPresent(nodeID string) bool
+	// IsPeerLive reports whether nodeID is a live non-self peer that supports Slice 1B agent routing.
 	IsPeerLive(nodeID string) bool
+	// StreamSnapshotBudget returns the end-to-end timeout budget for cross-pod snapshot lookups.
+	StreamSnapshotBudget() time.Duration
 
 	// Sync RPCs (bounded timeout, preserving connGen fencing and typed sentinel errors).
 	StartTurn(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload) (uint64, error)
 	SteerTurn(ctx context.Context, targetNodeID, envID string, payload ServerSteerTurnPayload) error
 	RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error
+	CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string) error
 	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error)
 	StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	GetRunStreamSnapshot(ctx context.Context, targetNodeID, runID string) (*RunStreamSnapshot, bool, error)
@@ -102,6 +126,7 @@ type LocalRunnerCommandHandler interface {
 	HandleRemoteSteerTurn(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
 	HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
+	HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string) error
 	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool
 	HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	HandleRemoteSubmitProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
@@ -132,6 +157,7 @@ type runnerClusterCommandWire struct {
 	SourceNodeID       string          `json:"src"`
 	Op                 string          `json:"op"`
 	EnvID              string          `json:"env_id,omitempty"`
+	ThreadID           string          `json:"thread_id,omitempty"`
 	RunID              string          `json:"run_id,omitempty"`
 	ExpectedGen        uint64          `json:"expected_gen,omitempty"`
 	IntentionalSuspend bool            `json:"intentional_suspend,omitempty"`
@@ -290,9 +316,18 @@ func (r *ClusterRunnerRouter) selfNodeID() string {
 	return strings.TrimSpace(r.transport.GetClusterId())
 }
 
-// isClusterPeerPresent reports whether nodeID is a live non-self cluster member in GetClusterInfos,
+// StreamSnapshotBudget returns the configured end-to-end timeout budget for snapshot lookups.
+func (r *ClusterRunnerRouter) StreamSnapshotBudget() time.Duration {
+	if r == nil || r.streamSnapshotTimeout <= 0 {
+		return defaultStreamSnapshotRPCTimeout
+	}
+	return r.streamSnapshotTimeout
+}
+
+// IsPeerPresent reports whether nodeID is a live non-self cluster member in discovery,
 // regardless of whether it advertises Slice 1B agent routing capabilities.
-func (r *ClusterRunnerRouter) isClusterPeerPresent(nodeID string) bool {
+// Prefers lock-free/in-memory HasLivePeer to avoid triggering DB schema-version queries.
+func (r *ClusterRunnerRouter) IsPeerPresent(nodeID string) bool {
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" || r.transport == nil || r.closed.Load() {
 		return false
@@ -300,6 +335,9 @@ func (r *ClusterRunnerRouter) isClusterPeerPresent(nodeID string) bool {
 	selfID := r.selfNodeID()
 	if selfID == "" || nodeID == selfID {
 		return false
+	}
+	if fastPresence, ok := r.transport.(livePeerPresenceTransport); ok {
+		return fastPresence.HasLivePeer(nodeID)
 	}
 	infos, err := r.transport.GetClusterInfos()
 	if err != nil {
@@ -316,7 +354,7 @@ func (r *ClusterRunnerRouter) isClusterPeerPresent(nodeID string) bool {
 // IsPeerLive reports whether nodeID is a live remote peer (excluding self) that
 // supports Slice 1B agent runner routing (when the transport advertises capabilities).
 func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
-	if !r.isClusterPeerPresent(nodeID) {
+	if !r.IsPeerPresent(nodeID) {
 		return false
 	}
 	if capTransport, ok := r.transport.(peerCapabilityTransport); ok {
@@ -439,6 +477,9 @@ const (
 	errCodeContextCanceled          = "context_canceled"
 	errCodeContextDeadlineExceeded  = "context_deadline_exceeded"
 	errCodeInvalidRuntimeStatus     = "invalid_runtime_status"
+	errCodeNoActiveRun              = "no_active_run"
+	errCodePeerUnavailable          = "peer_unavailable"
+	errCodePeerRoutingUnsupported   = "peer_routing_unsupported"
 	errCodeStoreConflict            = "store_conflict"
 	errCodeStoreNotFound            = "store_not_found"
 	errCodeInternal                 = "internal"
@@ -481,6 +522,12 @@ func encodeRouterError(err error) (string, string) {
 		return errCodeProviderAuthNodeMismatch, msg
 	case errors.Is(err, ErrInvalidRuntimeStatus):
 		return errCodeInvalidRuntimeStatus, msg
+	case errors.Is(err, ErrNoActiveRun):
+		return errCodeNoActiveRun, msg
+	case errors.Is(err, ErrPeerUnavailable):
+		return errCodePeerUnavailable, msg
+	case errors.Is(err, ErrPeerRoutingUnsupported):
+		return errCodePeerRoutingUnsupported, msg
 	case errors.As(err, &conflictErr):
 		return errCodeStoreConflict, msg
 	case errors.As(err, &notFoundErr):
@@ -531,6 +578,12 @@ func decodeRouterError(code, msg string) error {
 		return wrap(ErrProviderAuthNodeMismatch)
 	case errCodeInvalidRuntimeStatus:
 		return wrap(ErrInvalidRuntimeStatus)
+	case errCodeNoActiveRun:
+		return wrap(ErrNoActiveRun)
+	case errCodePeerUnavailable:
+		return wrap(ErrPeerUnavailable)
+	case errCodePeerRoutingUnsupported:
+		return wrap(ErrPeerRoutingUnsupported)
 	case errCodeStoreConflict:
 		return store.NewErrConflict("AgentHarness", errors.New(msg), msg)
 	case errCodeStoreNotFound:
@@ -578,7 +631,10 @@ func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string,
 	}
 	targetNodeID = strings.TrimSpace(targetNodeID)
 	if !r.IsPeerLive(targetNodeID) {
-		return zero, ErrRunnerNotConnected
+		if r.IsPeerPresent(targetNodeID) {
+			return zero, ErrPeerRoutingUnsupported
+		}
+		return zero, ErrPeerUnavailable
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -622,7 +678,10 @@ func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string,
 			return zero, context.Canceled
 		}
 		if !errors.Is(err, ErrRunnerNotConnected) && !r.IsPeerLive(targetNodeID) {
-			return zero, fmt.Errorf("%w: %v", ErrRunnerNotConnected, err)
+			if r.IsPeerPresent(targetNodeID) {
+				return zero, fmt.Errorf("%w: %v", ErrPeerRoutingUnsupported, err)
+			}
+			return zero, fmt.Errorf("%w: %v", ErrPeerUnavailable, err)
 		}
 		return zero, err
 	}
@@ -716,6 +775,20 @@ func (r *ClusterRunnerRouter) InterruptTurnSync(ctx context.Context, targetNodeI
 	return decodeRouterError(reply.ErrCode, reply.ErrMsg)
 }
 
+func (r *ClusterRunnerRouter) CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string) error {
+	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
+		Op:           routerOpCancelRun,
+		EnvID:        envID,
+		ThreadID:     threadID,
+		RunID:        runID,
+		CancelReason: reason,
+	})
+	if err != nil {
+		return err
+	}
+	return decodeRouterError(reply.ErrCode, reply.ErrMsg)
+}
+
 func (r *ClusterRunnerRouter) StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error) {
 	raw, err := json.Marshal(req)
 	if err != nil {
@@ -744,10 +817,15 @@ func (r *ClusterRunnerRouter) StartProviderAuth(ctx context.Context, targetNodeI
 }
 
 func (r *ClusterRunnerRouter) SubmitProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID, callbackURL string) error {
-	if !r.IsPeerLive(targetNodeID) && r.isClusterPeerPresent(targetNodeID) {
-		// Target is a live pre-Slice-1B peer during a rolling upgrade; never report ErrRunnerNotConnected
-		// which would falsely expire a live auth attempt running on that older peer.
-		return ErrProviderAuthNodeMismatch
+	if !r.IsPeerLive(targetNodeID) {
+		if r.IsPeerPresent(targetNodeID) {
+			// Target is a live pre-Slice-1B peer during a rolling upgrade; never report ErrRunnerNotConnected
+			// which would falsely expire a live auth attempt running on that older peer.
+			return ErrProviderAuthNodeMismatch
+		}
+		// Peer is not in local discovery yet (e.g. cold start or partition); return retryable ErrPeerUnavailable
+		// so the caller checks authoritative DB ownership instead of blindly expiring a live attempt.
+		return ErrPeerUnavailable
 	}
 	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:          routerOpSubmitProviderAuth,
@@ -763,10 +841,13 @@ func (r *ClusterRunnerRouter) SubmitProviderAuth(ctx context.Context, targetNode
 }
 
 func (r *ClusterRunnerRouter) CancelProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID string) error {
-	if !r.IsPeerLive(targetNodeID) && r.isClusterPeerPresent(targetNodeID) {
-		// Target is a live pre-Slice-1B peer during a rolling upgrade; refuse cancellation rather than
-		// returning ErrRunnerNotConnected (which would commit canceled while the runner is still live).
-		return ErrProviderAuthNodeMismatch
+	if !r.IsPeerLive(targetNodeID) {
+		if r.IsPeerPresent(targetNodeID) {
+			// Target is a live pre-Slice-1B peer during a rolling upgrade; refuse cancellation rather than
+			// returning ErrRunnerNotConnected (which would commit canceled while the runner is still live).
+			return ErrProviderAuthNodeMismatch
+		}
+		return ErrPeerUnavailable
 	}
 	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:          routerOpCancelProviderAuth,
@@ -1075,6 +1156,9 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		} else {
 			execErr = handler.HandleRemoteInterruptTurnSync(execCtx, cmd.EnvID, p)
 		}
+
+	case routerOpCancelRun:
+		execErr = handler.HandleRemoteCancelRun(execCtx, cmd.EnvID, cmd.ThreadID, cmd.RunID, cmd.CancelReason)
 
 	case routerOpCloseEnvironment:
 		reply.Found = handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash)

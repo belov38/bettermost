@@ -1256,7 +1256,9 @@ func ProviderAuthErrorToAppError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.provider_auth.session_ended.app_error", nil, err.Error(), http.StatusConflict)
 	case errors.Is(err, ErrProviderAuthCancelFailed):
 		return model.NewAppError(where, "api.agent_harness.provider_auth.cancel_failed.app_error", nil, err.Error(), http.StatusServiceUnavailable)
-	case errors.Is(err, ErrProviderAuthNodeMismatch):
+	case errors.Is(err, ErrProviderAuthNodeMismatch),
+		errors.Is(err, ErrPeerUnavailable),
+		errors.Is(err, ErrPeerRoutingUnsupported):
 		return model.NewAppError(where, "api.agent_harness.provider_auth.node_mismatch.app_error", nil, err.Error(), http.StatusServiceUnavailable)
 	default:
 		return model.NewAppError(where, "api.agent_harness.internal.app_error", nil, err.Error(), http.StatusInternalServerError)
@@ -1322,6 +1324,9 @@ func (o *Orchestrator) StartProviderAuth(
 	// Cross-pod routing when the runner is connected to a live remote peer.
 	if target := o.resolveLivePeerFromEnv(env); target != "" {
 		return o.runnerRouter.StartProviderAuth(ctx, target, userID, sessionID, env.Id, provider.Id, req)
+	}
+	if o.resolvePresentPeerFromEnv(env) != "" {
+		return nil, ErrPeerRoutingUnsupported
 	}
 
 	return nil, ErrRunnerNotConnected
@@ -1482,6 +1487,21 @@ func (o *Orchestrator) SubmitProviderAuthCallback(
 	if boundNodeID != "" && boundNodeID != o.providerAuth.nodeID {
 		if o.providerAuthRouter != nil {
 			if err := o.providerAuthRouter.SubmitProviderAuth(ctx, boundNodeID, env.Id, expectedGen, attemptID, req.CallbackURL); err != nil {
+				if errors.Is(err, ErrPeerUnavailable) || errors.Is(err, ErrPeerRoutingUnsupported) {
+					// Peer is either not yet discovered (cold start / partition) or pre-Slice-1B.
+					// Check authoritative DB ownership before expiring: only expire if Postgres
+					// confirms the runner has actually left boundNodeID.
+					masterCtx := store.RequestContextWithMaster(rctx)
+					freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
+					if getErr != nil {
+						return nil, getErr
+					}
+					if freshEnv == nil || freshEnv.ConnectedNodeId == "" || freshEnv.ConnectedNodeId != boundNodeID {
+						o.providerAuth.invalidateEnvForNode(env.Id, boundNodeID, expectedGen)
+						return nil, ErrProviderAuthSessionEnd
+					}
+					return nil, ErrProviderAuthNodeMismatch
+				}
 				if errors.Is(err, ErrRunnerNotConnected) || errors.Is(err, ErrRunnerConnChanged) {
 					o.providerAuth.invalidateEnvForNode(env.Id, boundNodeID, expectedGen)
 					return nil, ErrProviderAuthSessionEnd
@@ -1540,11 +1560,22 @@ func (o *Orchestrator) CancelProviderAuthAttempt(
 		ctx = context.Background()
 	}
 
-	// Never treat another pod's local ErrRunnerNotConnected as sufficient to commit canceled
-	// while the runner is still bound to boundNodeID.
+	// Never treat another pod's local ErrRunnerNotConnected or missing peer presence as sufficient
+	// to commit canceled while Postgres still names boundNodeID as the owner.
 	if boundNodeID != "" && boundNodeID != o.providerAuth.nodeID {
 		if o.providerAuthRouter != nil {
 			sendErr := o.providerAuthRouter.CancelProviderAuth(ctx, boundNodeID, env.Id, expectedGen, attemptID)
+			if errors.Is(sendErr, ErrPeerUnavailable) || errors.Is(sendErr, ErrPeerRoutingUnsupported) {
+				masterCtx := store.RequestContextWithMaster(rctx)
+				freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
+				if getErr != nil {
+					return nil, fmt.Errorf("%w: %v", ErrProviderAuthCancelFailed, getErr)
+				}
+				if freshEnv != nil && freshEnv.ConnectedNodeId == boundNodeID {
+					return nil, fmt.Errorf("%w: %w", ErrProviderAuthCancelFailed, sendErr)
+				}
+				return o.providerAuth.commitCanceledForSession(userID, sessionID, env.Id, provider.Id, attemptID)
+			}
 			if sendErr != nil && !errors.Is(sendErr, ErrRunnerNotConnected) && !errors.Is(sendErr, ErrRunnerConnChanged) {
 				return nil, fmt.Errorf("%w: %v", ErrProviderAuthCancelFailed, sendErr)
 			}

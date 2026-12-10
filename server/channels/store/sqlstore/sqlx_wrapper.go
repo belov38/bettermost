@@ -193,8 +193,12 @@ func (w *sqlxDBWrapper) BeginWithContext(ctx context.Context, opts *sql.TxOption
 }
 
 func (w *sqlxDBWrapper) Get(dest any, query string, args ...any) error {
+	return w.GetContext(context.Background(), dest, query, args...)
+}
+
+func (w *sqlxDBWrapper) GetContext(ctx context.Context, dest any, query string, args ...any) error {
 	query = w.db.Rebind(query)
-	ctx, cancel := context.WithTimeout(context.Background(), w.queryTimeout)
+	ctx, cancel := ensureQueryTimeout(ctx, w.queryTimeout)
 	defer cancel()
 
 	if w.trace {
@@ -207,12 +211,16 @@ func (w *sqlxDBWrapper) Get(dest any, query string, args ...any) error {
 }
 
 func (w *sqlxDBWrapper) GetBuilder(dest any, builder Builder) error {
+	return w.GetBuilderCtx(context.Background(), dest, builder)
+}
+
+func (w *sqlxDBWrapper) GetBuilderCtx(ctx context.Context, dest any, builder Builder) error {
 	query, args, err := builder.ToSql()
 	if err != nil {
 		return err
 	}
 
-	return w.Get(dest, query, args...)
+	return w.GetContext(ctx, dest, query, args...)
 }
 
 func (w *sqlxDBWrapper) NamedExec(query string, arg any) (sql.Result, error) {

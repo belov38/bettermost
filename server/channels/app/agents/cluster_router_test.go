@@ -41,8 +41,10 @@ type inMemoryClusterNode struct {
 	bus      *inMemoryClusterBus
 	nodeID   string
 	live     atomic.Bool
+	legacy   atomic.Bool
 	handlers map[model.ClusterEvent]func(*model.ClusterMessage)
 	mu       sync.RWMutex
+	hidden   map[string]bool
 }
 
 func (b *inMemoryClusterBus) addNode(nodeID string) *inMemoryClusterNode {
@@ -70,6 +72,56 @@ func (n *inMemoryClusterNode) setLive(v bool) {
 	n.live.Store(v)
 }
 
+func (n *inMemoryClusterNode) setLegacy(v bool) {
+	n.legacy.Store(v)
+}
+
+func (n *inMemoryClusterNode) setPeerHidden(peerID string, hidden bool) {
+	n.mu.Lock()
+	if n.hidden == nil {
+		n.hidden = make(map[string]bool)
+	}
+	if hidden {
+		n.hidden[peerID] = true
+	} else {
+		delete(n.hidden, peerID)
+	}
+	n.mu.Unlock()
+}
+
+func (n *inMemoryClusterNode) isPeerHidden(peerID string) bool {
+	n.mu.RLock()
+	h := n.hidden[peerID]
+	n.mu.RUnlock()
+	return h
+}
+
+func (n *inMemoryClusterNode) HasLivePeer(nodeID string) bool {
+	if nodeID == "" || nodeID == n.nodeID || n.isPeerHidden(nodeID) {
+		return false
+	}
+	n.bus.mu.RLock()
+	peer := n.bus.nodes[nodeID]
+	n.bus.mu.RUnlock()
+	return peer != nil && peer.live.Load()
+}
+
+func (n *inMemoryClusterNode) PeerSupportsCapability(nodeID, capName string) bool {
+	if !n.HasLivePeer(nodeID) {
+		return false
+	}
+	n.bus.mu.RLock()
+	peer := n.bus.nodes[nodeID]
+	n.bus.mu.RUnlock()
+	if peer == nil || !peer.live.Load() {
+		return false
+	}
+	if peer.legacy.Load() && (capName == clusterCapAgentRunnerRouter || capName == "p2p_enc") {
+		return false
+	}
+	return true
+}
+
 func (n *inMemoryClusterNode) register(event model.ClusterEvent, h func(*model.ClusterMessage)) {
 	n.mu.Lock()
 	n.handlers[event] = h
@@ -83,7 +135,7 @@ func (n *inMemoryClusterNode) GetClusterInfos() ([]*model.ClusterInfo, error) {
 	defer n.bus.mu.RUnlock()
 	infos := make([]*model.ClusterInfo, 0, len(n.bus.nodes))
 	for _, peer := range n.bus.nodes {
-		if peer.live.Load() {
+		if peer.live.Load() && !n.isPeerHidden(peer.nodeID) {
 			infos = append(infos, &model.ClusterInfo{
 				Id:        peer.nodeID,
 				IPAddress: "10.0.0.1",
@@ -132,6 +184,7 @@ type fakeLocalRunnerHandler struct {
 	steerTurnFn          func(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
 	respondRequestFn     func(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	interruptTurnSyncFn  func(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
+	cancelRunFn          func(ctx context.Context, envID, threadID, runID, reason string) error
 	startProviderAuthFn  func(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	submitProviderAuthFn func(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
 	cancelProviderAuthFn func(ctx context.Context, envID string, expectedGen uint64, attemptID string) error
@@ -189,6 +242,13 @@ func (f *fakeLocalRunnerHandler) HandleRemoteRespondRequest(ctx context.Context,
 func (f *fakeLocalRunnerHandler) HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error {
 	if f.interruptTurnSyncFn != nil {
 		return f.interruptTurnSyncFn(ctx, envID, payload)
+	}
+	return nil
+}
+
+func (f *fakeLocalRunnerHandler) HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string) error {
+	if f.cancelRunFn != nil {
+		return f.cancelRunFn(ctx, envID, threadID, runID, reason)
 	}
 	return nil
 }
@@ -443,6 +503,9 @@ func TestClusterRunnerRouterPreservesTypedErrors(t *testing.T) {
 		{"ErrProviderAuthSessionEnd", ErrProviderAuthSessionEnd},
 		{"ErrProviderAuthCancelFailed", ErrProviderAuthCancelFailed},
 		{"ErrProviderAuthNodeMismatch", ErrProviderAuthNodeMismatch},
+		{"ErrNoActiveRun", ErrNoActiveRun},
+		{"ErrPeerUnavailable", ErrPeerUnavailable},
+		{"ErrPeerRoutingUnsupported", ErrPeerRoutingUnsupported},
 	}
 
 	for _, tc := range cases {
@@ -541,14 +604,15 @@ func TestClusterRunnerRouterDeadPeerTimeoutFailClosedAndTampering(t *testing.T) 
 	handlerA := newFakeLocalRunnerHandler()
 	bus, nodeA, nodeB, routerA, routerB := setupTwoNodeRouters(t, handlerA)
 
-	// 1. Dead/unknown peer returns ErrRunnerNotConnected immediately without timeout wait.
+	// 1. Dead/unknown peer returns ErrPeerUnavailable immediately without timeout wait
+	// (distinct from owner-confirmed ErrRunnerNotConnected so callers do not terminalize live peer state).
 	assert.True(t, routerB.IsPeerLive("pod-a"))
 	assert.False(t, routerB.IsPeerLive("pod-b")) // self is not a remote peer
 	assert.False(t, routerB.IsPeerLive("pod-unknown"))
 
 	start := time.Now()
 	_, err := routerB.StartTurn(context.Background(), "pod-unknown", "env_1", ServerStartTurnPayload{RunID: "r1"})
-	assert.ErrorIs(t, err, ErrRunnerNotConnected)
+	assert.ErrorIs(t, err, ErrPeerUnavailable)
 	assert.Less(t, time.Since(start), 200*time.Millisecond)
 
 	// 2. Bounded timeout when live peer drops message (stream snapshot respects 250ms timeout).
@@ -562,11 +626,11 @@ func TestClusterRunnerRouterDeadPeerTimeoutFailClosedAndTampering(t *testing.T) 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), time.Second)
 
-	// 3. Peer goes offline -> immediately ErrRunnerNotConnected.
+	// 3. Peer goes offline -> immediately ErrPeerUnavailable.
 	nodeA.setLive(false)
 	assert.False(t, routerB.IsPeerLive("pod-a"))
 	err = routerB.SubmitProviderAuth(context.Background(), "pod-a", "env_1", 1, "auth_1", "http://127.0.0.1:9/cb")
-	assert.ErrorIs(t, err, ErrRunnerNotConnected)
+	assert.ErrorIs(t, err, ErrPeerUnavailable)
 	nodeA.setLive(true)
 
 	// 4. Fail closed when encryption key is unavailable.

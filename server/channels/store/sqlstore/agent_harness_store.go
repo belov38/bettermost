@@ -424,7 +424,7 @@ func (s *SqlAgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.Agen
 func (s *SqlAgentHarnessStore) GetEnvironment(rctx request.CTX, id string) (*model.AgentEnvironment, error) {
 	query := s.envSelectBuilder().Where(sq.Eq{"id": id, "deleteat": 0})
 	var row agentEnvironmentRow
-	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+	if err := s.DBXFromContext(rctx.Context()).GetBuilderCtx(rctx.Context(), &row, query); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("AgentEnvironment", id)
 		}
@@ -1308,7 +1308,7 @@ func (s *SqlAgentHarnessStore) SaveThread(rctx request.CTX, thread *model.AgentT
 func (s *SqlAgentHarnessStore) GetThread(rctx request.CTX, id string) (*model.AgentThread, error) {
 	query := s.threadSelectBuilder().Where(sq.Eq{"id": id, "deleteat": 0})
 	var row agentThreadRow
-	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+	if err := s.DBXFromContext(rctx.Context()).GetBuilderCtx(rctx.Context(), &row, query); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("AgentThread", id)
 		}
@@ -1717,7 +1717,7 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 func (s *SqlAgentHarnessStore) GetRun(rctx request.CTX, id string) (*model.AgentRun, error) {
 	query := s.runSelectBuilder().Where(sq.Eq{"id": id})
 	var row agentRunRow
-	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+	if err := s.DBXFromContext(rctx.Context()).GetBuilderCtx(rctx.Context(), &row, query); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("AgentRun", id)
 		}
