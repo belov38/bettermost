@@ -233,6 +233,7 @@ func (w *sqlxDBWrapper) BeginBounded(acquireCtx context.Context, txCtx context.C
 	}
 	tw := newSqlxTxWrapper(tx, w.queryTimeout, w.trace, w)
 	tw.ctx = txCtx
+	tw.txLifetimeCtx = txCtx
 	tw.trackedConn = tracked
 	return tw, func() { _ = conn.Close() }, nil
 }
@@ -449,13 +450,14 @@ func (w *sqlxDBWrapper) SelectBuilderCtx(ctx context.Context, dest any, builder 
 }
 
 type sqlxTxWrapper struct {
-	tx           *sqlx.Tx
-	queryTimeout time.Duration
-	trace        bool
-	dbw          *sqlxDBWrapper
-	ctx          context.Context
-	trackedConn  *trackedDriverConn
-	committed    bool
+	tx            *sqlx.Tx
+	queryTimeout  time.Duration
+	trace         bool
+	dbw           *sqlxDBWrapper
+	ctx           context.Context
+	txLifetimeCtx context.Context
+	trackedConn   *trackedDriverConn
+	committed     bool
 }
 
 func newSqlxTxWrapper(tx *sqlx.Tx, timeout time.Duration, trace bool, dbw *sqlxDBWrapper) *sqlxTxWrapper {
@@ -561,10 +563,13 @@ func (w *sqlxTxWrapper) Rollback() error {
 		if w.committed {
 			return w.tx.Rollback()
 		}
-		if w.ctx != nil && w.ctx.Err() != nil {
-			// Context already cancelled: database/sql's async awaitDone goroutine may already
-			// hold the driver conn mutex waiting on a stalled ROLLBACK reply; poison and close
-			// the socket immediately instead of clearing the deadline (Major #4).
+		if w.txLifetimeCtx != nil && w.txLifetimeCtx.Err() != nil {
+			// Transaction-lifetime context (passed to BeginTxx) already cancelled: database/sql's
+			// async awaitDone goroutine may already hold the driver conn mutex waiting on a stalled
+			// ROLLBACK reply; poison and close the socket immediately instead of clearing the
+			// deadline (Round 23 Major #4 / Round 24 Minor #4). Per-query lockCtx cancellation on
+			// an ordinary owner mismatch leaves txLifetimeCtx active so healthy connections roll
+			// back cleanly and return to the pool!
 			w.trackedConn.poisonAndClose()
 			return w.tx.Rollback()
 		}
@@ -585,7 +590,7 @@ func (w *sqlxTxWrapper) Rollback() error {
 
 // RollbackWithAbsoluteDeadline enforces deadline across ROLLBACK on a tracked connection,
 // immediately poisoning and closing the connection if deadline has already expired, the tx
-// context is already cancelled, or rollback fails (including sql.ErrTxDone) (Major #4).
+// lifetime context is already cancelled, or rollback fails (including sql.ErrTxDone) (Major #4).
 func (w *sqlxTxWrapper) RollbackWithAbsoluteDeadline(deadline time.Time) error {
 	if w.trackedConn != nil {
 		if w.committed {
@@ -596,7 +601,7 @@ func (w *sqlxTxWrapper) RollbackWithAbsoluteDeadline(deadline time.Time) error {
 			_ = w.tx.Rollback()
 			return context.DeadlineExceeded
 		}
-		if w.ctx != nil && w.ctx.Err() != nil {
+		if w.txLifetimeCtx != nil && w.txLifetimeCtx.Err() != nil {
 			w.trackedConn.poisonAndClose()
 			return w.tx.Rollback()
 		}

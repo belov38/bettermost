@@ -5651,6 +5651,51 @@ func (o *Orchestrator) filterDisplayTextForPost(rctx request.CTX, basePost *mode
 	return filtered.Message
 }
 
+// resolveDisplayThreadTitleAndPreview resolves the display-safe title and root-post preview for a
+// thread by running the root post through MessagesWillBeConsumed (via host.GetPost) and failing
+// closed whenever an empty display root post cannot be proven to be an unredacted attachment-only
+// post (e.g. when GetPostMasterRaw fails or when the raw root post was non-empty) (Round 24 Major #3).
+func (o *Orchestrator) resolveDisplayThreadTitleAndPreview(rctx request.CTX, th *model.AgentThread) (string, string) {
+	title := th.Title
+	preview := th.Title
+	if th.RootPostId == "" {
+		return title, preview
+	}
+
+	rootPost, pErr := o.host.GetPost(rctx, th.RootPostId)
+	if pErr == nil && rootPost != nil {
+		rawRoot, rawErr := o.getPostMasterRaw(rctx, th.RootPostId)
+		filterBase := rawRoot
+		if filterBase == nil {
+			filterBase = rootPost
+		}
+		if title != "" {
+			title = o.filterDisplayTextForPost(rctx, filterBase, title)
+		}
+		if rootPost.Message != "" {
+			return title, rootPost.Message
+		}
+		// rootPost.Message == "": only fall back to title when the raw master read explicitly
+		// proves the underlying root post itself was empty (e.g. an attachment-only post).
+		// If the raw master read failed or returned a non-empty message, fail closed so an
+		// unredacted prompt-derived thread.Title can NEVER leak.
+		if rawErr == nil && rawRoot != nil && rawRoot.Message == "" {
+			return title, title
+		}
+		if title == th.Title {
+			title = ""
+		}
+		return title, ""
+	}
+
+	// Display read failed or returned nil: if the post exists in master store (forbidden/suppressed),
+	// fail closed and clear title & preview; keep compatibility only if no post exists (unit-test mock).
+	if rawRoot, rawErr := o.getPostMasterRaw(rctx, th.RootPostId); rawErr == nil && rawRoot != nil {
+		return "", ""
+	}
+	return title, preview
+}
+
 func (o *Orchestrator) GetAIThreads(rctx request.CTX, ownerUserID string) ([]RawAIThread, error) {
 	archived := false
 	threads, err := o.store.ListThreadsByOwner(rctx, ownerUserID, model.AgentThreadListOptions{
@@ -5663,37 +5708,7 @@ func (o *Orchestrator) GetAIThreads(rctx request.CTX, ownerUserID string) ([]Raw
 	}
 	out := make([]RawAIThread, 0, len(threads))
 	for _, th := range threads {
-		title := th.Title
-		msg := th.Title
-		if th.RootPostId != "" {
-			rootPost, pErr := o.host.GetPost(rctx, th.RootPostId)
-			if pErr == nil && rootPost != nil {
-				rawRoot, _ := o.getPostMasterRaw(rctx, th.RootPostId)
-				filterBase := rawRoot
-				if filterBase == nil {
-					filterBase = rootPost
-				}
-				if title != "" {
-					title = o.filterDisplayTextForPost(rctx, filterBase, title)
-				}
-				if rootPost.Message != "" {
-					msg = rootPost.Message
-				} else if rawRoot != nil && rawRoot.Message != "" {
-					// The MessagesWillBeConsumed display hook intentionally cleared a non-empty root
-					// post; honor that redaction instead of falling back to unredacted thread.Title (Major #3).
-					msg = ""
-					if title == th.Title {
-						title = ""
-					}
-				} else {
-					msg = title
-				}
-			} else if rawRoot, rawErr := o.getPostMasterRaw(rctx, th.RootPostId); rawErr == nil && rawRoot != nil {
-				// Root post exists in master store but is inaccessible/suppressed for this caller.
-				msg = ""
-				title = ""
-			}
-		}
+		title, msg := o.resolveDisplayThreadTitleAndPreview(rctx, th)
 		replyCount, _ := o.host.GetReplyCount(rctx, th.RootPostId)
 		out = append(out, RawAIThread{
 			ID:         th.Id,
@@ -5720,24 +5735,7 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 	}
 
 	displayThread := *thread
-	if thread.RootPostId != "" {
-		rootPost, pErr := o.host.GetPost(rctx, thread.RootPostId)
-		if pErr == nil && rootPost != nil {
-			rawRoot, _ := o.getPostMasterRaw(rctx, thread.RootPostId)
-			filterBase := rawRoot
-			if filterBase == nil {
-				filterBase = rootPost
-			}
-			if displayThread.Title != "" {
-				displayThread.Title = o.filterDisplayTextForPost(rctx, filterBase, displayThread.Title)
-			}
-			if rootPost.Message == "" && rawRoot != nil && rawRoot.Message != "" && displayThread.Title == thread.Title {
-				displayThread.Title = ""
-			}
-		} else if rawRoot, rawErr := o.getPostMasterRaw(rctx, thread.RootPostId); rawErr == nil && rawRoot != nil {
-			displayThread.Title = ""
-		}
-	}
+	displayThread.Title, _ = o.resolveDisplayThreadTitleAndPreview(rctx, thread)
 
 	itemsByRun := make(map[string][]*model.AgentTurnItem, len(runs))
 	requestsByRun := make(map[string][]*model.AgentRuntimeRequest, len(runs))
@@ -5758,12 +5756,12 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 
 		var respPost *model.Post
 		var rawRespPost *model.Post
+		var rawRespErr error
 		respAccessible := true
 		if run.ResponsePostId != "" {
 			if p, pErr := o.host.GetPost(rctx, run.ResponsePostId); pErr == nil && p != nil {
 				respPost = p
-				postMessages[run.ResponsePostId] = p.Message
-				rawRespPost, _ = o.getPostMasterRaw(rctx, run.ResponsePostId)
+				rawRespPost, rawRespErr = o.getPostMasterRaw(rctx, run.ResponsePostId)
 			} else {
 				// Response post is deleted, forbidden, or suppressed: do not leak text turn items
 				// or live stream snapshots for an inaccessible post (Major #3).
@@ -5771,97 +5769,41 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 			}
 		}
 
-		// Filter persisted AgentTurnItemKindText items through MessagesWillBeConsumed (or strip
-		// them if the response post is inaccessible) so text turn items never bypass display hooks (Major #3).
-		var rawTextBuf strings.Builder
-		hasTextItem := false
+		// Collect persisted AgentTurnItemKindText items and strip raw text items from itemsByRun
+		// so we select ONE authoritative raw response text first, filter it ONCE through
+		// MessagesWillBeConsumed, and use that single filtered result for BOTH round and turn
+		// (never letting an older unredacted text item resurrect redacted text) (Round 24 Major #2).
+		var rawItemTextBuf strings.Builder
+		var firstTextItem *model.AgentTurnItem
 		if runItems := itemsByRun[run.Id]; len(runItems) > 0 {
+			nonTextItems := make([]*model.AgentTurnItem, 0, len(runItems))
 			for _, item := range runItems {
 				if item != nil && item.Kind == model.AgentTurnItemKindText {
-					hasTextItem = true
+					if firstTextItem == nil {
+						firstTextItem = item
+					}
 					var payload struct {
 						Text string `json:"text"`
 					}
 					_ = json.Unmarshal(item.Payload, &payload)
 					if payload.Text != "" {
-						rawTextBuf.WriteString(payload.Text)
-					}
-				}
-			}
-		}
-		if hasTextItem {
-			nonTextItems := make([]*model.AgentTurnItem, 0, len(itemsByRun[run.Id]))
-			var firstTextItem *model.AgentTurnItem
-			for _, item := range itemsByRun[run.Id] {
-				if item != nil && item.Kind == model.AgentTurnItemKindText {
-					if firstTextItem == nil {
-						firstTextItem = item
+						rawItemTextBuf.WriteString(payload.Text)
 					}
 					continue
 				}
 				nonTextItems = append(nonTextItems, item)
 			}
-			if !respAccessible {
-				itemsByRun[run.Id] = nonTextItems
-			} else if rawTextBuf.Len() > 0 {
-				filterBase := rawRespPost
-				if filterBase == nil {
-					filterBase = respPost
-				}
-				if filterBase == nil {
-					filterBase = &model.Post{
-						Id:        run.Id,
-						ChannelId: thread.ChannelId,
-						RootId:    thread.RootPostId,
-						UserId:    thread.BotUserId,
-						Type:      model.PostTypeLLMBot,
-					}
-				}
-				filteredText := o.filterDisplayTextForPost(rctx, filterBase, rawTextBuf.String())
-				if filteredText != "" {
-					if rawPayload, mErr := json.Marshal(map[string]string{"text": filteredText}); mErr == nil {
-						cp := *firstTextItem
-						cp.Payload = rawPayload
-						nonTextItems = append(nonTextItems, &cp)
-					}
-				} else if run.ResponsePostId != "" {
-					// Display hook intentionally cleared text items; prevent fallback to postMessages.
-					postMessages[run.ResponsePostId] = ""
-				}
-				itemsByRun[run.Id] = nonTextItems
-			} else {
-				itemsByRun[run.Id] = nonTextItems
-			}
+			itemsByRun[run.Id] = nonTextItems
 		}
 
-		if respAccessible && o.runnerRouter != nil && run.Status.IsActive() && run.Status != model.AgentRunStatusQueued {
-			if snap, ok := o.getRunStreamSnapshotForEnv(rctx.Context(), store.RequestContextWithMaster(rctx), thread.EnvironmentId, run.Id); ok && snap != nil {
-				rawPersistedLen := len(postMessages[run.ResponsePostId])
-				if rawRespPost != nil {
-					rawPersistedLen = len(rawRespPost.Message)
-				}
-				if snap.FullText != "" && run.ResponsePostId != "" && len(snap.FullText) > rawPersistedLen {
-					filterBase := rawRespPost
-					if filterBase == nil {
-						filterBase = respPost
-					}
-					// Always filter the live snapshot text through MessagesWillBeConsumed and
-					// honor shortened or empty redacted output (Major #3).
-					filteredSnapText := o.filterDisplayTextForPost(rctx, filterBase, snap.FullText)
-					postMessages[run.ResponsePostId] = filteredSnapText
-					// If shorter text turn items were present, clear them so BuildConversationResponse
-					// uses the fresher filtered snapshot (even when redacted to "").
-					if rawTextBuf.Len() > 0 && len(snap.FullText) > rawTextBuf.Len() {
-						stripped := make([]*model.AgentTurnItem, 0, len(itemsByRun[run.Id]))
-						for _, item := range itemsByRun[run.Id] {
-							if item != nil && item.Kind == model.AgentTurnItemKindText {
-								continue
-							}
-							stripped = append(stripped, item)
-						}
-						itemsByRun[run.Id] = stripped
-					}
-				}
+		if !respAccessible {
+			continue
+		}
+
+		var snap *RunStreamSnapshot
+		if o.runnerRouter != nil && run.Status.IsActive() && run.Status != model.AgentRunStatusQueued {
+			if s, ok := o.getRunStreamSnapshotForEnv(rctx.Context(), store.RequestContextWithMaster(rctx), thread.EnvironmentId, run.Id); ok && s != nil {
+				snap = s
 				if snap.ReasoningText != "" {
 					hasReasoning := false
 					for _, item := range itemsByRun[run.Id] {
@@ -5881,6 +5823,87 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 						}
 					}
 				}
+			}
+		}
+
+		// Select the single authoritative raw response text before display filtering:
+		//   1. Start with persisted text turn items (if any).
+		//   2. Prefer raw master Posts.Message whenever it is strictly longer than text items (or when
+		//      there are no text items). If GetPostMasterRaw failed while display respPost.Message == "",
+		//      fail closed on the post rather than falling back to older text items.
+		//   3. Prefer active live snapshot FullText whenever it is strictly longer than the current
+		//      authoritative raw candidate (or when raw master read failed and snap is non-empty).
+		type textSource uint8
+		const (
+			textSourceNone textSource = iota
+			textSourceItems
+			textSourcePost
+			textSourceSnapshot
+		)
+		authSource := textSourceNone
+		authRawText := rawItemTextBuf.String()
+		if authRawText != "" {
+			authSource = textSourceItems
+		}
+		if run.ResponsePostId != "" && respPost != nil {
+			if rawRespErr == nil && rawRespPost != nil {
+				if rawRespPost.Message != "" && (authRawText == "" || len(rawRespPost.Message) > len(authRawText)) {
+					authRawText = rawRespPost.Message
+					authSource = textSourcePost
+				} else if authSource == textSourceNone {
+					authRawText = rawRespPost.Message
+					authSource = textSourcePost
+				}
+			} else if respPost.Message == "" {
+				// Raw master read failed while display post is empty: fail closed rather than
+				// letting an older text turn item resurrect text that MessagesWillBeConsumed cleared.
+				authRawText = ""
+				authSource = textSourcePost
+			} else if authRawText == "" {
+				authRawText = respPost.Message
+				authSource = textSourcePost
+			}
+		}
+		if snap != nil && snap.FullText != "" && run.ResponsePostId != "" {
+			if len(snap.FullText) > len(authRawText) {
+				authRawText = snap.FullText
+				authSource = textSourceSnapshot
+			}
+		}
+
+		// Filter the single authoritative raw text ONCE via MessagesWillBeConsumed.
+		var filteredText string
+		switch authSource {
+		case textSourcePost:
+			// respPost was already returned by host.GetPost (which ran MessagesWillBeConsumed once).
+			if respPost != nil {
+				filteredText = respPost.Message
+			}
+		case textSourceItems, textSourceSnapshot:
+			filterBase := rawRespPost
+			if filterBase == nil {
+				filterBase = respPost
+			}
+			if filterBase == nil {
+				filterBase = &model.Post{
+					Id:        run.Id,
+					ChannelId: thread.ChannelId,
+					RootId:    thread.RootPostId,
+					UserId:    thread.BotUserId,
+					Type:      model.PostTypeLLMBot,
+				}
+			}
+			filteredText = o.filterDisplayTextForPost(rctx, filterBase, authRawText)
+		}
+
+		// Apply that single filtered result authoritatively for BOTH round and turn.
+		if run.ResponsePostId != "" {
+			postMessages[run.ResponsePostId] = filteredText
+		} else if filteredText != "" && firstTextItem != nil {
+			if rawPayload, mErr := json.Marshal(map[string]string{"text": filteredText}); mErr == nil {
+				cp := *firstTextItem
+				cp.Payload = rawPayload
+				itemsByRun[run.Id] = append(itemsByRun[run.Id], &cp)
 			}
 		}
 	}

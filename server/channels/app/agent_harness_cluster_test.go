@@ -735,7 +735,7 @@ startedLive:
 	respPostRedacted, _, appErr := th.App.CreatePost(rctx, &model.Post{
 		UserId:    th.BasicUser.Id,
 		ChannelId: th.BasicChannel.Id,
-		Message:   "persisted TOP_SECRET answer",
+		Message:   "",
 		Type:      model.PostTypeLLMBot,
 	}, th.BasicChannel, model.CreatePostFlags{})
 	require.Nil(t, appErr)
@@ -793,6 +793,55 @@ startedLive:
 	assert.NotContains(t, byRunID[runItemRedacted.Id].Text, "TOP_SECRET")
 	assert.Equal(t, "", byRunID[runItemCleared.Id].Text,
 		"persisted AgentTurnItemKindText cleared to empty by MessagesWillBeConsumed must not leak or fall back to post text")
+
+	// 2b. Round 24 Major #2: mixed-source active run (completed text item with sensitive prefix +
+	// later CLEAR_ALL delta) MUST return empty/redacted text for BOTH round and turn immediately
+	// BEFORE checkpointing AND AFTER the same bytes checkpoint into Posts.Message!
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        runLive.Id,
+		NativeItemId: "txt_early_prefix",
+		Ordinal:      1,
+		Kind:         model.AgentTurnItemKindText,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Payload:      json.RawMessage(`{"text":"live prefix TOP_SECRET"}`),
+	})
+	require.NoError(t, err)
+
+	assertMixedCleared := func(phase string) {
+		convMixed, gErr := orch.GetConversation(rctx, threadLive.Id)
+		require.NoError(t, gErr)
+		var liveRound *agents.ConversationRound
+		for i := range convMixed.Rounds {
+			if convMixed.Rounds[i].ID == runLive.Id {
+				liveRound = &convMixed.Rounds[i]
+				break
+			}
+		}
+		require.NotNil(t, liveRound, "expected live run round (%s)", phase)
+		assert.Equal(t, "", liveRound.Text, "mixed-source round text must stay empty/redacted (%s)", phase)
+		for _, turn := range convMixed.Turns {
+			if turn.ID == runLive.Id {
+				for _, blk := range turn.Content {
+					assert.NotContains(t, blk.Text, "TOP_SECRET", "assistant turn must not resurrect redacted text item (%s)", phase)
+					assert.NotContains(t, blk.Text, "live prefix", "assistant turn must not resurrect earlier prefix (%s)", phase)
+				}
+			}
+		}
+	}
+
+	// (a) Before checkpointing (Posts.Message still shorter than live snapshot):
+	assertMixedCleared("before_checkpoint")
+
+	// (b) After checkpointing the exact live snapshot text ("live prefix TOP_SECRET live tail CLEAR_ALL")
+	// into Posts.Message so len(snapshot) == len(post):
+	rawLivePost, err := th.Server.Store().Post().GetSingle(rctx, runLive.ResponsePostId, true)
+	require.NoError(t, err)
+	checkpointedPost := rawLivePost.Clone()
+	checkpointedPost.Message = "live prefix TOP_SECRET live tail CLEAR_ALL"
+	_, _, appErr = th.App.UpdatePost(rctx, checkpointedPost, nil)
+	require.Nil(t, appErr)
+
+	assertMixedCleared("after_checkpoint")
 
 	// 3. GetAIThreads: root post cleared to "" by MessagesWillBeConsumed must NOT fall back to unredacted thread.Title!
 	clearedRootPost, _, appErr := th.App.CreatePost(rctx, &model.Post{

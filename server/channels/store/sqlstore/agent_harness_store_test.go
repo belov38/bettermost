@@ -3123,7 +3123,267 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			assert.Equal(t, "cold prefix + tail", updated.Message)
 			assert.Greater(t, coldPostStore.maxPostSizeCached.Load(), int64(0), "successful in-tx maxPostSize query must populate cache")
 		})
+
+		t.Run("Round24_Minor4_ExecuteFencedForEnvAndRun_owner_mismatch_reuses_healthy_pg_backend_pid", func(t *testing.T) {
+			dsn := model.SafeDereference(sqlStore.settings.DataSource)
+			require.NotEmpty(t, dsn)
+
+			ownerID := model.NewId()
+			env, err := sqlStore.AgentHarness().SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     ownerID,
+				Name:            "R24 Minor4 PID Reuse",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-owner",
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := sqlStore.AgentHarness().SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   ownerID,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			run, err := sqlStore.AgentHarness().SaveRun(rctx, &model.AgentRun{
+				AgentThreadId:  th.Id,
+				ResponsePostId: model.NewId(),
+				DriverKind:     model.AgentDriverCodex,
+				Status:         model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+
+			pidSettings := *sqlStore.settings
+			pidSettings.DataSource = &dsn
+			pidSettings.DataSourceReplicas = []string{}
+			pidSettings.DataSourceSearchReplicas = []string{}
+			pidSettings.MaxOpenConns = model.NewPointer(2)
+			pidSettings.MaxIdleConns = model.NewPointer(1)
+			pidSettings.QueryTimeout = model.NewPointer(3)
+
+			pidStore, err := New(pidSettings, rctx.Logger(), nil)
+			require.NoError(t, err)
+			t.Cleanup(pidStore.Close)
+			pidStore.GetMaster().DB().SetMaxOpenConns(1)
+			pidStore.GetMaster().DB().SetMaxIdleConns(1)
+
+			var pidBefore int
+			require.NoError(t, pidStore.GetMaster().Get(&pidBefore, "SELECT pg_backend_pid()"))
+			require.Greater(t, pidBefore, 0)
+
+			// Consecutive ordinary owner mismatches MUST roll back cleanly and return the healthy
+			// connection to the pool (keeping the exact same pg_backend_pid, zero re-handshake!).
+			for i := range 2 {
+				called := false
+				fenced, fErr := pidStore.AgentHarness().ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-wrong", true, func(_ context.Context) error {
+					called = true
+					return nil
+				})
+				require.NoError(t, fErr)
+				assert.False(t, fenced)
+				assert.False(t, called)
+
+				var pidAfter int
+				require.NoError(t, pidStore.GetMaster().Get(&pidAfter, "SELECT pg_backend_pid()"))
+				assert.Equal(t, pidBefore, pidAfter, "owner mismatch #%d must reuse healthy PG connection (same pg_backend_pid)", i+1)
+			}
+
+			// Matching owner call also reuses the exact same healthy connection.
+			called := false
+			fenced, fErr := pidStore.AgentHarness().ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-owner", true, func(_ context.Context) error {
+				called = true
+				return nil
+			})
+			require.NoError(t, fErr)
+			assert.True(t, fenced)
+			assert.True(t, called)
+
+			var pidFinal int
+			require.NoError(t, pidStore.GetMaster().Get(&pidFinal, "SELECT pg_backend_pid()"))
+			assert.Equal(t, pidBefore, pidFinal, "subsequent matching ExecuteFencedForEnvAndRun must keep reusing the same healthy PG connection")
+		})
+
+		t.Run("Round24_Minor5_idle_tx_automatic_ROLLBACK_with_withheld_reply_poisons_and_returns_promptly", func(t *testing.T) {
+			dsn := model.SafeDereference(sqlStore.settings.DataSource)
+			require.NotEmpty(t, dsn)
+			targetHostPort, rewriteDSN := parseAndRewritePostgresDSN(t, dsn)
+
+			var armRollbackSuppress atomic.Bool
+			autoRollbackSeenCh := make(chan struct{}, 1)
+			releaseProxy := make(chan struct{})
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			var proxyWG sync.WaitGroup
+			t.Cleanup(func() {
+				close(releaseProxy)
+				_ = ln.Close()
+				proxyWG.Wait()
+			})
+
+			proxyWG.Go(func() {
+				for {
+					clientConn, aErr := ln.Accept()
+					if aErr != nil {
+						return
+					}
+					proxyWG.Go(func() {
+						defer clientConn.Close()
+						serverConn, dialErr := net.DialTimeout("tcp", targetHostPort, 5*time.Second)
+						if dialErr != nil {
+							return
+						}
+						defer serverConn.Close()
+
+						var suppressReply atomic.Bool
+						proxyWG.Go(func() {
+							buf := make([]byte, 4096)
+							for {
+								n, rErr := serverConn.Read(buf)
+								if n > 0 && !suppressReply.Load() {
+									if _, wErr := clientConn.Write(buf[:n]); wErr != nil {
+										return
+									}
+								}
+								if rErr != nil {
+									if !suppressReply.Load() {
+										_ = clientConn.Close()
+									}
+									return
+								}
+							}
+						})
+
+						var hdr4 [4]byte
+						for {
+							if _, rErr := io.ReadFull(clientConn, hdr4[:]); rErr != nil {
+								return
+							}
+							pktLen := int(binary.BigEndian.Uint32(hdr4[:]))
+							if pktLen < 4 || pktLen > 1<<20 {
+								return
+							}
+							body := make([]byte, pktLen-4)
+							if _, rErr := io.ReadFull(clientConn, body); rErr != nil {
+								return
+							}
+							if _, wErr := serverConn.Write(append(hdr4[:], body...)); wErr != nil {
+								return
+							}
+							if pktLen == 8 && binary.BigEndian.Uint32(body) == 80877103 {
+								continue
+							}
+							break
+						}
+
+						var msgHdr [5]byte
+						for {
+							if _, rErr := io.ReadFull(clientConn, msgHdr[:]); rErr != nil {
+								return
+							}
+							msgType := msgHdr[0]
+							msgLen := int(binary.BigEndian.Uint32(msgHdr[1:5]))
+							if msgLen < 4 || msgLen > 4<<20 {
+								return
+							}
+							payload := make([]byte, msgLen-4)
+							if _, rErr := io.ReadFull(clientConn, payload); rErr != nil {
+								return
+							}
+							if armRollbackSuppress.Load() && (msgType == 'Q' || msgType == 'P') && bytes.Contains(bytes.ToUpper(payload), []byte("ROLLBACK")) {
+								suppressReply.Store(true)
+								select {
+								case autoRollbackSeenCh <- struct{}{}:
+								default:
+								}
+								_, _ = serverConn.Write(append(msgHdr[:], payload...))
+								<-releaseProxy
+								return
+							}
+							if _, wErr := serverConn.Write(append(msgHdr[:], payload...)); wErr != nil {
+								return
+							}
+						}
+					})
+				}
+			})
+
+			proxyDSN := rewriteDSN(ln.Addr().String())
+			baseConn, err := newTrackedPQConnector(proxyDSN)
+			require.NoError(t, err)
+
+			// Wrap trackedPQConnector so BeginTx passes a non-cancelled ctx to lib/pq's watchCancel
+			// while database/sql's sql.Tx still receives the cancelable txCtx for awaitDone(),
+			// deterministically driving database/sql's automatic ROLLBACK frame on cancel!
+			connWrap := &idleAutoRollbackTestConnector{inner: baseConn}
+			db := sql.OpenDB(connWrap)
+			t.Cleanup(func() { _ = db.Close() })
+			db.SetMaxOpenConns(2)
+			db.SetMaxIdleConns(1)
+			wrapper := newSqlxDBWrapper(sqlx.NewDb(db, model.DatabaseDriverPostgres), 5*time.Second, false)
+
+			acquireCtx, acquireCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer acquireCancel()
+			txCtx, txCancel := context.WithCancel(context.Background())
+			defer txCancel()
+
+			armRollbackSuppress.Store(true)
+			tx, closeConn, err := wrapper.BeginBounded(acquireCtx, txCtx, nil)
+			require.NoError(t, err)
+			tx.trackedConn = connWrap.lastTracked.Load()
+			require.NotNil(t, tx.trackedConn)
+			tx.SetTransportDeadline(time.Now().Add(5 * time.Second))
+
+			// Cancel the idle transaction's lifetime context -> wait for proxy to explicitly observe
+			// database/sql's automatic ROLLBACK frame while withholding the server's reply!
+			txCancel()
+			select {
+			case <-autoRollbackSeenCh:
+			case <-time.After(3 * time.Second):
+				t.Fatal("proxy did not observe automatic ROLLBACK frame after cancelling idle tx lifetime context")
+			}
+
+			// Now invoke deferred cleanup while the automatic ROLLBACK reply is withheld:
+			// MUST poison the tracked connection and return promptly (zero hang in closeConn)!
+			cleanupStart := time.Now()
+			rbErr := tx.RollbackWithAbsoluteDeadline(time.Now().Add(5 * time.Second))
+			closeConn()
+			assert.ErrorIs(t, rbErr, sql.ErrTxDone, "deferred cleanup must observe sql.ErrTxDone after automatic ROLLBACK")
+			assert.True(t, tx.trackedConn.poisoned.Load(), "tracked connection must be poisoned after withheld automatic ROLLBACK")
+			assert.Less(t, time.Since(cleanupStart), 2*time.Second, "deferred cleanup + closeConn must return promptly within deadline")
+		})
 	})
+}
+
+type idleAutoRollbackTestConnector struct {
+	inner       driver.Connector
+	lastTracked atomic.Pointer[trackedDriverConn]
+}
+
+func (c *idleAutoRollbackTestConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	dc, err := c.inner.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := dc.(*trackedDriverConn); ok {
+		c.lastTracked.Store(tc)
+		return &idleAutoRollbackTestConn{trackedDriverConn: tc}, nil
+	}
+	return dc, nil
+}
+
+func (c *idleAutoRollbackTestConnector) Driver() driver.Driver {
+	return c.inner.Driver()
+}
+
+type idleAutoRollbackTestConn struct {
+	*trackedDriverConn
+}
+
+func (c *idleAutoRollbackTestConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.trackedDriverConn.BeginTx(context.WithoutCancel(ctx), opts)
 }
 
 func parseAndRewritePostgresDSN(t *testing.T, dsn string) (string, func(proxyAddr string) string) {

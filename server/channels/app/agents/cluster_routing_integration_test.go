@@ -16407,3 +16407,212 @@ func TestCrossPod_Round23CodexFindings(t *testing.T) {
 		}
 	})
 }
+
+type round24RawFailHost struct {
+	*fakeAppHost
+	failRawPostID string
+}
+
+func (h *round24RawFailHost) GetPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error) {
+	if postID == h.failRawPostID {
+		return nil, errors.New("injected raw master post read timeout")
+	}
+	return h.fakeAppHost.GetPost(rctx, postID)
+}
+
+func (h *round24RawFailHost) FilterPostForDisplay(_ request.CTX, post *model.Post) *model.Post {
+	if post == nil {
+		return nil
+	}
+	cp := post.Clone()
+	return cp
+}
+
+// TestCrossPod_Round24CodexFindings provides deterministic regression coverage for the
+// orchestrator findings from Codex Re-check v24:
+//   - Major #1: ackActiveRunFenced requires verified (runID, gen) evidence on the current
+//     socket generation so a replacement socket gen 2 registered BEFORE runner.hello completes
+//     cannot falsely acknowledge an active run from gen 1 and cause Pod A to release tracking!
+//   - Major #3: when host.GetPost returns an intentionally empty display root post ("") and
+//     GetPostMasterRaw fails, BOTH GetAIThreads preview and GetConversation title fail closed
+//     instead of leaking an unredacted prompt-derived thread.Title!
+func TestCrossPod_Round24CodexFindings(t *testing.T) {
+	t.Run("Major1_unverified_replacement_gen2_before_hello_rejects_active_run_ack_and_podA_retains_tracking", func(t *testing.T) {
+		memStore, host, _, _, _, orchA, orchB, _, _ := setupTwoPodOrchestrators(t, model.AgentProvisionerExternal)
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := memStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "R24 M1 Unverified Gen2",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+
+		// Connect gen 1 on Pod B, start run R, and mark R running (dispatchedRuns[R] == 1).
+		ws1, frames1 := connectMockAuthRunner(t, orchB, env, rawToken, testCrossPodProviders())
+		defer func() { _ = ws1.Close() }()
+		gen1 := orchB.Gateway().CurrentConnGen(env.Id)
+		require.NotZero(t, gen1)
+
+		th, runR, err := orchB.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind: model.AgentDriverCodex, InitialPrompt: "running on gen 1",
+		})
+		require.NoError(t, err)
+		_ = waitForFrameType(t, frames1, MsgServerStartTurn)
+		sendRunnerEventFrame(t, ws1, 1, RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: runR.Id, Data: json.RawMessage(`{}`),
+		})
+		_ = waitForFrameType(t, frames1, MsgServerAck)
+
+		freshEnv, err := memStore.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		require.Equal(t, "pod-b", freshEnv.ConnectedNodeId)
+
+		// Seed Pod A tracking + pending remote admission for runR (as if Pod A is retrying delivery).
+		orchA.trackRun(env.Id, RunProjectionMeta{
+			RunID: runR.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: runR.ResponsePostId,
+		})
+		orchA.mu.Lock()
+		orchA.pendingRemoteAdmission[runR.Id] = pendingRemoteAdmissionEntry{
+			threadID: th.Id, envID: env.Id, ownerNodeID: "pod-b", observedEnvRev: freshEnv.UpdateAt,
+		}
+		orchA.remoteAdmissionMaxBackoff = 15 * time.Millisecond
+		orchA.mu.Unlock()
+
+		// Register replacement socket gen 2 on Pod B BEFORE sending runner.hello!
+		ts2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			orchB.Gateway().ServeRunnerWS(w, r)
+		}))
+		t.Cleanup(ts2.Close)
+		ws2, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts2.URL, "http"), http.Header{
+			"Authorization":               []string{"Bearer " + rawToken},
+			"X-Bettermost-Environment-Id": []string{env.Id},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ws2.Close() })
+		require.Eventually(t, func() bool {
+			return orchB.Gateway().CurrentConnGen(env.Id) > gen1
+		}, 2*time.Second, 10*time.Millisecond)
+		gen2 := orchB.Gateway().CurrentConnGen(env.Id)
+
+		// Retry from Pod A while gen 2 has NOT completed hello/claimed runR:
+		// Pod B MUST reject acknowledgement with ErrRunnerNotConnected so Pod A retains tracking!
+		runs, err := memStore.ListRunsByThread(rctx, th.Id, 0)
+		require.NoError(t, err)
+		ackGen, remote, retryErr := orchA.dispatchRunToRunnerWithAdmission(
+			store.RequestContextWithMaster(rctx), th, runR, "running on gen 1", nil, runs, true, "pod-b", freshEnv.UpdateAt,
+		)
+		require.ErrorIs(t, retryErr, ErrRunnerNotConnected, "unverified replacement gen 2 before hello must NOT acknowledge active run from gen 1")
+		assert.Zero(t, ackGen)
+		if retryErr == nil && remote {
+			orchA.releaseRemoteRunTracking(env.Id, runR.Id)
+		}
+		orchA.mu.Lock()
+		_, stillPending := orchA.pendingRemoteAdmission[runR.Id]
+		_, stillTracked := orchA.activeEnvRuns[env.Id][runR.Id]
+		orchA.mu.Unlock()
+		assert.True(t, stillPending, "Pod A must retain pendingRemoteAdmission while gen 2 has not claimed runR")
+		assert.True(t, stillTracked, "Pod A must retain activeEnvRuns while gen 2 has not claimed runR")
+
+		// Now complete runner.hello on gen 2 claiming runR -> Pod B records verified gen 2!
+		helloEnv, err := NewEnvelope(MsgRunnerHello, RunnerHelloPayload{
+			EnvironmentID:      env.Id,
+			RunnerVersion:      "0.2.0",
+			ProtocolVersion:    ProtocolVersion,
+			WorkspaceRoot:      "/workspace",
+			ActiveRunsComplete: true,
+			ActiveRuns:         []ActiveRunCursor{{RunID: runR.Id}},
+			Providers:          testCrossPodProviders(),
+		})
+		require.NoError(t, err)
+		require.NoError(t, ws2.WriteJSON(helloEnv))
+
+		require.Eventually(t, func() bool {
+			return orchB.isRunDispatchedOnConn(env.Id, runR.Id)
+		}, 3*time.Second, 15*time.Millisecond, "gen 2 hello must record verified (runR, gen2) evidence on Pod B")
+
+		// Retry from Pod A now succeeds returning exact gen 2, allowing Pod A to release tracking!
+		ackGen, remote, err = orchA.dispatchRunToRunnerWithAdmission(
+			store.RequestContextWithMaster(rctx), th, runR, "running on gen 1", nil, runs, true, "pod-b", freshEnv.UpdateAt,
+		)
+		require.NoError(t, err)
+		assert.True(t, remote)
+		assert.Equal(t, gen2, ackGen)
+		orchA.releaseRemoteRunTracking(env.Id, runR.Id)
+		orchA.mu.Lock()
+		_, stillPending = orchA.pendingRemoteAdmission[runR.Id]
+		_, stillTracked = orchA.activeEnvRuns[env.Id][runR.Id]
+		orchA.mu.Unlock()
+		assert.False(t, stillPending)
+		assert.False(t, stillTracked)
+	})
+
+	t.Run("Major3_empty_display_root_post_with_raw_master_read_failure_fails_closed", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		baseHost := newFakeAppHost()
+		redactedRootID := model.NewId()
+		attachOnlyRootID := model.NewId()
+		host := &round24RawFailHost{
+			fakeAppHost:   baseHost,
+			failRawPostID: redactedRootID,
+		}
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		// Thread 1: display GetPost succeeds with "" (redacted), raw master read FAILS!
+		baseHost.mu.Lock()
+		baseHost.posts[redactedRootID] = &model.Post{
+			Id: redactedRootID, ChannelId: model.NewId(), UserId: ownerID, Message: "",
+		}
+		// Thread 2 (contrast): display GetPost AND raw master read BOTH succeed with "" (attachment-only post).
+		baseHost.posts[attachOnlyRootID] = &model.Post{
+			Id: attachOnlyRootID, ChannelId: model.NewId(), UserId: ownerID, Message: "",
+		}
+		baseHost.mu.Unlock()
+
+		thRedacted, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: redactedRootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "unredacted-secret-prompt-title",
+		})
+		require.NoError(t, err)
+		thAttachOnly, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: attachOnlyRootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "Uploaded diagram",
+		})
+		require.NoError(t, err)
+
+		aiThreads, err := orch.GetAIThreads(rctx, ownerID)
+		require.NoError(t, err)
+		byID := make(map[string]RawAIThread, len(aiThreads))
+		for _, item := range aiThreads {
+			byID[item.ID] = item
+		}
+		assert.Equal(t, "", byID[thRedacted.Id].Message,
+			"GetAIThreads must fail closed and NOT fall back to thread.Title when display root post is empty and raw master read fails")
+		assert.Equal(t, "", byID[thRedacted.Id].Title,
+			"GetAIThreads must clear unredacted prompt-derived title when display root post is empty and raw master read fails")
+		assert.Equal(t, "Uploaded diagram", byID[thAttachOnly.Id].Message,
+			"genuinely empty attachment-only root post (confirmed by raw master read) may still fall back to title")
+		assert.Equal(t, "Uploaded diagram", byID[thAttachOnly.Id].Title)
+
+		convRedacted, err := orch.GetConversation(rctx, thRedacted.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "", convRedacted.Title,
+			"GetConversation must fail closed and NOT leak unredacted thread.Title when display root post is empty and raw master read fails")
+
+		convAttachOnly, err := orch.GetConversation(rctx, thAttachOnly.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "Uploaded diagram", convAttachOnly.Title)
+	})
+}

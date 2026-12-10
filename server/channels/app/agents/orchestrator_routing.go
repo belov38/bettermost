@@ -777,18 +777,35 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
 
 	// Helper to acknowledge an already-active run ONLY while verifying exact ownership under
-	// ExecuteFencedForEnvAndRun so takeover to Pod C is never falsely acknowledged (Major #2).
+	// ExecuteFencedForEnvAndRun AND verified (runID, gen) evidence (dispatched or claimed on
+	// that exact generation) so an unverified replacement socket before hello completes cannot
+	// falsely acknowledge a run and cause Pod A to release tracking (Round 24 Major #1).
 	ackActiveRunFenced := func(runID string) (uint64, error) {
 		if o.store == nil || runID == "" {
-			if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
-				return gen, nil
+			curGen, _ := o.gateway.CurrentConnGenAndRev(envID)
+			if curGen == 0 {
+				return 0, ErrRunnerNotConnected
 			}
-			return 0, ErrRunnerNotConnected
+			if runID != "" {
+				o.mu.Lock()
+				dispatchedGen := o.dispatchedRuns[runID]
+				o.mu.Unlock()
+				if dispatchedGen != curGen {
+					return 0, ErrRunnerNotConnected
+				}
+			}
+			return curGen, nil
 		}
 		var ackGen uint64
 		fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, runID, o.nodeID, true, func(_ context.Context) error {
 			curGen, _ := o.gateway.CurrentConnGenAndRev(envID)
 			if curGen == 0 {
+				return ErrRunnerNotConnected
+			}
+			o.mu.Lock()
+			dispatchedGen := o.dispatchedRuns[runID]
+			o.mu.Unlock()
+			if dispatchedGen != curGen {
 				return ErrRunnerNotConnected
 			}
 			ackGen = curGen
