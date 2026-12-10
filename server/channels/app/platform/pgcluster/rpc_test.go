@@ -1503,3 +1503,54 @@ func TestP2PRejectsBroadcastChannelAndTamperedCiphertext(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+func TestSendClusterMessageToNodeRollingUpgradeFallbackAndAgentFailClosed(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-roll-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	pluginCh := make(chan *model.ClusterMessage, 4)
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {
+		pluginCh <- msg
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	// Simulate an older pre-Slice-1B peer by clearing its advertised capabilities on nodeA.
+	nodeA.peersMu.Lock()
+	entry := nodeA.peers[nodeB.GetClusterId()]
+	entry.caps = nil
+	nodeA.peers[nodeB.GetClusterId()] = entry
+	nodeA.peersMu.Unlock()
+
+	assert.False(t, nodeA.PeerSupportsCapability(nodeB.GetClusterId(), CapP2PEncryption))
+
+	// 1. Targeted plugin events fall back to legacy authenticated kindMessage and still deliver.
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Data:  []byte("rolling-upgrade-plugin-event"),
+	}))
+	select {
+	case recv := <-pluginCh:
+		assert.Equal(t, []byte("rolling-upgrade-plugin-event"), recv.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected legacy fallback plugin message to reach peer without p2p_enc capability")
+	}
+
+	// 2. Sensitive agent runner commands fail closed and never fall back to plaintext.
+	err := nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: agentRunnerCmdEvent,
+		Data:  []byte("must-not-send-plaintext"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support encrypted")
+}

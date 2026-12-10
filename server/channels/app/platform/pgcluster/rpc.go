@@ -191,6 +191,13 @@ type rpcSupportPacketRes struct {
 // --- Point-to-point messaging ---
 
 func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMessage) error {
+	return c.SendClusterMessageToNodeContext(c.currentRunCtx(), nodeID, msg)
+}
+
+// SendClusterMessageToNodeContext sends msg point-to-point to nodeID while bounding
+// both overflow inserts and pg_notify writes by the earlier of caller ctx and
+// outboundWriteTimeout (plus cluster shutdown cancellation).
+func (c *Cluster) SendClusterMessageToNodeContext(ctx context.Context, nodeID string, msg *model.ClusterMessage) error {
 	if msg == nil {
 		return errors.New("cluster message is nil")
 	}
@@ -203,43 +210,64 @@ func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMess
 		return errors.New("cannot send point-to-point cluster message to self")
 	}
 
-	peers := c.livePeersSnapshot()
-	if _, ok := peers[nodeID]; !ok {
+	peerLive, peerSupportsP2P := c.peerHasCapability(nodeID, CapP2PEncryption)
+	if !peerLive {
 		return fmt.Errorf("target cluster peer %q is unknown or expired", nodeID)
 	}
 
-	ctx, cancel := context.WithTimeout(c.currentRunCtx(), c.outboundWriteTimeout)
-	defer cancel()
-
-	targetCh := c.nodeChannel(nodeID)
-	if p2pKey := c.clusterP2PEncKey(); len(p2pKey) > 0 {
-		plain, err := encodeStoredClusterMessage(&storedClusterMessage{
-			Event: msg.Event,
-			Props: msg.Props,
-			Data:  msg.Data,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to marshal point-to-point cluster message: %w", err)
-		}
-		const p2pAEADOverhead = 28 // 12-byte GCM nonce + 16-byte tag
-		if len(plain)+p2pAEADOverhead > c.maxPayloadBytes {
-			return fmt.Errorf("%w: size exceeds limit %d", errPayloadTooLarge, c.maxPayloadBytes)
-		}
-		msgID := model.NewId()
-		ciphertext, err := encryptP2PPayload(p2pKey, c.currentFullClusterName(), targetCh, selfID, msgID, plain)
-		if err != nil {
-			return fmt.Errorf("failed to encrypt point-to-point cluster message: %w", err)
-		}
-		env := &wireEnvelope{
-			Version:  wireVersion,
-			Kind:     kindP2P,
-			SourceID: selfID,
-			ReqID:    msgID,
-			Data:     ciphertext,
-		}
-		return c.sendEnvelope(ctx, targetCh, env, nil)
+	requiresP2PEncryption := msg.Event == agentRunnerCmdEvent || msg.Event == agentRunnerRepEvent
+	if requiresP2PEncryption && !peerSupportsP2P {
+		return fmt.Errorf("target cluster peer %q does not support encrypted point-to-point delivery", nodeID)
 	}
 
+	runCtx := c.currentRunCtx()
+	if ctx == nil {
+		ctx = runCtx
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, c.outboundWriteTimeout)
+	defer cancel()
+	if ctx != runCtx {
+		stop := context.AfterFunc(runCtx, cancel)
+		defer stop()
+	}
+
+	targetCh := c.nodeChannel(nodeID)
+	if peerSupportsP2P {
+		p2pKey := c.clusterP2PEncKey()
+		if len(p2pKey) > 0 {
+			plain, err := encodeStoredClusterMessage(&storedClusterMessage{
+				Event: msg.Event,
+				Props: msg.Props,
+				Data:  msg.Data,
+			})
+			if err != nil {
+				return fmt.Errorf("failed to marshal point-to-point cluster message: %w", err)
+			}
+			const p2pAEADOverhead = 28 // 12-byte GCM nonce + 16-byte tag
+			if len(plain)+p2pAEADOverhead > c.maxPayloadBytes {
+				return fmt.Errorf("%w: size exceeds limit %d", errPayloadTooLarge, c.maxPayloadBytes)
+			}
+			msgID := model.NewId()
+			ciphertext, err := encryptP2PPayload(p2pKey, c.currentFullClusterName(), targetCh, selfID, msgID, plain)
+			if err != nil {
+				return fmt.Errorf("failed to encrypt point-to-point cluster message: %w", err)
+			}
+			env := &wireEnvelope{
+				Version:  wireVersion,
+				Kind:     kindP2P,
+				SourceID: selfID,
+				ReqID:    msgID,
+				Data:     ciphertext,
+			}
+			return c.sendEnvelope(sendCtx, targetCh, env, nil)
+		}
+		if requiresP2PEncryption {
+			return errors.New("cluster P2P encryption key is unavailable")
+		}
+	}
+
+	// Legacy fallback for non-agent events (e.g. PublishPluginClusterEvent) targeting an older
+	// pre-Slice-1B peer during a RollingUpdate, or when no cluster encryption key is configured.
 	env := &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindMessage,
@@ -248,7 +276,7 @@ func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMess
 		Props:    msg.Props,
 		Data:     msg.Data,
 	}
-	return c.sendEnvelope(ctx, targetCh, env, nil)
+	return c.sendEnvelope(sendCtx, targetCh, env, nil)
 }
 
 func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
@@ -267,6 +295,38 @@ func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
 		return
 	}
 
+	if env.Overflow && env.RefID != "" {
+		// Offload overflow PostgreSQL reads off the shared fast-lane shard worker so slow
+		// clusterevents SELECTs never stall cache invalidations or WebSocket broadcasts.
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case c.rpcReplySem <- struct{}{}:
+			rpcWG := c.rpcWG
+			if rpcWG != nil {
+				rpcWG.Add(1)
+			}
+			go func() {
+				if rpcWG != nil {
+					defer rpcWG.Done()
+				}
+				defer func() { <-c.rpcReplySem }()
+				c.processP2PEnvelope(ctx, p2pKey, env)
+			}()
+		default:
+			c.logWarn("Dropping overflow P2P cluster message: worker lane full",
+				mlog.String("source_id", env.SourceID),
+				mlog.String("ref_id", env.RefID),
+			)
+		}
+		return
+	}
+
+	c.processP2PEnvelope(ctx, p2pKey, env)
+}
+
+func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wireEnvelope) {
 	ciphertext := env.Data
 	fetchedOverflow := false
 	if env.Overflow && env.RefID != "" {
@@ -303,25 +363,9 @@ func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
 	}
 
 	if fetchedOverflow && ctx.Err() == nil {
-		select {
-		case c.rpcReplySem <- struct{}{}:
-			refID := env.RefID
-			rpcWG := c.rpcWG
-			if rpcWG != nil {
-				rpcWG.Add(1)
-			}
-			go func() {
-				if rpcWG != nil {
-					defer rpcWG.Done()
-				}
-				defer func() { <-c.rpcReplySem }()
-				delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
-				defer delCancel()
-				c.deleteOverflowPayload(delCtx, refID)
-			}()
-		default:
-			// Cleanup lane busy; periodic TTL sweep will collect this row.
-		}
+		delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
+		c.deleteOverflowPayload(delCtx, env.RefID)
+		delCancel()
 	}
 
 	msg, err := decodeStoredClusterMessage(plain)

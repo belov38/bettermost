@@ -353,8 +353,22 @@ func (c *Cluster) RegisterClusterMessageHandler(event model.ClusterEvent, crm ei
 		return
 	}
 	c.handlersMu.Lock()
-	defer c.handlersMu.Unlock()
 	c.handlers[event] = append(c.handlers[event], crm)
+	c.handlersMu.Unlock()
+
+	if event == agentRunnerCmdEvent && c.startedAtomic.Load() {
+		c.lifecycleMu.Lock()
+		wake := c.helloWakeCh
+		c.lifecycleMu.Unlock()
+		c.scheduleHello(wake)
+	}
+}
+
+func (c *Cluster) hasClusterMessageHandler(event model.ClusterEvent) bool {
+	c.handlersMu.RLock()
+	n := len(c.handlers[event])
+	c.handlersMu.RUnlock()
+	return n > 0
 }
 
 func (c *Cluster) StartInterNodeCommunication() {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 const (
@@ -28,14 +29,16 @@ const (
 	// ClusterEventAgentRunnerReply carries encrypted point-to-point sync RPC replies.
 	ClusterEventAgentRunnerReply = model.ClusterEvent("agent_runner_reply")
 
-	runnerRouterWireVersion         = 1
-	runnerRouterEncKeyDomainPrefix  = "bettermost-agent-runner-router-enc-v1:"
-	defaultRunnerCommandRPCTimeout  = 10 * time.Second
-	defaultStreamSnapshotRPCTimeout = 500 * time.Millisecond
-	defaultRouterCommandConcurrency = 64
-	defaultRouterCloseWaitTimeout   = 2 * time.Second
-	maxRemoteCommandBudget          = 30 * time.Second
-	maxRouterWireErrBytes           = 512
+	runnerRouterWireVersion           = 1
+	runnerRouterEncKeyDomainPrefix    = "bettermost-agent-runner-router-enc-v1:"
+	clusterCapAgentRunnerRouter       = "agent_router_v1"
+	defaultRunnerCommandRPCTimeout    = 10 * time.Second
+	defaultCloseEnvironmentRPCTimeout = 2 * time.Second
+	defaultStreamSnapshotRPCTimeout   = 500 * time.Millisecond
+	defaultRouterCommandConcurrency   = 64
+	defaultRouterCloseWaitTimeout     = 2 * time.Second
+	maxRemoteCommandBudget            = 30 * time.Second
+	maxRouterWireErrBytes             = 512
 
 	routerOpStartTurn            = "start_turn"
 	routerOpRespondRequest       = "respond_request"
@@ -52,6 +55,14 @@ const (
 	routerOpGenerateTitle      = "generate_title"
 	routerOpCloseEnvironment   = "close_environment"
 )
+
+type contextNodeClusterTransport interface {
+	SendClusterMessageToNodeContext(ctx context.Context, nodeID string, msg *model.ClusterMessage) error
+}
+
+type peerCapabilityTransport interface {
+	PeerSupportsCapability(nodeID, capability string) bool
+}
 
 // RunnerClusterTransport is the narrow ClusterInterface subset required by ClusterRunnerRouter.
 type RunnerClusterTransport interface {
@@ -70,37 +81,37 @@ type RunnerCommandRouter interface {
 
 	// Sync RPCs (bounded timeout, preserving connGen fencing and typed sentinel errors).
 	StartTurn(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload) (uint64, error)
-	RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) error
+	SteerTurn(ctx context.Context, targetNodeID, envID string, payload ServerSteerTurnPayload) error
+	RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error
+	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) error
 	StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	GetRunStreamSnapshot(ctx context.Context, targetNodeID, runID string) (*RunStreamSnapshot, bool, error)
 
 	// Fire-and-forget commands (point-to-point via SendClusterMessageToNode).
-	SteerTurn(targetNodeID, envID string, payload ServerSteerTurnPayload) error
 	InterruptTurnAsync(targetNodeID, envID string, payload ServerInterruptTurnPayload) error
 	ProbeProviders(targetNodeID, envID string, payload ServerProbeProvidersPayload) error
 	UnloadThread(targetNodeID, envID string, payload ServerUnloadThreadPayload) error
 	GenerateTitle(targetNodeID, envID string, payload ServerGenerateTitlePayload) error
-	CloseEnvironment(targetNodeID, envID string, intentionalSuspend bool, cancelReason string) error
 }
 
 // LocalRunnerCommandHandler executes incoming routed commands strictly on the local node
 // without re-routing (single-hop invariant).
 type LocalRunnerCommandHandler interface {
 	HandleRemoteStartTurn(ctx context.Context, envID string, payload ServerStartTurnPayload) (uint64, error)
-	HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) error
+	HandleRemoteSteerTurn(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
+	HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
+	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64)
 	HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	HandleRemoteSubmitProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
 	HandleRemoteCancelProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID string) error
 	HandleRemoteGetRunStreamSnapshot(runID string) (*RunStreamSnapshot, bool)
 
-	HandleRemoteSteerTurn(envID string, payload ServerSteerTurnPayload)
 	HandleRemoteInterruptTurnAsync(envID string, payload ServerInterruptTurnPayload)
 	HandleRemoteProbeProviders(envID string, payload ServerProbeProvidersPayload)
 	HandleRemoteUnloadThread(envID string, payload ServerUnloadThreadPayload)
 	HandleRemoteGenerateTitle(envID string, payload ServerGenerateTitlePayload)
-	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason string)
 }
 
 // ClusterRunnerRouterConfig configures a ClusterRunnerRouter instance.
@@ -125,7 +136,10 @@ type runnerClusterCommandWire struct {
 	ExpectedGen        uint64          `json:"expected_gen,omitempty"`
 	IntentionalSuspend bool            `json:"intentional_suspend,omitempty"`
 	CancelReason       string          `json:"cancel_reason,omitempty"`
+	ExpectedTokenHash  string          `json:"expected_token_hash,omitempty"`
+	IssuedAtMS         int64           `json:"issued_at_ms,omitempty"`
 	TimeoutMS          int64           `json:"timeout_ms,omitempty"`
+	DeadlineUnixMS     int64           `json:"deadline_unix_ms,omitempty"`
 	UserID             string          `json:"user_id,omitempty"`
 	SessionID          string          `json:"session_id,omitempty"`
 	ProviderID         string          `json:"provider_id,omitempty"`
@@ -135,16 +149,17 @@ type runnerClusterCommandWire struct {
 }
 
 type runnerClusterReplyWire struct {
-	Version      int                      `json:"v"`
-	ReqID        string                   `json:"req_id"`
-	SourceNodeID string                   `json:"src"`
-	Op           string                   `json:"op"`
-	ConnGen      uint64                   `json:"conn_gen,omitempty"`
-	Found        bool                     `json:"found,omitempty"`
-	AuthView     *ProviderAuthAttemptView `json:"auth_view,omitempty"`
-	StreamSnap   *RunStreamSnapshot       `json:"stream_snap,omitempty"`
-	ErrCode      string                   `json:"err_code,omitempty"`
-	ErrMsg       string                   `json:"err_msg,omitempty"`
+	Version      int                        `json:"v"`
+	ReqID        string                     `json:"req_id"`
+	SourceNodeID string                     `json:"src"`
+	Op           string                     `json:"op"`
+	ConnGen      uint64                     `json:"conn_gen,omitempty"`
+	Found        bool                       `json:"found,omitempty"`
+	AuthView     *ProviderAuthAttemptView   `json:"auth_view,omitempty"`
+	StreamSnap   *RunStreamSnapshot         `json:"stream_snap,omitempty"`
+	RuntimeReq   *model.AgentRuntimeRequest `json:"runtime_req,omitempty"`
+	ErrCode      string                     `json:"err_code,omitempty"`
+	ErrMsg       string                     `json:"err_msg,omitempty"`
 }
 
 type pendingRunnerRPC struct {
@@ -276,7 +291,8 @@ func (r *ClusterRunnerRouter) selfNodeID() string {
 	return strings.TrimSpace(r.transport.GetClusterId())
 }
 
-// IsPeerLive reports whether nodeID is a live remote peer (excluding self) with a non-empty IPAddress.
+// IsPeerLive reports whether nodeID is a live remote peer (excluding self) that
+// supports Slice 1B agent runner routing (when the transport advertises capabilities).
 func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" || r.transport == nil || r.closed.Load() {
@@ -285,6 +301,11 @@ func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
 	selfID := r.selfNodeID()
 	if selfID == "" || nodeID == selfID {
 		return false
+	}
+	if capTransport, ok := r.transport.(peerCapabilityTransport); ok {
+		if !capTransport.PeerSupportsCapability(nodeID, clusterCapAgentRunnerRouter) {
+			return false
+		}
 	}
 	infos, err := r.transport.GetClusterInfos()
 	if err != nil {
@@ -411,6 +432,9 @@ const (
 	errCodeProviderAuthNodeMismatch = "provider_auth_node_mismatch"
 	errCodeContextCanceled          = "context_canceled"
 	errCodeContextDeadlineExceeded  = "context_deadline_exceeded"
+	errCodeInvalidRuntimeStatus     = "invalid_runtime_status"
+	errCodeStoreConflict            = "store_conflict"
+	errCodeStoreNotFound            = "store_not_found"
 	errCodeInternal                 = "internal"
 )
 
@@ -422,6 +446,8 @@ func encodeRouterError(err error) (string, string) {
 	if len(msg) > maxRouterWireErrBytes {
 		msg = truncateRunes(msg, maxRouterWireErrBytes)
 	}
+	var conflictErr *store.ErrConflict
+	var notFoundErr *store.ErrNotFound
 	switch {
 	case errors.Is(err, ErrRunnerNotConnected):
 		return errCodeRunnerNotConnected, msg
@@ -447,6 +473,12 @@ func encodeRouterError(err error) (string, string) {
 		return errCodeProviderAuthCancelFailed, msg
 	case errors.Is(err, ErrProviderAuthNodeMismatch):
 		return errCodeProviderAuthNodeMismatch, msg
+	case errors.Is(err, ErrInvalidRuntimeStatus):
+		return errCodeInvalidRuntimeStatus, msg
+	case errors.As(err, &conflictErr):
+		return errCodeStoreConflict, msg
+	case errors.As(err, &notFoundErr):
+		return errCodeStoreNotFound, msg
 	case errors.Is(err, context.Canceled):
 		return errCodeContextCanceled, msg
 	case errors.Is(err, context.DeadlineExceeded):
@@ -491,6 +523,12 @@ func decodeRouterError(code, msg string) error {
 		return wrap(ErrProviderAuthCancelFailed)
 	case errCodeProviderAuthNodeMismatch:
 		return wrap(ErrProviderAuthNodeMismatch)
+	case errCodeInvalidRuntimeStatus:
+		return wrap(ErrInvalidRuntimeStatus)
+	case errCodeStoreConflict:
+		return store.NewErrConflict("AgentHarness", errors.New(msg), msg)
+	case errCodeStoreNotFound:
+		return store.NewErrNotFound("AgentHarness", msg)
 	case errCodeContextCanceled:
 		return wrap(context.Canceled)
 	case errCodeContextDeadlineExceeded:
@@ -505,7 +543,7 @@ func decodeRouterError(code, msg string) error {
 
 // --- Core RPC & fire-and-forget transport ---
 
-func (r *ClusterRunnerRouter) sendEncrypted(event model.ClusterEvent, targetNodeID string, payload any) error {
+func (r *ClusterRunnerRouter) sendEncrypted(ctx context.Context, event model.ClusterEvent, targetNodeID string, payload any) error {
 	if r.transport == nil || r.closed.Load() {
 		return ErrRunnerNotConnected
 	}
@@ -513,11 +551,15 @@ func (r *ClusterRunnerRouter) sendEncrypted(event model.ClusterEvent, targetNode
 	if err != nil {
 		return err
 	}
-	return r.transport.SendClusterMessageToNode(targetNodeID, &model.ClusterMessage{
+	msg := &model.ClusterMessage{
 		Event:    event,
 		SendType: model.ClusterSendReliable,
 		Data:     ct,
-	})
+	}
+	if ctxSender, ok := r.transport.(contextNodeClusterTransport); ok {
+		return ctxSender.SendClusterMessageToNodeContext(ctx, targetNodeID, msg)
+	}
+	return r.transport.SendClusterMessageToNode(targetNodeID, msg)
 }
 
 func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string, defaultTimeout time.Duration, cmd runnerClusterCommandWire) (runnerClusterReplyWire, error) {
@@ -548,6 +590,7 @@ func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string,
 	cmd.SourceNodeID = r.selfNodeID()
 	if dl, ok := rpcCtx.Deadline(); ok {
 		cmd.TimeoutMS = max(time.Until(dl).Milliseconds(), 1)
+		cmd.DeadlineUnixMS = dl.UnixMilli()
 	}
 
 	p := &pendingRunnerRPC{
@@ -565,7 +608,13 @@ func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string,
 		r.pendingMu.Unlock()
 	}()
 
-	if err := r.sendEncrypted(ClusterEventAgentRunnerCommand, targetNodeID, &cmd); err != nil {
+	if err := r.sendEncrypted(rpcCtx, ClusterEventAgentRunnerCommand, targetNodeID, &cmd); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(rpcCtx.Err(), context.DeadlineExceeded) {
+			return zero, fmt.Errorf("%w: %w", ErrRunnerWriteTimeout, context.DeadlineExceeded)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return zero, context.Canceled
+		}
 		if !errors.Is(err, ErrRunnerNotConnected) && !r.IsPeerLive(targetNodeID) {
 			return zero, fmt.Errorf("%w: %v", ErrRunnerNotConnected, err)
 		}
@@ -595,7 +644,7 @@ func (r *ClusterRunnerRouter) sendAsync(targetNodeID string, cmd runnerClusterCo
 	}
 	cmd.Version = runnerRouterWireVersion
 	cmd.SourceNodeID = r.selfNodeID()
-	if err := r.sendEncrypted(ClusterEventAgentRunnerCommand, targetNodeID, &cmd); err != nil {
+	if err := r.sendEncrypted(r.runCtx, ClusterEventAgentRunnerCommand, targetNodeID, &cmd); err != nil {
 		if !errors.Is(err, ErrRunnerNotConnected) && !r.IsPeerLive(targetNodeID) {
 			return fmt.Errorf("%w: %v", ErrRunnerNotConnected, err)
 		}
@@ -626,10 +675,10 @@ func (r *ClusterRunnerRouter) StartTurn(ctx context.Context, targetNodeID, envID
 	return reply.ConnGen, nil
 }
 
-func (r *ClusterRunnerRouter) RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) error {
+func (r *ClusterRunnerRouter) RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("marshal respond_request payload: %w", err)
+		return nil, fmt.Errorf("marshal respond_request payload: %w", err)
 	}
 	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:      routerOpRespondRequest,
@@ -637,9 +686,12 @@ func (r *ClusterRunnerRouter) RespondRequest(ctx context.Context, targetNodeID, 
 		Payload: raw,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return decodeRouterError(reply.ErrCode, reply.ErrMsg)
+	if replyErr := decodeRouterError(reply.ErrCode, reply.ErrMsg); replyErr != nil {
+		return nil, replyErr
+	}
+	return reply.RuntimeReq, nil
 }
 
 func (r *ClusterRunnerRouter) InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error {
@@ -729,16 +781,21 @@ func (r *ClusterRunnerRouter) GetRunStreamSnapshot(ctx context.Context, targetNo
 	return reply.StreamSnap, true, nil
 }
 
-func (r *ClusterRunnerRouter) SteerTurn(targetNodeID, envID string, payload ServerSteerTurnPayload) error {
+func (r *ClusterRunnerRouter) SteerTurn(ctx context.Context, targetNodeID, envID string, payload ServerSteerTurnPayload) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal steer_turn payload: %w", err)
 	}
-	return r.sendAsync(targetNodeID, runnerClusterCommandWire{
+	defer clear(raw)
+	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:      routerOpSteerTurn,
 		EnvID:   envID,
 		Payload: raw,
 	})
+	if err != nil {
+		return err
+	}
+	return decodeRouterError(reply.ErrCode, reply.ErrMsg)
 }
 
 func (r *ClusterRunnerRouter) InterruptTurnAsync(targetNodeID, envID string, payload ServerInterruptTurnPayload) error {
@@ -789,13 +846,20 @@ func (r *ClusterRunnerRouter) GenerateTitle(targetNodeID, envID string, payload 
 	})
 }
 
-func (r *ClusterRunnerRouter) CloseEnvironment(targetNodeID, envID string, intentionalSuspend bool, cancelReason string) error {
-	return r.sendAsync(targetNodeID, runnerClusterCommandWire{
+func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) error {
+	timeout := min(r.commandRPCTimeout, defaultCloseEnvironmentRPCTimeout)
+	reply, err := r.callSync(ctx, targetNodeID, timeout, runnerClusterCommandWire{
 		Op:                 routerOpCloseEnvironment,
 		EnvID:              envID,
 		IntentionalSuspend: intentionalSuspend,
 		CancelReason:       cancelReason,
+		ExpectedTokenHash:  expectedTokenHash,
+		IssuedAtMS:         issuedAtMS,
 	})
+	if err != nil {
+		return err
+	}
+	return decodeRouterError(reply.ErrCode, reply.ErrMsg)
 }
 
 // --- Inbound cluster message handlers (non-blocking on cluster fast lane) ---
@@ -876,7 +940,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 	handler := r.localHandler()
 	if handler == nil {
 		if cmd.ReqID != "" {
-			r.sendReply(cmd.SourceNodeID, runnerClusterReplyWire{
+			r.sendReply(r.runCtx, cmd.SourceNodeID, runnerClusterReplyWire{
 				Version:      runnerRouterWireVersion,
 				ReqID:        cmd.ReqID,
 				SourceNodeID: r.selfNodeID(),
@@ -894,7 +958,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		case routerOpSteerTurn:
 			var p ServerSteerTurnPayload
 			if json.Unmarshal(cmd.Payload, &p) == nil {
-				handler.HandleRemoteSteerTurn(cmd.EnvID, p)
+				_ = handler.HandleRemoteSteerTurn(r.runCtx, cmd.EnvID, p)
 			}
 		case routerOpInterruptTurnAsync:
 			var p ServerInterruptTurnPayload
@@ -917,7 +981,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 				handler.HandleRemoteGenerateTitle(cmd.EnvID, p)
 			}
 		case routerOpCloseEnvironment:
-			handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason)
+			handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.IssuedAtMS)
 		}
 		return
 	}
@@ -929,6 +993,24 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 			budget = maxRemoteCommandBudget
 		} else {
 			budget = time.Duration(cmd.TimeoutMS) * time.Millisecond
+		}
+	}
+	if cmd.DeadlineUnixMS > 0 {
+		remaining := time.Until(time.UnixMilli(cmd.DeadlineUnixMS))
+		if remaining <= 0 {
+			// Command already expired in transit; reject before executing side effects.
+			r.sendReply(r.runCtx, cmd.SourceNodeID, runnerClusterReplyWire{
+				Version:      runnerRouterWireVersion,
+				ReqID:        cmd.ReqID,
+				SourceNodeID: r.selfNodeID(),
+				Op:           cmd.Op,
+				ErrCode:      errCodeContextDeadlineExceeded,
+				ErrMsg:       context.DeadlineExceeded.Error(),
+			})
+			return
+		}
+		if remaining < budget {
+			budget = remaining
 		}
 	}
 	execCtx, cancel := context.WithTimeout(r.runCtx, budget)
@@ -952,12 +1034,20 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 			reply.ConnGen, execErr = handler.HandleRemoteStartTurn(execCtx, cmd.EnvID, p)
 		}
 
+	case routerOpSteerTurn:
+		var p ServerSteerTurnPayload
+		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
+			execErr = fmt.Errorf("invalid steer_turn payload: %w", err)
+		} else {
+			execErr = handler.HandleRemoteSteerTurn(execCtx, cmd.EnvID, p)
+		}
+
 	case routerOpRespondRequest:
 		var p ServerRespondRequestPayload
 		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
 			execErr = fmt.Errorf("invalid respond_request payload: %w", err)
 		} else {
-			execErr = handler.HandleRemoteRespondRequest(execCtx, cmd.EnvID, p)
+			reply.RuntimeReq, execErr = handler.HandleRemoteRespondRequest(execCtx, cmd.EnvID, p)
 		}
 
 	case routerOpInterruptTurnSync:
@@ -967,6 +1057,9 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		} else {
 			execErr = handler.HandleRemoteInterruptTurnSync(execCtx, cmd.EnvID, p)
 		}
+
+	case routerOpCloseEnvironment:
+		handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.IssuedAtMS)
 
 	case routerOpStartProviderAuth:
 		var req StartProviderAuthRequest
@@ -998,11 +1091,11 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 	if r.runCtx.Err() != nil {
 		return
 	}
-	r.sendReply(cmd.SourceNodeID, reply)
+	r.sendReply(execCtx, cmd.SourceNodeID, reply)
 }
 
-func (r *ClusterRunnerRouter) sendReply(targetNodeID string, reply runnerClusterReplyWire) {
-	if err := r.sendEncrypted(ClusterEventAgentRunnerReply, targetNodeID, &reply); err != nil && !r.closed.Load() {
+func (r *ClusterRunnerRouter) sendReply(ctx context.Context, targetNodeID string, reply runnerClusterReplyWire) {
+	if err := r.sendEncrypted(ctx, ClusterEventAgentRunnerReply, targetNodeID, &reply); err != nil && !r.closed.Load() {
 		r.logWarn("Failed to send routed runner command reply",
 			mlog.String("op", reply.Op),
 			mlog.String("req_id", reply.ReqID),

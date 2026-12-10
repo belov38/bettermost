@@ -857,7 +857,7 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 }
 
 // PublishRequestResolvedEvent publishes the runtime_request_resolved WebSocket event
-// without mutating or creating any local in-memory stream entry (used by non-owning HA pods).
+// without mutating or creating any local in-memory stream entry.
 func (p *Projector) PublishRequestResolvedEvent(meta RunProjectionMeta, req *model.AgentRuntimeRequest) {
 	if p == nil || req == nil {
 		return
@@ -867,32 +867,6 @@ func (p *Projector) PublishRequestResolvedEvent(meta RunProjectionMeta, req *mod
 		evt.Add("request", req)
 		p.publisher.Publish(evt)
 	}
-}
-
-// MarkRequestResolvedIfTracked updates an existing active local stream's status and tool-call state
-// when a runtime request is resolved via another cluster node. No-op if runID is not tracked locally.
-func (p *Projector) MarkRequestResolvedIfTracked(req *model.AgentRuntimeRequest) {
-	if p == nil || req == nil || req.RunId == "" {
-		return
-	}
-	tcs := runtimeRequestToToolCalls(req)
-	p.mu.Lock()
-	st, ok := p.streams[req.RunId]
-	if !ok || st == nil || st.finalized {
-		p.mu.Unlock()
-		return
-	}
-	meta := st.meta
-	st.status = model.AgentRunStatusRunning
-	for _, tc := range tcs {
-		upsertToolCallLocked(st, sanitizeToolCallForProjection(tc))
-	}
-	st.seq++
-	seq := st.seq
-	toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
-	p.mu.Unlock()
-
-	p.publishRequestResolvedStreamUpdates(meta, seq, toolCallsJSON)
 }
 
 func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, seq int64, toolCallsJSON []byte) {

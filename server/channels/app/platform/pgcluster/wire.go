@@ -49,6 +49,16 @@ const (
 	kindConfig     = "cfg"
 	kindRPCRequest = "rpc_req"
 	kindRPCResult  = "rpc_res"
+
+	// Peer capability tokens advertised in presence beacon Props["caps"].
+	// Older Slice 1A peers ignore unknown Props on hello/ping envelopes, enabling
+	// zero-downtime rolling upgrades between legacy and Slice 1B+ pods.
+	CapP2PEncryption     = "p2p_enc"
+	CapAgentRunnerRouter = "agent_router_v1"
+
+	presenceCapsPropKey = "caps"
+	agentRunnerCmdEvent = model.ClusterEvent("agent_runner_cmd")
+	agentRunnerRepEvent = model.ClusterEvent("agent_runner_reply")
 )
 
 const maxClusterNameLen = 64

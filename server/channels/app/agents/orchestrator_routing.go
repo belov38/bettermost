@@ -157,16 +157,6 @@ func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx requ
 	return 0, false, ErrRunnerNotConnected
 }
 
-func (o *Orchestrator) sendRespondRequestToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerRespondRequestPayload) (bool, error) {
-	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		return false, o.gateway.SendCommandSync(ctx, envID, MsgServerRespondRequest, payload)
-	}
-	if target := o.resolveLivePeerForEnv(masterCtx, envID); target != "" {
-		return true, o.runnerRouter.RespondRequest(ctx, target, envID, payload)
-	}
-	return false, ErrRunnerNotConnected
-}
-
 func (o *Orchestrator) sendInterruptTurnSyncToRunner(ctx context.Context, masterCtx request.CTX, env *model.AgentEnvironment, payload ServerInterruptTurnPayload) error {
 	if env == nil {
 		return ErrRunnerNotConnected
@@ -184,12 +174,15 @@ func (o *Orchestrator) sendInterruptTurnSyncToRunner(ctx context.Context, master
 	return ErrRunnerNotConnected
 }
 
-func (o *Orchestrator) sendSteerTurnToRunner(masterCtx request.CTX, envID string, payload ServerSteerTurnPayload) error {
+func (o *Orchestrator) sendSteerTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerSteerTurnPayload) error {
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
 		return o.gateway.SendCommand(envID, MsgServerSteerTurn, payload)
 	}
 	if target := o.resolveLivePeerForEnv(masterCtx, envID); target != "" {
-		return o.runnerRouter.SteerTurn(target, envID, payload)
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return o.runnerRouter.SteerTurn(ctx, target, envID, payload)
 	}
 	return ErrRunnerNotConnected
 }
@@ -254,8 +247,13 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 	if env == nil {
 		return
 	}
+	issuedAtMS := model.GetMillis()
+	expectedTokenHash := ""
+	if !intentionalSuspend {
+		expectedTokenHash = env.AuthTokenHash
+	}
 	if o.gateway != nil {
-		o.gateway.CloseEnvironment(env.Id, intentionalSuspend)
+		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash, issuedAtMS)
 	}
 	if o.runnerRouter == nil {
 		return
@@ -265,7 +263,11 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 		target = o.resolveLivePeerForEnv(masterCtx, env.Id)
 	}
 	if target != "" {
-		if err := o.runnerRouter.CloseEnvironment(target, env.Id, intentionalSuspend, cancelReason); err != nil && o.host != nil && o.host.Logger() != nil {
+		baseCtx := context.Background()
+		if masterCtx != nil && masterCtx.Context() != nil {
+			baseCtx = masterCtx.Context()
+		}
+		if err := o.runnerRouter.CloseEnvironment(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash, issuedAtMS); err != nil && o.host != nil && o.host.Logger() != nil {
 			o.host.Logger().Debug("Failed to route CloseEnvironment to peer node",
 				mlog.String("env_id", env.Id),
 				mlog.String("target_node_id", target),
@@ -330,21 +332,26 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 		if o.host != nil {
 			logger = o.host.Logger()
 		}
-		masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
+		masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
 		if payload.RunID != "" {
-			if r, err := o.store.GetRun(masterCtx, payload.RunID); err == nil && r != nil {
-				run = r
-				if r.Status != model.AgentRunStatusQueued {
-					if r.Status.IsActive() {
-						if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
-							return gen, nil
-						}
+			r, err := o.store.GetRun(masterCtx, payload.RunID)
+			if err != nil {
+				return 0, err
+			}
+			if r == nil {
+				return 0, store.NewErrNotFound("AgentRun", payload.RunID)
+			}
+			run = r
+			if r.Status != model.AgentRunStatusQueued {
+				if r.Status.IsActive() {
+					if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
+						return gen, nil
 					}
-					return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
 				}
-				if th, thErr := o.store.GetThread(masterCtx, r.AgentThreadId); thErr == nil {
-					thread = th
-				}
+				return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
+			}
+			if th, thErr := o.store.GetThread(masterCtx, r.AgentThreadId); thErr == nil {
+				thread = th
 			}
 		}
 		threadID := payload.ThreadID
@@ -352,19 +359,21 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 			threadID = run.AgentThreadId
 		}
 		if threadID != "" {
-			if runs, listErr := o.store.ListRunsByThread(masterCtx, threadID, 0); listErr == nil {
-				for _, r := range runs {
-					if r == nil || r.Id == payload.RunID {
-						continue
-					}
-					if r.Status == model.AgentRunStatusRunning ||
-						r.Status == model.AgentRunStatusWaitingApproval ||
-						r.Status == model.AgentRunStatusWaitingInput ||
-						(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(envID, r.Id)) {
-						// Another run is already executing or in-flight on this thread; leave payload.RunID
-						// queued in Postgres so finalizeRun -> tryDispatchNextQueued drains it in order.
-						return 0, nil
-					}
+			runs, listErr := o.store.ListRunsByThread(masterCtx, threadID, 0)
+			if listErr != nil {
+				return 0, listErr
+			}
+			for _, r := range runs {
+				if r == nil || r.Id == payload.RunID {
+					continue
+				}
+				if r.Status == model.AgentRunStatusRunning ||
+					r.Status == model.AgentRunStatusWaitingApproval ||
+					r.Status == model.AgentRunStatusWaitingInput ||
+					(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(envID, r.Id)) {
+					// Another run is already executing or in-flight on this thread; leave payload.RunID
+					// queued in Postgres so finalizeRun -> tryDispatchNextQueued drains it in order.
+					return 0, nil
 				}
 			}
 		}
@@ -391,58 +400,16 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 	return gen, nil
 }
 
-func (o *Orchestrator) HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) error {
-	if o.gateway == nil {
-		return ErrRunnerNotConnected
+func (o *Orchestrator) HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error) {
+	if o.gateway == nil || !o.gateway.IsConnected(envID) {
+		return nil, ErrRunnerNotConnected
 	}
-	if err := o.gateway.SendCommandSync(ctx, envID, MsgServerRespondRequest, payload); err != nil {
-		return err
+	var logger mlog.LoggerIFace
+	if o.host != nil {
+		logger = o.host.Logger()
 	}
-	// Update Pod A's local projector stream status/tool-calls in place if tracked, keeping authoritative seq.
-	if o.projector != nil && payload.RunID != "" {
-		req := &model.AgentRuntimeRequest{
-			Id:              payload.RequestID,
-			RunId:           payload.RunID,
-			AgentThreadId:   payload.ThreadID,
-			NativeRequestId: payload.NativeRequestID,
-			Status:          payload.Status,
-			Response:        payload.Response,
-		}
-		var masterCtx request.CTX
-		if o.store != nil && payload.RequestID != "" {
-			var logger mlog.LoggerIFace
-			if o.host != nil {
-				logger = o.host.Logger()
-			}
-			masterCtx = store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
-			if storedReq, err := o.store.GetRuntimeRequest(masterCtx, payload.RequestID); err == nil && storedReq != nil {
-				cp := *storedReq
-				cp.Status = payload.Status
-				cp.Response = payload.Response
-				req = &cp
-			}
-		}
-		o.projector.MarkRequestResolvedIfTracked(req)
-		if req.Kind == model.AgentRuntimeRequestKindApproval &&
-			payload.Status == model.AgentRuntimeRequestStatusApproved &&
-			isAcceptForSessionDecision(payload.Response) &&
-			o.store != nil && masterCtx != nil {
-			if siblingReqs, listErr := o.store.ListRequestsByRun(masterCtx, payload.RunID); listErr == nil {
-				for _, sibling := range siblingReqs {
-					if sibling == nil || sibling.Id == req.Id ||
-						sibling.Kind != model.AgentRuntimeRequestKindApproval ||
-						sibling.Status != model.AgentRuntimeRequestStatusPending {
-						continue
-					}
-					cp := *sibling
-					cp.Status = model.AgentRuntimeRequestStatusApproved
-					cp.Response = payload.Response
-					o.projector.MarkRequestResolvedIfTracked(&cp)
-				}
-			}
-		}
-	}
-	return nil
+	masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
+	return o.respondRuntimeRequestLocal(masterCtx, payload.RequestID, payload.Status, payload.Response)
 }
 
 func (o *Orchestrator) HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error {
@@ -457,7 +424,7 @@ func (o *Orchestrator) HandleRemoteStartProviderAuth(ctx context.Context, userID
 	if o.host != nil {
 		logger = o.host.Logger()
 	}
-	rctx := store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
+	rctx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
 	return o.startProviderAuthLocal(rctx, userID, sessionID, envID, providerID, req)
 }
 
@@ -487,10 +454,11 @@ func (o *Orchestrator) HandleRemoteGetRunStreamSnapshot(runID string) (*RunStrea
 	return o.projector.GetRunStreamSnapshot(runID)
 }
 
-func (o *Orchestrator) HandleRemoteSteerTurn(envID string, payload ServerSteerTurnPayload) {
-	if o.gateway != nil {
-		_ = o.gateway.SendCommand(envID, MsgServerSteerTurn, payload)
+func (o *Orchestrator) HandleRemoteSteerTurn(_ context.Context, envID string, payload ServerSteerTurnPayload) error {
+	if o.gateway == nil {
+		return ErrRunnerNotConnected
 	}
+	return o.gateway.SendCommand(envID, MsgServerSteerTurn, payload)
 }
 
 func (o *Orchestrator) HandleRemoteInterruptTurnAsync(envID string, payload ServerInterruptTurnPayload) {
@@ -517,11 +485,12 @@ func (o *Orchestrator) HandleRemoteGenerateTitle(envID string, payload ServerGen
 	}
 }
 
-func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason string) {
+func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) {
+	applied := true
 	if o.gateway != nil {
-		o.gateway.CloseEnvironment(envID, intentionalSuspend)
+		applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash, issuedAtMS)
 	}
-	if intentionalSuspend && cancelReason != "" {
+	if applied && intentionalSuspend && cancelReason != "" {
 		var logger mlog.LoggerIFace
 		if o.host != nil {
 			logger = o.host.Logger()

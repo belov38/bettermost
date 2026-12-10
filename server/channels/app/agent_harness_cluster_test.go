@@ -28,13 +28,19 @@ import (
 )
 
 type testPGClusterHost struct {
-	ps      *platform.PlatformService
-	db      *sql.DB
-	authKey []byte
+	ps             *platform.PlatformService
+	nodeIDOverride string
+	db             *sql.DB
+	authKey        []byte
 }
 
-func (h *testPGClusterHost) MasterDB() *sql.DB     { return h.db }
-func (h *testPGClusterHost) NodeID() string        { return h.ps.NodeID() }
+func (h *testPGClusterHost) MasterDB() *sql.DB { return h.db }
+func (h *testPGClusterHost) NodeID() string {
+	if h.nodeIDOverride != "" {
+		return h.nodeIDOverride
+	}
+	return h.ps.NodeID()
+}
 func (h *testPGClusterHost) Config() *model.Config { return h.ps.Config() }
 func (h *testPGClusterHost) Store() store.Store    { return h.ps.Store }
 func (h *testPGClusterHost) Log() mlog.LoggerIFace { return h.ps.Log() }
@@ -101,15 +107,8 @@ func TestAgentHarnessCrossPodRoutingOverRealPGCluster(t *testing.T) {
 		cfg.SqlSettings.DataSource = new(dsn)
 		cfg.HarnessSettings.Enable = new(true)
 	})
-	thB := SetupConfig(t, func(cfg *model.Config) {
-		cfg.ClusterSettings.Enable = new(false)
-		cfg.ClusterSettings.NodeId = new("pg-pod-b-" + model.NewId()[:8])
-		cfg.ClusterSettings.ClusterName = new(clusterName)
-		cfg.SqlSettings.DataSource = new(dsn)
-		cfg.HarnessSettings.Enable = new(true)
-	})
 	psA := thA.Server.Platform()
-	psB := thB.Server.Platform()
+	podBID := "pg-pod-b-" + model.NewId()[:8]
 
 	// Shared signing key material (in real HA both pods share the same DB AsymmetricSigningKey).
 	key := psA.AsymmetricSigningKey()
@@ -121,14 +120,14 @@ func TestAgentHarnessCrossPodRoutingOverRealPGCluster(t *testing.T) {
 		pgcluster.WithHeartbeatInterval(100*time.Millisecond),
 		pgcluster.WithPeerTTL(5*time.Second),
 	)
-	clusterB := pgcluster.NewWithHost(&testPGClusterHost{ps: psB, db: masterDB, authKey: sharedAuthKey},
+	clusterB := pgcluster.NewWithHost(&testPGClusterHost{ps: psA, nodeIDOverride: podBID, db: masterDB, authKey: sharedAuthKey},
 		pgcluster.WithHeartbeatInterval(100*time.Millisecond),
 		pgcluster.WithPeerTTL(5*time.Second),
 	)
 
 	// Verify NodeID unity: PlatformService.NodeID() == Cluster().GetMyClusterInfo().Id.
 	assert.Equal(t, psA.NodeID(), clusterA.GetMyClusterInfo().Id)
-	assert.Equal(t, psB.NodeID(), clusterB.GetMyClusterInfo().Id)
+	assert.Equal(t, podBID, clusterB.GetMyClusterInfo().Id)
 
 	routerA := agents.NewClusterRunnerRouter(agents.ClusterRunnerRouterConfig{
 		Transport:             clusterA,
@@ -142,7 +141,7 @@ func TestAgentHarnessCrossPodRoutingOverRealPGCluster(t *testing.T) {
 		Transport:             clusterB,
 		KeyFn:                 func() []byte { return sharedAuthKey },
 		ClusterNameFn:         func() string { return clusterName },
-		Logger:                psB.Log(),
+		Logger:                psA.Log(),
 		CommandRPCTimeout:     5 * time.Second,
 		StreamSnapshotTimeout: 500 * time.Millisecond,
 	})
@@ -162,10 +161,10 @@ func TestAgentHarnessCrossPodRoutingOverRealPGCluster(t *testing.T) {
 	t.Cleanup(clusterB.StopInterNodeCommunication)
 
 	require.Eventually(t, func() bool {
-		return routerA.IsPeerLive(psB.NodeID()) && routerB.IsPeerLive(psA.NodeID())
+		return routerA.IsPeerLive(podBID) && routerB.IsPeerLive(psA.NodeID())
 	}, 5*time.Second, 25*time.Millisecond, "pgcluster peers did not discover each other")
 
-	// Build two Orchestrators sharing the DB store, each wired to its pgcluster router.
+	// Build two Orchestrators sharing the exact same backing store, each wired to its own pgcluster node.
 	sharedSigner := agents.NewScopedTokenSigner(thA.Server.Store().System(), agents.DefaultScopedRunTokenTTL)
 	orchA := agents.NewOrchestrator(agents.OrchestratorConfig{
 		Store:              thA.Server.Store().AgentHarness(),
@@ -181,11 +180,11 @@ func TestAgentHarnessCrossPodRoutingOverRealPGCluster(t *testing.T) {
 		Store:              thA.Server.Store().AgentHarness(),
 		SystemStore:        thA.Server.Store().System(),
 		TokenSigner:        sharedSigner,
-		Host:               &harnessAppHost{ch: thB.App.Channels()},
+		Host:               &harnessAppHost{ch: thA.App.Channels()},
 		Provisioner:        agents.NewBYOProvisioner(),
 		RunnerRouter:       routerB,
 		ProviderAuthRouter: routerB,
-		NodeID:             psB.NodeID(),
+		NodeID:             podBID,
 	})
 	routerA.BindLocalHandler(orchA)
 	routerB.BindLocalHandler(orchB)

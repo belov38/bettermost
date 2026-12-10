@@ -129,7 +129,8 @@ func (n *inMemoryClusterNode) SendClusterMessageToNode(targetNodeID string, msg 
 
 type fakeLocalRunnerHandler struct {
 	startTurnFn          func(ctx context.Context, envID string, payload ServerStartTurnPayload) (uint64, error)
-	respondRequestFn     func(ctx context.Context, envID string, payload ServerRespondRequestPayload) error
+	steerTurnFn          func(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
+	respondRequestFn     func(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	interruptTurnSyncFn  func(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
 	startProviderAuthFn  func(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	submitProviderAuthFn func(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
@@ -143,9 +144,11 @@ type fakeLocalRunnerHandler struct {
 	unloads    []ServerUnloadThreadPayload
 	titles     []ServerGenerateTitlePayload
 	closes     []struct {
-		envID   string
-		suspend bool
-		reason  string
+		envID             string
+		suspend           bool
+		reason            string
+		expectedTokenHash string
+		issuedAtMS        int64
 	}
 	asyncNotifyCh chan string
 }
@@ -163,11 +166,25 @@ func (f *fakeLocalRunnerHandler) HandleRemoteStartTurn(ctx context.Context, envI
 	return 42, nil
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) error {
+func (f *fakeLocalRunnerHandler) HandleRemoteSteerTurn(ctx context.Context, envID string, payload ServerSteerTurnPayload) error {
+	f.mu.Lock()
+	f.steers = append(f.steers, payload)
+	f.mu.Unlock()
+	if f.steerTurnFn != nil {
+		return f.steerTurnFn(ctx, envID, payload)
+	}
+	return nil
+}
+
+func (f *fakeLocalRunnerHandler) HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error) {
 	if f.respondRequestFn != nil {
 		return f.respondRequestFn(ctx, envID, payload)
 	}
-	return nil
+	return &model.AgentRuntimeRequest{
+		Id:     payload.RequestID,
+		RunId:  payload.RunID,
+		Status: payload.Status,
+	}, nil
 }
 
 func (f *fakeLocalRunnerHandler) HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error {
@@ -205,13 +222,6 @@ func (f *fakeLocalRunnerHandler) HandleRemoteGetRunStreamSnapshot(runID string) 
 	return nil, false
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteSteerTurn(_ string, p ServerSteerTurnPayload) {
-	f.mu.Lock()
-	f.steers = append(f.steers, p)
-	f.mu.Unlock()
-	f.asyncNotifyCh <- routerOpSteerTurn
-}
-
 func (f *fakeLocalRunnerHandler) HandleRemoteInterruptTurnAsync(_ string, p ServerInterruptTurnPayload) {
 	f.mu.Lock()
 	f.interrupts = append(f.interrupts, p)
@@ -240,15 +250,16 @@ func (f *fakeLocalRunnerHandler) HandleRemoteGenerateTitle(_ string, p ServerGen
 	f.asyncNotifyCh <- routerOpGenerateTitle
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason string) {
+func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) {
 	f.mu.Lock()
 	f.closes = append(f.closes, struct {
-		envID   string
-		suspend bool
-		reason  string
-	}{envID: envID, suspend: intentionalSuspend, reason: cancelReason})
+		envID             string
+		suspend           bool
+		reason            string
+		expectedTokenHash string
+		issuedAtMS        int64
+	}{envID: envID, suspend: intentionalSuspend, reason: cancelReason, expectedTokenHash: expectedTokenHash, issuedAtMS: issuedAtMS})
 	f.mu.Unlock()
-	f.asyncNotifyCh <- routerOpCloseEnvironment
 }
 
 func testRouterKey() []byte {
@@ -306,10 +317,14 @@ func TestClusterRunnerRouterSyncRPCsAndConfidentiality(t *testing.T) {
 		assert.Equal(t, secretToken, p.ScopedRunToken)
 		return 777, nil
 	}
-	handlerA.respondRequestFn = func(_ context.Context, envID string, p ServerRespondRequestPayload) error {
+	handlerA.respondRequestFn = func(_ context.Context, envID string, p ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error) {
 		assert.Equal(t, "env_1", envID)
 		assert.Equal(t, "req_1", p.RequestID)
-		return nil
+		return &model.AgentRuntimeRequest{
+			Id:     p.RequestID,
+			RunId:  p.RunID,
+			Status: p.Status,
+		}, nil
 	}
 	handlerA.interruptTurnSyncFn = func(_ context.Context, envID string, p ServerInterruptTurnPayload) error {
 		assert.Equal(t, "env_1", envID)
@@ -364,12 +379,15 @@ func TestClusterRunnerRouterSyncRPCsAndConfidentiality(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(777), gen)
 
-	require.NoError(t, routerB.RespondRequest(ctx, "pod-a", "env_1", ServerRespondRequestPayload{
+	committedReq, err := routerB.RespondRequest(ctx, "pod-a", "env_1", ServerRespondRequestPayload{
 		RequestID: "req_1",
 		RunID:     "run_1",
 		Status:    model.AgentRuntimeRequestStatusApproved,
 		Response:  json.RawMessage(`{"decision":"accept"}`),
-	}))
+	})
+	require.NoError(t, err)
+	require.NotNil(t, committedReq)
+	assert.Equal(t, model.AgentRuntimeRequestStatusApproved, committedReq.Status)
 
 	require.NoError(t, routerB.InterruptTurnSync(ctx, "pod-a", "env_1", ServerInterruptTurnPayload{
 		RunID:    "run_1",
@@ -440,19 +458,20 @@ func TestClusterRunnerRouterPreservesTypedErrors(t *testing.T) {
 	}
 }
 
-func TestClusterRunnerRouterFireAndForgetCommands(t *testing.T) {
+func TestClusterRunnerRouterFireAndForgetAndSyncSteerCloseCommands(t *testing.T) {
 	handlerA := newFakeLocalRunnerHandler()
 	_, _, _, _, routerB := setupTwoNodeRouters(t, handlerA)
 
-	require.NoError(t, routerB.SteerTurn("pod-a", "env_1", ServerSteerTurnPayload{RunID: "r1", ThreadID: "t1", Message: "focus on tests"}))
+	ctx := context.Background()
+	require.NoError(t, routerB.SteerTurn(ctx, "pod-a", "env_1", ServerSteerTurnPayload{RunID: "r1", ThreadID: "t1", Message: "focus on tests"}))
 	require.NoError(t, routerB.InterruptTurnAsync("pod-a", "env_1", ServerInterruptTurnPayload{RunID: "r1", ThreadID: "t1", Reason: "user_stopped"}))
 	require.NoError(t, routerB.ProbeProviders("pod-a", "env_1", ServerProbeProvidersPayload{Drivers: []string{"codex"}}))
 	require.NoError(t, routerB.UnloadThread("pod-a", "env_1", ServerUnloadThreadPayload{ThreadID: "t1", DriverKind: model.AgentDriverCodex}))
 	require.NoError(t, routerB.GenerateTitle("pod-a", "env_1", ServerGenerateTitlePayload{ThreadID: "t1", PromptExcerpt: "hello"}))
-	require.NoError(t, routerB.CloseEnvironment("pod-a", "env_1", true, "environment_suspended"))
+	require.NoError(t, routerB.CloseEnvironment(ctx, "pod-a", "env_1", true, "environment_suspended", "tokhash_old", 123456))
 
 	received := make(map[string]bool)
-	for range 6 {
+	for range 4 {
 		select {
 		case op := <-handlerA.asyncNotifyCh:
 			received[op] = true
@@ -462,7 +481,6 @@ func TestClusterRunnerRouterFireAndForgetCommands(t *testing.T) {
 	}
 
 	handlerA.mu.Lock()
-	defer handlerA.mu.Unlock()
 	require.Len(t, handlerA.steers, 1)
 	assert.Equal(t, "focus on tests", handlerA.steers[0].Message)
 	require.Len(t, handlerA.interrupts, 1)
@@ -477,6 +495,46 @@ func TestClusterRunnerRouterFireAndForgetCommands(t *testing.T) {
 	assert.Equal(t, "env_1", handlerA.closes[0].envID)
 	assert.True(t, handlerA.closes[0].suspend)
 	assert.Equal(t, "environment_suspended", handlerA.closes[0].reason)
+	assert.Equal(t, "tokhash_old", handlerA.closes[0].expectedTokenHash)
+	assert.Equal(t, int64(123456), handlerA.closes[0].issuedAtMS)
+	handlerA.mu.Unlock()
+
+	// Sync SteerTurn propagates ErrRunnerQueueFull back to the caller.
+	handlerA.steerTurnFn = func(_ context.Context, _ string, _ ServerSteerTurnPayload) error {
+		return ErrRunnerQueueFull
+	}
+	err := routerB.SteerTurn(ctx, "pod-a", "env_1", ServerSteerTurnPayload{RunID: "r1", Message: "queue full"})
+	assert.ErrorIs(t, err, ErrRunnerQueueFull)
+}
+
+func TestClusterRunnerRouterRejectsExpiredCommandBeforeExecution(t *testing.T) {
+	handlerA := newFakeLocalRunnerHandler()
+	_, _, _, routerA, routerB := setupTwoNodeRouters(t, handlerA)
+
+	var called atomic.Bool
+	handlerA.respondRequestFn = func(_ context.Context, _ string, _ ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error) {
+		called.Store(true)
+		return nil, nil
+	}
+
+	expiredCmd := runnerClusterCommandWire{
+		Version:        runnerRouterWireVersion,
+		ReqID:          "req_expired_1",
+		SourceNodeID:   "pod-b",
+		Op:             routerOpRespondRequest,
+		EnvID:          "env_1",
+		TimeoutMS:      5000,
+		DeadlineUnixMS: time.Now().Add(-100 * time.Millisecond).UnixMilli(),
+		Payload:        json.RawMessage(`{"request_id":"req_1"}`),
+	}
+	ct, err := routerB.sealEnvelope(ClusterEventAgentRunnerCommand, "pod-a", &expiredCmd)
+	require.NoError(t, err)
+	routerA.HandleClusterCommand(&model.ClusterMessage{
+		Event: ClusterEventAgentRunnerCommand,
+		Data:  ct,
+	})
+	time.Sleep(100 * time.Millisecond)
+	assert.False(t, called.Load(), "command already past DeadlineUnixMS must be rejected before executing handler")
 }
 
 func TestClusterRunnerRouterDeadPeerTimeoutFailClosedAndTampering(t *testing.T) {

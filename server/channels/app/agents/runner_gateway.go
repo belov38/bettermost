@@ -222,13 +222,15 @@ type outboundMsg struct {
 }
 
 type runnerConn struct {
-	gen         uint64
-	envID       string
-	ownerUserID string
-	ws          *websocket.Conn
-	sendCh      chan outboundMsg
-	doneCh      chan struct{}
-	closeOnce   sync.Once
+	gen           uint64
+	envID         string
+	ownerUserID   string
+	authTokenHash string
+	connectedAt   int64
+	ws            *websocket.Conn
+	sendCh        chan outboundMsg
+	doneCh        chan struct{}
+	closeOnce     sync.Once
 }
 
 // wsGoingAwayWriteDeadline bounds how long a 1001 close frame write may block.
@@ -499,11 +501,13 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn := &runnerConn{
-		envID:       env.Id,
-		ownerUserID: env.OwnerUserId,
-		ws:          ws,
-		sendCh:      make(chan outboundMsg, runnerSendQueueSize),
-		doneCh:      make(chan struct{}),
+		envID:         env.Id,
+		ownerUserID:   env.OwnerUserId,
+		authTokenHash: env.AuthTokenHash,
+		connectedAt:   model.GetMillis(),
+		ws:            ws,
+		sendCh:        make(chan outboundMsg, runnerSendQueueSize),
+		doneCh:        make(chan struct{}),
 	}
 
 	if !g.registerConn(conn, env.Status) {
@@ -758,7 +762,32 @@ func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID strin
 
 // CloseEnvironment closes any active runner connection for envID.
 func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) {
+	g.CloseEnvironmentFenced(envID, intentionalSuspend, "", 0)
+}
+
+// CloseEnvironmentFenced closes the active runner connection for envID only if it matches
+// the caller's fence:
+//   - expectedTokenHash != "": only close a socket authenticated with that exact token hash
+//     (so a delayed close after token rotation never kills a replacement runner using the new token).
+//   - expectedTokenHash == "" && issuedAtMS > 0: only close a socket connected at or before issuedAtMS
+//     (so a delayed suspend/delete close never kills a freshly connected replacement socket).
+//
+// Returns true if the close applied (either closed a matching socket or cleared an idle grace timer),
+// or false if a newer/replacement connection fenced out the close.
+func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend bool, expectedTokenHash string, issuedAtMS int64) bool {
 	g.mu.Lock()
+	conn := g.conns[envID]
+	if conn != nil {
+		if expectedTokenHash != "" && conn.authTokenHash != "" && conn.authTokenHash != expectedTokenHash {
+			g.mu.Unlock()
+			return false
+		}
+		if expectedTokenHash == "" && issuedAtMS > 0 && conn.connectedAt > issuedAtMS {
+			g.mu.Unlock()
+			return false
+		}
+		delete(g.conns, envID)
+	}
 	if intentionalSuspend {
 		g.suspendingEnvs[envID] = struct{}{}
 	}
@@ -766,8 +795,6 @@ func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) 
 		entry.timer.Stop()
 		delete(g.graceTimers, envID)
 	}
-	conn := g.conns[envID]
-	delete(g.conns, envID)
 	g.mu.Unlock()
 
 	if conn != nil {
@@ -776,6 +803,7 @@ func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) 
 		}
 		conn.close()
 	}
+	return true
 }
 
 // DisconnectAll closes all currently connected runners without permanently shutting down the gateway.
@@ -1108,9 +1136,21 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	now := model.GetMillis()
-	rctx := request.EmptyContext(g.logger())
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
 	if !g.isCurrentConn(conn) {
 		return
+	}
+	if conn.authTokenHash != "" {
+		if env, getErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); getErr == nil && env != nil {
+			if env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash {
+				g.logger().Warn("Runner auth token rotated; retiring revoked runner connection",
+					mlog.String("env_id", conn.envID),
+					mlog.String("node_id", g.cfg.NodeID),
+				)
+				g.retireConnIfCurrent(conn)
+				return
+			}
+		}
 	}
 	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, conn.envID, g.cfg.NodeID, model.AgentEnvStatusReady, now)
 	if err != nil {

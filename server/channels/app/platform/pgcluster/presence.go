@@ -25,7 +25,36 @@ const (
 
 type peerEntry struct {
 	info     *model.ClusterInfo
+	caps     map[string]struct{}
 	lastSeen time.Time
+}
+
+func parsePeerCaps(props map[string]string) map[string]struct{} {
+	if len(props) == 0 {
+		return nil
+	}
+	raw := strings.TrimSpace(props[presenceCapsPropKey])
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	caps := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		if tok := strings.TrimSpace(p); tok != "" {
+			caps[tok] = struct{}{}
+		}
+	}
+	if len(caps) == 0 {
+		return nil
+	}
+	return caps
+}
+
+func (c *Cluster) localCapabilities() string {
+	if c.hasClusterMessageHandler(agentRunnerCmdEvent) {
+		return CapP2PEncryption + "," + CapAgentRunnerRouter
+	}
+	return CapP2PEncryption
 }
 
 func resolveHostname(cfg *model.Config, nodeID string) string {
@@ -117,7 +146,7 @@ func (c *Cluster) GetMyClusterInfo() *model.ClusterInfo {
 	}
 }
 
-func (c *Cluster) upsertPeer(info *model.ClusterInfo, now time.Time) {
+func (c *Cluster) upsertPeer(info *model.ClusterInfo, caps map[string]struct{}, now time.Time) {
 	if info == nil || info.Id == "" || info.Id == c.GetClusterId() {
 		return
 	}
@@ -127,9 +156,38 @@ func (c *Cluster) upsertPeer(info *model.ClusterInfo, now time.Time) {
 	}
 	c.peers[info.Id] = peerEntry{
 		info:     cloneClusterInfo(info),
+		caps:     caps,
 		lastSeen: now,
 	}
 	c.peersMu.Unlock()
+}
+
+// PeerSupportsCapability reports whether nodeID is a live non-self peer whose latest
+// presence beacon advertised capability.
+func (c *Cluster) PeerSupportsCapability(nodeID, capability string) bool {
+	live, supported := c.peerHasCapability(nodeID, capability)
+	return live && supported
+}
+
+func (c *Cluster) peerHasCapability(nodeID, capability string) (peerLive bool, supported bool) {
+	nodeID = strings.TrimSpace(nodeID)
+	selfID := c.GetClusterId()
+	if nodeID == "" || nodeID == selfID {
+		return false, false
+	}
+	now := time.Now()
+	c.peersMu.Lock()
+	defer c.peersMu.Unlock()
+	entry, ok := c.peers[nodeID]
+	if !ok {
+		return false, false
+	}
+	if now.Sub(entry.lastSeen) > c.peerTTL {
+		delete(c.peers, nodeID)
+		return false, false
+	}
+	_, has := entry.caps[capability]
+	return true, has
 }
 
 func (c *Cluster) removePeer(nodeID string) {
@@ -221,6 +279,9 @@ func (c *Cluster) sendPresenceBeacon(ctx context.Context, channel, kind string) 
 		if err != nil {
 			return err
 		}
+		env.Props = map[string]string{
+			presenceCapsPropKey: c.localCapabilities(),
+		}
 		env.Data = data
 	}
 	return c.sendEnvelope(ctx, channel, env, nil)
@@ -255,7 +316,7 @@ func (c *Cluster) handlePresenceEnvelope(ctx context.Context, env wireEnvelope) 
 			return
 		}
 		info.Id = env.SourceID
-		c.upsertPeer(&info, time.Now())
+		c.upsertPeer(&info, parsePeerCaps(env.Props), time.Now())
 
 		if env.Kind == kindHello {
 			replyCtx, cancel := context.WithTimeout(ctx, presenceSendTimeout)

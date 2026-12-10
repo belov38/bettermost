@@ -450,12 +450,13 @@ type Orchestrator struct {
 	activeEnvRuns     map[string]map[string]struct{}
 	dispatchedRuns    map[string]uint64                // runID -> connection generation on which server.start_turn was sent
 	queuedRunPrompt   map[string]StartTurnRequest      // runID -> prompt metadata for queued dispatch
-	handoffSeq        uint64                           // monotonic sequence for thread/env handoff triggers
-	handoffReason     map[string]pendingHandoff        // threadID -> pending handoff reason + target driver + seq
-	envReset          map[string]envResetState         // envID -> latest pod_recreated / environment_reset generation
-	threadResetGen    map[string]threadResetEntry      // threadID -> latest envReset gen already synchronized on runner
-	dispatchedHandoff map[string]dispatchedHandoffInfo // runID -> handoff state dispatched with server.start_turn
-	drainTimers       map[string]*time.Timer           // threadID -> scheduled queued-run retry drain timer
+	handoffSeq              uint64                                  // monotonic sequence for thread/env handoff triggers
+	handoffReason           map[string]pendingHandoff               // threadID -> pending handoff reason + target driver + seq
+	envReset                map[string]envResetState                // envID -> latest pod_recreated / environment_reset generation
+	threadResetGen          map[string]threadResetEntry             // threadID -> latest envReset gen already synchronized on runner
+	dispatchedHandoff       map[string]dispatchedHandoffInfo        // runID -> handoff state dispatched with server.start_turn
+	remoteDispatchedHandoff map[string]remoteDispatchedHandoffEntry // threadID -> last remote-dispatched handoff awaiting confirmed run start
+	drainTimers             map[string]*time.Timer                  // threadID -> scheduled queued-run retry drain timer
 	runUploadQuotas   map[string]*runUploadQuota       // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
 	onRunUntracked    func(runID string)               // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
 
@@ -512,11 +513,12 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		activeEnvRuns:      make(map[string]map[string]struct{}),
 		dispatchedRuns:     make(map[string]uint64),
 		queuedRunPrompt:    make(map[string]StartTurnRequest),
-		handoffReason:      make(map[string]pendingHandoff),
-		envReset:           make(map[string]envResetState),
-		threadResetGen:     make(map[string]threadResetEntry),
-		dispatchedHandoff:  make(map[string]dispatchedHandoffInfo),
-		drainTimers:        make(map[string]*time.Timer),
+		handoffReason:           make(map[string]pendingHandoff),
+		envReset:                make(map[string]envResetState),
+		threadResetGen:          make(map[string]threadResetEntry),
+		dispatchedHandoff:       make(map[string]dispatchedHandoffInfo),
+		remoteDispatchedHandoff: make(map[string]remoteDispatchedHandoffEntry),
+		drainTimers:             make(map[string]*time.Timer),
 		runUploadQuotas:    make(map[string]*runUploadQuota),
 	}
 
@@ -2765,13 +2767,19 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// Auto-steer ONLY when a run is actively executing on the runner, the provider supports steering,
 	// and the request carries a text prompt with no file attachments (file-bearing requests must queue a turn).
 	if executingRun != nil && len(req.FileIDs) == 0 && strings.TrimSpace(req.Prompt) != "" && o.providerSupportsSteer(masterCtx, thread) {
-		if steerErr := o.sendSteerTurnToRunner(masterCtx, thread.EnvironmentId, ServerSteerTurnPayload{
+		steerErr := o.sendSteerTurnToRunner(rctx.Context(), masterCtx, thread.EnvironmentId, ServerSteerTurnPayload{
 			RunID:    executingRun.Id,
 			ThreadID: thread.Id,
 			Message:  req.Prompt,
-		}); steerErr == nil {
+		})
+		if steerErr == nil {
 			_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 			return executingRun, nil
+		}
+		// Fall through to save a queued turn only on definite gateway rejection; surface
+		// unknown transport outcomes (e.g. timeout/cancellation) so prompts are neither lost nor duplicated.
+		if !errors.Is(steerErr, ErrRunnerNotConnected) && !errors.Is(steerErr, ErrRunnerQueueFull) {
+			return nil, steerErr
 		}
 	}
 
@@ -2936,8 +2944,12 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// Cross-pod note: because lockThread is node-local, the previously active run on a remote peer may
 	// have finished and run tryDispatchNextQueued before our SaveRun committed; re-check Postgres once
 	// when not locally connected so this run is never stranded in status=queued.
+	recheckFailed := false
 	if anyActiveRun != nil && o.runnerRouter != nil && !o.gateway.IsConnected(thread.EnvironmentId) {
-		if latestRuns, listErr := o.store.ListRunsByThread(masterCtx, thread.Id, 0); listErr == nil {
+		latestRuns, listErr := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
+		if listErr != nil {
+			recheckFailed = true
+		} else {
 			var stillActive *model.AgentRun
 			for _, r := range latestRuns {
 				if r != nil && r.Id != run.Id && r.Status.IsActive() {
@@ -2950,7 +2962,10 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		}
 	}
 	if anyActiveRun != nil {
-		if o.provisioner.Kind() != model.AgentProvisionerExternal && !o.isEnvConnectedByID(masterCtx, thread.EnvironmentId) {
+		if recheckFailed {
+			// Recheck failed transiently; schedule a drain retry so the run cannot strand if the peer already went idle.
+			o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
+		} else if o.provisioner.Kind() != model.AgentProvisionerExternal && !o.isEnvConnectedByID(masterCtx, thread.EnvironmentId) {
 			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
 				o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
 			}
@@ -2977,9 +2992,10 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	}
 	if remote {
 		// Remote peer accepted the turn (gen > 0) or deferred it behind an active run (gen == 0).
-		// Only consume local handoff markers when actually dispatched, and release transient local tracking.
+		// Keep any local handoff pending until Postgres confirms this run actually started/completed,
+		// while releasing transient local run tracking on this non-owning pod.
 		if gen > 0 {
-			o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, run.Id, run.DriverKind, thread.DriverKind)
+			o.deferRemoteDispatchedHandoff(thread.Id, thread.EnvironmentId, run.Id, run.DriverKind)
 		}
 		o.releaseRemoteRunTracking(thread.EnvironmentId, run.Id)
 	} else {
@@ -3304,7 +3320,7 @@ func (o *Orchestrator) SteerThread(rctx request.CTX, threadID string, message st
 	if activeRun == nil {
 		return ErrNoActiveRun
 	}
-	return o.sendSteerTurnToRunner(masterCtx, thread.EnvironmentId, ServerSteerTurnPayload{
+	return o.sendSteerTurnToRunner(rctx.Context(), masterCtx, thread.EnvironmentId, ServerSteerTurnPayload{
 		RunID:    activeRun.Id,
 		ThreadID: thread.Id,
 		Message:  message,
@@ -3417,11 +3433,67 @@ func resolveAutonomousModeForProvider(prov *model.AgentProviderInstance) model.A
 	return model.AgentRuntimeModeFullAccess
 }
 
-// RespondRuntimeRequest serializes per-requestID so at most one answer reaches the runner,
-// performs a synchronous socket write (SendCommandSync) so write failures return 503 without
-// burning the pending request, and persists resolution in Postgres.
+// RespondRuntimeRequest serializes per-requestID on the pod owning the runner socket so at most
+// one answer reaches the runner, performs a synchronous socket write (SendCommandSync) so write
+// failures return 503 without burning the pending request, and persists resolution in Postgres before
+// projecting the resolved state.
 func (o *Orchestrator) RespondRuntimeRequest(
 	rctx request.CTX,
+	reqID string,
+	status model.AgentRuntimeRequestStatus,
+	response json.RawMessage,
+) (*model.AgentRuntimeRequest, error) {
+	if status != model.AgentRuntimeRequestStatusApproved &&
+		status != model.AgentRuntimeRequestStatusRejected &&
+		status != model.AgentRuntimeRequestStatusAnswered {
+		return nil, ErrInvalidRuntimeStatus
+	}
+	if len(response) == 0 {
+		response = json.RawMessage(`{}`)
+	}
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	req, err := o.store.GetRuntimeRequest(masterCtx, reqID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Status != model.AgentRuntimeRequestStatusPending {
+		return nil, store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+reqID)
+	}
+	thread, err := o.store.GetThread(masterCtx, req.AgentThreadId)
+	if err != nil {
+		return nil, err
+	}
+
+	// When another live cluster peer owns the runner socket, delegate the full serialized
+	// decision + DB persistence + projector update to the socket owner so concurrent responses
+	// across pods cannot split the runner's decision from Postgres and projection only occurs
+	// after the DB commit succeeds.
+	if o.gateway == nil || !o.gateway.IsConnected(thread.EnvironmentId) {
+		if target := o.resolveLivePeerForEnv(masterCtx, thread.EnvironmentId); target != "" {
+			committed, routeErr := o.runnerRouter.RespondRequest(rctx.Context(), target, thread.EnvironmentId, ServerRespondRequestPayload{
+				RequestID:       req.Id,
+				RunID:           req.RunId,
+				ThreadID:        req.AgentThreadId,
+				NativeRequestID: req.NativeRequestId,
+				Status:          status,
+				Response:        response,
+			})
+			if routeErr != nil {
+				return nil, routeErr
+			}
+			if committed != nil {
+				return committed, nil
+			}
+			return o.store.GetRuntimeRequest(masterCtx, reqID)
+		}
+	}
+
+	return o.respondRuntimeRequestLocal(masterCtx, reqID, status, response)
+}
+
+func (o *Orchestrator) respondRuntimeRequestLocal(
+	masterCtx request.CTX,
 	reqID string,
 	status model.AgentRuntimeRequestStatus,
 	response json.RawMessage,
@@ -3435,7 +3507,6 @@ func (o *Orchestrator) RespondRuntimeRequest(
 	unlockReq := o.lockRequest(reqID)
 	defer unlockReq()
 
-	masterCtx := store.RequestContextWithMaster(rctx)
 	req, err := o.store.GetRuntimeRequest(masterCtx, reqID)
 	if err != nil {
 		return nil, err
@@ -3461,15 +3532,17 @@ func (o *Orchestrator) RespondRuntimeRequest(
 	}
 
 	// Synchronously confirm WebSocket WriteMessage delivery BEFORE marking resolved in Postgres.
-	remoteRespond, err := o.sendRespondRequestToRunner(rctx.Context(), masterCtx, thread.EnvironmentId, ServerRespondRequestPayload{
+	if o.gateway == nil {
+		return nil, ErrRunnerNotConnected
+	}
+	if err := o.gateway.SendCommandSync(masterCtx.Context(), thread.EnvironmentId, MsgServerRespondRequest, ServerRespondRequestPayload{
 		RequestID:       req.Id,
 		RunID:           req.RunId,
 		ThreadID:        req.AgentThreadId,
 		NativeRequestID: req.NativeRequestId,
 		Status:          status,
 		Response:        response,
-	})
-	if err != nil {
+	}); err != nil {
 		return nil, err
 	}
 
@@ -3491,13 +3564,7 @@ func (o *Orchestrator) RespondRuntimeRequest(
 		OwnerUserID:    thread.OwnerUserId,
 		ResponsePostID: run.ResponsePostId,
 	}
-	if remoteRespond {
-		// Non-owning pod must NOT create a phantom entry in its local Projector.streams map;
-		// Pod A already updated its live stream state in HandleRemoteRespondRequest.
-		o.projector.PublishRequestResolvedEvent(meta, req)
-	} else {
-		o.projector.HandleRequestResolved(meta, req)
-	}
+	o.projector.HandleRequestResolved(meta, req)
 
 	// When the owner clicks "Allow for this thread" (acceptForSession / acceptAlways) on an
 	// approval request, promote the thread's persisted runtime_mode to full-access (or the
@@ -3542,11 +3609,7 @@ func (o *Orchestrator) RespondRuntimeRequest(
 					sibling.Status = model.AgentRuntimeRequestStatusApproved
 					sibling.Response = response
 					sibling.ResolvedAt = now
-					if remoteRespond {
-						o.projector.PublishRequestResolvedEvent(meta, sibling)
-					} else {
-						o.projector.HandleRequestResolved(meta, sibling)
-					}
+					o.projector.HandleRequestResolved(meta, sibling)
 				}
 			}
 		}
@@ -4556,7 +4619,7 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 			r.Status == model.AgentRunStatusWaitingApproval ||
 			r.Status == model.AgentRunStatusWaitingInput ||
 			(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(thread.EnvironmentId, r.Id)) {
-			if !o.gateway.IsConnected(thread.EnvironmentId) && r.Status != model.AgentRunStatusQueued {
+			if !o.gateway.IsConnected(thread.EnvironmentId) && r.Status != model.AgentRunStatusQueued && o.resolveLivePeerForEnv(masterCtx, thread.EnvironmentId) != "" {
 				o.releaseRemoteRunTracking(thread.EnvironmentId, r.Id)
 			}
 			return // Another run is already executing or in-flight to the current runner connection.
@@ -4647,7 +4710,7 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 		}
 		if remote {
 			if gen > 0 {
-				o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, r.Id, r.DriverKind, thread.DriverKind)
+				o.deferRemoteDispatchedHandoff(thread.Id, thread.EnvironmentId, r.Id, r.DriverKind)
 			}
 			o.releaseRemoteRunTracking(thread.EnvironmentId, r.Id)
 		} else {
@@ -4764,6 +4827,7 @@ func (o *Orchestrator) purgeThreadHandoffState(threadID string) {
 	o.mu.Lock()
 	delete(o.handoffReason, threadID)
 	delete(o.threadResetGen, threadID)
+	delete(o.remoteDispatchedHandoff, threadID)
 	o.mu.Unlock()
 }
 
@@ -4776,6 +4840,7 @@ func (o *Orchestrator) purgeEnvironmentHandoffState(envID string, threadIDs []st
 	for _, tid := range threadIDs {
 		delete(o.handoffReason, tid)
 		delete(o.threadResetGen, tid)
+		delete(o.remoteDispatchedHandoff, tid)
 	}
 	for tid, entry := range o.handoffReason {
 		if entry.envID == envID {
@@ -4787,7 +4852,89 @@ func (o *Orchestrator) purgeEnvironmentHandoffState(envID string, threadIDs []st
 			delete(o.threadResetGen, tid)
 		}
 	}
+	for tid, entry := range o.remoteDispatchedHandoff {
+		if entry.envID == envID {
+			delete(o.remoteDispatchedHandoff, tid)
+		}
+	}
 	o.mu.Unlock()
+}
+
+type remoteDispatchedHandoffEntry struct {
+	runID     string
+	envID     string
+	runDriver model.AgentDriverKind
+	info      dispatchedHandoffInfo
+}
+
+func (o *Orchestrator) deferRemoteDispatchedHandoff(threadID, envID, runID string, runDriver model.AgentDriverKind) {
+	if threadID == "" || runID == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	info, ok := o.dispatchedHandoff[runID]
+	if !ok {
+		return
+	}
+	delete(o.dispatchedHandoff, runID)
+	o.remoteDispatchedHandoff[threadID] = remoteDispatchedHandoffEntry{
+		runID:     runID,
+		envID:     envID,
+		runDriver: runDriver,
+		info:      info,
+	}
+}
+
+func (o *Orchestrator) reconcileRemoteDispatchedHandoff(thread *model.AgentThread, currentRun *model.AgentRun, runs []*model.AgentRun) {
+	if thread == nil {
+		return
+	}
+	o.mu.Lock()
+	entry, ok := o.remoteDispatchedHandoff[thread.Id]
+	if !ok {
+		o.mu.Unlock()
+		return
+	}
+	o.mu.Unlock()
+
+	// Find the previously remote-dispatched run in Postgres history.
+	var prevRun *model.AgentRun
+	for _, r := range runs {
+		if r != nil && r.Id == entry.runID {
+			prevRun = r
+			break
+		}
+	}
+
+	confirmedStarted := prevRun != nil && (prevRun.StartedAt > 0 ||
+		prevRun.Status == model.AgentRunStatusRunning ||
+		prevRun.Status == model.AgentRunStatusWaitingApproval ||
+		prevRun.Status == model.AgentRunStatusWaitingInput ||
+		prevRun.Status == model.AgentRunStatusCompleted)
+
+	// Clear the deferred record once we know its outcome (started/completed, terminal failure before
+	// start, or retrying the exact same queued run). Only consume handoffReason/threadResetGen when
+	// the runner confirmed start or completion.
+	shouldClear := confirmedStarted ||
+		(currentRun != nil && currentRun.Id == entry.runID) ||
+		(prevRun != nil && prevRun.Status.IsTerminal()) ||
+		prevRun == nil
+	if !shouldClear {
+		return
+	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	curEntry, stillExists := o.remoteDispatchedHandoff[thread.Id]
+	if !stillExists || curEntry.runID != entry.runID {
+		return
+	}
+	delete(o.remoteDispatchedHandoff, thread.Id)
+	if !confirmedStarted {
+		return
+	}
+	o.applyConsumedHandoffLocked(thread.Id, entry.envID, entry.info, entry.runDriver, thread.DriverKind)
 }
 
 func (o *Orchestrator) markHandoffDispatched(runID string, info dispatchedHandoffInfo) {
@@ -4807,6 +4954,10 @@ func (o *Orchestrator) consumeDispatchedHandoff(threadID, envID, runID string, r
 		return
 	}
 	delete(o.dispatchedHandoff, runID)
+	o.applyConsumedHandoffLocked(threadID, envID, info, runDriver, currentThreadDriver)
+}
+
+func (o *Orchestrator) applyConsumedHandoffLocked(threadID, envID string, info dispatchedHandoffInfo, runDriver, currentThreadDriver model.AgentDriverKind) {
 	// If the thread switched to a different driver between dispatch and run.started/completed,
 	// this older run MUST NOT consume the new driver's pending handoff or advance threadResetGen.
 	if currentThreadDriver != "" {
@@ -4840,6 +4991,8 @@ type dispatchHandoffPlan struct {
 }
 
 func (o *Orchestrator) resolveHandoffForDispatch(thread *model.AgentThread, run *model.AgentRun, runs []*model.AgentRun) dispatchHandoffPlan {
+	o.reconcileRemoteDispatchedHandoff(thread, run, runs)
+
 	var lastTerminal *model.AgentRun
 	for _, r := range runs {
 		if r == nil || !r.Status.IsTerminal() || r.Id == run.Id {

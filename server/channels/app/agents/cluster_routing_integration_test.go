@@ -16,6 +16,7 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 type countingManagedProvisioner struct {
@@ -467,8 +468,8 @@ func TestCrossPod_DegradedGraceWindowDoesNotMisrouteCommandsButAllowsSnapshot(t 
 		Data:     json.RawMessage(`{"delta":"text before brief disconnect"}`),
 	})
 	require.Eventually(t, func() bool {
-		_, ok := orchA.Projector().GetRunStreamSnapshot(run.Id)
-		return ok
+		snap, ok := orchA.Projector().GetRunStreamSnapshot(run.Id)
+		return ok && snap != nil && snap.FullText == "text before brief disconnect"
 	}, 2*time.Second, 15*time.Millisecond)
 
 	// Simulate runner disconnect grace period: Status=Degraded while ConnectedNodeId still points to pod-a.
@@ -787,6 +788,10 @@ func TestCrossPod_HandleRemoteStartTurnPreventsDoubleDispatchAndAcceptForSession
 		if lErr != nil || len(list) < 2 {
 			return false
 		}
+		snap, ok := orchA.Projector().GetRunStreamSnapshot(run1.Id)
+		if !ok || snap == nil || len(snap.ToolCalls) < 2 {
+			return false
+		}
 		reqs = list
 		return true
 	}, 2*time.Second, 15*time.Millisecond)
@@ -794,6 +799,13 @@ func TestCrossPod_HandleRemoteStartTurnPreventsDoubleDispatchAndAcceptForSession
 	_, err = orchB.RespondRuntimeRequest(rctx, reqs[0].Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`))
 	require.NoError(t, err)
 	_ = waitForFrameType(t, frames, MsgServerRespondRequest)
+
+	// A second concurrent/duplicate response on Pod B must be rejected with store.ErrConflict
+	// without emitting a second runner frame.
+	_, dupErr := orchB.RespondRuntimeRequest(rctx, reqs[0].Id, model.AgentRuntimeRequestStatusRejected, json.RawMessage(`{"decision":"decline"}`))
+	require.Error(t, dupErr)
+	var conflictErr *store.ErrConflict
+	assert.ErrorAs(t, dupErr, &conflictErr)
 
 	snap, ok := orchB.GetRunStreamSnapshotWithContext(rctx, run1.Id)
 	require.True(t, ok)
@@ -814,4 +826,57 @@ func TestCrossPod_HandleRemoteStartTurnPreventsDoubleDispatchAndAcceptForSession
 	var sp2 ServerStartTurnPayload
 	require.NoError(t, json.Unmarshal(startFrame2.Payload, &sp2))
 	assert.Equal(t, run2.Id, sp2.RunID)
+}
+
+func TestCrossPod_FencedCloseAndHeartbeatTokenRevocation(t *testing.T) {
+	memStore, host, _, _, _, orchA, orchB, _, _ := setupTwoPodOrchestrators(t, model.AgentProvisionerExternal)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	rawToken1, hash1, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := memStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     ownerID,
+		Name:            "Fenced Close & Revocation Test",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   hash1,
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+
+	// Connect runner with token1 on Pod A.
+	ws1, _ := connectMockAuthRunner(t, orchA, env, rawToken1, testCrossPodProviders())
+	defer func() { _ = ws1.Close() }()
+	require.True(t, orchA.Gateway().IsConnected(env.Id))
+
+	// Rotate token on Pod B -> synchronous cross-pod fenced close disconnects ws1 on Pod A.
+	rotatedEnv, rawToken2, err := orchB.RotateEnvironmentToken(rctx, ownerID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rawToken2)
+	require.NotEqual(t, hash1, rotatedEnv.AuthTokenHash)
+	assert.False(t, orchA.Gateway().IsConnected(env.Id), "sync fenced CloseEnvironment must disconnect old runner before RotateEnvironmentToken returns")
+
+	// Connect replacement runner with token2 on Pod A.
+	ws2, _ := connectMockAuthRunner(t, orchA, rotatedEnv, rawToken2, testCrossPodProviders())
+	defer func() { _ = ws2.Close() }()
+	require.True(t, orchA.Gateway().IsConnected(env.Id))
+
+	// A delayed close carrying the old hash1 must NOT disconnect the replacement token2 socket!
+	orchA.HandleRemoteCloseEnvironment(env.Id, false, "", hash1, model.GetMillis())
+	assert.True(t, orchA.Gateway().IsConnected(env.Id), "fenced close for old token hash must not disconnect replacement socket")
+
+	// Now simulate a lost/dropped close during a second token rotation (update DB hash directly).
+	_, hash3, err := GenerateToken()
+	require.NoError(t, err)
+	require.NoError(t, memStore.RotateEnvironmentTokenHash(rctx, env.Id, hash3, model.GetMillis()))
+
+	// Next runner heartbeat on Pod A enforces DB token hash and immediately retires the revoked socket!
+	hbEnv, err := NewEnvelope(MsgRunnerHeartbeat, RunnerHeartbeatPayload{EnvironmentID: env.Id})
+	require.NoError(t, err)
+	require.NoError(t, ws2.WriteJSON(hbEnv))
+	require.Eventually(t, func() bool {
+		return !orchA.Gateway().IsConnected(env.Id)
+	}, 2*time.Second, 15*time.Millisecond, "runner heartbeat must retire socket whose authTokenHash was rotated in DB")
 }
