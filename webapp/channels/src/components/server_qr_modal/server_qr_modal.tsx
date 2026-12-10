@@ -131,6 +131,13 @@ function useScopedCopy(value: string) {
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
+        requestIdRef.current += 1;
+        if (timerRef.current) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+        }
+        setCopiedValue(null);
+        setFailedValue(null);
         return () => {
             requestIdRef.current += 1;
             if (timerRef.current) {
@@ -138,7 +145,7 @@ function useScopedCopy(value: string) {
                 timerRef.current = null;
             }
         };
-    }, []);
+    }, [value]);
 
     const copy = useCallback(async () => {
         if (!value) {

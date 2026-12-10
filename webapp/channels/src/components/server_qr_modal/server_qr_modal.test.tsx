@@ -3,7 +3,7 @@
 
 import React from 'react';
 
-import {fireEvent, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
+import {act, fireEvent, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
 
 import type {GlobalState} from 'types/store';
 
@@ -150,7 +150,10 @@ describe('ServerQRModal', () => {
             value: {writeText},
             configurable: true,
         });
-        writeText.mockRejectedValueOnce(new Error('Clipboard blocked')).mockResolvedValueOnce(undefined);
+        writeText.
+            mockRejectedValueOnce(new Error('Clipboard blocked')).
+            mockRejectedValueOnce(new Error('Clipboard blocked again')).
+            mockResolvedValueOnce(undefined);
 
         try {
             renderWithContext(<ServerQRModal/>, makeState('https://chat.example.com', 'Acme Chat'));
@@ -165,11 +168,28 @@ describe('ServerQRModal', () => {
             );
 
             // Must stay visible past the 4s copy-confirmation window so the user can select and copy manually.
-            jest.advanceTimersByTime(6000);
+            await act(async () => {
+                jest.advanceTimersByTime(6000);
+            });
             expect(screen.getByTestId('ServerQRModal__embedPreview')).toBeInTheDocument();
             expect(screen.getByTestId('ServerQRModal__copyError')).toBeInTheDocument();
 
-            // A subsequent successful copy clears the error and manual snippet.
+            // Switching modes and switching back clears the previous failure instead of resurrecting it.
+            await user.click(screen.getByLabelText(/Direct app link/));
+            expect(screen.queryByTestId('ServerQRModal__embedPreview')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('ServerQRModal__copyError')).not.toBeInTheDocument();
+
+            await user.click(screen.getByLabelText(/Universal link/));
+            expect(screen.queryByTestId('ServerQRModal__embedPreview')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('ServerQRModal__copyError')).not.toBeInTheDocument();
+
+            // A subsequent failure and successful retry clear the error and manual snippet cleanly.
+            await user.click(screen.getByTestId('ServerQRModal__copyEmbed'));
+            await waitFor(() => {
+                expect(screen.getByTestId('ServerQRModal__copyError')).toBeInTheDocument();
+                expect(screen.getByTestId('ServerQRModal__embedPreview')).toBeInTheDocument();
+            });
+
             await user.click(screen.getByTestId('ServerQRModal__copyEmbed'));
             await waitFor(() => {
                 expect(screen.getByTestId('ServerQRModal__copyEmbed')).toHaveTextContent('Copied HTML');
