@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hashicorp/go-multierror"
 
@@ -47,7 +48,7 @@ const (
 
 	rpcReplySendTimeout     = 5 * time.Second
 	defaultRPCHandlerBudget = 30 * time.Second
-	maxWireErrBytes         = 2048
+	maxWireErrBytes         = 1024
 )
 
 type rpcReply struct {
@@ -291,7 +292,11 @@ func truncateWireErr(msg string) string {
 	if len(msg) <= maxWireErrBytes {
 		return msg
 	}
-	return msg[:maxWireErrBytes]
+	n := maxWireErrBytes
+	for n > 0 && !utf8.RuneStart(msg[n]) {
+		n--
+	}
+	return msg[:n]
 }
 
 // scatterGather broadcasts an rpc_req to all currently live peers (excluding self)

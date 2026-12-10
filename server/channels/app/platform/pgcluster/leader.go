@@ -130,8 +130,30 @@ func (c *Cluster) leaderLoop(ctx context.Context, clusterName, dsn string) {
 
 		if conn == nil {
 			dialCtx, dialCancel := context.WithTimeout(ctx, leaderConnectTimeout)
-			conn, err = db.Conn(dialCtx)
-			dialCancel()
+			type connResult struct {
+				conn *sql.Conn
+				err  error
+			}
+			connCh := make(chan connResult, 1)
+			go func() {
+				cn, cnErr := db.Conn(dialCtx)
+				connCh <- connResult{conn: cn, err: cnErr}
+			}()
+			select {
+			case res := <-connCh:
+				dialCancel()
+				conn, err = res.conn, res.err
+			case <-dialCtx.Done():
+				dialCancel()
+				err = dialCtx.Err()
+				// lib/pq's startup handshake can ignore ctx cancellation on a blackholed socket;
+				// clean up the connection asynchronously if it eventually returns.
+				go func() {
+					if res := <-connCh; res.conn != nil {
+						closeAndDiscardConn(res.conn)
+					}
+				}()
+			}
 			if err != nil {
 				if ctx.Err() != nil {
 					return

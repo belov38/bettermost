@@ -37,7 +37,7 @@ const maxClusterNameLen = 64
 
 var (
 	urlCredsPattern      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^:@/\s]+):([^@/\s]+)@`)
-	libpqPasswordPattern = regexp.MustCompile(`(?i)\bpassword\s*=\s*(?:'[^']*'|[^\s]+)`)
+	libpqPasswordPattern = regexp.MustCompile(`(?i)\bpassword\s*=\s*(?:'(?:\\.|[^'])*'|[^\s]+)`)
 )
 
 // wireEnvelope is the UTF-8 JSON envelope transmitted over PostgreSQL NOTIFY.

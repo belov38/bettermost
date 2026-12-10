@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	presenceSendTimeout = 2 * time.Second
-	byeSendTimeout      = 500 * time.Millisecond
+	presenceSendTimeout   = 2 * time.Second
+	byeSendTimeout        = 500 * time.Millisecond
+	schemaVersionCacheTTL = 30 * time.Second
 )
 
 type peerEntry struct {
@@ -68,6 +69,32 @@ func cloneClusterInfo(in *model.ClusterInfo) *model.ClusterInfo {
 	return &cp
 }
 
+func (c *Cluster) cachedSchemaVersionValue() string {
+	if c.host == nil {
+		return ""
+	}
+	now := time.Now()
+	c.schemaVersionMu.Lock()
+	if c.cachedSchemaVersion != "" && now.Before(c.cachedSchemaVersionExp) {
+		sv := c.cachedSchemaVersion
+		c.schemaVersionMu.Unlock()
+		return sv
+	}
+	c.schemaVersionMu.Unlock()
+
+	_, sv, err := c.host.DatabaseTypeAndSchemaVersion()
+	if err != nil {
+		return ""
+	}
+	if sv != "" {
+		c.schemaVersionMu.Lock()
+		c.cachedSchemaVersion = sv
+		c.cachedSchemaVersionExp = time.Now().Add(schemaVersionCacheTTL)
+		c.schemaVersionMu.Unlock()
+	}
+	return sv
+}
+
 func (c *Cluster) GetMyClusterInfo() *model.ClusterInfo {
 	nodeID := c.GetClusterId()
 	var cfg *model.Config
@@ -76,9 +103,7 @@ func (c *Cluster) GetMyClusterInfo() *model.ClusterInfo {
 
 	if c.host != nil {
 		cfg = c.host.Config()
-		if _, sv, err := c.host.DatabaseTypeAndSchemaVersion(); err == nil {
-			schemaVersion = sv
-		}
+		schemaVersion = c.cachedSchemaVersionValue()
 		configHash = c.host.ClientConfigHash()
 	}
 
@@ -339,6 +364,11 @@ func (c *Cluster) discoveryLoop(ctx context.Context, clusterName, nodeID string,
 			return false
 		}
 		return true
+	}
+
+	if ctx.Err() != nil {
+		close(readyCh)
+		return
 	}
 
 	registered := register()

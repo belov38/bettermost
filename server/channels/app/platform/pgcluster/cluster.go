@@ -30,8 +30,9 @@ const (
 	defaultOutboundReliableWait = 100 * time.Millisecond
 	defaultOutboundDrainTimeout = 500 * time.Millisecond
 	defaultFastLaneQueueSize    = 4096
-	defaultListenerPingInterval = 30 * time.Second
-	defaultMinReconnectInterval = 1 * time.Second
+	defaultListenerPingInterval     = 30 * time.Second
+	defaultListenerCloseWaitTimeout = 2 * time.Second
+	defaultMinReconnectInterval     = 1 * time.Second
 	defaultMaxReconnectInterval = 30 * time.Second
 	defaultHeartbeatInterval    = 10 * time.Second
 	defaultPeerTTL              = 30 * time.Second
@@ -77,8 +78,9 @@ type Cluster struct {
 	outboundWriteTimeout time.Duration
 	outboundWaitTimeout  time.Duration
 	outboundReliableWait time.Duration
-	outboundDrainTimeout time.Duration
-	listenerPingInterval time.Duration
+	outboundDrainTimeout     time.Duration
+	listenerPingInterval     time.Duration
+	listenerCloseWaitTimeout time.Duration
 
 	// Optional hooks used in unit tests to observe/gate outbound writes, listener construction, RPC handling, or leader keepalive.
 	outboundSendHook       func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error
@@ -95,6 +97,7 @@ type Cluster struct {
 	startedAtomic atomic.Bool
 
 	connected         atomic.Bool
+	subscribed        atomic.Bool
 	everConnected     atomic.Bool
 	startupTimedOut   atomic.Bool
 	lateConnectHealed atomic.Bool
@@ -104,13 +107,14 @@ type Cluster struct {
 	activeBroadcastCh string
 	activeNodeCh      string
 
-	runCtx      context.Context
-	runCancel   context.CancelFunc
-	writeCtx    context.Context
-	writeCancel context.CancelFunc
-	listener    *pq.Listener
-	wg          sync.WaitGroup
-	rpcWG       *sync.WaitGroup
+	runCtx        context.Context
+	runCancel     context.CancelFunc
+	writeCtx      context.Context
+	writeCancel   context.CancelFunc
+	listener      *pq.Listener
+	subscribeDone chan struct{}
+	wg            sync.WaitGroup
+	rpcWG         *sync.WaitGroup
 
 	sendMu                    sync.RWMutex
 	accepting                 atomic.Bool
@@ -133,6 +137,10 @@ type Cluster struct {
 	peersMu  sync.RWMutex
 	peers    map[string]peerEntry
 	isLeader atomic.Bool
+
+	schemaVersionMu        sync.Mutex
+	cachedSchemaVersion    string
+	cachedSchemaVersionExp time.Time
 }
 
 // New constructs a PostgreSQL-backed ClusterInterface for ps.
@@ -160,8 +168,9 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		outboundWriteTimeout: defaultOutboundWriteTimeout,
 		outboundWaitTimeout:  defaultOutboundWaitTimeout,
 		outboundReliableWait: defaultOutboundReliableWait,
-		outboundDrainTimeout: defaultOutboundDrainTimeout,
-		listenerPingInterval: defaultListenerPingInterval,
+		outboundDrainTimeout:     defaultOutboundDrainTimeout,
+		listenerPingInterval:     defaultListenerPingInterval,
+		listenerCloseWaitTimeout: defaultListenerCloseWaitTimeout,
 		handlers:             make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
 		rpcSem:               make(chan struct{}, defaultRPCLaneConcurrency),
 		pending:              make(map[string]*pendingRPC),
@@ -173,6 +182,13 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		}
 	}
 	return c
+}
+
+func (c *Cluster) masterDB() *sql.DB {
+	if c.host == nil {
+		return nil
+	}
+	return c.host.MasterDB()
 }
 
 func (c *Cluster) log() mlog.LoggerIFace {
@@ -317,6 +333,7 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.rpcWG = &sync.WaitGroup{}
 
 	c.connected.Store(false)
+	c.subscribed.Store(false)
 	c.everConnected.Store(false)
 	c.startupTimedOut.Store(false)
 	c.lateConnectHealed.Store(false)
@@ -386,9 +403,13 @@ func (c *Cluster) StartInterNodeCommunication() {
 		go c.fastLaneWorker(runCtx, fastLaneCh)
 	}
 
-	// Start listener notification reader + periodic Ping loop.
+	// Start listener notification reader (strictly draining notifyCh; never calls listener.Ping).
 	c.wg.Add(1)
-	go c.listenerLoop(runCtx, listener, fastLaneCh, cacheHealCh, nodeID, dsn)
+	go c.listenerLoop(runCtx, listener, fastLaneCh, cacheHealCh, nodeID)
+
+	// Start separate periodic listener Ping loop so Ping() can never deadlock listenerLoop.
+	c.wg.Add(1)
+	go c.listenerPingLoop(runCtx, listener, dsn)
 
 	// Start periodic clusterevents TTL cleanup loop.
 	c.wg.Add(1)
@@ -408,10 +429,13 @@ func (c *Cluster) StartInterNodeCommunication() {
 	go c.leaderLoop(runCtx, clusterName, dsn)
 
 	// Subscribe asynchronously so pq.Listener.Listen() can never block Server.Start() indefinitely.
+	// Tracked via subscribeDone (bounded wait on shutdown) rather than c.wg so a blackholed TCP
+	// socket holding pq.Listener's internal mutex cannot wedge c.wg.Wait().
 	subscribedCh := make(chan struct{})
-	c.wg.Add(1)
+	subscribeDone := make(chan struct{})
+	c.subscribeDone = subscribeDone
 	go func() {
-		defer c.wg.Done()
+		defer close(subscribeDone)
 		if err := listener.Listen(broadcastCh); err != nil {
 			if runCtx.Err() == nil {
 				c.logError("Failed to listen on cluster broadcast channel",
@@ -439,6 +463,11 @@ func (c *Cluster) StartInterNodeCommunication() {
 		case <-runCtx.Done():
 			return
 		}
+		if runCtx.Err() != nil {
+			return
+		}
+		// Mark subscribed strictly after BOTH broadcastCh and nodeCh LISTEN calls succeed.
+		c.subscribed.Store(true)
 		// Broadcast hello only after BOTH broadcastCh and nodeCh are subscribed so
 		// peers' direct nodeCh ping replies cannot race ahead of LISTEN nodeCh.
 		c.scheduleHello(helloWakeCh)
@@ -466,8 +495,11 @@ func (c *Cluster) StartInterNodeCommunication() {
 		)
 	case <-runCtx.Done():
 	case <-startupTimer.C:
+		if runCtx.Err() != nil {
+			return
+		}
 		c.startupTimedOut.Store(true)
-		if c.connected.Load() && c.lateConnectHealed.CompareAndSwap(false, true) {
+		if c.subscribed.Load() && c.lateConnectHealed.CompareAndSwap(false, true) {
 			c.scheduleCacheHeal(cacheHealCh, "startup_timeout_boundary")
 		}
 		c.logError("Timed out waiting for PostgreSQL cluster listener subscription; continuing startup in degraded mode. If PostgreSQL is behind PgBouncer or RDS Proxy in transaction pooling mode, configure ClusterSettings.ListenerDataSource with a direct session-mode primary PostgreSQL DSN.",
@@ -487,6 +519,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 	c.started = false
 	c.startedAtomic.Store(false)
 	c.connected.Store(false)
+	c.subscribed.Store(false)
 
 	broadcastCh := c.activeBroadcastCh
 
@@ -509,11 +542,49 @@ func (c *Cluster) StopInterNodeCommunication() {
 	}
 	c.writeCancel()
 
-	// 3. Cancel listener/presence/discovery/leader/cleanup/fast-lane/cache-heal loops and close pq.Listener.
+	// 3. Cancel listener/presence/discovery/leader/cleanup/fast-lane/cache-heal loops and
+	//    close pq.Listener with a bounded wait so a blackholed TCP socket holding pq.Listener's
+	//    internal lock cannot wedge shutdown indefinitely.
 	c.runCancel()
-	if c.listener != nil {
-		_ = c.listener.Close()
-		c.listener = nil
+	listener := c.listener
+	c.listener = nil
+	subscribeDone := c.subscribeDone
+	c.subscribeDone = nil
+
+	var closeDone chan struct{}
+	if listener != nil {
+		closeDone = make(chan struct{})
+		go func() {
+			_ = listener.Close()
+			close(closeDone)
+		}()
+	}
+
+	if closeDone != nil || subscribeDone != nil {
+		closeWait := c.listenerCloseWaitTimeout
+		if closeWait <= 0 {
+			closeWait = defaultListenerCloseWaitTimeout
+		}
+		closeTimer := time.NewTimer(closeWait)
+		waitListenerShutdown := func() {
+			defer closeTimer.Stop()
+			for closeDone != nil || subscribeDone != nil {
+				select {
+				case <-closeDone:
+					closeDone = nil
+				case <-subscribeDone:
+					subscribeDone = nil
+				case <-closeTimer.C:
+					c.logWarn("Timed out waiting for PostgreSQL cluster listener shutdown",
+						mlog.Duration("timeout", closeWait),
+						mlog.Bool("close_pending", closeDone != nil),
+						mlog.Bool("subscribe_pending", subscribeDone != nil),
+					)
+					return
+				}
+			}
+		}
+		waitListenerShutdown()
 	}
 
 	// 4. Wait for all background goroutines (including presenceLoop, fastLaneWorker,
@@ -756,7 +827,7 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 		return fmt.Errorf("%w: size exceeds limit %d", errPayloadTooLarge, c.maxPayloadBytes)
 	}
 
-	db := c.host.MasterDB()
+	db := c.masterDB()
 	if db == nil {
 		return errMasterDBNotReady
 	}
@@ -850,7 +921,7 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 }
 
 func (c *Cluster) fetchOverflowPayload(ctx context.Context, refID string) ([]byte, error) {
-	db := c.host.MasterDB()
+	db := c.masterDB()
 	if db == nil {
 		return nil, errMasterDBNotReady
 	}
@@ -863,7 +934,7 @@ func (c *Cluster) fetchOverflowPayload(ctx context.Context, refID string) ([]byt
 }
 
 func (c *Cluster) deleteOverflowPayload(ctx context.Context, refID string) {
-	db := c.host.MasterDB()
+	db := c.masterDB()
 	if db == nil || refID == "" {
 		return
 	}
@@ -889,7 +960,7 @@ func (c *Cluster) handleListenerEvent(
 		if markConnected != nil {
 			markConnected()
 		}
-		if c.startupTimedOut.Load() && c.lateConnectHealed.CompareAndSwap(false, true) {
+		if c.startupTimedOut.Load() && c.subscribed.Load() && c.lateConnectHealed.CompareAndSwap(false, true) {
 			c.scheduleCacheHeal(cacheHealCh, "late_connect")
 		}
 	case pq.ListenerEventDisconnected:
@@ -953,24 +1024,14 @@ func (c *Cluster) listenerLoop(
 	fastLaneCh chan<- wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
-	rawDSN string,
 ) {
 	defer c.wg.Done()
-
-	pingTicker := time.NewTicker(c.listenerPingInterval)
-	defer pingTicker.Stop()
 
 	notifyCh := listener.NotificationChannel()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-pingTicker.C:
-			if err := listener.Ping(); err != nil && ctx.Err() == nil {
-				c.logDebug("Cluster PostgreSQL listener ping failed",
-					mlog.String("error", redactDSN(err.Error(), rawDSN)),
-				)
-			}
 		case n, ok := <-notifyCh:
 			if !ok {
 				return
@@ -980,6 +1041,42 @@ func (c *Cluster) listenerLoop(
 				continue
 			}
 			c.routeNotification(ctx, n, fastLaneCh, cacheHealCh, selfNodeID)
+		}
+	}
+}
+
+func (c *Cluster) listenerPingLoop(
+	ctx context.Context,
+	listener *pq.Listener,
+	rawDSN string,
+) {
+	defer c.wg.Done()
+
+	pingTicker := time.NewTicker(c.listenerPingInterval)
+	defer pingTicker.Stop()
+
+	var pingInFlight atomic.Bool
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-pingTicker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			if !pingInFlight.CompareAndSwap(false, true) {
+				continue
+			}
+			// Run listener.Ping() in a non-wg goroutine so a blackholed TCP socket
+			// cannot block c.wg.Wait() during shutdown.
+			go func() {
+				defer pingInFlight.Store(false)
+				if err := listener.Ping(); err != nil && ctx.Err() == nil {
+					c.logDebug("Cluster PostgreSQL listener ping failed",
+						mlog.String("error", redactDSN(err.Error(), rawDSN)),
+					)
+				}
+			}()
 		}
 	}
 }
@@ -1134,7 +1231,7 @@ func (c *Cluster) cleanupLoop(ctx context.Context) {
 }
 
 func (c *Cluster) cleanupExpiredEvents(ctx context.Context) (int64, error) {
-	db := c.host.MasterDB()
+	db := c.masterDB()
 	if db == nil {
 		return 0, errMasterDBNotReady
 	}
@@ -1142,7 +1239,11 @@ func (c *Cluster) cleanupExpiredEvents(ctx context.Context) (int64, error) {
 	res, err := db.ExecContext(ctx, `
 		DELETE FROM clusterevents
 		WHERE id IN (
-			SELECT id FROM clusterevents WHERE createat < $1 LIMIT $2
+			SELECT id FROM clusterevents
+			WHERE createat < $1
+			ORDER BY createat
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
 		)
 	`, cutoff, cleanupBatchLimit)
 	if err != nil {

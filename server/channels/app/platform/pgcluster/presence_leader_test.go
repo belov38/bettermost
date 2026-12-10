@@ -6,6 +6,7 @@ package pgcluster
 import (
 	"database/sql"
 	"encoding/json"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -19,9 +20,12 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
+	"github.com/mattermost/mattermost/server/v8/channels/app/platform"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 	"github.com/mattermost/mattermost/server/v8/channels/store/sqlstore"
 	"github.com/mattermost/mattermost/server/v8/channels/store/storetest"
+	"github.com/mattermost/mattermost/server/v8/channels/testlib"
+	"github.com/mattermost/mattermost/server/v8/config"
 )
 
 type presenceTestHost struct {
@@ -749,4 +753,110 @@ func TestGracefulByeIsStrictlyFinalBeacon(t *testing.T) {
 	require.Len(t, infos, 1)
 	assert.Equal(t, "node-a", infos[0].Id)
 	assert.Empty(t, nodeA.livePeerIDs())
+}
+
+func TestPlatformHostNilStoreNoPanic(t *testing.T) {
+	// 1. Direct DatabaseTypeAndSchemaVersion on a bare PlatformService with Store == nil.
+	bareHost := newPlatformHost(&platform.PlatformService{Store: nil})
+	dbType, schemaVer, err := bareHost.DatabaseTypeAndSchemaVersion()
+	require.NoError(t, err)
+	assert.Empty(t, dbType)
+	assert.Empty(t, schemaVer)
+
+	// 2. Full PlatformService whose Store is nil (simulating early startup before Store init):
+	// both DatabaseTypeAndSchemaVersion() and GetMyClusterInfo() must not panic.
+	tmpDir := t.TempDir()
+	cfgStore := config.NewTestMemoryStore()
+	cfg := cfgStore.Get()
+	*cfg.FileSettings.Directory = filepath.Join(tmpDir, "data")
+	*cfg.PluginSettings.Directory = filepath.Join(tmpDir, "plugins")
+	*cfg.PluginSettings.ClientDirectory = filepath.Join(tmpDir, "webapp")
+	*cfg.PluginSettings.AutomaticPrepackagedPlugins = false
+	*cfg.LogSettings.EnableSentry = false
+	*cfg.LogSettings.EnableConsole = false
+	*cfg.LogSettings.EnableFile = false
+	*cfg.ServiceSettings.ListenAddress = "localhost:0"
+	*cfg.EmailSettings.EnableEmailBatching = false
+
+	mockStore := testlib.GetMockStoreForSetupFunctions()
+	ps, err := platform.New(
+		platform.ServiceConfig{},
+		platform.ConfigStore(cfgStore),
+		platform.StoreOverride(mockStore),
+		platform.DisableGlobalLogger(),
+	)
+	require.NoError(t, err)
+	require.NoError(t, ps.Start(nil))
+	t.Cleanup(func() {
+		assert.NoError(t, ps.Shutdown())
+		assert.NoError(t, ps.ShutdownConfig())
+	})
+
+	// Clear ps.Store to exercise the nil-store guard end-to-end through New(ps).
+	origStore := ps.Store
+	ps.Store = nil
+	t.Cleanup(func() {
+		ps.Store = origStore
+	})
+
+	cluster := New(ps)
+	require.NotPanics(t, func() {
+		gotType, gotVer, gotErr := cluster.host.DatabaseTypeAndSchemaVersion()
+		assert.NoError(t, gotErr)
+		assert.Empty(t, gotType)
+		assert.Empty(t, gotVer)
+
+		info := cluster.GetMyClusterInfo()
+		require.NotNil(t, info)
+		assert.Equal(t, ps.NodeID(), info.Id)
+		assert.Empty(t, info.SchemaVersion)
+		assert.NotEmpty(t, info.Hostname)
+		assert.NotEmpty(t, info.IPAddress)
+	})
+}
+
+type countingSchemaHost struct {
+	*fakeHost
+	calls         atomic.Int64
+	schemaVersion atomic.Pointer[string]
+}
+
+func (h *countingSchemaHost) DatabaseTypeAndSchemaVersion() (string, string, error) {
+	h.calls.Add(1)
+	if p := h.schemaVersion.Load(); p != nil {
+		return model.DatabaseDriverPostgres, *p, nil
+	}
+	return model.DatabaseDriverPostgres, "", nil
+}
+
+func TestGetMyClusterInfoCachesSchemaVersion(t *testing.T) {
+	base := newFakeHost(t, nil, "node-cache", "schema-cache-test", "", "")
+	host := &countingSchemaHost{fakeHost: base}
+	cluster := NewWithHost(host)
+
+	// Empty schemaVersion (e.g. before Store init) must not be cached.
+	info0 := cluster.GetMyClusterInfo()
+	assert.Empty(t, info0.SchemaVersion)
+	assert.Equal(t, int64(1), host.calls.Load())
+
+	v251 := "251"
+	host.schemaVersion.Store(&v251)
+
+	// First non-empty read populates cache; subsequent reads within TTL must not re-query.
+	for range 5 {
+		info := cluster.GetMyClusterInfo()
+		assert.Equal(t, "251", info.SchemaVersion)
+	}
+	assert.Equal(t, int64(2), host.calls.Load(), "schemaVersion must be cached across repeated GetMyClusterInfo calls")
+
+	// After TTL expiry, next call refreshes schemaVersion.
+	v252 := "252"
+	host.schemaVersion.Store(&v252)
+	cluster.schemaVersionMu.Lock()
+	cluster.cachedSchemaVersionExp = time.Now().Add(-time.Second)
+	cluster.schemaVersionMu.Unlock()
+
+	infoRefreshed := cluster.GetMyClusterInfo()
+	assert.Equal(t, "252", infoRefreshed.SchemaVersion)
+	assert.Equal(t, int64(3), host.calls.Load(), "expired schemaVersion cache must refresh from host")
 }

@@ -12,10 +12,13 @@ import (
 
 func init() {
 	platform.RegisterClusterInterface(func(ps *platform.PlatformService) einterfaces.ClusterInterface {
-		if ps == nil || ps.Config() == nil {
+		if ps == nil {
 			return nil
 		}
 		cfg := ps.Config()
+		if cfg == nil {
+			return nil
+		}
 		if !model.SafeDereference(cfg.ClusterSettings.Enable) {
 			return nil
 		}

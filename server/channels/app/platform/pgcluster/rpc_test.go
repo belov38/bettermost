@@ -11,10 +11,12 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -798,4 +800,68 @@ func TestLateAndMismatchedRPCReplySafety(t *testing.T) {
 	pendingLen := len(nodeA.pending)
 	nodeA.pendingMu.Unlock()
 	assert.Equal(t, 0, pendingLen, "pending RPC map must be empty after late/mismatched replies")
+}
+
+func TestTruncateWireErrUTF8AndMaxInlineBudget(t *testing.T) {
+	require.Equal(t, 1024, maxWireErrBytes)
+
+	// Short strings pass through unchanged.
+	short := "short error 世 😀"
+	assert.Equal(t, short, truncateWireErr(short))
+
+	// Multi-byte UTF-8 runes straddling the 1024-byte boundary must never be split mid-rune.
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"3-byte CJK at 1023", strings.Repeat("a", 1023) + "世" + "tail"},
+		{"3-byte CJK at 1022", strings.Repeat("a", 1022) + "世" + "tail"},
+		{"3-byte CJK exact end 1024", strings.Repeat("a", 1021) + "世" + "tail"},
+		{"4-byte emoji at 1023", strings.Repeat("a", 1023) + "😀" + "tail"},
+		{"4-byte emoji at 1022", strings.Repeat("a", 1022) + "😀" + "tail"},
+		{"4-byte emoji at 1021", strings.Repeat("a", 1021) + "😀" + "tail"},
+		{"4-byte emoji exact end 1024", strings.Repeat("a", 1020) + "😀" + "tail"},
+		{"all 3-byte CJK", strings.Repeat("世", 500)},
+		{"all 4-byte emoji", strings.Repeat("😀", 400)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateWireErr(tc.input)
+			assert.LessOrEqual(t, len(got), maxWireErrBytes)
+			assert.True(t, utf8.ValidString(got), "truncated wire error must remain valid UTF-8")
+			assert.True(t, strings.HasPrefix(tc.input, got), "truncated string must be a valid prefix of the input")
+			// Ensure we kept as many complete runes as fit (within 3 bytes of maxWireErrBytes).
+			assert.Greater(t, len(got), maxWireErrBytes-4)
+		})
+	}
+
+	// Worst-case 6x JSON escaping (<, >, &, NUL/control bytes) must marshal cleanly within maxInlineNotifyBytes.
+	worstCases := []string{
+		strings.Repeat("<", 2000),
+		strings.Repeat(">", 2000),
+		strings.Repeat("&", 2000),
+		strings.Repeat("\x00\x01\x1f<>&", 500),
+	}
+	for _, raw := range worstCases {
+		truncated := truncateWireErr(raw)
+		assert.True(t, utf8.ValidString(truncated))
+		assert.LessOrEqual(t, len(truncated), maxWireErrBytes)
+
+		env := &wireEnvelope{
+			Version:  wireVersion,
+			Kind:     kindRPCResult,
+			SourceID: model.NewId(),
+			ReqID:    model.NewId(),
+			Op:       rpcOpGenerateSupportPacket,
+			Err:      truncated,
+		}
+		encoded, err := encodeWireEnvelope(env)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, len(encoded), maxInlineNotifyBytes,
+			"worst-case escaped wire error envelope must fit within maxInlineNotifyBytes (%d)", maxInlineNotifyBytes)
+
+		decoded, err := decodeWireEnvelope(string(encoded))
+		require.NoError(t, err)
+		assert.Equal(t, truncated, decoded.Err)
+	}
 }

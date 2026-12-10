@@ -304,6 +304,11 @@ func TestChannelNamingAndNormalization(t *testing.T) {
 	assert.NotContains(t, redactDSN("parse postgres://alice:topsecret@db:5432/bm", ""), "topsecret")
 	assert.NotContains(t, redactDSN("connect failed: user=alice password=topsecret host=db", ""), "topsecret")
 	assert.NotContains(t, redactDSN("connect failed: user=alice password='my secret' host=db", ""), "my secret")
+	redactedEscaped := redactDSN("connect failed: user=alice password='a\\'b' host=db", "")
+	assert.NotContains(t, redactedEscaped, "a\\'b")
+	assert.NotContains(t, redactedEscaped, "b'")
+	assert.Contains(t, redactedEscaped, "password=****")
+	assert.Contains(t, redactedEscaped, "host=db")
 	assert.NotContains(t, redactDSN("err for raw-dsn-value", "raw-dsn-value"), "raw-dsn-value")
 
 	// Verify cache invalidation envelope classification.
@@ -1037,6 +1042,7 @@ func TestHealthScoreAndReconnectCacheHealing(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for InvalidateAllCachesSkipSend on late connect")
 		}
+		assert.True(t, nodeB.subscribed.Load(), "late-connect cache heal must run only after LISTEN subscription completes")
 
 		require.Eventually(t, func() bool {
 			return nodeB.HealthScore() == 0
@@ -1359,4 +1365,148 @@ func TestStartupReadinessHealthScoreNoRace(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("StartInterNodeCommunication did not unblock when stopped concurrently")
 	}
+}
+
+func TestListenerPingConcurrentWithNotifyBurstNoDeadlock(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostB := newFakeHost(t, db, "node-b", "ping-burst-test", dsn, "")
+	nodeB := NewWithHost(hostB)
+	// Fast ping ticker exercises listenerPingLoop continuously during the burst.
+	nodeB.listenerPingInterval = 10 * time.Millisecond
+
+	const totalMessages = 150
+	var recvMu sync.Mutex
+	received := make(map[string]struct{}, totalMessages)
+	allReceived := make(chan struct{})
+	var allOnce sync.Once
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		recvMu.Lock()
+		received[string(msg.Data)] = struct{}{}
+		done := len(received) == totalMessages
+		recvMu.Unlock()
+		if done {
+			allOnce.Do(func() { close(allReceived) })
+		}
+	})
+
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	require.Equal(t, 0, nodeB.HealthScore())
+
+	// Concurrently fire explicit listener.Ping() calls alongside listenerPingLoop while
+	// a >100-message pg_notify burst lands in a single PostgreSQL transaction (far exceeding
+	// pq.Listener's 32+32=64 notification buffer).
+	pingStop := make(chan struct{})
+	pingDone := make(chan struct{})
+	var pingSuccesses atomic.Int32
+	listener := nodeB.listener
+	require.NotNil(t, listener)
+	go func() {
+		defer close(pingDone)
+		for {
+			select {
+			case <-pingStop:
+				return
+			default:
+				if err := listener.Ping(); err == nil {
+					pingSuccesses.Add(1)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+	}()
+
+	// Emit all 150 notifications in a single transaction so PostgreSQL writes them
+	// back-to-back onto the listener's TCP socket ahead of ReadyForQuery.
+	tx, err := db.Begin()
+	require.NoError(t, err)
+	ch := nodeB.broadcastChannel()
+	for i := range totalMessages {
+		env := &wireEnvelope{
+			Version:  wireVersion,
+			Kind:     kindMessage,
+			SourceID: "node-a",
+			Event:    model.ClusterEventPublish,
+			Data:     []byte(fmt.Sprintf("burst-%03d", i)),
+		}
+		encoded, encErr := encodeWireEnvelope(env)
+		require.NoError(t, encErr)
+		_, execErr := tx.Exec("SELECT pg_notify($1, $2)", ch, string(encoded))
+		require.NoError(t, execErr)
+	}
+	require.NoError(t, tx.Commit())
+
+	select {
+	case <-allReceived:
+	case <-time.After(5 * time.Second):
+		recvMu.Lock()
+		gotCount := len(received)
+		recvMu.Unlock()
+		close(pingStop)
+		t.Fatalf("deadlock or incomplete delivery during concurrent Ping + %d-message burst: received %d/%d", totalMessages, gotCount, totalMessages)
+	}
+
+	close(pingStop)
+	select {
+	case <-pingDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("concurrent listener.Ping() goroutine deadlocked")
+	}
+	assert.Greater(t, pingSuccesses.Load(), int32(0), "at least one concurrent listener.Ping() must succeed")
+
+	recvMu.Lock()
+	assert.Len(t, received, totalMessages, "must deliver 100%% of burst notifications")
+	recvMu.Unlock()
+}
+
+func TestStopInterNodeCommunicationBoundedOnBlackholedSocket(t *testing.T) {
+	// Silent TCP server that accepts connections and never sends any bytes, simulating
+	// a blackholed socket while pq.Listener.connect() holds l.lock during startup handshake.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	var connMu sync.Mutex
+	var accepted []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		connMu.Lock()
+		for _, c := range accepted {
+			_ = c.Close()
+		}
+		connMu.Unlock()
+	})
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			connMu.Lock()
+			accepted = append(accepted, conn)
+			connMu.Unlock()
+		}
+	}()
+
+	blackholeDSN := fmt.Sprintf("postgres://mmuser:mostest_password@%s/mattermost_test?sslmode=disable", ln.Addr().String())
+	host := newFakeHost(t, nil, "node-blackhole", "blackhole-test", blackholeDSN, blackholeDSN)
+	node := NewWithHost(
+		host,
+		WithStartupWaitTimeout(100*time.Millisecond),
+		WithListenerReconnectBounds(50*time.Millisecond, 100*time.Millisecond),
+	)
+	node.listenerCloseWaitTimeout = 150 * time.Millisecond
+
+	node.StartInterNodeCommunication()
+	require.True(t, node.startupTimedOut.Load(), "startup must time out on blackholed TCP socket")
+
+	stopStart := time.Now()
+	node.StopInterNodeCommunication()
+	stopElapsed := time.Since(stopStart)
+
+	assert.Less(t, stopElapsed, 1500*time.Millisecond, "StopInterNodeCommunication must remain bounded on a blackholed pq.Listener socket")
+	assert.True(t, host.logger.hasEntryContaining("warn", "Timed out waiting for PostgreSQL cluster listener shutdown"),
+		"expected bounded listener shutdown timeout warning; logs:\n%s", host.logger.dumpAll())
 }

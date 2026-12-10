@@ -142,7 +142,7 @@ func (h *platformHost) GenerateSupportPacket(rctx request.CTX, options *model.Su
 }
 
 func (h *platformHost) DatabaseTypeAndSchemaVersion() (string, string, error) {
-	if h.ps == nil {
+	if h.ps == nil || h.ps.Store == nil {
 		return "", "", nil
 	}
 	return h.ps.DatabaseTypeAndSchemaVersion()
