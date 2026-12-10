@@ -30,6 +30,7 @@ import {
     unarchiveHarnessThread,
     wakeHarnessEnvironment,
 } from '@agents/actions/remote/harness';
+import AgentProviderIcon from '@agents/components/agent_provider_icon';
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
 import {useHarnessState} from '@agents/store/harness_store';
 import CompassIcon from '@components/compass_icon';
@@ -212,6 +213,15 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     cardTitle: {
         color: theme.centerChannelColor,
         ...typography('Heading', 200),
+    },
+    providerTitle: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 1,
+        gap: 6,
+    },
+    providerName: {
+        flexShrink: 1,
     },
     cardSub: {
         color: changeOpacity(theme.centerChannelColor, 0.64),
@@ -1207,9 +1217,16 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             testID={`agent_environment.provider.${prov.driver_kind}`}
                                         >
                                             <View style={styles.cardHeader}>
-                                                <Text style={styles.cardTitle}>
-                                                    {prov.display_name || formatDriverLabel(prov.driver_kind)}
-                                                </Text>
+                                                <View style={styles.providerTitle}>
+                                                    <AgentProviderIcon
+                                                        driverKind={prov.driver_kind}
+                                                        size={17}
+                                                        color={theme.centerChannelColor}
+                                                    />
+                                                    <Text style={[styles.cardTitle, styles.providerName]}>
+                                                        {prov.display_name || formatDriverLabel(prov.driver_kind)}
+                                                    </Text>
+                                                </View>
                                                 <View style={styles.chipWrap}>
                                                     {Boolean(prov.version) && (
                                                         <View style={styles.chip}>

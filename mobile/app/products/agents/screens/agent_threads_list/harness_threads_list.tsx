@@ -23,6 +23,7 @@ import {
     fetchHarnessProviders,
     fetchHarnessThreads,
 } from '@agents/actions/remote/harness';
+import AgentProviderIcon from '@agents/components/agent_provider_icon';
 import {consumePendingOpenAgentComposer, goToAgentEnvironment} from '@agents/screens/navigation';
 import {useHarnessState} from '@agents/store/harness_store';
 import CompassIcon from '@components/compass_icon';
@@ -167,6 +168,9 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         gap: 8,
     },
     providerChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
         paddingHorizontal: 12,
         paddingVertical: 6,
         borderRadius: 16,
@@ -469,8 +473,8 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                 style={({pressed}) => [styles.threadItem, pressed && {opacity: 0.72}]}
                 testID={`agent_threads_list.harness_thread.${item.id}`}
             >
-                <CompassIcon
-                    name='creation-outline'
+                <AgentProviderIcon
+                    driverKind={item.driver_kind}
                     size={22}
                     color={isActive ? theme.onlineIndicator : changeOpacity(theme.centerChannelColor, 0.56)}
                 />
@@ -655,6 +659,11 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                                             style={[styles.providerChip, selected && styles.providerChipSelected]}
                                             testID={`agent_threads_list.driver.${provider.driver_kind}`}
                                         >
+                                            <AgentProviderIcon
+                                                driverKind={provider.driver_kind}
+                                                size={16}
+                                                color={selected ? theme.buttonBg : changeOpacity(theme.centerChannelColor, 0.78)}
+                                            />
                                             <Text style={[styles.providerChipText, selected && styles.providerChipTextSelected]}>
                                                 {formatDriverLabel(provider.driver_kind)}
                                             </Text>
