@@ -259,6 +259,11 @@ func (c *Cluster) SendClusterMessageToNodeContext(ctx context.Context, nodeID st
 				ReqID:    msgID,
 				Data:     ciphertext,
 			}
+			if requiresP2PEncryption {
+				// Route encrypted agent runner commands/replies onto an independent lane so a
+				// stalled third-party plugin callback never blocks agent runner RPCs.
+				env.Op = "agent"
+			}
 			return c.sendEnvelope(sendCtx, targetCh, env, nil)
 		}
 		if requiresP2PEncryption {
@@ -279,7 +284,7 @@ func (c *Cluster) SendClusterMessageToNodeContext(ctx context.Context, nodeID st
 	return c.sendEnvelope(sendCtx, targetCh, env, nil)
 }
 
-func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
+func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope, workerWG *sync.WaitGroup) {
 	p2pKey := c.clusterP2PEncKey()
 	if len(p2pKey) == 0 {
 		c.logWarn("Dropping encrypted P2P cluster message: encryption key unavailable",
@@ -298,10 +303,10 @@ func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
 	// Executes on the dedicated per-sender p2pWorker shard: overflow SELECTs stay off the
 	// shared cache/WS fast lane while preserving strict per-sender FIFO ordering across
 	// interleaved overflow and inline P2P messages.
-	c.processP2PEnvelope(ctx, p2pKey, env)
+	c.processP2PEnvelope(ctx, p2pKey, env, workerWG)
 }
 
-func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wireEnvelope) {
+func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wireEnvelope, workerWG *sync.WaitGroup) {
 	ciphertext := env.Data
 	fetchedOverflow := false
 	if env.Overflow && env.RefID != "" {
@@ -354,13 +359,14 @@ func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wir
 		select {
 		case c.p2pCleanupSem <- struct{}{}:
 			refID := env.RefID
-			rpcWG := c.rpcWG
-			if rpcWG != nil {
-				rpcWG.Add(1)
+			// Register cleanup on the parent p2pWorker's WaitGroup (whose count is guaranteed >= 1
+			// while this worker is executing) rather than rpcWG, preventing concurrent Add/Wait races.
+			if workerWG != nil {
+				workerWG.Add(1)
 			}
 			go func() {
-				if rpcWG != nil {
-					defer rpcWG.Done()
+				if workerWG != nil {
+					defer workerWG.Done()
 				}
 				defer func() { <-c.p2pCleanupSem }()
 				delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)

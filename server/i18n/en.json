@@ -390,6 +390,11 @@
     "description": "HTTP 503 error returned during a rolling upgrade when a command targets a runner connected to an older cluster node that lacks Slice 1B agent routing capability."
   },
   {
+    "id": "api.agent_harness.peer_unavailable.app_error",
+    "translation": "Unable to reach the cluster node hosting your personal agent runner. Please retry.",
+    "description": "HTTP 503 error returned when the cluster node owning the user's personal agent runner is temporarily unreachable or not yet discovered."
+  },
+  {
     "id": "api.agent_harness.permission.app_error",
     "translation": "You do not have permission to access this agent resource.",
     "description": "API error returned when a user attempts to access or modify another user's private AI agent thread, run, or runtime request."

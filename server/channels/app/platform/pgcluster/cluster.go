@@ -143,6 +143,7 @@ type Cluster struct {
 
 	fastLaneQueues []chan *wireEnvelope
 	p2pQueues      []chan *wireEnvelope
+	agentP2PQueues []chan *wireEnvelope
 	cacheHealCh    chan struct{}
 	helloWakeCh    chan struct{}
 	rpcSem         chan struct{}
@@ -431,12 +432,15 @@ func (c *Cluster) StartInterNodeCommunication() {
 	workerCount := max(runtime.NumCPU(), 4)
 	fastLaneQueues := make([]chan *wireEnvelope, workerCount)
 	p2pQueues := make([]chan *wireEnvelope, workerCount)
+	agentP2PQueues := make([]chan *wireEnvelope, workerCount)
 	for i := range workerCount {
 		fastLaneQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
 		p2pQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
+		agentP2PQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
 	}
 	c.fastLaneQueues = fastLaneQueues
 	c.p2pQueues = p2pQueues
+	c.agentP2PQueues = agentP2PQueues
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
 	cacheHealDone := make(chan struct{})
@@ -504,10 +508,16 @@ func (c *Cluster) StartInterNodeCommunication() {
 		p2pWG.Add(1)
 		go c.p2pWorker(runCtx, p2pQ, p2pWG)
 	}
+	// Keep encrypted agent runner commands/replies on their own sharded lane so a stalled plugin
+	// callback on p2pQueues cannot head-of-line block runner RPCs from the same sender.
+	for _, agentQ := range agentP2PQueues {
+		p2pWG.Add(1)
+		go c.p2pWorker(runCtx, agentQ, p2pWG)
+	}
 
 	// Start listener notification reader (strictly draining notifyCh; never calls listener.Ping).
 	c.wg.Add(1)
-	go c.listenerLoop(runCtx, listener, fastLaneQueues, p2pQueues, cacheHealCh, nodeID)
+	go c.listenerLoop(runCtx, listener, fastLaneQueues, p2pQueues, agentP2PQueues, cacheHealCh, nodeID)
 
 	// Start separate periodic listener Ping loop so Ping() can never deadlock listenerLoop.
 	c.wg.Add(1)
@@ -1347,6 +1357,7 @@ func (c *Cluster) listenerLoop(
 	listener *pq.Listener,
 	fastLaneQueues []chan *wireEnvelope,
 	p2pQueues []chan *wireEnvelope,
+	agentP2PQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1365,7 +1376,7 @@ func (c *Cluster) listenerLoop(
 				// lib/pq emits a nil notification after ListenerEventReconnected.
 				continue
 			}
-			c.routeNotification(ctx, n, fastLaneQueues, p2pQueues, cacheHealCh, selfNodeID)
+			c.routeNotification(ctx, n, fastLaneQueues, p2pQueues, agentP2PQueues, cacheHealCh, selfNodeID)
 		}
 	}
 }
@@ -1411,6 +1422,7 @@ func (c *Cluster) routeNotification(
 	n *pq.Notification,
 	fastLaneQueues []chan *wireEnvelope,
 	p2pQueues []chan *wireEnvelope,
+	agentP2PQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1455,12 +1467,17 @@ func (c *Cluster) routeNotification(
 			)
 			return
 		}
-		q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
+		targetQueues := p2pQueues
+		if env.Op == "agent" && len(agentP2PQueues) > 0 {
+			targetQueues = agentP2PQueues
+		}
+		q := targetQueues[fastLaneShardIndex(env.SourceID, len(targetQueues))]
 		select {
 		case q <- env:
 		default:
 			c.logWarn("Cluster inbound P2P queue full; dropping P2P notification",
 				mlog.String("source_id", env.SourceID),
+				mlog.String("op", env.Op),
 			)
 		}
 	case kindRef:
@@ -1550,7 +1567,7 @@ func (c *Cluster) p2pWorker(ctx context.Context, p2pCh <-chan *wireEnvelope, wg 
 				continue
 			}
 			if env.Kind == kindP2P {
-				c.handleP2PEnvelope(ctx, *env)
+				c.handleP2PEnvelope(ctx, *env, wg)
 			} else {
 				c.handleFastLaneEnvelope(ctx, *env)
 			}
@@ -1614,7 +1631,7 @@ func (c *Cluster) handleFastLaneEnvelope(ctx context.Context, env wireEnvelope) 
 		}
 		c.dispatchClusterMessage(msg)
 	case kindP2P:
-		c.handleP2PEnvelope(ctx, env)
+		c.handleP2PEnvelope(ctx, env, nil)
 	case kindHello, kindPing, kindBye:
 		c.handlePresenceEnvelope(ctx, env)
 	case kindConfig:

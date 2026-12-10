@@ -1686,6 +1686,14 @@ func TestP2PStalledPluginHandlerDoesNotHangClusterShutdown(t *testing.T) {
 		<-release
 	})
 
+	agentDelivered := make(chan struct{}, 1)
+	nodeB.RegisterClusterMessageHandler(agentRunnerCmdEvent, func(_ *model.ClusterMessage) {
+		select {
+		case agentDelivered <- struct{}{}:
+		default:
+		}
+	})
+
 	nodeA.StartInterNodeCommunication()
 	t.Cleanup(nodeA.StopInterNodeCommunication)
 	nodeB.StartInterNodeCommunication()
@@ -1705,9 +1713,31 @@ func TestP2PStalledPluginHandlerDoesNotHangClusterShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for stalled plugin handler to start on nodeB")
 	}
 
+	// While the plugin callback from nodeA is stalled on p2pQueues, an encrypted agent runner
+	// command from the same sender must still be delivered promptly on the independent agent lane.
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: agentRunnerCmdEvent,
+		Props: map[string]string{"seq": "agent-1"},
+		Data:  []byte(`{"op":"ping"}`),
+	}))
+	select {
+	case <-agentDelivered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("encrypted agent runner command was blocked behind a stalled plugin callback from the same sender")
+	}
+
 	// Shutdown MUST complete cleanly within the bounded shutdown timeout while handler is still blocked.
 	start := time.Now()
-	nodeB.Shutdown()
+	shutdownDone := make(chan struct{})
+	go func() {
+		nodeB.Shutdown()
+		close(shutdownDone)
+	}()
+	select {
+	case <-shutdownDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown hung beyond bounded timeout while a plugin handler was stalled")
+	}
 	elapsed := time.Since(start)
 	assert.Less(t, elapsed, 2*time.Second, "Shutdown must stay bounded when a plugin handler is stalled (took %v)", elapsed)
 }
@@ -2013,7 +2043,16 @@ func TestP2PLegacyUntaggedKindRefStalledPluginDoesNotHangShutdown(t *testing.T) 
 	}
 
 	start := time.Now()
-	nodeB.Shutdown()
+	shutdownDone := make(chan struct{})
+	go func() {
+		nodeB.Shutdown()
+		close(shutdownDone)
+	}()
+	select {
+	case <-shutdownDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown hung beyond bounded timeout while a legacy untagged kindRef plugin callback was stalled")
+	}
 	assert.Less(t, time.Since(start), 2*time.Second,
 		"Shutdown must stay bounded when a legacy untagged kindRef plugin callback is stalled")
 }

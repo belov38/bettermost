@@ -1419,6 +1419,11 @@ func TestAgentHarnessPeerRoutingUnsupportedErrorMapping(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, appErr.StatusCode)
 	assert.Equal(t, "api.agent_harness.peer_routing_unsupported.app_error", appErr.Id)
 
+	peerErr := mapHarnessError("Api4.test", agents.ErrPeerUnavailable)
+	require.NotNil(t, peerErr)
+	assert.Equal(t, http.StatusServiceUnavailable, peerErr.StatusCode)
+	assert.Equal(t, "api.agent_harness.peer_unavailable.app_error", peerErr.Id)
+
 	authErr := agents.ProviderAuthErrorToAppError("Api4.test", agents.ErrPeerRoutingUnsupported)
 	require.NotNil(t, authErr)
 	assert.Equal(t, http.StatusServiceUnavailable, authErr.StatusCode)

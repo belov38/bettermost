@@ -2561,7 +2561,7 @@ func (s *SqlAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(
 		Set("resolvedat", resolvedAt).
 		Where(where)
 
-	res, err := s.GetMaster().ExecBuilder(query)
+	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
 	if err != nil {
 		return false, errors.Wrapf(err, "failed to resolve AgentRuntimeRequest id=%s for env=%s", id, envID)
 	}
@@ -2579,7 +2579,7 @@ func (s *SqlAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(
 		Select("status").
 		From(agentRuntimeRequestsTable).
 		Where(sq.Eq{"id": id})
-	if err := s.GetMaster().GetBuilder(&existingStatus, checkQuery); err != nil {
+	if err := s.GetMaster().GetBuilderCtx(rctx.Context(), &existingStatus, checkQuery); err != nil {
 		if err == sql.ErrNoRows {
 			return false, store.NewErrNotFound("AgentRuntimeRequest", id)
 		}

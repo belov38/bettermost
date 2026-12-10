@@ -1554,6 +1554,14 @@ func TestCrossPod_ConcurrentApprovalsDuringOwnershipTransferDeliverAtMostOnce(t 
 		}
 		orch.Gateway().conns[env.Id] = fullConn
 		orch.Gateway().mu.Unlock()
+		restoreOrigConn := func() {
+			orch.Gateway().mu.Lock()
+			if orch.Gateway().conns[env.Id] == fullConn {
+				orch.Gateway().conns[env.Id] = origConn
+			}
+			orch.Gateway().mu.Unlock()
+		}
+		defer restoreOrigConn()
 
 		_, qErr := orch.RespondRuntimeRequest(rctx, reqID, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`))
 		require.ErrorIs(t, qErr, ErrRunnerQueueFull)
@@ -2291,6 +2299,13 @@ func TestRespondRuntimeRequest_DeliveryOutcomeRollbackAndPostClaimOwnershipHando
 		}
 		orch.Gateway().conns[env.Id] = ioConn
 		orch.Gateway().mu.Unlock()
+		defer func() {
+			orch.Gateway().mu.Lock()
+			if orch.Gateway().conns[env.Id] == ioConn {
+				orch.Gateway().conns[env.Id] = origConn
+			}
+			orch.Gateway().mu.Unlock()
+		}()
 		go func() {
 			msg := <-ioCh
 			msg.state.CompareAndSwap(outboundStatePending, outboundStateWriting)
@@ -2537,11 +2552,19 @@ func TestCrossPod_CancelAlwaysChecksDBOwnershipAndPreservesRunOnQueueFull(t *tes
 	fullCh <- outboundMsg{}
 	orchB.Gateway().mu.Lock()
 	origB := orchB.Gateway().conns[env.Id]
-	orchB.Gateway().conns[env.Id] = &runnerConn{
+	fullB := &runnerConn{
 		envID: origB.envID, ownerUserID: origB.ownerUserID, authTokenHash: origB.authTokenHash,
 		gen: origB.gen, sendCh: fullCh, doneCh: origB.doneCh,
 	}
+	orchB.Gateway().conns[env.Id] = fullB
 	orchB.Gateway().mu.Unlock()
+	defer func() {
+		orchB.Gateway().mu.Lock()
+		if orchB.Gateway().conns[env.Id] == fullB {
+			orchB.Gateway().conns[env.Id] = origB
+		}
+		orchB.Gateway().mu.Unlock()
+	}()
 
 	qErr := orchB.InterruptByResponsePost(rctx, run1.ResponsePostId)
 	require.ErrorIs(t, qErr, ErrRunnerQueueFull)
