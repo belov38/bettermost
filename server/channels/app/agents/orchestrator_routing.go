@@ -232,18 +232,27 @@ func (o *Orchestrator) sendSteerTurnToRunner(ctx context.Context, masterCtx requ
 	return ErrRunnerNotConnected
 }
 
-// sendInterruptTurnForCancel delivers server.interrupt_turn when stopping/archiving/deleting a run.
-// Local calls stay fire-and-forget; cross-pod calls use InterruptTurnSync with a short bounded timeout
-// so callers accurately know whether delivery failed and must fall back to cancelRunLocallyLocked.
+// sendInterruptTurnForCancel delivers server.interrupt_turn synchronously (waiting until
+// writePump finishes ws.WriteMessage on the current local connection generation, or via bounded
+// InterruptTurnSync across pods) so ArchiveThread, DeleteThread, and InterruptThread NEVER
+// expire approvals or archive/delete a thread if the socket closed before the interrupt frame
+// was actually written.
 func (o *Orchestrator) sendInterruptTurnForCancel(masterCtx request.CTX, envID string, payload ServerInterruptTurnPayload) error {
+	baseCtx := context.Background()
+	if masterCtx != nil && masterCtx.Context() != nil {
+		baseCtx = masterCtx.Context()
+	}
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		return o.gateway.SendCommand(envID, MsgServerInterruptTurn, payload)
+		connGen := o.gateway.CurrentConnGen(envID)
+		if connGen == 0 {
+			return ErrRunnerNotConnected
+		}
+		intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
+		defer cancel()
+		_, err := o.gateway.SendCommandSyncForGenWithOutcome(intCtx, envID, connGen, MsgServerInterruptTurn, payload)
+		return err
 	}
 	if target := o.resolveLivePeerForEnv(masterCtx, envID); target != "" {
-		baseCtx := context.Background()
-		if masterCtx != nil && masterCtx.Context() != nil {
-			baseCtx = masterCtx.Context()
-		}
 		intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
 		defer cancel()
 		return o.runnerRouter.InterruptTurnSync(intCtx, target, envID, payload)

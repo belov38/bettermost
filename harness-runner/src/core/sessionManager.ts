@@ -88,7 +88,8 @@ export class SessionManager {
   private readonly cachedSnapshots = new Map<AgentDriverKind, ProviderSnapshot>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly settledRunIds = new Set<string>();
-  private readonly respondedRequestIds = new Set<string>();
+  private readonly resolvedRequestIds = new Set<string>();
+  private readonly inFlightRequests = new Map<string, Promise<boolean>>();
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
   private readonly runAttachmentDirs = new Map<string, { readonly threadId: string; readonly dir: string }>();
   private readonly threadAttachmentDirs = new Map<string, Set<string>>();
@@ -563,22 +564,39 @@ export class SessionManager {
           return;
         }
         const dedupKey = p.request_id ? `${p.run_id}:${p.request_id}` : "";
-        if (dedupKey && this.respondedRequestIds.has(dedupKey)) {
-          this.log?.("info", "Ignoring duplicate server.respond_request", {
-            runId: p.run_id,
-            requestId: p.request_id,
-          });
-          return;
-        }
         if (dedupKey) {
-          if (this.respondedRequestIds.size >= MAX_RESPONDED_REQUEST_HISTORY) {
-            const oldest = this.respondedRequestIds.values().next().value;
-            if (oldest !== undefined) {
-              this.respondedRequestIds.delete(oldest);
+          while (true) {
+            if (this.resolvedRequestIds.has(dedupKey)) {
+              this.log?.("info", "Ignoring duplicate server.respond_request", {
+                runId: p.run_id,
+                requestId: p.request_id,
+              });
+              return;
             }
+            const inFlight = this.inFlightRequests.get(dedupKey);
+            if (inFlight) {
+              const prevSucceeded = await inFlight;
+              if (prevSucceeded) {
+                this.log?.("info", "Ignoring duplicate server.respond_request after in-flight success", {
+                  runId: p.run_id,
+                  requestId: p.request_id,
+                });
+                return;
+              }
+              continue;
+            }
+            break;
           }
-          this.respondedRequestIds.add(dedupKey);
         }
+        let resolveInFlight: ((succeeded: boolean) => void) | undefined;
+        let inFlightPromise: Promise<boolean> | undefined;
+        if (dedupKey) {
+          inFlightPromise = new Promise<boolean>((resolve) => {
+            resolveInFlight = resolve;
+          });
+          this.inFlightRequests.set(dedupKey, inFlightPromise);
+        }
+        let succeeded = false;
         try {
           await driver.respondRequest({
             requestId: p.request_id,
@@ -588,11 +606,23 @@ export class SessionManager {
             status: p.status,
             response: p.response,
           });
-        } catch (err) {
+          succeeded = true;
           if (dedupKey) {
-            this.respondedRequestIds.delete(dedupKey);
+            if (this.resolvedRequestIds.size >= MAX_RESPONDED_REQUEST_HISTORY) {
+              const oldest = this.resolvedRequestIds.values().next().value;
+              if (oldest !== undefined) {
+                this.resolvedRequestIds.delete(oldest);
+              }
+            }
+            this.resolvedRequestIds.add(dedupKey);
           }
-          throw err;
+        } finally {
+          if (dedupKey) {
+            if (this.inFlightRequests.get(dedupKey) === inFlightPromise) {
+              this.inFlightRequests.delete(dedupKey);
+            }
+            resolveInFlight?.(succeeded);
+          }
         }
         return;
       }

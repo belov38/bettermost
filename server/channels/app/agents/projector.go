@@ -1110,6 +1110,22 @@ func (p *Projector) FinalizeTerminalPostWithoutLiveStream(
 	return fullText, nil
 }
 
+// CaptureStreamText returns the currently buffered streamed text of an existing local live
+// stream WITHOUT inserting a new stream entry. Used by local offline cancellation before dropping
+// the stream so un-checkpointed streamed deltas are preserved in the finalized response post.
+func (p *Projector) CaptureStreamText(runID string) (string, bool) {
+	if p == nil || runID == "" {
+		return "", false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.streams[runID]
+	if !ok || st == nil {
+		return "", false
+	}
+	return st.text.String(), true
+}
+
 // DropRunStream marks any local in-memory stream entry for runID finalized and removes it from
 // p.streams without publishing WebSocket events. Used by terminal post repairs so an overlapping
 // repair never resurrects a live snapshot for a terminal run.

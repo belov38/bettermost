@@ -1148,11 +1148,53 @@ func (s *RetryLayerAgentHarnessStore) DeleteSchedule(rctx request.CTX, id string
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ArchiveThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, archivedAt int64, coveredRunIDs []string) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.ArchiveThreadIfNoUncoveredActiveRuns(rctx, id, archivedAt, coveredRunIDs)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteAt int64) error {
 
 	tries := 0
 	for {
 		err := s.AgentHarnessStore.DeleteThread(rctx, id, deleteAt)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) DeleteThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, deleteAt int64, coveredRunIDs []string, pendingPostErrorCode string) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.DeleteThreadIfNoUncoveredActiveRuns(rctx, id, deleteAt, coveredRunIDs, pendingPostErrorCode)
 		if err == nil {
 			return nil
 		}
@@ -2586,6 +2628,27 @@ func (s *RetryLayerAgentHarnessStore) UpdateSchedule(rctx request.CTX, schedule 
 	tries := 0
 	for {
 		result, err := s.AgentHarnessStore.UpdateSchedule(rctx, schedule)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.UpdateRunStatusFromExpected(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
 		if err == nil {
 			return result, nil
 		}

@@ -145,7 +145,9 @@ type AgentHarnessStore interface {
 	ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error)
 	UpdateThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error)
 	SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error
+	ArchiveThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, archivedAt int64, coveredRunIDs []string) error
 	DeleteThread(rctx request.CTX, id string, deleteAt int64) error
+	DeleteThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, deleteAt int64, coveredRunIDs []string, pendingPostErrorCode string) error
 
 	// Runs
 	SaveRun(rctx request.CTX, run *model.AgentRun) (*model.AgentRun, error)
@@ -156,6 +158,7 @@ type AgentHarnessStore interface {
 	ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error)
 	FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error
 	UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error
+	UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error)
 	CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error)
 	InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
 	InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error)

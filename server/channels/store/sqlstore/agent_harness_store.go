@@ -242,6 +242,10 @@ func (r *agentRunRow) toModel() (*model.AgentRun, error) {
 			return nil, errors.Wrap(err, "failed to unmarshal run usage")
 		}
 	}
+	errorCode := r.ErrorCode
+	if errorCode == "__bm_dispatched" {
+		errorCode = ""
+	}
 	return &model.AgentRun{
 		Id:             r.Id,
 		AgentThreadId:  r.AgentThreadId,
@@ -251,7 +255,7 @@ func (r *agentRunRow) toModel() (*model.AgentRun, error) {
 		DriverKind:     model.AgentDriverKind(r.DriverKind),
 		Model:          r.Model,
 		Status:         model.AgentRunStatus(r.Status),
-		ErrorCode:      r.ErrorCode,
+		ErrorCode:      errorCode,
 		ErrorMessage:   r.ErrorMessage,
 		Usage:          usage,
 		StartedAt:      r.StartedAt,
@@ -1606,6 +1610,72 @@ func (s *SqlAgentHarnessStore) SetThreadArchived(rctx request.CTX, id string, ar
 	return nil
 }
 
+func (s *SqlAgentHarnessStore) ArchiveThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, archivedAt int64, coveredRunIDs []string) error {
+	if archivedAt <= 0 {
+		archivedAt = model.GetMillis()
+	}
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	// Acquire FOR UPDATE on agentthreads (mutually exclusive with SaveRun's FOR SHARE) so no peer
+	// can admit a new run while we verify active runs and commit ArchivedAt.
+	lockThreadQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"id": id, "deleteat": 0}).
+		Suffix("FOR UPDATE")
+	var lockedID string
+	if err = tx.GetBuilder(&lockedID, lockThreadQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = store.NewErrNotFound("AgentThread", id)
+			return err
+		}
+		return errors.Wrapf(err, "failed to lock AgentThread id=%s for archive", id)
+	}
+
+	var activeIDs []string
+	activeQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentRunsTable).
+		Where(sq.Eq{
+			"agentthreadid": id,
+			"status":        activeAgentRunStatuses,
+		})
+	if err = tx.SelectBuilder(&activeIDs, activeQuery); err != nil {
+		return errors.Wrapf(err, "failed to check active runs on ArchiveThread id=%s", id)
+	}
+	covered := make(map[string]struct{}, len(coveredRunIDs))
+	for _, rid := range coveredRunIDs {
+		covered[rid] = struct{}{}
+	}
+	for _, rid := range activeIDs {
+		if _, ok := covered[rid]; !ok {
+			err = store.ErrAgentThreadHasActiveRuns
+			return err
+		}
+	}
+
+	updQuery := s.getQueryBuilder().
+		Update(agentThreadsTable).
+		Set("archivedat", archivedAt).
+		Set("updateat", archivedAt).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+	if _, err = tx.ExecBuilder(updQuery); err != nil {
+		return errors.Wrapf(err, "failed to archive AgentThread id=%s", id)
+	}
+	if err = tx.Commit(); err != nil {
+		return errors.Wrap(err, "commit_transaction")
+	}
+	return nil
+}
+
 func (s *SqlAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteAt int64) error {
 	if deleteAt <= 0 {
 		deleteAt = model.GetMillis()
@@ -1640,6 +1710,106 @@ func (s *SqlAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteA
 		Update(agentRunsTable).
 		Set("status", string(model.AgentRunStatusInterrupted)).
 		Set("errorcode", "thread_deleted").
+		Set("errormessage", "Thread was deleted").
+		Set("completedat", deleteAt).
+		Where(sq.Eq{
+			"agentthreadid": id,
+			"status":        activeAgentRunStatuses,
+		})
+	if _, err = tx.ExecBuilder(interruptRunsQuery); err != nil {
+		return errors.Wrapf(err, "failed to interrupt active AgentRuns on DeleteThread id=%s", id)
+	}
+
+	cancelReqsQuery := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusCancelled)).
+		Set("resolvedat", deleteAt).
+		Where(sq.Eq{
+			"agentthreadid": id,
+			"status":        string(model.AgentRuntimeRequestStatusPending),
+		})
+	if _, err = tx.ExecBuilder(cancelReqsQuery); err != nil {
+		return errors.Wrapf(err, "failed to cancel pending AgentRuntimeRequests on DeleteThread id=%s", id)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return errors.Wrap(err, "commit_transaction")
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) DeleteThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, deleteAt int64, coveredRunIDs []string, pendingPostErrorCode string) error {
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+	runErrCode := strings.TrimSpace(pendingPostErrorCode)
+	if runErrCode == "" {
+		runErrCode = "thread_deleted"
+	}
+
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	// Acquire FOR UPDATE on agentthreads (mutually exclusive with SaveRun's FOR SHARE) so a peer
+	// cannot admit a new active run between our active-run scan and soft-delete commit.
+	lockThreadQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"id": id, "deleteat": 0}).
+		Suffix("FOR UPDATE")
+	var lockedID string
+	if err = tx.GetBuilder(&lockedID, lockThreadQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = store.NewErrNotFound("AgentThread", id)
+			return err
+		}
+		return errors.Wrapf(err, "failed to lock AgentThread id=%s for delete", id)
+	}
+
+	var activeIDs []string
+	activeQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentRunsTable).
+		Where(sq.Eq{
+			"agentthreadid": id,
+			"status":        activeAgentRunStatuses,
+		})
+	if err = tx.SelectBuilder(&activeIDs, activeQuery); err != nil {
+		return errors.Wrapf(err, "failed to check active runs on DeleteThread id=%s", id)
+	}
+	covered := make(map[string]struct{}, len(coveredRunIDs))
+	for _, rid := range coveredRunIDs {
+		covered[rid] = struct{}{}
+	}
+	for _, rid := range activeIDs {
+		if _, ok := covered[rid]; !ok {
+			err = store.ErrAgentThreadHasActiveRuns
+			return err
+		}
+	}
+
+	delThreadQuery := s.getQueryBuilder().
+		Update(agentThreadsTable).
+		Set("deleteat", deleteAt).
+		Set("updateat", deleteAt).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+	if _, err = tx.ExecBuilder(delThreadQuery); err != nil {
+		return errors.Wrapf(err, "failed to delete AgentThread id=%s", id)
+	}
+
+	// Transition any remaining covered active runs with the durable post-repair marker so the
+	// soft-deleted-thread repair sweep finalizes their response posts cleanly.
+	interruptRunsQuery := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(model.AgentRunStatusInterrupted)).
+		Set("errorcode", runErrCode).
 		Set("errormessage", "Thread was deleted").
 		Set("completedat", deleteAt).
 		Where(sq.Eq{
@@ -1713,17 +1883,18 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 	}
 	defer finalizeTransactionX(tx, &err)
 
-	// Coordinate with DeleteThread by taking a row share lock on the live parent thread,
-	// and coordinate with ClaimIdleEnvironmentForSuspend across HA nodes by taking a row
-	// share lock on the live parent environment before inserting the active run.
+	// Coordinate with ArchiveThread / DeleteThread by taking a row share lock on the live parent
+	// thread (rejecting archived or deleted threads under the lock), and coordinate with
+	// ClaimIdleEnvironmentForSuspend across HA nodes by taking a row share lock on the parent env.
 	lockThreadQuery := s.getQueryBuilder().
-		Select("id", "environmentid").
+		Select("id", "environmentid", "archivedat").
 		From(agentThreadsTable).
 		Where(sq.Eq{"id": run.AgentThreadId, "deleteat": 0}).
 		Suffix("FOR SHARE")
 	var lockedThread struct {
 		Id            string `db:"id"`
 		EnvironmentId string `db:"environmentid"`
+		ArchivedAt    int64  `db:"archivedat"`
 	}
 	if err = tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
 		if err == sql.ErrNoRows {
@@ -1731,6 +1902,10 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 			return nil, err
 		}
 		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRun", run.AgentThreadId)
+	}
+	if lockedThread.ArchivedAt != 0 {
+		err = store.ErrAgentThreadArchived
+		return nil, err
 	}
 
 	if lockedThread.EnvironmentId != "" {
@@ -2028,6 +2203,42 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	}
 
 	return store.NewErrConflict("AgentRun", errors.New("run is already in terminal status"), "id="+id+" status="+existingStatus)
+}
+
+func (s *SqlAgentHarnessStore) UpdateRunStatusFromExpected(
+	rctx request.CTX,
+	id string,
+	expectedStatus model.AgentRunStatus,
+	status model.AgentRunStatus,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (bool, error) {
+	if !expectedStatus.IsValid() || !status.IsValid() {
+		return false, store.NewErrInvalidInput("AgentRun", "status", string(status))
+	}
+	ub := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(status)).
+		Set("errorcode", errorCode).
+		Set("errormessage", errorMessage)
+	if completedAt > 0 {
+		ub = ub.Set("completedat", completedAt)
+	}
+	ub = ub.Where(sq.Eq{
+		"id":     id,
+		"status": string(expectedStatus),
+	})
+
+	res, err := s.GetMaster().ExecBuilder(ub)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to CAS AgentRun status id=%s expected=%s", id, expectedStatus)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on UpdateRunStatusFromExpected")
+	}
+	return n > 0, nil
 }
 
 func (s *SqlAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error) {
@@ -3004,7 +3215,14 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	txCtx, cancel := context.WithTimeout(parentCtx, fencedDeliveryTxTimeout)
+	// Start the fenced SQL transaction on a fence-owned context detached from caller cancellation
+	// so cancelling rctx mid-write NEVER triggers an async database/sql rollback releasing the
+	// AgentEnvironments FOR UPDATE lock while writePump is still writing to the socket.
+	txDeadline := time.Now().Add(fencedDeliveryTxTimeout)
+	if parentDL, ok := parentCtx.Deadline(); ok && parentDL.Before(txDeadline) {
+		txDeadline = parentDL
+	}
+	txCtx, cancel := context.WithDeadline(context.WithoutCancel(parentCtx), txDeadline)
 	defer cancel()
 
 	tx, err := s.GetMaster().BeginWithContext(txCtx, nil)
@@ -3046,15 +3264,20 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		return false, errors.Wrapf(err, "failed to lock AgentRuntimeRequest for fenced delivery id=%s", requestID)
 	}
 
-	// Reserve headroom for the confirmation UPDATE + COMMIT inside txCtx; if lock acquisition
-	// consumed nearly the entire tx budget, abort cleanly BEFORE invoking deliverFn.
-	txDeadline, _ := txCtx.Deadline()
+	// Reserve headroom for the confirmation UPDATE + COMMIT inside txCtx; if caller already
+	// cancelled or lock acquisition consumed nearly the entire tx budget, abort cleanly BEFORE
+	// invoking deliverFn. Derive writeCtx from parentCtx bounded by writeDeadline so caller
+	// cancellation still bounds/aborts pre-write while txCtx holds the DB lock until deliverFn
+	// returns after writePump finishes any in-progress WriteMessage.
+	if err = parentCtx.Err(); err != nil {
+		return false, err
+	}
 	writeDeadline := txDeadline.Add(-fencedDeliveryConfirmHeadroom)
 	if time.Until(writeDeadline) < fencedDeliveryMinRemainingWriteBudget {
 		err = context.DeadlineExceeded
 		return false, err
 	}
-	writeCtx, writeCancel := context.WithDeadline(txCtx, writeDeadline)
+	writeCtx, writeCancel := context.WithDeadline(parentCtx, writeDeadline)
 	defer writeCancel()
 
 	// Execute the bounded synchronous socket write while holding the environment row lock.

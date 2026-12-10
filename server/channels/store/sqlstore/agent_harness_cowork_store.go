@@ -200,13 +200,14 @@ func (s *SqlAgentHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run 
 	}
 
 	lockThreadQuery := s.getQueryBuilder().
-		Select("id", "environmentid").
+		Select("id", "environmentid", "archivedat").
 		From(agentThreadsTable).
 		Where(sq.Eq{"id": run.AgentThreadId, "deleteat": 0}).
 		Suffix("FOR SHARE")
 	var lockedThread struct {
 		Id            string `db:"id"`
 		EnvironmentId string `db:"environmentid"`
+		ArchivedAt    int64  `db:"archivedat"`
 	}
 	if err = tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
 		if err == sql.ErrNoRows {
@@ -214,6 +215,10 @@ func (s *SqlAgentHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run 
 			return nil, err
 		}
 		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRunIfScheduleClaimHeld", run.AgentThreadId)
+	}
+	if lockedThread.ArchivedAt != 0 {
+		err = store.ErrAgentThreadArchived
+		return nil, err
 	}
 
 	if lockedThread.EnvironmentId != "" {

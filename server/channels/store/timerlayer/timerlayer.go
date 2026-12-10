@@ -1044,6 +1044,22 @@ func (s *TimerLayerAgentHarnessStore) DeleteSchedule(rctx request.CTX, id string
 	return err
 }
 
+func (s *TimerLayerAgentHarnessStore) ArchiveThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, archivedAt int64, coveredRunIDs []string) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.ArchiveThreadIfNoUncoveredActiveRuns(rctx, id, archivedAt, coveredRunIDs)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ArchiveThreadIfNoUncoveredActiveRuns", success, elapsed)
+	}
+	return err
+}
+
 func (s *TimerLayerAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteAt int64) error {
 	start := time.Now()
 
@@ -1056,6 +1072,22 @@ func (s *TimerLayerAgentHarnessStore) DeleteThread(rctx request.CTX, id string, 
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.DeleteThread", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) DeleteThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, deleteAt int64, coveredRunIDs []string, pendingPostErrorCode string) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.DeleteThreadIfNoUncoveredActiveRuns(rctx, id, deleteAt, coveredRunIDs, pendingPostErrorCode)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.DeleteThreadIfNoUncoveredActiveRuns", success, elapsed)
 	}
 	return err
 }
@@ -2146,6 +2178,22 @@ func (s *TimerLayerAgentHarnessStore) UpdateRunStatus(rctx request.CTX, id strin
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateRunStatus", success, elapsed)
 	}
 	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpdateRunStatusFromExpected(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateRunStatusFromExpected", success, elapsed)
+	}
+	return result, err
 }
 
 func (s *TimerLayerAgentHarnessStore) UpdateSchedule(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {

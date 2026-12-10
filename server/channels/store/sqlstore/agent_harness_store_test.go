@@ -313,5 +313,223 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, pending)
 		})
+
+		t.Run("confirm_delivery_fence_survives_caller_cancel_during_write", func(t *testing.T) {
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Cancel Fence Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				LastHeartbeatAt: now,
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			run, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+			req, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId:           run.Id,
+				AgentThreadId:   th.Id,
+				NativeRequestId: "nat_cancel_fence",
+				Kind:            model.AgentRuntimeRequestKindApproval,
+				Status:          model.AgentRuntimeRequestStatusPending,
+				Payload:         json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			tok := model.NewId()
+			claimed, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(
+				rctx, req.Id, env.Id, "pod-a", true,
+				model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok, now,
+			)
+			require.NoError(t, err)
+			require.True(t, claimed)
+
+			callerCtx, callerCancel := context.WithCancel(context.Background())
+			defer callerCancel()
+
+			inDeliver := make(chan struct{})
+			releaseDeliver := make(chan struct{})
+			confirmDone := make(chan struct {
+				confirmed bool
+				err       error
+			}, 1)
+			go func() {
+				c, cErr := hs.ConfirmRuntimeRequestDeliveryFenced(
+					rctx.WithContext(callerCtx), env.Id, "pod-a", true, req.Id,
+					model.AgentRuntimeRequestStatusApproved, tok,
+					func(writeCtx context.Context) error {
+						close(inDeliver)
+						// Caller cancels mid-write: writeCtx observes cancellation, while deliverFn
+						// waits for the simulated in-progress socket write to finish before returning.
+						<-writeCtx.Done()
+						<-releaseDeliver
+						return nil
+					},
+				)
+				confirmDone <- struct {
+					confirmed bool
+					err       error
+				}{confirmed: c, err: cErr}
+			}()
+
+			select {
+			case <-inDeliver:
+			case <-time.After(completeTimeout):
+				t.Fatal("timed out waiting for deliverFn to enter")
+			}
+
+			// Cancel caller context WHILE deliverFn is mid-write!
+			callerCancel()
+
+			// Start a second Postgres connection trying to claim ownership on the same env row.
+			// Because txCtx is detached from caller cancellation, the FOR UPDATE fence MUST remain
+			// held until deliverFn returns!
+			takeoverDone := make(chan error, 1)
+			go func() {
+				takeoverDone <- hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "pod-b", model.GetMillis())
+			}()
+
+			select {
+			case tkErr := <-takeoverDone:
+				t.Fatalf("second connection bypassed delivery fence after caller cancellation mid-write: %v", tkErr)
+			case <-time.After(blockedFor):
+			}
+
+			// Release deliverFn -> detached tx commits cleanly, then second connection unblocks!
+			close(releaseDeliver)
+			res := <-confirmDone
+			require.NoError(t, res.err)
+			assert.True(t, res.confirmed, "detached tx must confirm delivery once deliverFn succeeds")
+			require.NoError(t, <-takeoverDone)
+
+			gotReq, err := hs.GetRuntimeRequest(rctx, req.Id)
+			require.NoError(t, err)
+			assert.True(t, gotReq.IsDelivered())
+		})
+
+		t.Run("update_run_status_from_expected_and_legacy_dispatched_suppression", func(t *testing.T) {
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "CAS & Legacy Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+
+			// Expected-status CAS succeeds when status matches and rejects when already advanced.
+			runProv, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusProvisioningEnvironment,
+			})
+			require.NoError(t, err)
+			require.NoError(t, hs.UpdateRunStatus(rctx, runProv.Id, model.AgentRunStatusRunning, "", "", "", nil, 0))
+			updated, err := hs.UpdateRunStatusFromExpected(rctx, runProv.Id, model.AgentRunStatusProvisioningEnvironment, model.AgentRunStatusInterrupted, "user_stopped", "Stopped", model.GetMillis())
+			require.NoError(t, err)
+			assert.False(t, updated, "CAS from provisioning_environment must fail once run advanced to running")
+			gotRun, err := hs.GetRun(rctx, runProv.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status)
+
+			// Legacy __bm_dispatched error_code written in Postgres must be stripped on read (Minor #9).
+			_, err = sqlStore.GetMaster().Exec(`UPDATE agentruns SET errorcode = '__bm_dispatched' WHERE id = $1`, runProv.Id)
+			require.NoError(t, err)
+			gotCleaned, err := hs.GetRun(rctx, runProv.Id)
+			require.NoError(t, err)
+			assert.Empty(t, gotCleaned.ErrorCode, "legacy __bm_dispatched error_code must never be exposed on read")
+		})
+
+		t.Run("fenced_archive_delete_and_save_run_archived_guard", func(t *testing.T) {
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Thread Admission Fence",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th1, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			activeRun1, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th1.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+
+			// Uncovered active run rejects ArchiveThreadIfNoUncoveredActiveRuns.
+			err = hs.ArchiveThreadIfNoUncoveredActiveRuns(rctx, th1.Id, model.GetMillis(), nil)
+			assert.ErrorIs(t, err, store.ErrAgentThreadHasActiveRuns)
+
+			// Covering activeRun1 commits ArchivedAt, and subsequent SaveRun is rejected under FOR SHARE!
+			require.NoError(t, hs.ArchiveThreadIfNoUncoveredActiveRuns(rctx, th1.Id, model.GetMillis(), []string{activeRun1.Id}))
+			_, err = hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th1.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusQueued,
+			})
+			assert.ErrorIs(t, err, store.ErrAgentThreadArchived)
+
+			// DeleteThreadIfNoUncoveredActiveRuns rejects uncovered active run, and when covered
+			// stamps the durable post-repair error code on remaining active runs!
+			th2, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			activeRun2, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th2.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+			err = hs.DeleteThreadIfNoUncoveredActiveRuns(rctx, th2.Id, model.GetMillis(), nil, "__bm_orphan_post_pending")
+			assert.ErrorIs(t, err, store.ErrAgentThreadHasActiveRuns)
+			require.NoError(t, hs.DeleteThreadIfNoUncoveredActiveRuns(rctx, th2.Id, model.GetMillis(), []string{activeRun2.Id}, "__bm_orphan_post_pending"))
+			afterDel, err := hs.GetRun(rctx, activeRun2.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusInterrupted, afterDel.Status)
+			assert.Equal(t, "__bm_orphan_post_pending", afterDel.ErrorCode)
+		})
 	})
 }

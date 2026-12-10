@@ -4,6 +4,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -203,3 +204,12 @@ func NewErrResultsMismatch(got, expected int) *ErrResultsMismatch {
 func (e *ErrResultsMismatch) Error() string {
 	return fmt.Sprintf("results mismatch: got %d results of the %d ids passed", e.Got, e.Expected)
 }
+
+var (
+	// ErrAgentThreadHasActiveRuns is returned by fenced ArchiveThread / DeleteThread transactions
+	// when a peer concurrently admitted an uncovered active run before the thread lock was acquired.
+	ErrAgentThreadHasActiveRuns = errors.New("agent thread has uncovered active runs")
+	// ErrAgentThreadArchived is returned by SaveRun / SaveRunIfScheduleClaimHeld when the parent
+	// thread row locked FOR SHARE is already archived.
+	ErrAgentThreadArchived = errors.New("agent thread is archived")
+)

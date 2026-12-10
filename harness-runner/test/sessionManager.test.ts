@@ -875,4 +875,85 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("serializes overlapping server.respond_request retries and lets duplicate B succeed if attempt A rejects", async () => {
+    let respondCalls = 0;
+    let rejectAttemptA: ((err: Error) => void) | undefined;
+    let attemptAStarted: (() => void) | undefined;
+    const attemptAStartedPromise = new Promise<void>((resolve) => {
+      attemptAStarted = resolve;
+    });
+
+    const codex = new FakeDriver("codex");
+    codex.respondRequest = async () => {
+      respondCalls++;
+      if (respondCalls === 1) {
+        attemptAStarted?.();
+        await new Promise<void>((_, reject) => {
+          rejectAttemptA = reject;
+        });
+      }
+    };
+
+    const sm = new SessionManager({
+      environmentId: "env_overlap",
+      workspaceRoot: process.cwd(),
+      drivers: [codex],
+      deltaFlushMs: 10,
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "start_overlap",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_overlap_1",
+        thread_id: "th_overlap_1",
+        driver_kind: "codex",
+        runtime_mode: "approval-required",
+        interaction_mode: "default",
+        prompt: "overlap retry test",
+      },
+    });
+
+    const frameBase = {
+      type: "server.respond_request" as const,
+      ts: Date.now(),
+      payload: {
+        request_id: "req_overlap_1",
+        run_id: "run_overlap_1",
+        thread_id: "th_overlap_1",
+        native_request_id: "nat_overlap_1",
+        status: "approved" as const,
+        response: { decision: "accept" },
+      },
+    };
+
+    // Start attempt A and wait until it is inside driver.respondRequest.
+    const promiseA = sm.handleServerFrame({ ...frameBase, id: "resp_A" });
+    await attemptAStartedPromise;
+    expect(respondCalls).toBe(1);
+
+    // Send overlapping duplicate B while attempt A is still pending.
+    const promiseB = sm.handleServerFrame({ ...frameBase, id: "resp_B" });
+    // Still serialized — B must wait for A rather than firing concurrently.
+    await Promise.resolve();
+    expect(respondCalls).toBe(1);
+
+    // Reject attempt A -> B MUST retry and succeed!
+    rejectAttemptA?.(new Error("transient driver error on attempt A"));
+    await expect(promiseA).rejects.toThrow("transient driver error on attempt A");
+    await promiseB;
+    expect(respondCalls).toBe(2);
+
+    // Subsequent duplicate C after B's success MUST be deduplicated as a no-op.
+    await sm.handleServerFrame({ ...frameBase, id: "resp_C" });
+    expect(respondCalls).toBe(2);
+
+    await sm.shutdown();
+  });
 });

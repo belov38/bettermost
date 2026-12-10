@@ -2352,6 +2352,70 @@ func (_m *AgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentT
 	return r0, r1
 }
 
+// ArchiveThreadIfNoUncoveredActiveRuns provides a mock function with given fields: rctx, id, archivedAt, coveredRunIDs
+func (_m *AgentHarnessStore) ArchiveThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, archivedAt int64, coveredRunIDs []string) error {
+	ret := _m.Called(rctx, id, archivedAt, coveredRunIDs)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ArchiveThreadIfNoUncoveredActiveRuns")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, []string) error); ok {
+		r0 = rf(rctx, id, archivedAt, coveredRunIDs)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// DeleteThreadIfNoUncoveredActiveRuns provides a mock function with given fields: rctx, id, deleteAt, coveredRunIDs, pendingPostErrorCode
+func (_m *AgentHarnessStore) DeleteThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, deleteAt int64, coveredRunIDs []string, pendingPostErrorCode string) error {
+	ret := _m.Called(rctx, id, deleteAt, coveredRunIDs, pendingPostErrorCode)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteThreadIfNoUncoveredActiveRuns")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, []string, string) error); ok {
+		r0 = rf(rctx, id, deleteAt, coveredRunIDs, pendingPostErrorCode)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// UpdateRunStatusFromExpected provides a mock function with given fields: rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt
+func (_m *AgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateRunStatusFromExpected")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) (bool, error)); ok {
+		return rf(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) bool); ok {
+		r0 = rf(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) error); ok {
+		r1 = rf(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // NewAgentHarnessStore creates a new instance of AgentHarnessStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewAgentHarnessStore(t interface {

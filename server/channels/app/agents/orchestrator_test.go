@@ -25,21 +25,21 @@ import (
 )
 
 type fakeAppHost struct {
-	mu            sync.Mutex
-	cfg           *model.Config
-	logger        mlog.LoggerIFace
-	pub           *fakeEventPublisher
-	bot           *model.Bot
-	channels      map[string]*model.Channel
-	channelAccess map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
-	channelErr    error
-	posts         map[string]*model.Post
-	users         map[string]*model.User
+	mu                     sync.Mutex
+	cfg                    *model.Config
+	logger                 mlog.LoggerIFace
+	pub                    *fakeEventPublisher
+	bot                    *model.Bot
+	channels               map[string]*model.Channel
+	channelAccess          map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
+	channelErr             error
+	posts                  map[string]*model.Post
+	users                  map[string]*model.User
 	files                  map[string]*model.FileInfo
 	harnessAccessOverrides map[string]string
 	updatePostErr          error
-	getPostErr    error
-	getPostCalls  int
+	getPostErr             error
+	getPostCalls           int
 }
 
 func newFakeAppHost() *fakeAppHost {
@@ -48,10 +48,10 @@ func newFakeAppHost() *fakeAppHost {
 	cfg.HarnessSettings.Enable = new(true)
 	logger, _ := mlog.NewLogger()
 	return &fakeAppHost{
-		cfg:      cfg,
-		logger:   logger,
-		pub:      &fakeEventPublisher{},
-		channels: make(map[string]*model.Channel),
+		cfg:                    cfg,
+		logger:                 logger,
+		pub:                    &fakeEventPublisher{},
+		channels:               make(map[string]*model.Channel),
 		posts:                  make(map[string]*model.Post),
 		users:                  make(map[string]*model.User),
 		files:                  make(map[string]*model.FileInfo),
@@ -930,6 +930,16 @@ func (f *faultyHarnessStore) UpdateRunStatus(rctx request.CTX, id string, status
 	return f.memHarnessStore.UpdateRunStatus(rctx, id, status, nativeTurnID, errorCode, errorMessage, usage, completedAt)
 }
 
+func (f *faultyHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	f.fmu.Lock()
+	err := f.updateRunStatusErr
+	f.fmu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return f.memHarnessStore.UpdateRunStatusFromExpected(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+}
+
 func (f *faultyHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
 	f.fmu.Lock()
 	err := f.upsertTurnItemErr
@@ -1511,7 +1521,7 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 		assert.Equal(t, "Survive server restart", p.Prompt)
 	})
 
-	t.Run("local interrupt keeps run active when post update fails and succeeds on retry", func(t *testing.T) {
+	t.Run("local interrupt sets durable post-repair marker on post failure, auto-recovers without second stop, and preserves warm local text", func(t *testing.T) {
 		st := newMemHarnessStore()
 		host := newFakeAppHost()
 		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
@@ -1521,39 +1531,57 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 		ownerID := model.NewId()
 		_, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
 		require.NoError(t, err)
-		_, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
 			DriverKind:    model.AgentDriverCodex,
-			InitialPrompt: "Local cancel failure",
+			InitialPrompt: "Local cancel durable recovery",
 		})
 		require.NoError(t, err)
 
-		// Inject post update failure -> InterruptByResponsePost must return error, keep run queued, emit NO cancel!
+		// Seed un-checkpointed streamed output in the warm local projector buffer (post.Message is still "").
+		orch.Projector().HandleTextDelta(rctx, RunProjectionMeta{
+			RunID: run.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: run.ResponsePostId,
+		}, "uncheckpointed local streamed output")
+
+		// Inject transient post update failure -> InterruptByResponsePost commits interrupted WITH
+		// the durable post-repair marker, emits ZERO WS cancel yet, and schedules auto-retry!
 		host.pub.Reset()
 		host.mu.Lock()
 		host.updatePostErr = errors.New("post write failed")
 		host.mu.Unlock()
-		err = orch.InterruptByResponsePost(rctx, run.ResponsePostId)
-		require.Error(t, err)
+		require.NoError(t, orch.InterruptByResponsePost(rctx, run.ResponsePostId))
 
-		stillQueued, err := st.GetRun(rctx, run.Id)
+		pendingRepair, err := st.GetRun(rctx, run.Id)
 		require.NoError(t, err)
-		assert.Equal(t, model.AgentRunStatusQueued, stillQueued.Status, "run must stay active when local cancel post update fails")
+		assert.Equal(t, model.AgentRunStatusInterrupted, pendingRepair.Status)
+		assert.Equal(t, orphanPostPendingErrorCode, pendingRepair.ErrorCode,
+			"local offline cancel must persist durable post-repair marker on post failure")
 		for _, ev := range host.pub.Events() {
-			assert.NotEqual(t, "cancel", ev.Event.GetData()["control"])
+			assert.NotEqual(t, "cancel", ev.Event.GetData()["control"],
+				"must not emit WS cancel before durable marker clears")
 		}
 
-		// Clear post error and retry -> succeeds cleanly!
+		// Clear transient post failure -> retry timer recovers AUTOMATICALLY without a second stop
+		// call, preserving the un-checkpointed warm local text and emitting strictly 1 WS cancel!
 		host.mu.Lock()
 		host.updatePostErr = nil
 		host.mu.Unlock()
-		require.NoError(t, orch.InterruptByResponsePost(rctx, run.ResponsePostId))
+		require.Eventually(t, func() bool {
+			r, gErr := st.GetRun(rctx, run.Id)
+			return gErr == nil && r != nil && r.ErrorCode == "user_stopped"
+		}, 3*time.Second, 15*time.Millisecond)
 
-		canceledRun, err := st.GetRun(rctx, run.Id)
-		require.NoError(t, err)
-		assert.Equal(t, model.AgentRunStatusInterrupted, canceledRun.Status)
 		respPost, err := host.GetPost(rctx, run.ResponsePostId)
 		require.NoError(t, err)
 		assert.Equal(t, string(model.AgentRunStatusInterrupted), respPost.GetProp("harness_status"))
+		assert.Equal(t, "uncheckpointed local streamed output", respPost.Message,
+			"single-node local stop must preserve un-checkpointed streamed text from live projector buffer")
+		cancelEvents := 0
+		for _, ev := range host.pub.Events() {
+			if ev.Event.GetData()["control"] == "cancel" && ev.Event.GetData()["post_id"] == run.ResponsePostId {
+				cancelEvents++
+			}
+		}
+		assert.Equal(t, 1, cancelEvents, "strictly ONE WS cancel event may be emitted on winning marker-clear CAS")
 	})
 
 	t.Run("finalize preserves user rename from master thread and ref-counted lock maps clean up", func(t *testing.T) {

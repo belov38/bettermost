@@ -580,6 +580,32 @@ func (m *memHarnessStore) SetThreadArchived(_ request.CTX, id string, archivedAt
 	return nil
 }
 
+func (m *memHarnessStore) ArchiveThreadIfNoUncoveredActiveRuns(_ request.CTX, id string, archivedAt int64, coveredRunIDs []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.threads[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentThread", id)
+	}
+	covered := make(map[string]struct{}, len(coveredRunIDs))
+	for _, rid := range coveredRunIDs {
+		covered[rid] = struct{}{}
+	}
+	for _, run := range m.runs {
+		if run.AgentThreadId == id && run.Status.IsActive() {
+			if _, ok := covered[run.Id]; !ok {
+				return store.ErrAgentThreadHasActiveRuns
+			}
+		}
+	}
+	if archivedAt <= 0 {
+		archivedAt = model.GetMillis()
+	}
+	existing.ArchivedAt = archivedAt
+	existing.UpdateAt = archivedAt
+	return nil
+}
+
 func (m *memHarnessStore) DeleteThread(_ request.CTX, id string, deleteAt int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -609,12 +635,59 @@ func (m *memHarnessStore) DeleteThread(_ request.CTX, id string, deleteAt int64)
 	return nil
 }
 
+func (m *memHarnessStore) DeleteThreadIfNoUncoveredActiveRuns(_ request.CTX, id string, deleteAt int64, coveredRunIDs []string, pendingPostErrorCode string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.threads[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentThread", id)
+	}
+	covered := make(map[string]struct{}, len(coveredRunIDs))
+	for _, rid := range coveredRunIDs {
+		covered[rid] = struct{}{}
+	}
+	for _, run := range m.runs {
+		if run.AgentThreadId == id && run.Status.IsActive() {
+			if _, ok := covered[run.Id]; !ok {
+				return store.ErrAgentThreadHasActiveRuns
+			}
+		}
+	}
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+	runErrCode := strings.TrimSpace(pendingPostErrorCode)
+	if runErrCode == "" {
+		runErrCode = "thread_deleted"
+	}
+	existing.DeleteAt = deleteAt
+	existing.UpdateAt = deleteAt
+	for _, run := range m.runs {
+		if run.AgentThreadId == id && run.Status.IsActive() {
+			run.Status = model.AgentRunStatusInterrupted
+			run.ErrorCode = runErrCode
+			run.ErrorMessage = "Thread was deleted"
+			run.CompletedAt = deleteAt
+		}
+	}
+	for _, req := range m.requests {
+		if req.AgentThreadId == id && req.Status == model.AgentRuntimeRequestStatusPending {
+			req.Status = model.AgentRuntimeRequestStatusCancelled
+			req.ResolvedAt = deleteAt
+		}
+	}
+	return nil
+}
+
 func (m *memHarnessStore) SaveRun(_ request.CTX, run *model.AgentRun) (*model.AgentRun, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	th, ok := m.threads[run.AgentThreadId]
 	if !ok || th.DeleteAt != 0 {
 		return nil, store.NewErrNotFound("AgentThread", run.AgentThreadId)
+	}
+	if th.ArchivedAt != 0 {
+		return nil, store.ErrAgentThreadArchived
 	}
 	cp := run.Clone()
 	cp.PreSave()
@@ -774,6 +847,22 @@ func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model
 		run.CompletedAt = completedAt
 	}
 	return nil
+}
+
+func (m *memHarnessStore) UpdateRunStatusFromExpected(_ request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[id]
+	if !ok || run.Status != expectedStatus {
+		return false, nil
+	}
+	run.Status = status
+	run.ErrorCode = errorCode
+	run.ErrorMessage = errorMessage
+	if completedAt > 0 {
+		run.CompletedAt = completedAt
+	}
+	return true, nil
 }
 
 func (m *memHarnessStore) CountActiveRunsByEnv(_ request.CTX, envID string) (int64, error) {
@@ -1222,7 +1311,11 @@ func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if rctx != nil && rctx.Context() != nil {
 		parentCtx = rctx.Context()
 	}
-	txCtx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+	txDeadline := time.Now().Add(3 * time.Second)
+	if parentDL, ok := parentCtx.Deadline(); ok && parentDL.Before(txDeadline) {
+		txDeadline = parentDL
+	}
+	txCtx, cancel := context.WithDeadline(context.WithoutCancel(parentCtx), txDeadline)
 	defer cancel()
 
 	emu := m.envTxMutex(envID)
@@ -1246,13 +1339,16 @@ func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if !matched {
 		return false, nil
 	}
-	txDeadline, _ := txCtx.Deadline()
+	if err := parentCtx.Err(); err != nil {
+		return false, err
+	}
 	writeDeadline := txDeadline.Add(-500 * time.Millisecond)
 	if time.Until(writeDeadline) < 250*time.Millisecond {
 		return false, context.DeadlineExceeded
 	}
-	writeCtx, writeCancel := context.WithDeadline(txCtx, writeDeadline)
+	writeCtx, writeCancel := context.WithDeadline(parentCtx, writeDeadline)
 	defer writeCancel()
+	_ = txCtx
 
 	if err := deliverFn(writeCtx); err != nil {
 		return false, err
@@ -1570,6 +1666,13 @@ func (m *memHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run *mode
 	existing, claimed := m.scheduleClaims[scheduleID]
 	if !claimed || existing.token == "" || existing.token != claimToken {
 		return nil, store.NewErrConflict("AgentSchedule", nil, "schedule execution claim expired or was superseded")
+	}
+	th, thOK := m.threads[run.AgentThreadId]
+	if !thOK || th.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentThread", run.AgentThreadId)
+	}
+	if th.ArchivedAt != 0 {
+		return nil, store.ErrAgentThreadArchived
 	}
 	cp := run.Clone()
 	cp.PreSave()
