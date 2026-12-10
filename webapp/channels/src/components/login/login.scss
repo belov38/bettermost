@@ -188,6 +188,32 @@
                         row-gap: 24px;
                     }
                 }
+
+                .login-body-card-server-qr {
+                    display: flex;
+                    justify-content: center;
+                    margin-top: 24px;
+
+                    .login-body-card-server-qr-button {
+                        display: inline-flex;
+                        align-items: center;
+                        padding: 6px 10px;
+                        border: 0;
+                        border-radius: var(--radius-s);
+                        background: transparent;
+                        color: var(--link-color);
+                        cursor: pointer;
+                        font-size: 13px;
+                        font-weight: 600;
+                        gap: 6px;
+                        line-height: 18px;
+
+                        &:hover {
+                            background: rgba(var(--link-color-rgb), 0.08);
+                            text-decoration: underline;
+                        }
+                    }
+                }
             }
         }
 

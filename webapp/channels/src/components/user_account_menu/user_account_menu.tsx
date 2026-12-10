@@ -23,6 +23,7 @@ import UserAccountOnlineMenuItem from './user_account_online_menuitem';
 import UserAccountOutOfOfficeMenuItem from './user_account_out_of_office_menuitem';
 import UserAccountProfileMenuItem from './user_account_profile_menuitem';
 import UserAccountSetCustomStatusMenuItem from './user_account_set_custom_status_menuitem';
+import UserAccountShareServerQRMenuItem from './user_account_share_server_qr_menuitem';
 
 import type {PropsFromRedux} from './index';
 
@@ -133,6 +134,9 @@ export default function UserAccountMenu(props: Props) {
             />
             {props.isMobileQRLoginEnabled && (
                 <UserAccountMobileQRLoginMenuItem/>
+            )}
+            {props.isServerQREnabled && (
+                <UserAccountShareServerQRMenuItem/>
             )}
             <Menu.Separator/>
             <UserAccountLogoutMenuItem/>

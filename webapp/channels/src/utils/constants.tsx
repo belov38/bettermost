@@ -429,6 +429,7 @@ export const ModalIdentifiers = {
     RENAME_CHANNEL: 'rename_channel',
     USER_SETTINGS: 'user_settings',
     MOBILE_QR_LOGIN: 'mobile_qr_login',
+    SERVER_QR: 'server_qr',
     AGENT_ENVIRONMENT: 'agent_environment',
     AGENT_NEW_THREAD: 'agent_new_thread',
     QUICK_SWITCH: 'quick_switch',

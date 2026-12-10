@@ -760,4 +760,47 @@ describe('components/login/Login', () => {
             }));
         });
     });
+
+    describe('server onboarding QR modal', () => {
+        it('should show Open in mobile app (QR) when SiteURL is configured and open the modal unauthenticated', async () => {
+            const state = mergeObjects(baseState, {
+                entities: {
+                    general: {
+                        config: {
+                            EnableSignInWithEmail: 'true',
+                            SiteURL: 'https://chat.example.com',
+                            SiteName: 'Bettermost',
+                        },
+                    },
+                },
+            });
+
+            renderWithContext(<Login/>, state);
+
+            const qrButton = screen.getByTestId('login-server-qr-button');
+            expect(qrButton).toBeInTheDocument();
+
+            await userEvent.click(qrButton);
+
+            expect(screen.getByText('Share server QR code')).toBeInTheDocument();
+            expect(screen.getByTestId('ServerQRModal__urlPreview')).toHaveTextContent('https://chat.example.com/landing');
+        });
+
+        it('should hide Open in mobile app (QR) when SiteURL is empty', () => {
+            const state = mergeObjects(baseState, {
+                entities: {
+                    general: {
+                        config: {
+                            EnableSignInWithEmail: 'true',
+                            SiteURL: '',
+                        },
+                    },
+                },
+            });
+
+            renderWithContext(<Login/>, state);
+
+            expect(screen.queryByTestId('login-server-qr-button')).not.toBeInTheDocument();
+        });
+    });
 });

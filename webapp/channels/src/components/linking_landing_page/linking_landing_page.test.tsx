@@ -68,6 +68,23 @@ describe('components/LinkingLandingPage', () => {
             expect(navigateTo).toHaveBeenCalledWith(nativeUrl);
             expect(screen.getByText('Opening link in Bettermost...')).toBeVisible();
         });
+
+        test('should handle bare /landing and trailing slash /landing/ for server onboarding QR links', () => {
+            window.history.replaceState(null, '', '/landing');
+
+            const {unmount} = renderWithContext(<LinkingLandingPage {...baseProps}/>);
+
+            expect(screen.getByRole('link', {name: 'View in Desktop App'})).toHaveAttribute('href', 'bettermost://localhost:8065/');
+            expect(screen.getByRole('link', {name: 'View in Browser'})).toHaveAttribute('href', `${siteUrl}/`);
+            unmount();
+
+            window.history.replaceState(null, '', '/mm/landing/');
+
+            renderWithContext(<LinkingLandingPage {...baseProps}/>);
+
+            expect(screen.getByRole('link', {name: 'View in Desktop App'})).toHaveAttribute('href', 'bettermost://localhost:8065/mm');
+            expect(screen.getByRole('link', {name: 'View in Browser'})).toHaveAttribute('href', `${siteUrl}/mm`);
+        });
     });
 
     describe('when the desktop landing page is disabled', () => {

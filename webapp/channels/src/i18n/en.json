@@ -26815,6 +26815,10 @@
     "defaultMessage": "Try inviting guests with a free trial",
     "description": "Title of the upsell modal offering a free trial when an admin on a free plan tries to invite guests."
   },
+  "invite_modal.show_qr_code": {
+    "defaultMessage": "Show QR code",
+    "description": "Button label next to Copy invite link in the Invite People modal that opens a modal displaying a scannable QR code for the team invite or server link."
+  },
   "invite_modal.title": {
     "defaultMessage": "Invite {inviteType} to {team_name}",
     "description": "Title of the Invite People modal; {inviteType} is a lowercase word ('people' or 'guests') and {team_name} is the team's display name."
@@ -27418,6 +27422,10 @@
   "login.openid": {
     "defaultMessage": "Open ID",
     "description": "Label on the external sign-in button for OpenID Connect SSO on the login page; protocol name, usually not translated."
+  },
+  "login.openInMobileAppQR": {
+    "defaultMessage": "Open in mobile app (QR)",
+    "description": "Subtle button below the login form that opens the reusable server onboarding QR code modal so a user can add the server on mobile without typing the URL."
   },
   "login.or": {
     "defaultMessage": "or log in with",
@@ -31606,6 +31614,82 @@
   "select_team.recommended.aria": {
     "defaultMessage": "Recommended based on your attributes",
     "description": "Accessibility label for the 'Recommended' badge on a team in the team selection page; the recommendation is based on the user's attributes matching the team's access rules."
+  },
+  "server_qr_modal.copied_embed": {
+    "defaultMessage": "Copied HTML",
+    "description": "Confirmation label shown on the Copy HTML embed button in the Share server QR code modal after copying the embed snippet."
+  },
+  "server_qr_modal.copied_link": {
+    "defaultMessage": "Copied",
+    "description": "Confirmation label shown on the Copy link button in the Share server QR code modal after copying the link."
+  },
+  "server_qr_modal.copy_embed": {
+    "defaultMessage": "Copy HTML embed",
+    "description": "Button label in the Share server QR code modal that copies an HTML anchor and image snippet for embedding the server QR code on an external landing page."
+  },
+  "server_qr_modal.copy_link": {
+    "defaultMessage": "Copy link",
+    "description": "Button label in the Share server QR code modal that copies the onboarding or invite URL to the clipboard."
+  },
+  "server_qr_modal.download_png": {
+    "defaultMessage": "Download PNG",
+    "description": "Button label in the Share server QR code modal that downloads the QR code image as a PNG file."
+  },
+  "server_qr_modal.embed_alt": {
+    "defaultMessage": "Join {siteName}",
+    "description": "Image alt attribute text used inside the HTML embed snippet copied from the Share server QR code modal; {siteName} is the configured server name."
+  },
+  "server_qr_modal.error.load_failed": {
+    "defaultMessage": "We couldn't load the QR code image.",
+    "description": "Error message shown inside the Share server QR code modal if the QR code image fails to load."
+  },
+  "server_qr_modal.error.site_url_missing": {
+    "defaultMessage": "Server URL (SiteURL) must be configured before generating a QR code.",
+    "description": "Error message shown in the Share server QR code modal when SiteURL is not set on the server."
+  },
+  "server_qr_modal.instructions.server": {
+    "defaultMessage": "Anyone can scan this reusable QR code to add this server in Bettermost without typing the URL. It does not sign them in to your account.",
+    "description": "Explanatory text in the Share server QR code modal clarifying that the code is public and reusable for adding the server and does not authenticate as the sharer."
+  },
+  "server_qr_modal.instructions.team": {
+    "defaultMessage": "Scan this code with a phone camera to join {teamName} without typing the server URL.",
+    "description": "Explanatory text in the Invite QR code modal when sharing a team invite QR; {teamName} is the team display name."
+  },
+  "server_qr_modal.mode.app": {
+    "defaultMessage": "Direct app link",
+    "description": "Radio option label in the Share server QR code modal selecting the bettermost:// direct app link format."
+  },
+  "server_qr_modal.mode.aria_label": {
+    "defaultMessage": "QR code link format",
+    "description": "Accessible label for the radio group in the Share server QR code modal that switches between universal landing link and direct app link."
+  },
+  "server_qr_modal.mode.landing": {
+    "defaultMessage": "Universal link (recommended for landing pages & email)",
+    "description": "Radio option label in the Share server QR code modal selecting the HTTPS /landing universal link format."
+  },
+  "server_qr_modal.qr_alt.server": {
+    "defaultMessage": "QR code to add this Bettermost server",
+    "description": "Alt text for the server onboarding QR code image in the Share server QR code modal."
+  },
+  "server_qr_modal.qr_alt.team": {
+    "defaultMessage": "QR code to join this team",
+    "description": "Alt text for the team invite QR code image in the Share server QR code modal."
+  },
+  "server_qr_modal.tab.server": {
+    "defaultMessage": "Server QR",
+    "description": "Tab label in the QR code modal to switch to the public server onboarding QR code."
+  },
+  "server_qr_modal.tab.team_invite": {
+    "defaultMessage": "Team invite QR",
+    "description": "Tab label in the QR code modal to view the team invite signup QR code."
+  },
+  "server_qr_modal.title": {
+    "defaultMessage": "Share server QR code",
+    "description": "Dialog heading of the modal showing the reusable server onboarding QR code and share actions."
+  },
+  "server_qr_modal.title.team": {
+    "defaultMessage": "Invite QR code for {teamName}",
+    "description": "Dialog heading of the modal when displaying a team invite QR code; {teamName} is the team display name."
   },
   "setting_item_max.cancel": {
     "defaultMessage": "Cancel",
@@ -36414,6 +36498,10 @@
   "userAccountMenu.setCustomStatusMenuItem.noStatusTextSet": {
     "defaultMessage": "Set custom status text",
     "description": "Menu item label in the user account menu prompting the user to set a custom status; also read by screen readers."
+  },
+  "userAccountMenu.shareServerQRMenuItem.label": {
+    "defaultMessage": "Share server QR",
+    "description": "Menu item label in the user account menu that opens the modal to view and share the reusable server onboarding QR code."
   },
   "userGuideHelp.askTheCommunity": {
     "defaultMessage": "Ask the community",

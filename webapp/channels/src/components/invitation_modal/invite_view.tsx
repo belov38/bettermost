@@ -2,11 +2,12 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useEffect, useMemo} from 'react';
+import React, {useCallback, useEffect, useMemo} from 'react';
 import {Modal} from 'react-bootstrap';
 import {FormattedMessage, defineMessages, useIntl} from 'react-intl';
+import {useDispatch, useSelector} from 'react-redux';
 
-import {CheckIcon, CloseIcon, LinkVariantIcon} from '@mattermost/compass-icons/components';
+import {CheckIcon, CloseIcon, LinkVariantIcon, ShareVariantOutlineIcon} from '@mattermost/compass-icons/components';
 import {Button} from '@mattermost/compass-ui/components/button';
 import {Icon} from '@mattermost/compass-ui/components/icon';
 import {IconButton} from '@mattermost/compass-ui/components/icon-button';
@@ -16,16 +17,20 @@ import type {LockProfileFieldsSetting} from '@mattermost/types/config';
 import type {MemberInviteProfile, Team} from '@mattermost/types/teams';
 import type {UserProfile} from '@mattermost/types/users';
 
+import {getConfig} from 'mattermost-redux/selectors/entities/general';
 import deepFreeze from 'mattermost-redux/utils/deep_freeze';
+
+import {openModal} from 'actions/views/modals';
 
 import AlertBanner from 'components/alert_banner';
 import useAccessControlAttributes, {EntityType} from 'components/common/hooks/useAccessControlAttributes';
 import useCopyText from 'components/common/hooks/useCopyText';
+import ServerQRModal from 'components/server_qr_modal';
 import UsersEmailsInput from 'components/widgets/inputs/users_emails_input';
 import AlertTag from 'components/widgets/tag/alert_tag';
 import TagGroup from 'components/widgets/tag/tag_group';
 
-import {Constants} from 'utils/constants';
+import {Constants, ModalIdentifiers} from 'utils/constants';
 import {formatAttributeName} from 'utils/format_attribute_name';
 import {getEmailsToPreset, getProfileForEmail, profileHasInput} from 'utils/member_invite_profiles';
 import {getSiteURL} from 'utils/url';
@@ -102,6 +107,9 @@ export default function InviteView(props: Props) {
     }, [props.currentTeam.id, props.currentTeam.invite_id, props.regenerateTeamInviteId]);
 
     const {formatMessage} = useIntl();
+    const dispatch = useDispatch();
+    const config = useSelector(getConfig);
+    const hasSiteURL = Boolean(config.SiteURL?.trim());
 
     const {structuredAttributes} = useAccessControlAttributes(
         EntityType.Team,
@@ -141,6 +149,36 @@ export default function InviteView(props: Props) {
     const copyText = useCopyText({
         text: inviteURL,
     });
+
+    const handleShowQRCode = useCallback(() => {
+        dispatch(openModal({
+            modalId: ModalIdentifiers.SERVER_QR,
+            dialogType: ServerQRModal,
+            dialogProps: {
+                teamId: props.currentTeam.id,
+                teamDisplayName: props.currentTeam.display_name,
+                inviteUrl: inviteURL,
+                initialScope: 'team',
+                isStacked: true,
+            },
+        }));
+    }, [dispatch, props.currentTeam.id, props.currentTeam.display_name, inviteURL]);
+
+    const showQRButton = hasSiteURL && props.currentTeam.id ? (
+        <Button
+            onClick={handleShowQRCode}
+            data-testid='InviteView__showQRCode'
+            emphasis='secondary'
+            leadingIcon={(
+                <Icon glyph={<ShareVariantOutlineIcon/>}/>
+            )}
+        >
+            <FormattedMessage
+                id='invite_modal.show_qr_code'
+                defaultMessage='Show QR code'
+            />
+        </Button>
+    ) : null;
 
     const copyButton = (
         <Button
@@ -414,7 +452,12 @@ export default function InviteView(props: Props) {
                         )}
                     </span>
                 )}
-                {props.inviteType === InviteType.MEMBER && copyButton}
+                {props.inviteType === InviteType.MEMBER && (
+                    <div className='InviteView__footerActions'>
+                        {copyButton}
+                        {showQRButton}
+                    </div>
+                )}
                 <Button
                     disabled={!isInviteValid}
                     onClick={props.invite}

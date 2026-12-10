@@ -46,6 +46,13 @@
         }
     }
 
+    &__footerActions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+
     &__sectionTitleParenthetical {
         color: rgba(var(--center-channel-color-rgb), 0.75);
         font-weight: normal;

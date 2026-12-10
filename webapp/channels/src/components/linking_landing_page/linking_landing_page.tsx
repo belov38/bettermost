@@ -40,8 +40,8 @@ type State = {
 function safeRedirect(path: string) {
     const url = new URL(path);
 
-    // Remove '/landing' from the end of the pathname
-    url.pathname = url.pathname.slice(0, -'/landing'.length);
+    // Remove '/landing' (with optional trailing slash) from the end of the pathname
+    url.pathname = url.pathname.replace(/\/landing\/?$/, '') || '/';
 
     const hash = url.hash.slice(1);
     const baseUrl = new URL(url.pathname, url.origin);
@@ -211,9 +211,10 @@ export default class LinkingLandingPage extends PureComponent<Props, State> {
                         this.setPreference(LandingPreferenceTypes.MATTERMOSTAPP, true);
                         this.setState({redirectPage: true, navigating: true});
                         if (UserAgent.isMobile()) {
-                            if (UserAgent.isAndroid()) {
+                            const downloadLink = this.getDownloadLink();
+                            if (UserAgent.isAndroid() && downloadLink) {
                                 const timeout = setTimeout(() => {
-                                    window.location.replace(this.getDownloadLink()!);
+                                    window.location.replace(downloadLink);
                                 }, 2000);
                                 window.addEventListener('blur', () => {
                                     clearTimeout(timeout);
@@ -349,16 +350,20 @@ export default class LinkingLandingPage extends PureComponent<Props, State> {
                             id='get_app.redirectedInMoments'
                             defaultMessage='You will be redirected in a few moments.'
                         />
-                        <br/>
-                        {this.renderDownloadLinkText()}
-                        {'\u00A0'}
-                        <br className='mobile-only'/>
-                        <a href={downloadLink}>
-                            <FormattedMessage
-                                id='get_app.downloadTheAppNow'
-                                defaultMessage='Download the app now.'
-                            />
-                        </a>
+                        {downloadLink && (
+                            <>
+                                <br/>
+                                {this.renderDownloadLinkText()}
+                                {'\u00A0'}
+                                <br className='mobile-only'/>
+                                <a href={downloadLink}>
+                                    <FormattedMessage
+                                        id='get_app.downloadTheAppNow'
+                                        defaultMessage='Download the app now.'
+                                    />
+                                </a>
+                            </>
+                        )}
                     </div>
                 </h1>
             );

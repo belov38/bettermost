@@ -45,6 +45,7 @@ function makeMapStateToProps() {
             isCustomStatusEnabled: isCustomStatusEnabled(state),
             timezone: getCurrentTimezone(state),
             isMobileQRLoginEnabled: config.EnableMobileQRLogin === 'true' && Boolean(config.SiteURL?.trim()),
+            isServerQREnabled: Boolean(config.SiteURL?.trim()),
         };
     };
 }

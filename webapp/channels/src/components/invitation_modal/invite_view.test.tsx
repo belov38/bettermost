@@ -508,4 +508,79 @@ describe('InviteView', () => {
         expect(screen.queryByText('Only users who meet the membership requirements can be added to this team.')).not.toBeInTheDocument();
         expect(screen.queryByText('People who use this link must meet the membership requirements to join.')).not.toBeInTheDocument();
     });
+
+    it('shows Show QR code button for member invites when SiteURL is configured and opens stacked modal', async () => {
+        props = {
+            ...defaultProps,
+            inviteType: InviteType.MEMBER,
+            currentTeam: {id: 'team1', display_name: 'Team One', invite_id: 'inv123'} as Team,
+        };
+
+        const stateWithSiteURL = {
+            ...state,
+            entities: {
+                ...state.entities,
+                general: {
+                    ...state.entities.general,
+                    config: {
+                        ...state.entities.general.config,
+                        SiteURL: 'https://chat.example.com',
+                    },
+                },
+            },
+        };
+
+        const {store} = renderWithContext(
+            <InviteView {...props}/>,
+            stateWithSiteURL,
+        );
+
+        const qrButton = screen.getByTestId('InviteView__showQRCode');
+        expect(qrButton).toBeInTheDocument();
+
+        await userEvent.click(qrButton);
+
+        const modalEntry = store.getState().views.modals.modalState.server_qr;
+        expect(modalEntry).toBeDefined();
+        expect(modalEntry.open).toBe(true);
+        expect(modalEntry.dialogProps).toMatchObject({
+            teamId: 'team1',
+            teamDisplayName: 'Team One',
+            initialScope: 'team',
+            isStacked: true,
+        });
+        expect(modalEntry.dialogProps.inviteUrl).toContain('/signup_user_complete/?id=inv123');
+    });
+
+    it('hides Show QR code button for guest invites or when SiteURL is missing', () => {
+        props = {
+            ...defaultProps,
+            inviteType: InviteType.MEMBER,
+            currentTeam: {id: 'team1', display_name: 'Team One', invite_id: 'inv123'} as Team,
+        };
+
+        const {unmount} = renderWithContext(<InviteView {...props}/>, state);
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+        unmount();
+
+        const guestProps = {
+            ...props,
+            inviteType: InviteType.GUEST,
+        };
+        const stateWithSiteURL = {
+            ...state,
+            entities: {
+                ...state.entities,
+                general: {
+                    ...state.entities.general,
+                    config: {
+                        ...state.entities.general.config,
+                        SiteURL: 'https://chat.example.com',
+                    },
+                },
+            },
+        };
+        renderWithContext(<InviteView {...guestProps}/>, stateWithSiteURL);
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+    });
 });
