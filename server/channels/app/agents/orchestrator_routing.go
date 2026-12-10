@@ -325,24 +325,47 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 
 	var run *model.AgentRun
 	var thread *model.AgentThread
-	if o.store != nil && payload.RunID != "" {
+	if o.store != nil && (payload.RunID != "" || payload.ThreadID != "") {
 		var logger mlog.LoggerIFace
 		if o.host != nil {
 			logger = o.host.Logger()
 		}
 		masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
-		if r, err := o.store.GetRun(masterCtx, payload.RunID); err == nil && r != nil {
-			run = r
-			if r.Status != model.AgentRunStatusQueued {
-				if r.Status.IsActive() {
-					if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
-						return gen, nil
+		if payload.RunID != "" {
+			if r, err := o.store.GetRun(masterCtx, payload.RunID); err == nil && r != nil {
+				run = r
+				if r.Status != model.AgentRunStatusQueued {
+					if r.Status.IsActive() {
+						if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
+							return gen, nil
+						}
+					}
+					return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
+				}
+				if th, thErr := o.store.GetThread(masterCtx, r.AgentThreadId); thErr == nil {
+					thread = th
+				}
+			}
+		}
+		threadID := payload.ThreadID
+		if threadID == "" && run != nil {
+			threadID = run.AgentThreadId
+		}
+		if threadID != "" {
+			if runs, listErr := o.store.ListRunsByThread(masterCtx, threadID, 0); listErr == nil {
+				for _, r := range runs {
+					if r == nil || r.Id == payload.RunID {
+						continue
+					}
+					if r.Status == model.AgentRunStatusRunning ||
+						r.Status == model.AgentRunStatusWaitingApproval ||
+						r.Status == model.AgentRunStatusWaitingInput ||
+						(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(envID, r.Id)) {
+						// Another run is already executing or in-flight on this thread; leave payload.RunID
+						// queued in Postgres so finalizeRun -> tryDispatchNextQueued drains it in order.
+						return 0, nil
 					}
 				}
-				return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
-			}
-			if th, thErr := o.store.GetThread(masterCtx, r.AgentThreadId); thErr == nil {
-				thread = th
 			}
 		}
 	}
@@ -385,12 +408,13 @@ func (o *Orchestrator) HandleRemoteRespondRequest(ctx context.Context, envID str
 			Status:          payload.Status,
 			Response:        payload.Response,
 		}
+		var masterCtx request.CTX
 		if o.store != nil && payload.RequestID != "" {
 			var logger mlog.LoggerIFace
 			if o.host != nil {
 				logger = o.host.Logger()
 			}
-			masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
+			masterCtx = store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
 			if storedReq, err := o.store.GetRuntimeRequest(masterCtx, payload.RequestID); err == nil && storedReq != nil {
 				cp := *storedReq
 				cp.Status = payload.Status
@@ -399,6 +423,24 @@ func (o *Orchestrator) HandleRemoteRespondRequest(ctx context.Context, envID str
 			}
 		}
 		o.projector.MarkRequestResolvedIfTracked(req)
+		if req.Kind == model.AgentRuntimeRequestKindApproval &&
+			payload.Status == model.AgentRuntimeRequestStatusApproved &&
+			isAcceptForSessionDecision(payload.Response) &&
+			o.store != nil && masterCtx != nil {
+			if siblingReqs, listErr := o.store.ListRequestsByRun(masterCtx, payload.RunID); listErr == nil {
+				for _, sibling := range siblingReqs {
+					if sibling == nil || sibling.Id == req.Id ||
+						sibling.Kind != model.AgentRuntimeRequestKindApproval ||
+						sibling.Status != model.AgentRuntimeRequestStatusPending {
+						continue
+					}
+					cp := *sibling
+					cp.Status = model.AgentRuntimeRequestStatusApproved
+					cp.Response = payload.Response
+					o.projector.MarkRequestResolvedIfTracked(&cp)
+				}
+			}
+		}
 	}
 	return nil
 }

@@ -2933,7 +2933,22 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	o.mu.Unlock()
 
 	// If another run is already active (executing OR already dispatched/queued), keep this run queued.
-	// If the managed runner is still disconnected (e.g. previous wake failed), ensure a wake is triggered/retried.
+	// Cross-pod note: because lockThread is node-local, the previously active run on a remote peer may
+	// have finished and run tryDispatchNextQueued before our SaveRun committed; re-check Postgres once
+	// when not locally connected so this run is never stranded in status=queued.
+	if anyActiveRun != nil && o.runnerRouter != nil && !o.gateway.IsConnected(thread.EnvironmentId) {
+		if latestRuns, listErr := o.store.ListRunsByThread(masterCtx, thread.Id, 0); listErr == nil {
+			var stillActive *model.AgentRun
+			for _, r := range latestRuns {
+				if r != nil && r.Id != run.Id && r.Status.IsActive() {
+					stillActive = r
+					break
+				}
+			}
+			anyActiveRun = stillActive
+			existingRuns = latestRuns
+		}
+	}
 	if anyActiveRun != nil {
 		if o.provisioner.Kind() != model.AgentProvisionerExternal && !o.isEnvConnectedByID(masterCtx, thread.EnvironmentId) {
 			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
@@ -2961,9 +2976,11 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		return run, nil
 	}
 	if remote {
-		// Remote peer accepted the turn and will process all runner events; consume local handoff
-		// markers and release transient local tracking so this non-owning pod does not retain stale state.
-		o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, run.Id, run.DriverKind, thread.DriverKind)
+		// Remote peer accepted the turn (gen > 0) or deferred it behind an active run (gen == 0).
+		// Only consume local handoff markers when actually dispatched, and release transient local tracking.
+		if gen > 0 {
+			o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, run.Id, run.DriverKind, thread.DriverKind)
+		}
 		o.releaseRemoteRunTracking(thread.EnvironmentId, run.Id)
 	} else {
 		o.markRunDispatchedForEnv(thread.EnvironmentId, run.Id, gen)
@@ -4629,7 +4646,9 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 			return
 		}
 		if remote {
-			o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, r.Id, r.DriverKind, thread.DriverKind)
+			if gen > 0 {
+				o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, r.Id, r.DriverKind, thread.DriverKind)
+			}
 			o.releaseRemoteRunTracking(thread.EnvironmentId, r.Id)
 		} else {
 			o.markRunDispatchedForEnv(thread.EnvironmentId, r.Id, gen)

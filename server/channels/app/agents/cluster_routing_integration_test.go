@@ -696,3 +696,122 @@ func TestCrossPod_ProviderAuthStartSubmitCancelAndDisconnect(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, ErrRunnerNotConnected)
 }
+
+func TestCrossPod_HandleRemoteStartTurnPreventsDoubleDispatchAndAcceptForSessionUpdatesSiblings(t *testing.T) {
+	memStore, host, _, _, _, orchA, orchB, _, _ := setupTwoPodOrchestrators(t, model.AgentProvisionerExternal)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	rawToken, hash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := memStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     ownerID,
+		Name:            "Double Dispatch & Sibling Approval Test",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   hash,
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+
+	ws, frames := connectMockAuthRunner(t, orchA, env, rawToken, testCrossPodProviders())
+	defer func() { _ = ws.Close() }()
+
+	thread, _, err := orchB.CreateThread(rctx, ownerID, CreateThreadRequest{
+		Title:      "Concurrent Cross-Pod Thread",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	// 1. Start run1 via Pod B -> dispatched to Pod A runner.
+	run1, err := orchB.StartTurn(rctx, thread.Id, StartTurnRequest{Prompt: "first run"})
+	require.NoError(t, err)
+	startFrame1 := waitForFrameType(t, frames, MsgServerStartTurn)
+	var sp1 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(startFrame1.Payload, &sp1))
+	assert.Equal(t, run1.Id, sp1.RunID)
+
+	// Simulate a concurrent cross-pod StartTurn race where run2 was saved while run1 is already
+	// dispatched/running on Pod A and HandleRemoteStartTurn is called directly for run2.
+	run2, err := memStore.SaveRun(rctx, &model.AgentRun{
+		Id:             model.NewId(),
+		AgentThreadId:  thread.Id,
+		DriverKind:     thread.DriverKind,
+		Model:          thread.Model,
+		Status:         model.AgentRunStatusQueued,
+		TriggerPostId:  run1.TriggerPostId,
+		ResponsePostId: model.NewId(),
+	})
+	require.NoError(t, err)
+
+	gen2, err := orchA.HandleRemoteStartTurn(context.Background(), env.Id, ServerStartTurnPayload{
+		RunID:    run2.Id,
+		ThreadID: thread.Id,
+		Prompt:   "second concurrent run",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(0), gen2, "HandleRemoteStartTurn must defer (gen=0) while run1 is active/dispatched")
+	assert.False(t, orchA.isRunDispatchedOnConn(env.Id, run2.Id), "run2 must remain queued and not dispatched")
+
+	select {
+	case unexpected := <-frames:
+		t.Fatalf("expected no double-dispatched start_turn frame for run2, got %s", unexpected.Type)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 2. Open two approval requests on run1, respond to the first with acceptForSession from Pod B,
+	// and verify Pod A's live stream snapshot marks BOTH tool calls approved (not just the primary).
+	sendRunnerEventFrame(t, ws, 1, RunnerEventPayload{
+		Kind:     EventRunStarted,
+		ThreadID: thread.Id,
+		RunID:    run1.Id,
+		Data:     json.RawMessage(`{}`),
+	})
+	sendRunnerEventFrame(t, ws, 2, RunnerEventPayload{
+		Kind:     EventRequestOpened,
+		ThreadID: thread.Id,
+		RunID:    run1.Id,
+		Data:     json.RawMessage(`{"native_request_id":"nat_sib_1","kind":"approval","payload":{"name":"bash","arguments":{"cmd":"ls"}}}`),
+	})
+	sendRunnerEventFrame(t, ws, 3, RunnerEventPayload{
+		Kind:     EventRequestOpened,
+		ThreadID: thread.Id,
+		RunID:    run1.Id,
+		Data:     json.RawMessage(`{"native_request_id":"nat_sib_2","kind":"approval","payload":{"name":"bash","arguments":{"cmd":"pwd"}}}`),
+	})
+
+	var reqs []*model.AgentRuntimeRequest
+	require.Eventually(t, func() bool {
+		list, lErr := memStore.ListRequestsByRun(rctx, run1.Id)
+		if lErr != nil || len(list) < 2 {
+			return false
+		}
+		reqs = list
+		return true
+	}, 2*time.Second, 15*time.Millisecond)
+
+	_, err = orchB.RespondRuntimeRequest(rctx, reqs[0].Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`))
+	require.NoError(t, err)
+	_ = waitForFrameType(t, frames, MsgServerRespondRequest)
+
+	snap, ok := orchB.GetRunStreamSnapshotWithContext(rctx, run1.Id)
+	require.True(t, ok)
+	require.NotNil(t, snap)
+	require.Len(t, snap.ToolCalls, 2)
+	for _, tc := range snap.ToolCalls {
+		assert.Equal(t, ToolCallStatusAccepted, tc.Status, "acceptForSession must update sibling approval status in Pod A projector stream")
+	}
+
+	// 3. Complete run1 -> Pod A's finalizeRun -> tryDispatchNextQueued automatically drains run2 in FIFO order!
+	sendRunnerEventFrame(t, ws, 4, RunnerEventPayload{
+		Kind:     EventRunCompleted,
+		ThreadID: thread.Id,
+		RunID:    run1.Id,
+		Data:     json.RawMessage(`{}`),
+	})
+	startFrame2 := waitForFrameType(t, frames, MsgServerStartTurn)
+	var sp2 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(startFrame2.Payload, &sp2))
+	assert.Equal(t, run2.Id, sp2.RunID)
+}
