@@ -497,7 +497,10 @@ func (s *SqlPostStore) UpdateIfUnmodified(
 	expectedUpdateAt int64,
 	requireNonTerminalHarness bool,
 ) (*model.Post, error) {
-	tx, err := s.GetMaster().BeginWithContext(rctx.Context(), nil)
+	master := s.GetMaster()
+	txCtx, txCancel := ensureQueryTimeout(rctx.Context(), master.queryTimeout)
+	defer txCancel()
+	tx, err := master.BeginWithContext(txCtx, nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to begin transaction for UpdateIfUnmodified post=%s", newPost.Id)
 	}

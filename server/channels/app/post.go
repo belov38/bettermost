@@ -1187,6 +1187,14 @@ func (a *App) UpdatePost(rctx request.CTX, receivedUpdatedPost *model.Post, upda
 			return nil, false, appErr2
 		}
 	}
+	// When the caller requested a terminal harness CAS write, require the post returned by
+	// update hooks to still carry a terminal harness_status so a plugin stripping the prop can
+	// never allow callers to clear repair markers on a non-terminal post (CR #4876232236).
+	if updatePostOptions.RequireNonTerminalHarness {
+		if statusStr, _ := newPost.GetProp("harness_status").(string); !model.AgentRunStatus(statusStr).IsTerminal() {
+			return nil, false, model.NewAppError("UpdatePost", "app.post.update.harness_status_required.app_error", nil, "update hook removed required terminal harness_status", http.StatusBadRequest)
+		}
+	}
 
 	// Always use incoming metadata when provided, otherwise retain existing
 	if receivedUpdatedPost.Metadata != nil {

@@ -68,15 +68,25 @@ export async function reconcileHarnessConversation(
         return;
     }
 
+    const isTerminalRunStatus = (status?: string) =>
+        status === 'completed' || status === 'failed' || status === 'interrupted';
+
     const state = harnessStore.getState(serverUrl);
     const runIds = new Set<string>();
     for (const detail of Object.values(state.runDetailsByRunId)) {
-        if (detail?.run?.agent_thread_id === conversationId && detail.run.id) {
+        if (detail?.run?.agent_thread_id !== conversationId || !detail.run.id) {
+            continue;
+        }
+
+        // Exclude already-settled terminal runs with no pending requests so routine
+        // conversation updates do not fan out GETs for historical completed runs (CR #4876232199).
+        const hasPendingReq = (detail.requests ?? []).some((req) => req?.status === 'pending');
+        if (!isTerminalRunStatus(detail.run.status) || hasPendingReq) {
             runIds.add(detail.run.id);
         }
     }
     for (const req of Object.values(state.runtimeRequestsById)) {
-        if (req?.agent_thread_id === conversationId && req.run_id) {
+        if (req?.agent_thread_id === conversationId && req.run_id && req.status === 'pending') {
             runIds.add(req.run_id);
         }
     }

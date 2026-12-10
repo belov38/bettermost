@@ -794,6 +794,26 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 		}
 	}
 
+	// Verify master DB still names this pod as authoritative owner before writing server.start_turn
+	// to our local socket so a superseded socket on Pod B can never execute a delayed remote retry
+	// after ownership already transferred to Pod C (CR #4876232251).
+	if o.store != nil {
+		masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()).WithContext(ctx))
+		env, envErr := o.store.GetEnvironment(masterCtx, envID)
+		if envErr != nil {
+			if isStoreNotFound(envErr) {
+				return 0, ErrRunnerNotConnected
+			}
+			return 0, envErr
+		}
+		if env == nil || env.DeleteAt != 0 {
+			return 0, ErrRunnerNotConnected
+		}
+		if dbOwner := strings.TrimSpace(env.ConnectedNodeId); dbOwner != "" && dbOwner != o.nodeID {
+			return 0, ErrRunnerNotConnected
+		}
+	}
+
 	gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, o.nodeID, observedEnvRev)
 	if err != nil {
 		return 0, err

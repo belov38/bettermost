@@ -324,7 +324,6 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 
 	rctx := request.EmptyContext(th.Server.Log())
 	rootPost := th.CreatePost(t, th.BasicChannel)
-	rootUpdateBefore := rootPost.UpdateAt
 
 	respPost, _, appErr := th.App.CreatePost(rctx, &model.Post{
 		UserId:    th.BasicUser.Id,
@@ -338,6 +337,11 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 	require.Nil(t, appErr)
 	staleRev := respPost.UpdateAt
 
+	// Capture root revision AFTER creating the reply so the assertion proves the conditional edit
+	// itself advanced rootPost.UpdateAt (CR #4876232211).
+	rootAfterReply, appErr := th.App.GetSinglePost(rctx, rootPost.Id, false)
+	require.Nil(t, appErr)
+
 	host := &harnessAppHost{ch: th.App.ch}
 
 	// Winning CAS update succeeds through full App.UpdatePost path.
@@ -346,7 +350,8 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 	}, true)
 	require.NoError(t, err)
 
-	// Verify winner persisted, root-post UpdateAt bumped, and edit history archived.
+	// Verify winner persisted, root-post UpdateAt advanced to >= winning reply revision,
+	// and edit-history archive row contains the pre-edit "prefix".
 	afterWinner, appErr := th.App.GetSinglePost(rctx, respPost.Id, false)
 	require.Nil(t, appErr)
 	assert.Equal(t, "prefix + tail", afterWinner.Message)
@@ -355,7 +360,13 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 
 	updatedRoot, appErr := th.App.GetSinglePost(rctx, rootPost.Id, false)
 	require.Nil(t, appErr)
-	assert.GreaterOrEqual(t, updatedRoot.UpdateAt, rootUpdateBefore)
+	assert.Greater(t, updatedRoot.UpdateAt, rootAfterReply.UpdateAt, "conditional edit must advance root post UpdateAt past reply creation")
+	assert.GreaterOrEqual(t, updatedRoot.UpdateAt, afterWinner.UpdateAt, "root post UpdateAt must advance to at least the winning reply UpdateAt")
+
+	editHistory, histErr := th.Server.Store().Post().GetEditHistoryForPost(respPost.Id)
+	require.NoError(t, histErr)
+	require.NotEmpty(t, editHistory, "conditional edit through App.UpdatePost must insert an edit-history archive row")
+	assert.Equal(t, "prefix", editHistory[0].Message, "edit-history archive must preserve pre-edit message")
 
 	// Conflicting CAS update with stale revision -> returns agents.ErrPostUpdateConflict!
 	err = host.UpdateResponsePostIfUnmodified(rctx, respPost.Id, staleRev, "stale prefix", model.StringInterface{

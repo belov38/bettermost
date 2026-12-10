@@ -8092,9 +8092,34 @@ func (o *Orchestrator) scheduleRemoteAdmissionRetry(threadID, runID string, dela
 			o.releaseRemoteRunTracking(entry.envID, runID)
 			return
 		}
+		// Re-check authoritative master DB ownership before retrying so a retry captured for Pod B
+		// can NEVER target Pod B's superseded socket after ownership has moved to Pod C or cleared
+		// (CR #4876232251). Keep entry.ownerNodeID as admission evidence, not stale send authority!
+		env, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
+		if envErr != nil {
+			if isStoreNotFound(envErr) {
+				o.releaseRemoteRunTracking(entry.envID, runID)
+				return
+			}
+			o.scheduleRemoteAdmissionRetry(threadID, runID, nextDelay)
+			return
+		}
+		if env == nil || env.DeleteAt != 0 {
+			o.releaseRemoteRunTracking(entry.envID, runID)
+			return
+		}
+		dbOwner := strings.TrimSpace(env.ConnectedNodeId)
+		if entry.ownerNodeID != "" && dbOwner != entry.ownerNodeID {
+			o.releaseRemoteRunTracking(entry.envID, runID)
+			if dbOwner == o.nodeID && o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
+				o.scheduleQueuedDrain(threadID, 25*time.Millisecond)
+			}
+			return
+		}
 		// Only cancel remote admission retry due to a local socket when the retry did NOT capture
-		// a specific remote owner node; if entry.ownerNodeID names another pod, a stale or
-		// reappearing local socket on this pod MUST NEVER suppress delivery to entry.ownerNodeID (Major #3).
+		// a specific remote owner node; if entry.ownerNodeID names another pod (and DB still confirms
+		// entry.ownerNodeID owns the env), a stale or reappearing local socket on this pod MUST NEVER
+		// suppress delivery to entry.ownerNodeID (Major #3).
 		if (entry.ownerNodeID == "" || entry.ownerNodeID == o.nodeID) && o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
 			o.mu.Lock()
 			delete(o.pendingRemoteAdmission, runID)
