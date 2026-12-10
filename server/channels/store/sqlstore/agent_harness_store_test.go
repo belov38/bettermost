@@ -2698,6 +2698,166 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 				_ = conn.Close()
 			}
 		})
+
+		t.Run("Round22_Major6_UpdateIfUnmodified_StalledBeginProxyBoundsWithQueryTimeout", func(t *testing.T) {
+			if sqlStore.DriverName() != model.DatabaseDriverPostgres {
+				t.Skip("TCP proxy BEGIN-deadline test requires PostgreSQL")
+			}
+
+			origDSN := *sqlStore.settings.DataSource
+			targetHostPort, rewriteDSN := parseAndRewritePostgresDSN(t, origDSN)
+
+			var armSuppress atomic.Bool
+			beginSeenCh := make(chan struct{}, 1)
+			releaseProxy := make(chan struct{})
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			var proxyWG sync.WaitGroup
+			t.Cleanup(func() {
+				close(releaseProxy)
+				_ = ln.Close()
+				proxyWG.Wait()
+			})
+
+			proxyWG.Go(func() {
+				for {
+					cc, acceptErr := ln.Accept()
+					if acceptErr != nil {
+						return
+					}
+					clientConn := cc
+					proxyWG.Go(func() {
+						defer clientConn.Close()
+						serverConn, dialErr := net.DialTimeout("tcp", targetHostPort, 5*time.Second)
+						if dialErr != nil {
+							return
+						}
+						defer serverConn.Close()
+
+						var suppressReply atomic.Bool
+						proxyWG.Go(func() {
+							buf := make([]byte, 4096)
+							for {
+								n, rErr := serverConn.Read(buf)
+								if n > 0 && !suppressReply.Load() {
+									if _, wErr := clientConn.Write(buf[:n]); wErr != nil {
+										return
+									}
+								}
+								if rErr != nil {
+									if !suppressReply.Load() {
+										_ = clientConn.Close()
+									}
+									return
+								}
+							}
+						})
+
+						// Forward startup packet(s).
+						var hdr4 [4]byte
+						for {
+							if _, rErr := io.ReadFull(clientConn, hdr4[:]); rErr != nil {
+								return
+							}
+							pktLen := int(binary.BigEndian.Uint32(hdr4[:]))
+							if pktLen < 4 || pktLen > 1<<20 {
+								return
+							}
+							body := make([]byte, pktLen-4)
+							if _, rErr := io.ReadFull(clientConn, body); rErr != nil {
+								return
+							}
+							if _, wErr := serverConn.Write(append(hdr4[:], body...)); wErr != nil {
+								return
+							}
+							if pktLen == 8 && binary.BigEndian.Uint32(body) == 80877103 {
+								continue
+							}
+							break
+						}
+
+						// Forward framed frontend messages; suppress server reply on BEGIN when armed!
+						var msgHdr [5]byte
+						for {
+							if _, rErr := io.ReadFull(clientConn, msgHdr[:]); rErr != nil {
+								return
+							}
+							msgType := msgHdr[0]
+							msgLen := int(binary.BigEndian.Uint32(msgHdr[1:5]))
+							if msgLen < 4 || msgLen > 4<<20 {
+								return
+							}
+							payload := make([]byte, msgLen-4)
+							if _, rErr := io.ReadFull(clientConn, payload); rErr != nil {
+								return
+							}
+							if armSuppress.Load() && msgType == 'Q' && bytes.Contains(bytes.ToUpper(payload), []byte("BEGIN")) {
+								suppressReply.Store(true)
+								select {
+								case beginSeenCh <- struct{}{}:
+								default:
+								}
+								_, _ = serverConn.Write(append(msgHdr[:], payload...))
+								<-releaseProxy
+								return
+							}
+							if _, wErr := serverConn.Write(append(msgHdr[:], payload...)); wErr != nil {
+								return
+							}
+						}
+					})
+				}
+			})
+
+			// Open a tracked SqlStore through the proxy with QueryTimeout=1s.
+			proxyDSN := rewriteDSN(ln.Addr().String())
+			proxySettings := *sqlStore.settings
+			proxySettings.DataSource = &proxyDSN
+			proxySettings.DataSourceReplicas = []string{}
+			proxySettings.DataSourceSearchReplicas = []string{}
+			proxySettings.MaxOpenConns = model.NewPointer(2)
+			proxySettings.MaxIdleConns = model.NewPointer(1)
+			proxySettings.QueryTimeout = model.NewPointer(1)
+
+			proxyStore, err := New(proxySettings, rctx.Logger(), nil)
+			require.NoError(t, err)
+			t.Cleanup(proxyStore.Close)
+
+			// Seed a post cleanly BEFORE arming BEGIN suppression.
+			ownerID := model.NewId()
+			ch := &model.Channel{TeamId: model.NewId(), DisplayName: "R22 M6", Name: "r22-m6-" + model.NewId(), Type: model.ChannelTypeOpen}
+			savedCh, err := proxyStore.Channel().Save(rctx, ch, -1)
+			require.NoError(t, err)
+			savedPost, err := proxyStore.Post().Save(rctx, &model.Post{
+				UserId:    ownerID,
+				ChannelId: savedCh.Id,
+				Message:   "prefix",
+				Props:     model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+			})
+			require.NoError(t, err)
+
+			// Arm BEGIN reply suppression and call UpdateIfUnmodified with a LONGER caller deadline (10s)
+			// than QueryTimeout (1s) -> MUST abort promptly via BeginBounded + QueryTimeout (~1s, <3s)!
+			armSuppress.Store(true)
+			longCtx, longCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer longCancel()
+			newPost := savedPost.Clone()
+			newPost.Message = "prefix + tail"
+			newPost.AddProp("harness_status", string(model.AgentRunStatusInterrupted))
+
+			start := time.Now()
+			_, updErr := proxyStore.Post().UpdateIfUnmodified(rctx.WithContext(longCtx), newPost, savedPost, savedPost.UpdateAt, true)
+			elapsed := time.Since(start)
+			armSuppress.Store(false)
+
+			select {
+			case <-beginSeenCh:
+			default:
+				t.Fatal("proxy did not observe BEGIN for UpdateIfUnmodified")
+			}
+			require.Error(t, updErr, "UpdateIfUnmodified must fail when BEGIN reply is withheld")
+			assert.Less(t, elapsed, 3*time.Second, "UpdateIfUnmodified must clamp longer caller deadline to QueryTimeout (1s) and abort stalled BEGIN promptly")
+		})
 	})
 }
 

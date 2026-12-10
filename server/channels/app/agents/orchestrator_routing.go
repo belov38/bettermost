@@ -759,30 +759,65 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 						o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
 					}
 					if freshlyAdmitted && payload.RunID != "" && o.gateway != nil {
+						// Lock order: lockThread -> envMu (WithEnvConnGenAndRev) -> SQL (ExecuteFencedForEnvAndRun) -> o.mu.
+						// Require exact non-empty owner match (ConnectedNodeId == o.nodeID) serialized under
+						// AgentEnvironments FOR UPDATE so ownership transfer to Pod C or cleared ownership ("")
+						// can NEVER race with deferred admission (Major #1).
 						_, admitErr := o.gateway.WithEnvConnGenAndRev(envID, func(curGen uint64, helloRev int64) (bool, error) {
 							if curGen == 0 {
 								return false, ErrRunnerNotConnected
 							}
 							o.mu.Lock()
-							defer o.mu.Unlock()
 							verifiedHello := o.helloCompletedGen[envID] == curGen
 							helloAccepted := o.helloAcceptedGen[envID] == curGen || o.incompleteHelloGen[envID] == curGen
+							prevDispatched := o.dispatchedRuns[payload.RunID]
+							o.mu.Unlock()
 							if !helloAccepted {
 								return false, ErrRunnerNotConnected
 							}
-							if !verifiedHello {
-								// Require a positive matching revision fence on incomplete sockets (Major #3).
-								if o.dispatchedRuns[payload.RunID] != 0 || observedEnvRev <= 0 || helloRev <= 0 || observedEnvRev < helloRev {
-									return false, ErrRunnerConnChanged
+							if !verifiedHello && (prevDispatched != 0 || observedEnvRev <= 0 || helloRev <= 0 || observedEnvRev < helloRev) {
+								return false, ErrRunnerConnChanged
+							}
+							if o.store != nil {
+								fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, payload.RunID, o.nodeID, true, func(_ context.Context) error {
+									o.mu.Lock()
+									defer o.mu.Unlock()
+									if o.dispatchedRuns[payload.RunID] == 0 {
+										o.admittedOnGen[payload.RunID] = curGen
+									}
+									return nil
+								})
+								if fenceErr != nil {
+									return false, fenceErr
 								}
-								o.admittedOnGen[payload.RunID] = curGen
-							} else if o.dispatchedRuns[payload.RunID] == 0 {
+								if !fenced {
+									return false, ErrRunnerNotConnected
+								}
+								return true, nil
+							}
+							o.mu.Lock()
+							defer o.mu.Unlock()
+							if o.dispatchedRuns[payload.RunID] == 0 {
 								o.admittedOnGen[payload.RunID] = curGen
 							}
 							return true, nil
 						})
 						if admitErr != nil {
 							return 0, admitErr
+						}
+					} else if o.store != nil {
+						// Even without a fresh admission stamp, verify exact non-empty ownership before
+						// acknowledging a busy-thread deferred turn so Pod A does not drop its retry on
+						// a superseded owner (Major #1).
+						env, envErr := o.store.GetEnvironment(masterCtx, envID)
+						if envErr != nil {
+							if isStoreNotFound(envErr) {
+								return 0, ErrRunnerNotConnected
+							}
+							return 0, envErr
+						}
+						if env == nil || env.DeleteAt != 0 || strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
+							return 0, ErrRunnerNotConnected
 						}
 					}
 					return 0, nil
@@ -794,27 +829,93 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 		}
 	}
 
-	// Verify master DB still names this pod as authoritative owner before writing server.start_turn
-	// to our local socket so a superseded socket on Pod B can never execute a delayed remote retry
-	// after ownership already transferred to Pod C (CR #4876232251).
-	if o.store != nil {
+	// Serialize immediate remote start_turn dispatch with ownership transfer under the bounded
+	// AgentEnvironments FOR UPDATE + AgentRuns FOR UPDATE row lock, requiring an exact non-empty
+	// owner match (ConnectedNodeId == o.nodeID, rejecting "" and any other pod) so Pod C cannot
+	// take ownership concurrently with Pod B writing server.start_turn (Major #1).
+	// Lock order: lockThread -> SQL (ExecuteFencedForEnvAndRun) -> g.mu -> o.mu (NEVER acquires envMu under SQL!).
+	var (
+		gen uint64
+		err error
+	)
+	if o.store != nil && payload.RunID != "" && o.gateway != nil {
 		masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()).WithContext(ctx))
-		env, envErr := o.store.GetEnvironment(masterCtx, envID)
-		if envErr != nil {
-			if isStoreNotFound(envErr) {
+		fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, payload.RunID, o.nodeID, true, func(fenceCtx context.Context) error {
+			curGen, helloRev := o.gateway.CurrentConnGenAndRev(envID)
+			if curGen == 0 {
+				return ErrRunnerNotConnected
+			}
+			o.mu.Lock()
+			prevGen := o.dispatchedRuns[payload.RunID]
+			if prevGen == curGen {
+				gen = curGen
+				o.mu.Unlock()
+				return nil
+			}
+			verifiedHello := o.helloCompletedGen[envID] == curGen
+			helloAccepted := o.helloAcceptedGen[envID] == curGen || o.incompleteHelloGen[envID] == curGen
+			locallyAdmitted := o.admittedOnGen[payload.RunID] == curGen
+			if freshlyAdmitted && helloAccepted && prevGen == 0 {
+				if verifiedHello || (observedEnvRev > 0 && helloRev > 0 && observedEnvRev >= helloRev) {
+					o.admittedOnGen[payload.RunID] = curGen
+					locallyAdmitted = true
+				} else if !verifiedHello && observedEnvRev > 0 && helloRev > 0 && observedEnvRev < helloRev {
+					o.mu.Unlock()
+					return ErrRunnerConnChanged
+				}
+			}
+			if !verifiedHello && !locallyAdmitted {
+				o.mu.Unlock()
+				return ErrRunnerNotConnected
+			}
+			o.dispatchedRuns[payload.RunID] = curGen
+			o.mu.Unlock()
+
+			// Clamp write context to the earlier of fenceCtx and caller ctx so neither outlives the fence.
+			writeCtx := fenceCtx
+			var cancelWrite context.CancelFunc
+			if callerDL, hasCallerDL := ctx.Deadline(); hasCallerDL {
+				writeCtx, cancelWrite = context.WithDeadline(fenceCtx, callerDL)
+				defer cancelWrite()
+			}
+			outcome, sendErr := o.gateway.SendCommandSyncForGenWithOutcome(writeCtx, envID, curGen, MsgServerStartTurn, payload)
+			if sendErr != nil {
+				if outcome == CommandRejectedPreWrite {
+					o.mu.Lock()
+					if o.dispatchedRuns[payload.RunID] == curGen {
+						delete(o.dispatchedRuns, payload.RunID)
+					}
+					o.mu.Unlock()
+				}
+				if errors.Is(sendErr, ErrRunnerConnChanged) {
+					return ErrRunnerNotConnected
+				}
+				return sendErr
+			}
+			gen = curGen
+			return nil
+		})
+		if fenceErr != nil {
+			err = fenceErr
+		} else if !fenced {
+			err = ErrRunnerNotConnected
+		}
+	} else {
+		if o.store != nil {
+			masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()).WithContext(ctx))
+			env, envErr := o.store.GetEnvironment(masterCtx, envID)
+			if envErr != nil {
+				if isStoreNotFound(envErr) {
+					return 0, ErrRunnerNotConnected
+				}
+				return 0, envErr
+			}
+			if env == nil || env.DeleteAt != 0 || strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
 				return 0, ErrRunnerNotConnected
 			}
-			return 0, envErr
 		}
-		if env == nil || env.DeleteAt != 0 {
-			return 0, ErrRunnerNotConnected
-		}
-		if dbOwner := strings.TrimSpace(env.ConnectedNodeId); dbOwner != "" && dbOwner != o.nodeID {
-			return 0, ErrRunnerNotConnected
-		}
+		gen, err = o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, o.nodeID, observedEnvRev)
 	}
-
-	gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, o.nodeID, observedEnvRev)
 	if err != nil {
 		return 0, err
 	}
@@ -974,10 +1075,10 @@ func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSus
 }
 
 func (o *Orchestrator) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64, detachOnly bool, cancelAll bool, runIDs []string) (bool, []*DetachedRunSnapshot) {
-	// Reject unfenced remote socket closure (empty expectedTokenHash) so a stale close RPC can
-	// never kill a healthy replacement runner (Major #8). Still return explicitly requested
-	// confirmed run snapshots when detachOnly is set.
-	if expectedTokenHash == "" {
+	// Reject unfenced remote socket closure (empty expectedTokenHash OR nonpositive expectedMaxConnRev)
+	// so a stale or revisionless close RPC can NEVER kill a healthy replacement runner (Majors #5 & #8).
+	// Still return explicitly requested confirmed run snapshots when detachOnly is set.
+	if expectedTokenHash == "" || expectedMaxConnRev <= 0 {
 		if detachOnly && len(runIDs) > 0 {
 			return false, o.detachTrackedEnvStreamsForRuns(envID, runIDs)
 		}

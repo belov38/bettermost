@@ -909,23 +909,43 @@ func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID strin
 	}
 }
 
-// CloseEnvironment closes any active runner connection for envID.
+// CurrentConnGenAndRev returns the active runner connection's generation and helloStatusRev
+// under g.mu ONLY (never acquiring envMu) so callers holding a bounded SQL row lock can inspect
+// generation/revision strictly in canonical lock order (SQL -> g.mu -> o.mu) (Major #1).
+func (g *RunnerGateway) CurrentConnGenAndRev(envID string) (uint64, int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	conn := g.conns[envID]
+	if conn == nil {
+		return 0, 0
+	}
+	return conn.gen, conn.helloStatusRev
+}
+
+// CloseEnvironment closes any active runner connection for envID (unfenced local helper).
 func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) {
-	g.CloseEnvironmentFenced(envID, intentionalSuspend, "")
+	g.closeEnvironmentInternal(envID, intentionalSuspend, "", 0, false)
 }
 
 // CloseEnvironmentFenced closes the active runner connection (and any pending disconnect grace timer)
 // for envID only if it matches expectedTokenHash (or expectedTokenHash == "" for an unfenced close).
 func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend bool, expectedTokenHash string) bool {
-	return g.CloseEnvironmentFencedWithRev(envID, intentionalSuspend, expectedTokenHash, 0)
+	return g.closeEnvironmentInternal(envID, intentionalSuspend, expectedTokenHash, 0, false)
 }
 
 // CloseEnvironmentFencedWithRev closes the active runner connection (and any pending disconnect
 // grace timer) for envID only if it matches expectedTokenHash AND its monotonic connection-
-// establishment revision (connectStatusRev, or helloStatusRev fallback) is <= expectedMaxConnRev
-// (when expectedMaxConnRev > 0). This fences out delayed close RPCs even across same-token
-// reconnects without relying on pod wall clocks (Major #7).
+// establishment revision (connectStatusRev, or helloStatusRev fallback) is positive and <=
+// expectedMaxConnRev. Rejects nonpositive expectedMaxConnRev (<= 0) so revisionless fenced closes
+// can never kill a replacement runner (Major #5 & Major #7).
 func (g *RunnerGateway) CloseEnvironmentFencedWithRev(envID string, intentionalSuspend bool, expectedTokenHash string, expectedMaxConnRev int64) bool {
+	if expectedMaxConnRev <= 0 {
+		return false
+	}
+	return g.closeEnvironmentInternal(envID, intentionalSuspend, expectedTokenHash, expectedMaxConnRev, true)
+}
+
+func (g *RunnerGateway) closeEnvironmentInternal(envID string, intentionalSuspend bool, expectedTokenHash string, expectedMaxConnRev int64, requirePositiveRev bool) bool {
 	var waitDisconnectCh chan struct{}
 	emu := g.envMutex(envID)
 	emu.Lock()
@@ -941,9 +961,7 @@ func (g *RunnerGateway) CloseEnvironmentFencedWithRev(envID string, intentionalS
 		if connRev == 0 {
 			connRev = conn.helloStatusRev
 		}
-		// When expectedMaxConnRev > 0, reject closure both when the current connection has a
-		// newer revision AND when it has no established revision (<= 0, e.g. SQL claim failed) (Major #7).
-		if expectedMaxConnRev > 0 && (connRev <= 0 || connRev > expectedMaxConnRev) {
+		if requirePositiveRev && (expectedMaxConnRev <= 0 || connRev <= 0 || connRev > expectedMaxConnRev) {
 			g.mu.Unlock()
 			emu.Unlock()
 			return false
@@ -971,7 +989,7 @@ func (g *RunnerGateway) CloseEnvironmentFencedWithRev(envID string, intentionalS
 			emu.Unlock()
 			return false
 		}
-		if expectedMaxConnRev > 0 && (entry.connectStatusRev <= 0 || entry.connectStatusRev > expectedMaxConnRev) {
+		if requirePositiveRev && (expectedMaxConnRev <= 0 || entry.connectStatusRev <= 0 || entry.connectStatusRev > expectedMaxConnRev) {
 			g.mu.Unlock()
 			emu.Unlock()
 			return false

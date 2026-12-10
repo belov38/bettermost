@@ -557,7 +557,7 @@ func TestClusterRunnerRouterFireAndForgetAndSyncSteerCloseCommands(t *testing.T)
 	require.NoError(t, routerB.ProbeProviders("pod-a", "env_1", ServerProbeProvidersPayload{Drivers: []string{"codex"}}))
 	require.NoError(t, routerB.UnloadThread("pod-a", "env_1", ServerUnloadThreadPayload{ThreadID: "t1", DriverKind: model.AgentDriverCodex}))
 	require.NoError(t, routerB.GenerateTitle("pod-a", "env_1", ServerGenerateTitlePayload{ThreadID: "t1", PromptExcerpt: "hello"}))
-	applied, closeErr := routerB.CloseEnvironment(ctx, "pod-a", "env_1", true, "environment_suspended", "tokhash_old")
+	applied, closeErr := routerB.CloseEnvironment(ctx, "pod-a", "env_1", true, "environment_suspended", "tokhash_old", 100)
 	require.NoError(t, closeErr)
 	assert.True(t, applied)
 

@@ -4520,7 +4520,7 @@ func (s *SqlAgentHarnessStore) ExecuteFencedForEnvAndRun(
 		lockCancel()
 		return false, nil
 	}
-	if requireNodeMatch && strings.TrimSpace(envRow.ConnectedNodeID) != expectedNodeID {
+	if requireNodeMatch && (expectedNodeID == "" || strings.TrimSpace(envRow.ConnectedNodeID) != expectedNodeID) {
 		tx.ClearTransportDeadline()
 		lockCancel()
 		return false, nil

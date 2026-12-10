@@ -498,13 +498,40 @@ func (s *SqlPostStore) UpdateIfUnmodified(
 	requireNonTerminalHarness bool,
 ) (*model.Post, error) {
 	master := s.GetMaster()
-	txCtx, txCancel := ensureQueryTimeout(rctx.Context(), master.queryTimeout)
+	parentCtx := context.Background()
+	if rctx != nil && rctx.Context() != nil {
+		parentCtx = rctx.Context()
+	}
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
+	}
+	// Enforce the EARLIER of the caller's deadline and now+QueryTimeout across pool acquisition,
+	// BEGIN, row-locked queries, Commit, and Rollback using BeginBounded (tracked TCP transport
+	// deadline + connection poisoning on timeout) so a stalled BEGIN/SQL/COMMIT can never hang
+	// a repair sweep (Major #6).
+	timeout := master.queryTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	budgetDeadline := time.Now().Add(timeout)
+	if callerDL, ok := parentCtx.Deadline(); ok && callerDL.Before(budgetDeadline) {
+		budgetDeadline = callerDL
+	}
+	txCtx, txCancel := context.WithDeadline(parentCtx, budgetDeadline)
 	defer txCancel()
-	tx, err := master.BeginWithContext(txCtx, nil)
+
+	tx, closeConn, err := master.BeginBounded(txCtx, txCtx, nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to begin transaction for UpdateIfUnmodified post=%s", newPost.Id)
 	}
-	defer finalizeTransactionX(tx, &err)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.RollbackWithAbsoluteDeadline(budgetDeadline)
+		}
+		closeConn()
+	}()
+	tx.SetTransportDeadline(budgetDeadline)
 
 	selQuery := s.getQueryBuilder().
 		Select(postSliceColumnsWithName("Posts")...).
@@ -612,9 +639,10 @@ func (s *SqlPostStore) UpdateIfUnmodified(
 		return nil, errors.Wrap(err, "failed to insert the old post")
 	}
 
-	if err = tx.Commit(); err != nil {
+	if err = tx.CommitWithAbsoluteDeadline(budgetDeadline, txCancel); err != nil {
 		return nil, errors.Wrapf(err, "failed to commit UpdateIfUnmodified post=%s", newPost.Id)
 	}
+	committed = true
 	return newPost, nil
 }
 

@@ -1809,7 +1809,7 @@ func (m *memHarnessStore) ExecuteFencedForEnvAndRun(
 	env, envOK := m.envs[envID]
 	run, runOK := m.runs[runID]
 	valid := envOK && env != nil && env.DeleteAt == 0 && env.Status != model.AgentEnvStatusSuspended &&
-		(!requireNodeMatch || strings.TrimSpace(env.ConnectedNodeId) == expectedNodeID) &&
+		(!requireNodeMatch || (expectedNodeID != "" && strings.TrimSpace(env.ConnectedNodeId) == expectedNodeID)) &&
 		runOK && run != nil && !run.Status.IsTerminal()
 	m.mu.RUnlock()
 	if !valid {

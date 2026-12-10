@@ -1180,6 +1180,10 @@ func (a *App) UpdatePost(rctx request.CTX, receivedUpdatedPost *model.Post, upda
 		oldPost.RemoteId = new(*receivedUpdatedPost.RemoteId)
 	}
 
+	var requestedTerminalHarnessStatus string
+	if updatePostOptions.RequireNonTerminalHarness {
+		requestedTerminalHarnessStatus, _ = newPost.GetProp("harness_status").(string)
+	}
 	if newPost.Type != model.PostTypeBurnOnRead {
 		var appErr2 *model.AppError
 		newPost, appErr2 = a.runGuardedMessageWillBeUpdated(rctx, newPost, oldPost)
@@ -1188,11 +1192,13 @@ func (a *App) UpdatePost(rctx request.CTX, receivedUpdatedPost *model.Post, upda
 		}
 	}
 	// When the caller requested a terminal harness CAS write, require the post returned by
-	// update hooks to still carry a terminal harness_status so a plugin stripping the prop can
-	// never allow callers to clear repair markers on a non-terminal post (CR #4876232236).
+	// update hooks to preserve the exact requested terminal harness_status so a plugin stripping
+	// or mutating it (e.g. interrupted -> completed) can never corrupt repair state (CR #4876232236 / Minor #7).
 	if updatePostOptions.RequireNonTerminalHarness {
-		if statusStr, _ := newPost.GetProp("harness_status").(string); !model.AgentRunStatus(statusStr).IsTerminal() {
-			return nil, false, model.NewAppError("UpdatePost", "app.post.update.harness_status_required.app_error", nil, "update hook removed required terminal harness_status", http.StatusBadRequest)
+		actualStatus, _ := newPost.GetProp("harness_status").(string)
+		if !model.AgentRunStatus(actualStatus).IsTerminal() ||
+			(model.AgentRunStatus(requestedTerminalHarnessStatus).IsTerminal() && actualStatus != requestedTerminalHarnessStatus) {
+			return nil, false, model.NewAppError("UpdatePost", "app.post.update.harness_status_required.app_error", nil, "update hook altered required terminal harness_status", http.StatusBadRequest)
 		}
 	}
 

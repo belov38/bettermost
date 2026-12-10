@@ -14530,8 +14530,11 @@ func TestCrossPod_Round19CodexFindings(t *testing.T) {
 		orchA.projector.HandleTextDelta(rctx, r1Meta, "still live")
 
 		host.pub.Reset()
-		// CloseEnvironment omits detach_only (false) and cancel_all (false) with empty run_ids.
-		applied, err := orchB.runnerRouter.CloseEnvironment(rctx.Context(), "pod-a", env.Id, true, "environment_suspended", hash)
+		// CloseEnvironment omits detach_only (false) and cancel_all (false) with empty run_ids,
+		// passing the environment's positive revision so the close RPC is revision-fenced (Major #5).
+		freshEnv, err := memStore.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		applied, err := orchB.runnerRouter.CloseEnvironment(rctx.Context(), "pod-a", env.Id, true, "environment_suspended", hash, freshEnv.UpdateAt)
 		require.NoError(t, err)
 		assert.True(t, applied)
 
@@ -15472,21 +15475,30 @@ func TestCrossPod_Round21CodexFindings(t *testing.T) {
 		// CancelRunWithSnapshot so Pod A persists full tail + tool calls + annotations!
 		orchA.cancelEnvStreamsWithRepair(rctx, env.Id, []*model.AgentRun{run}, nil, "", false, "environment_deleted", marker, sanitizeRunErrorMessage("environment_deleted"))
 
+		// Minor #8: Assert Pod A ALREADY persisted the full tail, tool calls, annotations, and
+		// terminal status WHILE Pod B is still paused (proving Pod A wrote it, not Pod B!).
+		postBeforePodB, err := baseHost.GetPost(rctx, respPost.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "prefix + full-warm-tail", postBeforePodB.Message, "Pod A cancelEnvStreamsWithRepair must persist full detached tail BEFORE Pod B resumes")
+		assert.Equal(t, string(model.AgentRunStatusInterrupted), postBeforePodB.GetProp("harness_status"))
+		toolCallsBefore, _ := postBeforePodB.GetProp("tool_calls").(string)
+		assert.Contains(t, toolCallsBefore, "read_file", "Pod A cancelEnvStreamsWithRepair must persist detached tool calls BEFORE Pod B resumes")
+		annotationsBefore, _ := postBeforePodB.GetProp("annotations").(string)
+		assert.Contains(t, annotationsBefore, "Design Spec", "Pod A cancelEnvStreamsWithRepair must persist detached annotations BEFORE Pod B resumes")
+
+		// Now release Pod B: Pod B's conditional update MUST observe ErrPostUpdateConflict!
 		close(releasePodB)
 		select {
 		case <-podBDone:
 		case <-time.After(3 * time.Second):
 			t.Fatal("timed out waiting for Pod B repair sweep to finish")
 		}
+		assert.GreaterOrEqual(t, hostB.conflictCount.Load(), int32(1), "Pod B must observe ErrPostUpdateConflict after Pod A won the post CAS")
 
 		finalPost, err := baseHost.GetPost(rctx, respPost.Id)
 		require.NoError(t, err)
-		assert.Equal(t, "prefix + full-warm-tail", finalPost.Message, "Pod A cancelEnvStreamsWithRepair must preserve full detached tail")
+		assert.Equal(t, "prefix + full-warm-tail", finalPost.Message, "Pod B conflict must preserve Pod A's persisted tail")
 		assert.Equal(t, string(model.AgentRunStatusInterrupted), finalPost.GetProp("harness_status"))
-		toolCallsJSON, _ := finalPost.GetProp("tool_calls").(string)
-		assert.Contains(t, toolCallsJSON, "read_file", "Pod A cancelEnvStreamsWithRepair must preserve detached tool calls")
-		annotationsJSON, _ := finalPost.GetProp("annotations").(string)
-		assert.Contains(t, annotationsJSON, "Design Spec", "Pod A cancelEnvStreamsWithRepair must preserve detached annotations")
 	})
 
 	t.Run("Major2_scheduled_drain_preserves_captured_owner_over_stale_local_socket", func(t *testing.T) {
@@ -15738,5 +15750,446 @@ func TestCrossPod_Round21CodexFindings(t *testing.T) {
 		assert.Equal(t, model.AgentEnvStatusDegraded, rotatedEnv.Status, "RotateEnvironmentToken must return conservative Degraded when remote close is rejected/unconfirmed")
 		assert.True(t, orchB.Gateway().IsConnected(env.Id), "fenced-out connection must not have been closed")
 		assert.Equal(t, genB, orchB.Gateway().CurrentConnGen(env.Id))
+	})
+}
+
+type round22HookStore struct {
+	*memHarnessStore
+	onGetEnv    func(envID string) error
+	onListRuns  func(threadID string) error
+	onBeforeFnc func(envID, runID string)
+}
+
+func (s *round22HookStore) GetEnvironment(rctx request.CTX, id string) (*model.AgentEnvironment, error) {
+	if s.onGetEnv != nil {
+		if err := s.onGetEnv(id); err != nil {
+			return nil, err
+		}
+	}
+	return s.memHarnessStore.GetEnvironment(rctx, id)
+}
+
+func (s *round22HookStore) ListRunsByThread(rctx request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error) {
+	if s.onListRuns != nil {
+		if err := s.onListRuns(agentThreadID); err != nil {
+			return nil, err
+		}
+	}
+	return s.memHarnessStore.ListRunsByThread(rctx, agentThreadID, limit)
+}
+
+func (s *round22HookStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID, runID, expectedNodeID string, requireNodeMatch bool, fn func(ctx context.Context) error) (bool, error) {
+	if s.onBeforeFnc != nil {
+		s.onBeforeFnc(envID, runID)
+	}
+	return s.memHarnessStore.ExecuteFencedForEnvAndRun(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
+}
+
+// TestCrossPod_Round22CodexFindings provides deterministic regression coverage for all
+// server/cluster findings from Codex Re-check v22:
+//   - Major #1: receiver requires exact non-empty owner match (ConnectedNodeId == o.nodeID) and
+//     serializes both busy-thread deferred admission and idle-thread start_turn write under
+//     AgentEnvironments FOR UPDATE (rejecting cleared "" or transferred Pod C ownership!)
+//   - Major #2: actual queued-drain timer verifies positive current master ownership before local
+//     dispatch and reschedules on transient master lookup failure (never letting Pod A's stale
+//     verified socket steal a turn!)
+//   - Major #3: post-save ListRunsByThread recheck failure registers owner-pinned remote admission
+//     retry so R2 reaches Pod B's incomplete socket cleanly after R1 completes!
+//   - Major #5: remote CloseEnvironment RPC rejects nonpositive revision (expectedMaxConnRev <= 0)
+//     and preserves the live socket!
+//   - Minor #9: bulk cancellation cleanup clears admittedOwnerByRun and admittedEnvRevByRun!
+func TestCrossPod_Round22CodexFindings(t *testing.T) {
+	t.Run("Major1_receiver_requires_exact_owner_and_serializes_admission_and_dispatch", func(t *testing.T) {
+		t.Run("busy_thread_deferred_admission_rejected_on_cleared_or_transferred_owner", func(t *testing.T) {
+			memStore, host, _, _, _, _, orchB, _, _ := setupTwoPodOrchestrators(t, model.AgentProvisionerExternal)
+			rctx := request.EmptyContext(host.Logger())
+			ownerID := model.NewId()
+			rawToken, hash, err := GenerateToken()
+			require.NoError(t, err)
+			env, err := memStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+				Id: model.NewId(), OwnerUserId: ownerID, Name: "R22 M1a Busy Owner",
+				ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+				AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+			})
+			require.NoError(t, err)
+			wsB, _ := connectMockAuthRunnerWithActiveRuns(t, orchB, env, rawToken, testCrossPodProviders(), nil, false)
+			defer func() { _ = wsB.Close() }()
+			freshEnv, err := memStore.GetEnvironment(rctx, env.Id)
+			require.NoError(t, err)
+
+			th, err := memStore.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+				RootPostId: model.NewId(), BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			_, err = memStore.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+			r2, err := memStore.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusQueued,
+			})
+			require.NoError(t, err)
+
+			// (1) Cleared DB owner ("") -> deferred admission MUST be rejected and NOT stamp admittedOnGen!
+			cleared, err := memStore.ClearEnvironmentConnectedNodeIfMatches(rctx, env.Id, "pod-b", model.AgentEnvStatusDegraded, model.GetMillis())
+			require.NoError(t, err)
+			require.True(t, cleared)
+
+			_, admitErr := orchB.HandleRemoteStartTurnWithAdmission(context.Background(), env.Id, ServerStartTurnPayload{
+				RunID: r2.Id, ThreadID: th.Id, DriverKind: model.AgentDriverCodex, Prompt: "deferred while owner cleared",
+			}, true, freshEnv.UpdateAt)
+			require.ErrorIs(t, admitErr, ErrRunnerNotConnected)
+			orchB.mu.Lock()
+			_, stamped := orchB.admittedOnGen[r2.Id]
+			orchB.mu.Unlock()
+			assert.False(t, stamped, "cleared DB owner must NOT stamp admittedOnGen on Pod B")
+
+			// (2) Ownership transferred to Pod C -> deferred admission MUST ALSO be rejected!
+			err = memStore.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "pod-c", model.GetMillis())
+			require.NoError(t, err)
+
+			_, admitErr = orchB.HandleRemoteStartTurnWithAdmission(context.Background(), env.Id, ServerStartTurnPayload{
+				RunID: r2.Id, ThreadID: th.Id, DriverKind: model.AgentDriverCodex, Prompt: "deferred while owned by pod-c",
+			}, true, freshEnv.UpdateAt)
+			require.ErrorIs(t, admitErr, ErrRunnerNotConnected)
+			orchB.mu.Lock()
+			_, stamped = orchB.admittedOnGen[r2.Id]
+			orchB.mu.Unlock()
+			assert.False(t, stamped, "transferred Pod C owner must NOT stamp admittedOnGen on Pod B")
+		})
+
+		t.Run("idle_thread_ownership_transfer_to_pod_c_blocks_pod_b_start_turn_write", func(t *testing.T) {
+			baseStore := newMemHarnessStore()
+			hookStore := &round22HookStore{memHarnessStore: baseStore}
+			host := newFakeAppHost()
+			orchB := NewOrchestrator(OrchestratorConfig{
+				Store: hookStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-b",
+			})
+			t.Cleanup(orchB.Shutdown)
+
+			rctx := request.EmptyContext(host.Logger())
+			ownerID := model.NewId()
+			rawToken, hash, err := GenerateToken()
+			require.NoError(t, err)
+			env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+				Id: model.NewId(), OwnerUserId: ownerID, Name: "R22 M1b Idle Takeover",
+				ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+				AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+			})
+			require.NoError(t, err)
+			wsB, framesB := connectMockAuthRunner(t, orchB, env, rawToken, testCrossPodProviders())
+			defer func() { _ = wsB.Close() }()
+			freshEnv, err := baseStore.GetEnvironment(rctx, env.Id)
+			require.NoError(t, err)
+
+			th, err := baseStore.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+				RootPostId: model.NewId(), BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			r1, err := baseStore.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusQueued,
+			})
+			require.NoError(t, err)
+
+			// Right before Pod B acquires ExecuteFencedForEnvAndRun, Pod C takes ownership in DB
+			// while Pod B's local socket stays alive!
+			var transferOnce atomic.Bool
+			transferOnce.Store(true)
+			hookStore.onBeforeFnc = func(envID, _ string) {
+				if envID == env.Id && transferOnce.CompareAndSwap(true, false) {
+					_ = baseStore.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "pod-c", model.GetMillis())
+				}
+			}
+
+			_, sendErr := orchB.HandleRemoteStartTurnWithAdmission(context.Background(), env.Id, ServerStartTurnPayload{
+				RunID: r1.Id, ThreadID: th.Id, DriverKind: model.AgentDriverCodex, Prompt: "must not write to superseded pod-b",
+			}, true, freshEnv.UpdateAt)
+			require.ErrorIs(t, sendErr, ErrRunnerNotConnected)
+
+			// Pod B's surviving socket MUST NEVER receive server.start_turn!
+			select {
+			case f := <-framesB:
+				if f.Type == MsgServerStartTurn {
+					t.Fatalf("Pod B must NOT write server.start_turn after Pod C took ownership: %s", string(f.Payload))
+				}
+			case <-time.After(120 * time.Millisecond):
+			}
+		})
+	})
+
+	t.Run("Major2_queued_drain_timer_verifies_master_ownership_and_reschedules_on_transient_error", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		hookStore := &round22HookStore{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		bus := newInMemoryClusterBus()
+		tA := bus.addNode("pod-a")
+		tB := bus.addNode("pod-b")
+		routerA := NewClusterRunnerRouter(ClusterRunnerRouterConfig{
+			Transport: tA, KeyFn: testRouterKey, ClusterNameFn: func() string { return "r22-m2" }, Logger: host.Logger(),
+		})
+		routerB := NewClusterRunnerRouter(ClusterRunnerRouterConfig{
+			Transport: tB, KeyFn: testRouterKey, ClusterNameFn: func() string { return "r22-m2" }, Logger: host.Logger(),
+		})
+		t.Cleanup(routerA.Close)
+		t.Cleanup(routerB.Close)
+		orchA := NewOrchestrator(OrchestratorConfig{
+			Store: hookStore, Host: host, Provisioner: NewBYOProvisioner(), RunnerRouter: routerA, NodeID: "pod-a",
+		})
+		orchB := NewOrchestrator(OrchestratorConfig{
+			Store: baseStore, Host: host, Provisioner: NewBYOProvisioner(), RunnerRouter: routerB, NodeID: "pod-b",
+		})
+		t.Cleanup(orchA.Shutdown)
+		t.Cleanup(orchB.Shutdown)
+		routerA.BindLocalHandler(orchA)
+		routerB.BindLocalHandler(orchB)
+		tA.register(ClusterEventAgentRunnerCommand, routerA.HandleClusterCommand)
+		tA.register(ClusterEventAgentRunnerReply, routerA.HandleClusterReply)
+		tB.register(ClusterEventAgentRunnerCommand, routerB.HandleClusterCommand)
+		tB.register(ClusterEventAgentRunnerReply, routerB.HandleClusterReply)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "R22 M2 Drain Timer",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+
+		// Connect a VERIFIED local socket on Pod A, capture Pod A as original owner for run rQ,
+		// then transfer DB ownership to Pod B while Pod A's verified socket stays alive!
+		wsA, framesA := connectMockAuthRunner(t, orchA, env, rawToken, testCrossPodProviders())
+		defer func() { _ = wsA.Close() }()
+		revA := env.UpdateAt
+		if freshA, gErr := baseStore.GetEnvironment(rctx, env.Id); gErr == nil && freshA != nil {
+			revA = freshA.UpdateAt
+		}
+		wsB, framesB := connectMockAuthRunner(t, orchB, env, rawToken, testCrossPodProviders())
+		defer func() { _ = wsB.Close() }()
+		require.True(t, orchA.Gateway().IsConnected(env.Id))
+
+		th, err := baseStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: model.NewId(), BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		rQ, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusQueued,
+		})
+		require.NoError(t, err)
+
+		// Seed admittedOwnerByRun[rQ] = "pod-a" (the stale owner before Pod B took over!)
+		// AND fail the first GetEnvironment lookup transiently during the actual queued-drain timer!
+		orchA.mu.Lock()
+		orchA.queuedRunPrompt[rQ.Id] = StartTurnRequest{Prompt: "drain must check master DB"}
+		orchA.admittedOwnerByRun[rQ.Id] = "pod-a"
+		orchA.admittedEnvRevByRun[rQ.Id] = revA
+		orchA.mu.Unlock()
+
+		var failOnce atomic.Bool
+		failOnce.Store(true)
+		var failedLookup atomic.Bool
+		hookStore.onGetEnv = func(id string) error {
+			if id == env.Id && failOnce.CompareAndSwap(true, false) {
+				failedLookup.Store(true)
+				return errors.New("transient master DB lookup failure during drain")
+			}
+			return nil
+		}
+
+		// Trigger the ACTUAL queued-drain timer on Pod A!
+		orchA.scheduleQueuedDrain(th.Id, 10*time.Millisecond)
+
+		// Drain MUST survive the transient master DB failure, reschedule, see Pod B owns env,
+		// and deliver server.start_turn to Pod B (NEVER to Pod A's surviving verified socket!).
+		fB := waitForFrameType(t, framesB, MsgServerStartTurn)
+		var pB ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(fB.Payload, &pB))
+		assert.Equal(t, rQ.Id, pB.RunID)
+		assert.True(t, failedLookup.Load(), "transient master lookup failure must have been exercised during drain")
+
+		select {
+		case fA := <-framesA:
+			if fA.Type == MsgServerStartTurn {
+				t.Fatalf("stale verified local socket on Pod A must NEVER steal turn during queued drain: %s", string(fA.Payload))
+			}
+		case <-time.After(150 * time.Millisecond):
+		}
+	})
+
+	t.Run("Major3_post_save_list_runs_failure_registers_owner_pinned_remote_admission_retry", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		hookStore := &round22HookStore{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		bus := newInMemoryClusterBus()
+		tA := bus.addNode("pod-a")
+		tB := bus.addNode("pod-b")
+		routerA := NewClusterRunnerRouter(ClusterRunnerRouterConfig{
+			Transport: tA, KeyFn: testRouterKey, ClusterNameFn: func() string { return "r22-m3" }, Logger: host.Logger(),
+		})
+		routerB := NewClusterRunnerRouter(ClusterRunnerRouterConfig{
+			Transport: tB, KeyFn: testRouterKey, ClusterNameFn: func() string { return "r22-m3" }, Logger: host.Logger(),
+		})
+		t.Cleanup(routerA.Close)
+		t.Cleanup(routerB.Close)
+		orchA := NewOrchestrator(OrchestratorConfig{
+			Store: hookStore, Host: host, Provisioner: NewBYOProvisioner(), RunnerRouter: routerA, NodeID: "pod-a",
+		})
+		orchB := NewOrchestrator(OrchestratorConfig{
+			Store: baseStore, Host: host, Provisioner: NewBYOProvisioner(), RunnerRouter: routerB, NodeID: "pod-b",
+		})
+		t.Cleanup(orchA.Shutdown)
+		t.Cleanup(orchB.Shutdown)
+		routerA.BindLocalHandler(orchA)
+		routerB.BindLocalHandler(orchB)
+		tA.register(ClusterEventAgentRunnerCommand, routerA.HandleClusterCommand)
+		tA.register(ClusterEventAgentRunnerReply, routerA.HandleClusterReply)
+		tB.register(ClusterEventAgentRunnerCommand, routerB.HandleClusterCommand)
+		tB.register(ClusterEventAgentRunnerReply, routerB.HandleClusterReply)
+		orchA.mu.Lock()
+		orchA.remoteAdmissionMaxBackoff = 15 * time.Millisecond
+		orchA.mu.Unlock()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "R22 M3 Recheck Fail",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+		noSteer := testCrossPodProviders()
+		noSteer[0].Capabilities.SupportsSteer = false
+		wsB, framesB := connectMockAuthRunnerWithActiveRuns(t, orchB, env, rawToken, noSteer, nil, false)
+		defer func() { _ = wsB.Close() }()
+
+		th, r1, err := orchB.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind: model.AgentDriverCodex, InitialPrompt: "R1 active on Pod B incomplete socket",
+		})
+		require.NoError(t, err)
+		_ = waitForFrameType(t, framesB, MsgServerStartTurn)
+		sendRunnerEventFrame(t, wsB, 1, RunnerEventPayload{Kind: EventRunStarted, ThreadID: th.Id, RunID: r1.Id, Data: json.RawMessage(`{}`)})
+		_ = waitForFrameType(t, framesB, MsgServerAck)
+
+		// Fail the 2nd ListRunsByThread call inside Pod A's StartTurn (the post-save recheck!).
+		var listCalls atomic.Int32
+		hookStore.onListRuns = func(tid string) error {
+			if tid == th.Id && listCalls.Add(1) == 2 {
+				return errors.New("injected transient post-save ListRunsByThread failure")
+			}
+			return nil
+		}
+
+		r2, err := orchA.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "R2 after post-save recheck failure"})
+		require.NoError(t, err)
+		require.Equal(t, model.AgentRunStatusQueued, r2.Status)
+
+		// Keep R1 active past the first generic drain; owner-pinned pendingRemoteAdmission retry
+		// MUST stamp Pod B's admittedOnGen[r2] cleanly!
+		require.Eventually(t, func() bool {
+			orchB.mu.Lock()
+			gen := orchB.admittedOnGen[r2.Id]
+			orchB.mu.Unlock()
+			return gen > 0
+		}, 3*time.Second, 15*time.Millisecond, "post-save recheck failure must still register owner-pinned admission retry delivering R2 admission to Pod B")
+
+		// Now complete R1 -> Pod B drains and dispatches R2 on its incomplete socket!
+		compData, err := json.Marshal(RunCompletedData{FinalText: "R1 complete"})
+		require.NoError(t, err)
+		sendRunnerEventFrame(t, wsB, 2, RunnerEventPayload{Kind: EventRunCompleted, ThreadID: th.Id, RunID: r1.Id, Data: compData})
+
+		f2 := waitForFrameType(t, framesB, MsgServerStartTurn)
+		var p2 ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(f2.Payload, &p2))
+		assert.Equal(t, r2.Id, p2.RunID, "Pod B must dispatch R2 cleanly after R1 completes")
+	})
+
+	t.Run("Major5_remote_close_rpc_rejects_nonpositive_revision_and_preserves_socket", func(t *testing.T) {
+		memStore, host, _, _, _, orchA, orchB, _, _ := setupTwoPodOrchestrators(t, model.AgentProvisionerExternal)
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := memStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "R22 M5 Rev0 Close",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+		wsA, _ := connectMockAuthRunner(t, orchA, env, rawToken, testCrossPodProviders())
+		defer func() { _ = wsA.Close() }()
+		genA := orchA.Gateway().CurrentConnGen(env.Id)
+		require.NotZero(t, genA)
+
+		// Revisionless remote close (expectedMaxConnRev == 0) MUST be rejected and leave Pod A connected!
+		applied, err := orchB.runnerRouter.CloseEnvironment(rctx.Context(), "pod-a", env.Id, true, "environment_suspended", hash, 0)
+		require.NoError(t, err)
+		assert.False(t, applied, "remote close RPC with expectedMaxConnRev == 0 must be rejected")
+		assert.True(t, orchA.Gateway().IsConnected(env.Id), "runner must remain connected after revisionless close RPC")
+		assert.Equal(t, genA, orchA.Gateway().CurrentConnGen(env.Id))
+
+		// Positive original revision succeeds cleanly!
+		freshEnv, err := memStore.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		applied, err = orchB.runnerRouter.CloseEnvironment(rctx.Context(), "pod-a", env.Id, true, "environment_suspended", hash, freshEnv.UpdateAt)
+		require.NoError(t, err)
+		assert.True(t, applied)
+		assert.False(t, orchA.Gateway().IsConnected(env.Id))
+	})
+
+	t.Run("Minor9_bulk_cancel_clears_admitted_owner_and_rev_maps", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, err := memStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "R22 Minor9 Cleanup",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusDegraded,
+			WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+		th, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: model.NewId(), BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		run, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusInterrupted, ErrorCode: "environment_deleted",
+			CompletedAt: model.GetMillis(),
+		})
+		require.NoError(t, err)
+
+		orch.mu.Lock()
+		orch.admittedOwnerByRun[run.Id] = "pod-b"
+		orch.admittedEnvRevByRun[run.Id] = 12345
+		orch.pendingRemoteAdmission[run.Id] = pendingRemoteAdmissionEntry{threadID: th.Id, envID: env.Id, ownerNodeID: "pod-b", observedEnvRev: 12345}
+		orch.mu.Unlock()
+
+		orch.cancelEnvStreamsWithRepair(rctx, env.Id, []*model.AgentRun{run}, nil, "", false, "environment_deleted", "environment_deleted", sanitizeRunErrorMessage("environment_deleted"))
+
+		orch.mu.Lock()
+		_, hasOwner := orch.admittedOwnerByRun[run.Id]
+		_, hasRev := orch.admittedEnvRevByRun[run.Id]
+		_, hasPending := orch.pendingRemoteAdmission[run.Id]
+		orch.mu.Unlock()
+		assert.False(t, hasOwner, "bulk cancellation must clear admittedOwnerByRun")
+		assert.False(t, hasRev, "bulk cancellation must clear admittedEnvRevByRun")
+		assert.False(t, hasPending, "bulk cancellation must clear pendingRemoteAdmission")
 	})
 }

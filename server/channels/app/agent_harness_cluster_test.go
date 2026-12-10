@@ -435,14 +435,20 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 		}, th.BasicChannel, model.CreatePostFlags{})
 		require.Nil(t, pErr)
 
-		// Sanity check: App.GetSinglePost DOES run MessagesWillBeConsumed (strips persisted_custom_prop).
+		// Sanity check: App.GetSinglePost AND harnessAppHost.GetPost (used for user-visible
+		// conversation responses & thread previews) MUST run MessagesWillBeConsumed (Major #4).
 		consumed, cErr := th.App.GetSinglePost(rctx, p.Id, false)
 		require.Nil(t, cErr)
 		assert.Equal(t, "display-mutated:raw prefix", consumed.Message)
 		assert.Nil(t, consumed.GetProp("persisted_custom_prop"))
 
-		// harnessAppHost.GetPost reads authoritative post directly without MessagesWillBeConsumed.
-		authPost, gErr := host.GetPost(rctx, p.Id)
+		displayPost, dErr := host.GetPost(rctx, p.Id)
+		require.NoError(t, dErr)
+		assert.Equal(t, "display-mutated:raw prefix", displayPost.Message, "user-visible host.GetPost must still run MessagesWillBeConsumed")
+		assert.Nil(t, displayPost.GetProp("persisted_custom_prop"))
+
+		// Dedicated harnessAppHost.GetPostMasterRaw reads authoritative post directly WITHOUT MessagesWillBeConsumed.
+		authPost, gErr := host.GetPostMasterRaw(rctx, p.Id)
 		require.NoError(t, gErr)
 		assert.Equal(t, "raw prefix", authPost.Message)
 		assert.Equal(t, "must-survive", authPost.GetProp("persisted_custom_prop"))
@@ -460,5 +466,55 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 		assert.Equal(t, "must-survive", stored.GetProp("persisted_custom_prop"), "prop stripped by MessagesWillBeConsumed must survive conditional repair")
 		assert.Equal(t, "yes", stored.GetProp("write_hook_ran"), "MessageWillBeUpdated hook must still run on conditional repair write path")
 		assert.Equal(t, string(model.AgentRunStatusInterrupted), stored.GetProp("harness_status"))
+	})
+
+	// Round 22 Minor #7: Reject conditional terminal post update if MessageWillBeUpdated mutates
+	// the requested terminal harness_status into a different terminal status (e.g. interrupted -> completed).
+	t.Run("rejects_MessageWillBeUpdated_mutating_terminal_harness_status", func(t *testing.T) {
+		var mockAPI plugintest.API
+		mockAPI.On("LoadPluginConfiguration", mock.Anything).Return(nil)
+		tearDown, _, _ := SetAppEnvironmentWithPlugins(t, []string{`
+			package main
+
+			import (
+				"github.com/mattermost/mattermost/server/public/model"
+				"github.com/mattermost/mattermost/server/public/plugin"
+			)
+
+			type MyPlugin struct {
+				plugin.MattermostPlugin
+			}
+
+			func (p *MyPlugin) MessageWillBeUpdated(c *plugin.Context, newPost, oldPost *model.Post) (*model.Post, string) {
+				newPost.AddProp("harness_status", "completed")
+				return newPost, ""
+			}
+
+			func main() {
+				plugin.ClientMain(&MyPlugin{})
+			}
+		`}, th.App, func(*model.Manifest) plugin.API { return &mockAPI })
+		t.Cleanup(tearDown)
+
+		p, _, pErr := th.App.CreatePost(rctx, &model.Post{
+			UserId:    th.BasicUser.Id,
+			ChannelId: th.BasicChannel.Id,
+			RootId:    rootPost.Id,
+			Message:   "still running",
+			Props: model.StringInterface{
+				"harness_status": string(model.AgentRunStatusRunning),
+			},
+		}, th.BasicChannel, model.CreatePostFlags{})
+		require.Nil(t, pErr)
+
+		err := host.UpdateResponsePostIfUnmodified(rctx, p.Id, p.UpdateAt, "interrupted tail", model.StringInterface{
+			"harness_status": string(model.AgentRunStatusInterrupted),
+		}, true)
+		require.Error(t, err, "update hook mutating interrupted -> completed must be rejected")
+
+		stored, sErr := th.Server.Store().Post().GetSingle(rctx, p.Id, false)
+		require.NoError(t, sErr)
+		assert.Equal(t, "still running", stored.Message)
+		assert.Equal(t, string(model.AgentRunStatusRunning), stored.GetProp("harness_status"))
 	})
 }

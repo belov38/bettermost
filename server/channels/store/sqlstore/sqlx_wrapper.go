@@ -564,6 +564,27 @@ func (w *sqlxTxWrapper) Rollback() error {
 	return w.tx.Rollback()
 }
 
+// RollbackWithAbsoluteDeadline enforces deadline across ROLLBACK on a tracked connection,
+// immediately poisoning and closing the connection if deadline has already expired or rollback fails.
+func (w *sqlxTxWrapper) RollbackWithAbsoluteDeadline(deadline time.Time) error {
+	if w.trackedConn != nil {
+		if time.Until(deadline) <= 0 {
+			w.trackedConn.poisonAndClose()
+			_ = w.tx.Rollback()
+			return context.DeadlineExceeded
+		}
+		w.trackedConn.setNetDeadline(deadline)
+		err := w.tx.Rollback()
+		if err != nil && err != sql.ErrTxDone {
+			w.trackedConn.poisonAndClose()
+		} else {
+			w.trackedConn.clearNetDeadline()
+		}
+		return err
+	}
+	return w.tx.Rollback()
+}
+
 func (w *sqlxTxWrapper) Get(dest any, query string, args ...any) error {
 	query = w.tx.Rebind(query)
 	ctx, cancel := w.queryContext()

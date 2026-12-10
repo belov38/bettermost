@@ -2489,6 +2489,16 @@ func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
 // retry timers and background sweeps preserve un-checkpointed output, persists the post without
 // inserting a live stream, clears the marker via CAS, and publishes WS cancel STRICTLY on the
 // winning marker-clear CAS.
+func (o *Orchestrator) getPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error) {
+	if o.host == nil {
+		return nil, store.NewErrNotFound("Post", postID)
+	}
+	if rawReader, ok := o.host.(RawPostReader); ok {
+		return rawReader.GetPostMasterRaw(rctx, postID)
+	}
+	return o.host.GetPost(rctx, postID)
+}
+
 func (o *Orchestrator) cancelRunLocallyLocked(
 	rctx request.CTX,
 	thread *model.AgentThread,
@@ -2532,7 +2542,7 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 	if hasLocalStream && localText != "" {
 		mergedText := localText
 		if freshRun.ResponsePostId != "" && o.host != nil {
-			post, postErr := o.host.GetPost(masterCtx, freshRun.ResponsePostId)
+			post, postErr := o.getPostMasterRaw(masterCtx, freshRun.ResponsePostId)
 			if postErr != nil && !isStoreNotFound(postErr) {
 				return postErr
 			}
@@ -2657,7 +2667,7 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 		var existingMsg string
 		var expectedUpdateAt int64
 		if freshRun.ResponsePostId != "" && o.host != nil {
-			post, postErr := o.host.GetPost(masterCtx, freshRun.ResponsePostId)
+			post, postErr := o.getPostMasterRaw(masterCtx, freshRun.ResponsePostId)
 			if postErr != nil {
 				if isStoreNotFound(postErr) {
 					postMissing = true
@@ -3846,7 +3856,20 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	}
 	if anyActiveRun != nil {
 		if recheckFailed {
-			// Recheck failed transiently; schedule a drain retry so the run cannot strand if the peer already went idle.
+			// Recheck failed transiently: if SaveRun captured a remote owner + positive revision,
+			// register the owner-pinned admission retry so the turn cannot strand if R1 stays active
+			// on an incomplete socket when a generic drain fires (Major #3).
+			if o.runnerRouter != nil && capturedRemoteOwner && observedEnvRev > 0 {
+				o.mu.Lock()
+				o.pendingRemoteAdmission[run.Id] = pendingRemoteAdmissionEntry{
+					threadID:       thread.Id,
+					envID:          thread.EnvironmentId,
+					ownerNodeID:    admittedOwner,
+					observedEnvRev: observedEnvRev,
+				}
+				o.mu.Unlock()
+				o.scheduleRemoteAdmissionRetry(thread.Id, run.Id, 25*time.Millisecond)
+			}
 			o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
 		} else {
 			// Drive remote admission retry registration strictly from capturedRemoteOwner (NEVER
@@ -4053,7 +4076,7 @@ func (o *Orchestrator) dispatchRunToRunnerWithAdmission(rctx request.CTX, thread
 	if hasQueued {
 		effectiveEffort = queuedReq.ReasoningEffort
 	} else if run.ResponsePostId != "" && o.host != nil {
-		respPost, postErr := o.host.GetPost(rctx, run.ResponsePostId)
+		respPost, postErr := o.getPostMasterRaw(rctx, run.ResponsePostId)
 		if postErr != nil {
 			var notFound *store.ErrNotFound
 			if !errors.As(postErr, &notFound) {
@@ -6398,7 +6421,7 @@ func (o *Orchestrator) reconcileOrphanedRun(
 		var existingPostMsg string
 		var expectedUpdateAt int64
 		if run.ResponsePostId != "" && o.host != nil {
-			post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
+			post, postErr := o.getPostMasterRaw(masterCtx, run.ResponsePostId)
 			if postErr != nil {
 				if isStoreNotFound(postErr) {
 					postMissing = true
@@ -6566,7 +6589,7 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetryWithReason(
 			existingPostMsg = ""
 			var expectedUpdateAt int64
 			if run.ResponsePostId != "" && o.host != nil {
-				post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
+				post, postErr := o.getPostMasterRaw(masterCtx, run.ResponsePostId)
 				if postErr != nil {
 					if isStoreNotFound(postErr) {
 						postMissing = true
@@ -6787,7 +6810,7 @@ func (o *Orchestrator) repairPendingOrphanPosts(masterCtx request.CTX) {
 				var existingPostMsg string
 				var expectedUpdateAt int64
 				if run.ResponsePostId != "" && o.host != nil {
-					post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
+					post, postErr := o.getPostMasterRaw(masterCtx, run.ResponsePostId)
 					if postErr != nil {
 						if isStoreNotFound(postErr) {
 							postMissing = true
@@ -6950,7 +6973,7 @@ func (o *Orchestrator) repairOrphanPostForDeletedThread(masterCtx request.CTX, r
 		if run.ResponsePostId == "" || o.host == nil {
 			break
 		}
-		post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
+		post, postErr := o.getPostMasterRaw(masterCtx, run.ResponsePostId)
 		if postErr != nil {
 			if isStoreNotFound(postErr) {
 				break
@@ -7925,23 +7948,42 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 			gen    uint64
 			remote bool
 		)
-		// Preserve captured (origAdmittedOwner, origAdmittedRev) across scheduled drain retries,
-		// and when clustered with no captured owner, consult authoritative DB ownership before
-		// allowing local gateway dispatch so a surviving stale local socket can NEVER steal a
-		// queued turn owned by another pod (Major #2).
-		effectiveOwner := origAdmittedOwner
-		if effectiveOwner == "" && o.runnerRouter != nil {
-			if env, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId); envErr == nil && env != nil {
-				if dbOwner := strings.TrimSpace(env.ConnectedNodeId); dbOwner != "" && dbOwner != o.nodeID {
-					effectiveOwner = dbOwner
+		// In clustered mode, ALWAYS verify authoritative master DB ownership before allowing local
+		// dispatch so a surviving stale verified local socket on this pod can NEVER steal a queued
+		// turn after ownership moved away or when master lookup fails transiently (Major #2).
+		if o.runnerRouter != nil {
+			env, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
+			if envErr != nil {
+				if isStoreNotFound(envErr) {
+					return
 				}
+				o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+				return
 			}
-		}
-		capturedRemoteOwner := effectiveOwner != "" && effectiveOwner != o.nodeID
-		if origAdmittedRev > 0 && (capturedRemoteOwner || !o.gateway.IsConnected(thread.EnvironmentId)) {
-			gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, true, effectiveOwner, origAdmittedRev)
-		} else if capturedRemoteOwner {
-			gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, false, effectiveOwner, 0)
+			if env == nil || env.DeleteAt != 0 {
+				return
+			}
+			dbOwner := strings.TrimSpace(env.ConnectedNodeId)
+			switch {
+			case dbOwner == o.nodeID:
+				// Positive current local ownership confirmed -> dispatch locally, preserving
+				// captured admission metadata if this pod originally admitted the run.
+				if origAdmittedRev > 0 && origAdmittedOwner == o.nodeID {
+					gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, true, o.nodeID, origAdmittedRev)
+				} else {
+					gen, remote, err = o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost, runs)
+				}
+			case dbOwner != "":
+				// Authoritative owner is a remote pod -> route strictly to dbOwner (NEVER local).
+				if origAdmittedRev > 0 && origAdmittedOwner == dbOwner {
+					gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, true, dbOwner, origAdmittedRev)
+				} else {
+					gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, false, dbOwner, 0)
+				}
+			default:
+				// No current owner in DB -> runner offline; never dispatch to a stale local socket.
+				err = ErrRunnerNotConnected
+			}
 		} else {
 			gen, remote, err = o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost, runs)
 		}
@@ -7968,7 +8010,7 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 				canCache := true
 				retainedEffort := thread.ReasoningEffort
 				if r.ResponsePostId != "" && o.host != nil {
-					respPost, postErr := o.host.GetPost(masterCtx, r.ResponsePostId)
+					respPost, postErr := o.getPostMasterRaw(masterCtx, r.ResponsePostId)
 					if postErr != nil {
 						var notFound *store.ErrNotFound
 						if !errors.As(postErr, &notFound) {
@@ -8848,7 +8890,7 @@ func (o *Orchestrator) reconcileDetachedSnapshots(masterCtx request.CTX, minAge 
 			if run.ResponsePostId == "" || o.host == nil {
 				postFinalized = !run.PostRepairPending
 			} else {
-				post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
+				post, postErr := o.getPostMasterRaw(masterCtx, run.ResponsePostId)
 				if postErr != nil {
 					if isStoreNotFound(postErr) {
 						postFinalized = true
@@ -9125,6 +9167,17 @@ func (o *Orchestrator) cancelEnvStreamsWithRepair(
 	}
 
 	ackedRemoteIDs := make([]string, 0, len(orderedIDs))
+	if len(orderedIDs) > 0 {
+		// Clear admission metadata for every confirmed interrupted run in bulk cancellation cleanup
+		// so repeated cancellations never leak admittedOwnerByRun / admittedEnvRevByRun entries (Minor #9).
+		o.mu.Lock()
+		for _, runID := range orderedIDs {
+			delete(o.admittedOwnerByRun, runID)
+			delete(o.admittedEnvRevByRun, runID)
+			delete(o.pendingRemoteAdmission, runID)
+		}
+		o.mu.Unlock()
+	}
 	for _, runID := range orderedIDs {
 		unlockRun := o.lockRun(runID)
 		run := runByID[runID]

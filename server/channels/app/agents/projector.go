@@ -176,6 +176,13 @@ type PostReader interface {
 	GetPost(rctx request.CTX, postID string) (*model.Post, error)
 }
 
+// RawPostReader is optionally implemented by PostReader to read the authoritative post directly
+// from the master post store WITHOUT running MessagesWillBeConsumed display hooks, for stream
+// hydration and terminal response-post repair (Major #4).
+type RawPostReader interface {
+	GetPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error)
+}
+
 // RunProjectionMeta identifies the post and owner associated with an active run stream.
 type RunProjectionMeta struct {
 	RunID          string
@@ -950,7 +957,7 @@ func (p *Projector) HandleTextDeltaWithActiveCheck(rctx request.CTX, meta RunPro
 	)
 	if needsHydrate {
 		if p.postReader != nil && meta.ResponsePostID != "" {
-			post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID)
+			post, postErr := p.readPostRaw(rctx, meta.ResponsePostID)
 			if postErr == nil {
 				if post != nil && post.DeleteAt == 0 {
 					hydratedMsg = post.Message
@@ -1015,7 +1022,7 @@ func (p *Projector) HandleTextDeltaWithActiveCheck(rctx request.CTX, meta RunPro
 		st.postMu.Lock()
 		if !st.finalized {
 			if !hydrated && p.postReader != nil {
-				if post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID); postErr == nil || isStoreNotFound(postErr) {
+				if post, postErr := p.readPostRaw(rctx, meta.ResponsePostID); postErr == nil || isStoreNotFound(postErr) {
 					retryMsg := ""
 					if postErr == nil && post != nil && post.DeleteAt == 0 {
 						retryMsg = post.Message
@@ -1402,7 +1409,7 @@ func (p *Projector) PersistRunTerminal(
 
 	if !hydrated {
 		if p.postReader != nil && meta.ResponsePostID != "" {
-			post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID)
+			post, postErr := p.readPostRaw(rctx, meta.ResponsePostID)
 			if postErr != nil && !isStoreNotFound(postErr) {
 				// Always fail closed when GetPost fails on an unhydrated/cold stream so we never
 				// perform an unchecked overwrite of persisted post text (Major #7).
@@ -1881,7 +1888,7 @@ func (p *Projector) CancelRunWithSnapshot(rctx request.CTX, meta RunProjectionMe
 		alreadyFinalized := false
 		var expectedUpdateAt int64
 		if p.postReader != nil && meta.ResponsePostID != "" {
-			post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID)
+			post, postErr := p.readPostRaw(rctx, meta.ResponsePostID)
 			if postErr != nil {
 				if isStoreNotFound(postErr) {
 					postMissing = true
@@ -1941,6 +1948,16 @@ func (p *Projector) CancelRuns(rctx request.CTX, metas []RunProjectionMeta, reas
 var ErrContextPublishUnsupported = errors.New("event publisher does not support context-bounded publish")
 
 // getPublisher returns the configured EventPublisher safely under p.mu.
+func (p *Projector) readPostRaw(rctx request.CTX, postID string) (*model.Post, error) {
+	if p.postReader == nil {
+		return nil, store.NewErrNotFound("Post", postID)
+	}
+	if rawReader, ok := p.postReader.(RawPostReader); ok {
+		return rawReader.GetPostMasterRaw(rctx, postID)
+	}
+	return p.postReader.GetPost(rctx, postID)
+}
+
 func (p *Projector) getPublisher() EventPublisher {
 	p.mu.Lock()
 	pub := p.publisher

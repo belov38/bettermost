@@ -114,7 +114,7 @@ type RunnerCommandRouter interface {
 	RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error
 	CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string, skipDrain bool) error
-	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error)
+	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64) (bool, error)
 	CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64, detachOnly bool, cancelAll bool, runIDs []string) (bool, []*DetachedRunSnapshot, error)
 	FetchDetachedRunSnapshots(ctx context.Context, targetNodeID, envID string, runIDs []string) ([]*DetachedRunSnapshot, error)
 	AckDetachedSnapshots(targetNodeID, envID string, runIDs []string) error
@@ -994,8 +994,8 @@ func (r *ClusterRunnerRouter) GenerateTitle(targetNodeID, envID string, payload 
 	})
 }
 
-func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error) {
-	applied, _, err := r.CloseEnvironmentWithSnapshots(ctx, targetNodeID, envID, intentionalSuspend, cancelReason, expectedTokenHash, 0, false, false, nil)
+func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64) (bool, error) {
+	applied, _, err := r.CloseEnvironmentWithSnapshots(ctx, targetNodeID, envID, intentionalSuspend, cancelReason, expectedTokenHash, expectedMaxConnRev, false, false, nil)
 	return applied, err
 }
 

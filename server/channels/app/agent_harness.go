@@ -221,9 +221,19 @@ func (h *harnessAppHost) CreatePost(rctx request.CTX, post *model.Post) (*model.
 }
 
 func (h *harnessAppHost) GetPost(rctx request.CTX, postID string) (*model.Post, error) {
-	// Read the authoritative post directly from the post store (bypassing MessagesWillBeConsumed
-	// display hooks) so repair/merge inputs never see plugin-mutated display-only props or text (Major #5).
-	p, err := h.app().Srv().Store().Post().GetSingle(rctx, postID, false)
+	// User-visible post reads MUST run App.GetSinglePost (preserving MessagesWillBeConsumed
+	// redaction hooks and accessibility checks for conversation responses & previews) (Major #4).
+	p, appErr := h.app().GetSinglePost(rctx, postID, false)
+	if appErr != nil {
+		return nil, appErr
+	}
+	return p, nil
+}
+
+// GetPostMasterRaw reads the authoritative post directly from the master post store WITHOUT
+// running MessagesWillBeConsumed display hooks, for projection hydration and terminal post repair (Major #4).
+func (h *harnessAppHost) GetPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error) {
+	p, err := h.app().Srv().Store().Post().GetSingle(store.RequestContextWithMaster(rctx), postID, true)
 	if err != nil {
 		return nil, err
 	}
