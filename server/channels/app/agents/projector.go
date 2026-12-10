@@ -849,6 +849,13 @@ func (p *Projector) HandleRequestOpened(meta RunProjectionMeta, req *model.Agent
 }
 
 func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.AgentRuntimeRequest) {
+	p.HandleRequestResolvedWithPending(meta, req, false)
+}
+
+// HandleRequestResolvedWithPending records a resolved runtime request and publishes stream updates.
+// When keepWaiting is true (another sibling request is still pending or sibling lookup failed),
+// the live stream status remains in its waiting state and the WS "continue" control event is withheld.
+func (p *Projector) HandleRequestResolvedWithPending(meta RunProjectionMeta, req *model.AgentRuntimeRequest, keepWaiting bool) {
 	if req == nil {
 		return
 	}
@@ -858,7 +865,9 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
-	st.status = model.AgentRunStatusRunning
+	if !keepWaiting {
+		st.status = model.AgentRunStatusRunning
+	}
 	for _, tc := range tcs {
 		upsertToolCallLocked(st, sanitizeToolCallForProjection(tc))
 	}
@@ -867,7 +876,7 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 	toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
 	p.mu.Unlock()
 
-	p.publishRequestResolvedStreamUpdates(meta, seq, toolCallsJSON)
+	p.publishRequestResolvedStreamUpdates(meta, seq, toolCallsJSON, !keepWaiting)
 }
 
 // PublishRequestResolvedEvent publishes the runtime_request_resolved WebSocket event
@@ -883,7 +892,7 @@ func (p *Projector) PublishRequestResolvedEvent(meta RunProjectionMeta, req *mod
 	}
 }
 
-func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, seq int64, toolCallsJSON []byte) {
+func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, seq int64, toolCallsJSON []byte, emitContinue bool) {
 	toolPayload := map[string]any{
 		"post_id":   meta.ResponsePostID,
 		"control":   "tool_call",
@@ -898,6 +907,9 @@ func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, 
 	}
 	p.publishToolCallStatus(meta.OwnerUserID, toolPayload)
 
+	if !emitContinue {
+		return
+	}
 	continuePayload := map[string]any{
 		"post_id": meta.ResponsePostID,
 		"control": "continue",

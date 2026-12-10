@@ -1245,8 +1245,18 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 			}{ok: ok, err: iErr}
 		}()
 
-		// Give the concurrent InterruptRunIfEnvNodeMatches goroutine time to block on FOR UPDATE.
-		time.Sleep(80 * time.Millisecond)
+		// Poll pg_locks until the concurrent InterruptRunIfEnvNodeMatches transaction is deterministically
+		// blocked waiting on the agentenvironments row lock (no arbitrary sleep!).
+		require.Eventually(t, func() bool {
+			var waiters int
+			qErr := rawDB.QueryRow(`
+				SELECT COUNT(*)
+				FROM pg_locks
+				WHERE NOT granted
+				  AND (relation = 'agentenvironments'::regclass OR locktype = 'transactionid')
+			`).Scan(&waiters)
+			return qErr == nil && waiters > 0
+		}, 3*time.Second, 5*time.Millisecond, "expected concurrent InterruptRunIfEnvNodeMatches to block waiting on FOR UPDATE lock")
 		_, updErr := tx.Exec("UPDATE agentenvironments SET connectednodeid = $1 WHERE id = $2", "pod-new", env1)
 		require.NoError(t, updErr)
 		require.NoError(t, tx.Commit())
@@ -1263,19 +1273,40 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 		require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env1, model.AgentEnvStatusReady, envOwnerNode, model.GetMillis()))
 	}
 
-	intWrongNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, "other-node", true, "runner_disconnected", "lost", model.GetMillis())
+	intWrongNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, "other-node", true, "runner_disconnected_post_pending", "lost", model.GetMillis())
 	require.NoError(t, err)
 	assert.False(t, intWrongNode)
-	intRightNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected", "lost", model.GetMillis())
+	intRightNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected_post_pending", "lost", model.GetMillis())
 	require.NoError(t, err)
 	assert.True(t, intRightNode)
 	// Pending request on fencedRun MUST have been atomically expired in the same transaction!
 	expiredInTx, err := hs.GetRuntimeRequest(rctx, fencedRunPendingReq.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, expiredInTx.Status)
-	intAlreadyTerminal, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected", "lost", model.GetMillis())
+	intAlreadyTerminal, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected_post_pending", "lost", model.GetMillis())
 	require.NoError(t, err)
 	assert.False(t, intAlreadyTerminal)
+
+	// Durable orphan post repair query & CAS transition (Major #7).
+	pendingPostRuns, err := hs.ListRunsPendingPostFinalization(rctx, "runner_disconnected_post_pending", 50)
+	require.NoError(t, err)
+	var foundPendingPost bool
+	for _, r := range pendingPostRuns {
+		if r.Id == fencedRun.Id {
+			foundPendingPost = true
+			break
+		}
+	}
+	assert.True(t, foundPendingPost, "ListRunsPendingPostFinalization must find orphan run with pending post error code")
+	finalizedPost, err := hs.FinalizeOrphanPostPersisted(rctx, fencedRun.Id, "runner_disconnected_post_pending", "runner_disconnected")
+	require.NoError(t, err)
+	assert.True(t, finalizedPost)
+	finalizedPostAgain, err := hs.FinalizeOrphanPostPersisted(rctx, fencedRun.Id, "runner_disconnected_post_pending", "runner_disconnected")
+	require.NoError(t, err)
+	assert.False(t, finalizedPostAgain, "second FinalizeOrphanPostPersisted must CAS-miss cleanly")
+	fencedRunFinal, err := hs.GetRun(rctx, fencedRun.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "runner_disconnected", fencedRunFinal.ErrorCode)
 
 	// ExpireAllPendingRequests expires req2 on env1, leaves req1 (approved) and reqOtherEnv (env2) intact
 	expiredAt := model.GetMillis()

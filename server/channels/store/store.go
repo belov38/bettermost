@@ -160,6 +160,8 @@ type AgentHarnessStore interface {
 	InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
 	InterruptExecutingRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
 	InterruptRunIfEnvNodeMatches(rctx request.CTX, runID string, envID string, expectedNodeID string, requireNodeMatch bool, errorCode string, errorMessage string, completedAt int64) (bool, error)
+	ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, limit int) ([]*model.AgentRun, error)
+	FinalizeOrphanPostPersisted(rctx request.CTX, runID string, fromErrorCode string, toErrorCode string) (bool, error)
 
 	// TurnItems
 	UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error)

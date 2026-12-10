@@ -2092,6 +2092,48 @@ func (s *RetryLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, limit int) ([]*model.AgentRun, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ListRunsPendingPostFinalization(rctx, errorCode, limit)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) FinalizeOrphanPostPersisted(rctx request.CTX, runID string, fromErrorCode string, toErrorCode string) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.FinalizeOrphanPostPersisted(rctx, runID, fromErrorCode, toErrorCode)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error) {
 
 	tries := 0

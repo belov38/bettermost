@@ -247,43 +247,6 @@ type runnerConn struct {
 	sendCh        chan outboundMsg
 	doneCh        chan struct{}
 	closeOnce     sync.Once
-
-	barrierMu sync.Mutex
-	failedSeq map[string]int64 // runID -> earliest seq that hit a transient lookup error on this conn
-}
-
-func (c *runnerConn) recordFailedSeq(runID string, seq int64) {
-	if runID == "" || seq <= 0 {
-		return
-	}
-	c.barrierMu.Lock()
-	if c.failedSeq == nil {
-		c.failedSeq = make(map[string]int64)
-	}
-	if prev, ok := c.failedSeq[runID]; !ok || seq < prev {
-		c.failedSeq[runID] = seq
-	}
-	c.barrierMu.Unlock()
-}
-
-func (c *runnerConn) minFailedSeq(runID string) (int64, bool) {
-	c.barrierMu.Lock()
-	defer c.barrierMu.Unlock()
-	if c.failedSeq == nil {
-		return 0, false
-	}
-	seq, ok := c.failedSeq[runID]
-	return seq, ok
-}
-
-func (c *runnerConn) clearFailedSeq(runID string, ackedSeq int64) {
-	c.barrierMu.Lock()
-	if c.failedSeq != nil {
-		if prev, ok := c.failedSeq[runID]; ok && ackedSeq >= prev {
-			delete(c.failedSeq, runID)
-		}
-	}
-	c.barrierMu.Unlock()
 }
 
 // wsGoingAwayWriteDeadline bounds how long a 1001 close frame write may block.
@@ -456,6 +419,25 @@ func (g *RunnerGateway) WithDisconnectedEnv(envID string, fn func() error) error
 	g.mu.Unlock()
 	if connected {
 		return nil
+	}
+	return fn()
+}
+
+// WithCurrentConnGen runs fn under the per-environment lifecycle lock ONLY if envID's current
+// connection generation is still expectedGen. Serializes generation-fenced SQL transitions (such
+// as orphan run reconciliation) with registerConn on the same pod so a replacement runner cannot
+// register and advertise a resumed run between the generation check and the SQL commit.
+func (g *RunnerGateway) WithCurrentConnGen(envID string, expectedGen uint64, fn func() (bool, error)) (bool, error) {
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	cur := g.conns[envID]
+	matches := !g.closed && cur != nil && cur.gen == expectedGen
+	g.mu.Unlock()
+	if !matches {
+		return false, nil
 	}
 	return fn()
 }
@@ -1023,9 +1005,19 @@ func (g *RunnerGateway) readPump(conn *runnerConn) {
 
 	conn.ws.SetReadLimit(runnerMaxMessageBytes)
 	for {
+		select {
+		case <-conn.doneCh:
+			return
+		default:
+		}
 		_, data, err := conn.ws.ReadMessage()
 		if err != nil {
 			return
+		}
+		select {
+		case <-conn.doneCh:
+			return
+		default:
 		}
 		if !g.isCurrentConn(conn) {
 			return
@@ -1410,29 +1402,18 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			return
 		}
 
-		// Enforce per-connection failed-seq barrier BEFORE baseline inference: if an earlier seq
-		// (e.g. seq 3) failed a transient ownership lookup on this cold pod, reject seq 4+ until
-		// the earlier seq succeeds so a later frame can never skip the failed event.
-		if minFailed, blocked := conn.minFailedSeq(evt.RunID); blocked && envMsg.Seq > minFailed {
-			g.logger().Warn("Rejected runner.event seq beyond prior transient lookup failure barrier",
-				mlog.String("env_id", conn.envID),
-				mlog.String("run_id", evt.RunID),
-				mlog.Int("blocked_at_seq", int(minFailed)),
-				mlog.Int("got_seq", int(envMsg.Seq)),
-			)
-			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, RefID: envMsg.ID, Error: "out_of_order_seq"})
-			return
-		}
-
 		// Verify run/thread ownership BEFORE allocating any per-run lock entry!
+		// On a transient DB lookup error, close the connection so the runner reconnects and
+		// replays unacknowledged frames in strict order via hello instead of stalling on this
+		// socket or skipping ahead to a pipelined seq+1.
 		if _, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID); verifyErr != nil {
-			conn.recordFailedSeq(evt.RunID, envMsg.Seq)
-			g.logger().Warn("Transient error verifying run-scoped runner.event ownership",
+			g.logger().Warn("Transient error verifying run-scoped runner.event ownership; closing connection for ordered reconnect replay",
 				mlog.String("env_id", conn.envID),
 				mlog.String("run_id", evt.RunID),
 				mlog.Err(verifyErr),
 			)
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "temporary lookup error"})
+			conn.close()
 			return
 		} else if !owned {
 			g.logger().Warn("Rejected unauthorized run-scoped runner.event",
@@ -1455,8 +1436,13 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		// Re-read fresh run under run lock.
 		run, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
 		if verifyErr != nil {
-			conn.recordFailedSeq(evt.RunID, envMsg.Seq)
+			g.logger().Warn("Transient error re-verifying run-scoped runner.event ownership; closing connection for ordered reconnect replay",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.Err(verifyErr),
+			)
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "temporary lookup error"})
+			conn.close()
 			return
 		}
 		if !owned {
@@ -1540,7 +1526,6 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 
 	if isRunScoped {
 		g.seqs.record(conn.envID, evt.RunID, envMsg.Seq, evt.Kind.IsTerminal(), nowTime)
-		conn.clearFailedSeq(evt.RunID, envMsg.Seq)
 		g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, AckSeq: envMsg.Seq, RefID: envMsg.ID})
 	} else {
 		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID})

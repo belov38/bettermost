@@ -907,6 +907,44 @@ func (m *memHarnessStore) InterruptRunIfEnvNodeMatches(_ request.CTX, runID stri
 	return true, nil
 }
 
+func (m *memHarnessStore) ListRunsPendingPostFinalization(_ request.CTX, errorCode string, limit int) ([]*model.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if errorCode == "" {
+		return []*model.AgentRun{}, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	out := make([]*model.AgentRun, 0)
+	for _, run := range m.runs {
+		if run != nil && run.Status == model.AgentRunStatusInterrupted && run.ErrorCode == errorCode {
+			out = append(out, run.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CompletedAt != out[j].CompletedAt {
+			return out[i].CompletedAt < out[j].CompletedAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *memHarnessStore) FinalizeOrphanPostPersisted(_ request.CTX, runID string, fromErrorCode string, toErrorCode string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok || run == nil || run.Status != model.AgentRunStatusInterrupted || run.ErrorCode != fromErrorCode {
+		return false, nil
+	}
+	run.ErrorCode = toErrorCode
+	return true, nil
+}
+
 func (m *memHarnessStore) UpsertTurnItem(_ request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

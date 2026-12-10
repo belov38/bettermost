@@ -2228,6 +2228,62 @@ func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 	return true, nil
 }
 
+func (s *SqlAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, limit int) ([]*model.AgentRun, error) {
+	if errorCode == "" {
+		return []*model.AgentRun{}, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	query := s.runSelectBuilder().
+		Where(sq.Eq{
+			"status":    string(model.AgentRunStatusInterrupted),
+			"errorcode": errorCode,
+		}).
+		OrderBy("completedat ASC", "id ASC").
+		Limit(uint64(limit))
+
+	var rows []agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentRuns pending post finalization errorcode=%s", errorCode)
+	}
+	runs := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		r, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
+func (s *SqlAgentHarnessStore) FinalizeOrphanPostPersisted(rctx request.CTX, runID string, fromErrorCode string, toErrorCode string) (bool, error) {
+	if runID == "" || fromErrorCode == "" {
+		return false, nil
+	}
+	if utf8.RuneCountInString(toErrorCode) > model.AgentRunErrorCodeMaxRunes {
+		return false, store.NewErrInvalidInput("AgentRun", "ErrorCode", toErrorCode)
+	}
+	query := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("errorcode", toErrorCode).
+		Where(sq.Eq{
+			"id":        runID,
+			"status":    string(model.AgentRunStatusInterrupted),
+			"errorcode": fromErrorCode,
+		})
+	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to finalize orphan post marker for run=%s", runID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on FinalizeOrphanPostPersisted")
+	}
+	return n > 0, nil
+}
+
 func (s *SqlAgentHarnessStore) interruptRunsForNode(
 	rctx request.CTX,
 	envID string,

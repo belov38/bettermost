@@ -1763,6 +1763,38 @@ func (s *TimerLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, limit int) ([]*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListRunsPendingPostFinalization(rctx, errorCode, limit)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListRunsPendingPostFinalization", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) FinalizeOrphanPostPersisted(rctx request.CTX, runID string, fromErrorCode string, toErrorCode string) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.FinalizeOrphanPostPersisted(rctx, runID, fromErrorCode, toErrorCode)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.FinalizeOrphanPostPersisted", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error) {
 	start := time.Now()
 

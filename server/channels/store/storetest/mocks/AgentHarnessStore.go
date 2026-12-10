@@ -1602,6 +1602,64 @@ func (_m *AgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.CTX, runI
 	return r0, r1
 }
 
+// ListRunsPendingPostFinalization provides a mock function with given fields: rctx, errorCode, limit
+func (_m *AgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, limit int) ([]*model.AgentRun, error) {
+	ret := _m.Called(rctx, errorCode, limit)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListRunsPendingPostFinalization")
+	}
+
+	var r0 []*model.AgentRun
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int) ([]*model.AgentRun, error)); ok {
+		return rf(rctx, errorCode, limit)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int) []*model.AgentRun); ok {
+		r0 = rf(rctx, errorCode, limit)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentRun)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int) error); ok {
+		r1 = rf(rctx, errorCode, limit)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// FinalizeOrphanPostPersisted provides a mock function with given fields: rctx, runID, fromErrorCode, toErrorCode
+func (_m *AgentHarnessStore) FinalizeOrphanPostPersisted(rctx request.CTX, runID string, fromErrorCode string, toErrorCode string) (bool, error) {
+	ret := _m.Called(rctx, runID, fromErrorCode, toErrorCode)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FinalizeOrphanPostPersisted")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string) (bool, error)); ok {
+		return rf(rctx, runID, fromErrorCode, toErrorCode)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string) bool); ok {
+		r0 = rf(rctx, runID, fromErrorCode, toErrorCode)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string) error); ok {
+		r1 = rf(rctx, runID, fromErrorCode, toErrorCode)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // RevertRuntimeRequestToPending provides a mock function with given fields: rctx, id, expectedStatus, expectedResolvedAt, expectedClaimToken
 func (_m *AgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error) {
 	ret := _m.Called(rctx, id, expectedStatus, expectedResolvedAt, expectedClaimToken)
