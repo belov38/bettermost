@@ -870,8 +870,9 @@ func (p *Projector) HasRunStream(runID string) bool {
 
 // RestoreRunBaseline seeds a fresh run stream state on a failover pod from the previously
 // persisted response post so continuation deltas append to checkpointed text instead of
-// overwriting it, and marks the stream so PersistRunTerminal prefers an authoritative final_text.
-func (p *Projector) RestoreRunBaseline(meta RunProjectionMeta, post *model.Post) {
+// overwriting it, starts st.seq at baseSeq so browsers never drop continuation chunks behind
+// the prior pod's lastSeq, and marks the stream so PersistRunTerminal can repair uncheckpointed gaps.
+func (p *Projector) RestoreRunBaseline(meta RunProjectionMeta, post *model.Post, baseSeq int64) {
 	if meta.RunID == "" {
 		return
 	}
@@ -882,6 +883,9 @@ func (p *Projector) RestoreRunBaseline(meta RunProjectionMeta, post *model.Post)
 	}
 	st := p.getOrCreateLocked(meta)
 	st.resumedFromFailover = true
+	if baseSeq > st.seq {
+		st.seq = baseSeq
+	}
 	if post == nil {
 		return
 	}
@@ -933,7 +937,10 @@ func (p *Projector) PersistRunTerminal(
 	resumedFromFailover := st.resumedFromFailover
 	p.mu.Unlock()
 
-	if finalTextFallback != "" && (fullText == "" || resumedFromFailover) {
+	// Only replace restored failover text when finalTextFallback is strictly longer than
+	// fullText: complete runner final_text repairs uncheckpointed prefix gaps, while a
+	// shorter last-result-only final_text (e.g. Claude steer turns) never truncates earlier output.
+	if finalTextFallback != "" && (fullText == "" || (resumedFromFailover && len(finalTextFallback) > len(fullText))) {
 		fullText = finalTextFallback
 	}
 	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {

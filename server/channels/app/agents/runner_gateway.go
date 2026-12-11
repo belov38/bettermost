@@ -66,7 +66,7 @@ type RunnerGatewayConfig struct {
 	IsTailscaleEnabled func() bool
 	TailscaleVerifier  TailscalePeerVerifier
 
-	OnRunnerReady          func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{})
+	OnRunnerReady          func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}, activeRunsAuthoritative bool)
 	OnRunnerDisconnect     func(ctx context.Context, envID string, connGen uint64)
 	OnHeartbeat            func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
 	OnEvent                func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
@@ -668,6 +668,15 @@ func (g *RunnerGateway) CurrentConnGen(envID string) uint64 {
 	return 0
 }
 
+func (g *RunnerGateway) CurrentOwnerEpoch(envID string) int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if conn := g.conns[envID]; conn != nil {
+		return conn.ownerEpoch.Load()
+	}
+	return 0
+}
+
 // SendCommand encodes and enqueues a Server -> Runner protocol message asynchronously.
 func (g *RunnerGateway) SendCommand(envID string, msgType MessageType, payload any) error {
 	envMsg, err := NewEnvelope(msgType, payload)
@@ -1196,15 +1205,12 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
-	// Only create a non-nil activeRunSet when the runner explicitly advertises authoritative
-	// active_runs inventory (active_runs_authoritative=true) so older runners that only report
-	// runs with unacked buffered frames never have quiet active runs falsely interrupted.
+	// Always retain every verified reported run ID in activeRunSet so legacy duplicate-dispatch
+	// protection works for non-authoritative runners too; pass hello.ActiveRunsAuthoritative
+	// separately so absence-based orphan interruption runs only when the runner advertises it.
 	nowTime := time.Now()
 	ackedRuns := make([]AckedRunCursor, 0, len(hello.ActiveRuns))
-	var activeRunSet map[string]struct{}
-	if hello.ActiveRunsAuthoritative {
-		activeRunSet = make(map[string]struct{}, len(hello.ActiveRuns))
-	}
+	activeRunSet := make(map[string]struct{}, len(hello.ActiveRuns))
 	for _, ar := range hello.ActiveRuns {
 		if ar.RunID == "" {
 			continue
@@ -1226,10 +1232,21 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			)
 			continue
 		}
-		if activeRunSet != nil {
-			activeRunSet[ar.RunID] = struct{}{}
-		}
-		if lastAcked, ok, _ := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
+		activeRunSet[ar.RunID] = struct{}{}
+		if lastAcked, ok, isTerminal := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
+			// On A -> B -> A ping-pong failover, Pod A may hold a stale non-terminal cursor
+			// behind what Pod B already acknowledged. Advance monotonically to validated
+			// last_acked_seq while preserving terminal state and the queued-run restriction.
+			if !isTerminal && !run.Status.IsTerminal() && run.Status != model.AgentRunStatusQueued && ar.LastAckedSeq > lastAcked {
+				seedSeq := ar.LastAckedSeq
+				if ar.LastSeq > 0 && seedSeq > ar.LastSeq {
+					seedSeq = ar.LastSeq
+				}
+				if seedSeq > lastAcked {
+					g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
+					lastAcked = seedSeq
+				}
+			}
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: lastAcked})
 			continue
 		}
@@ -1269,7 +1286,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	onReady := g.cfg.OnRunnerReady
 	g.mu.Unlock()
 	if onReady != nil && g.isCurrentConn(conn) {
-		onReady(context.Background(), conn.envID, conn.gen, activeRunSet)
+		onReady(context.Background(), conn.envID, conn.gen, activeRunSet, hello.ActiveRunsAuthoritative)
 	}
 }
 

@@ -1473,9 +1473,38 @@ func TestCrossPodFailoverSeqContinuity(t *testing.T) {
 	ackQueued2 := sendEventAndReadAck(runQueued.Id, 2)
 	assert.Equal(t, "out_of_order_seq", ackQueued2.Error)
 
+	// A -> B -> A ping-pong failover: runner returns to Pod B after another pod ACKed through seq=10.
+	// Pod B holds retained cursor 7 and must advance monotonically to 10 so seq=11 succeeds.
+	helloPingPong, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
+		ActiveRuns: []ActiveRunCursor{
+			{RunID: runSeeded.Id, LastSeq: 10, LastAckedSeq: 10},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-pingpong",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPingPong,
+	}))
+	var ppAckEnv Envelope
+	require.NoError(t, conn.ReadJSON(&ppAckEnv))
+	var ppAck ServerAckPayload
+	require.NoError(t, json.Unmarshal(ppAckEnv.Payload, &ppAck))
+	require.Len(t, ppAck.AckedRuns, 1)
+	assert.Equal(t, int64(10), ppAck.AckedRuns[0].LastAckedSeq)
+
+	ack11 := sendEventAndReadAck(runSeeded.Id, 11)
+	assert.Empty(t, ack11.Error)
+	assert.Equal(t, int64(11), ack11.AckSeq)
+
 	seenMu.Lock()
 	defer seenMu.Unlock()
-	assert.Equal(t, []int64{6, 7, 5}, seenSeqs)
+	assert.Equal(t, []int64{6, 7, 5, 11}, seenSeqs)
 }
 
 // Regression test: if the first continuation event on a failover pod (seq=6) fails in OnEvent,

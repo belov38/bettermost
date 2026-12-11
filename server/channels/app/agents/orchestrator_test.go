@@ -1469,7 +1469,7 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 
 		// Simulate delayed onRunnerReady firing for the SAME currentGen with empty active_runs:
 		// must NOT clear rFresh's dispatchedRuns[rFresh] == currentGen and must NOT double-dispatch!
-		orch.onRunnerReady(context.Background(), env.Id, currentGen, map[string]struct{}{})
+		orch.onRunnerReady(context.Background(), env.Id, currentGen, map[string]struct{}{}, true)
 		assert.True(t, orch.isRunDispatched(rFresh.Id))
 		select {
 		case dup := <-cmds:
@@ -3937,10 +3937,12 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	var ack3 Envelope
 	require.NoError(t, conn.ReadJSON(&ack3))
 
-	// Live snapshot on Pod B must contain restored "hello " + continuation "world".
+	// Live snapshot on Pod B must contain restored "hello " + continuation "world" with a
+	// monotonically bumped sequence >= 1e9 so browsers never drop continuation chunks.
 	snap, ok := orch.Projector().GetRunStreamSnapshot(run.Id)
 	require.True(t, ok)
 	assert.Equal(t, "hello world", snap.FullText)
+	assert.GreaterOrEqual(t, snap.Seq, int64(1_000_000_000))
 
 	// Completing with authoritative final_text (e.g. covering an uncheckpointed delta from Pod A)
 	// must persist the full final_text rather than a partial failover stream.
@@ -3962,4 +3964,42 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	finalPost, err := host.GetPost(rctx, respPost.Id)
 	require.NoError(t, err)
 	assert.Equal(t, "hello complete world", finalPost.Message)
+
+	// Steer-turn safeguard: a shorter last-result-only final_text (e.g. Claude steer turn)
+	// must NOT truncate restored multi-turn text ("Turn1 Turn2Steered").
+	steerPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "Turn1 "})
+	require.NoError(t, err)
+	steerRun, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		DriverKind:     model.AgentDriverClaude,
+		Status:         model.AgentRunStatusRunning,
+		ResponsePostId: steerPost.Id,
+	})
+	require.NoError(t, err)
+	steerDelta, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: th.Id,
+		RunID:    steerRun.Id,
+		Data:     json.RawMessage(`{"delta":"Turn2Steered"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "s3", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 3, Payload: steerDelta}))
+	var ackS3 Envelope
+	require.NoError(t, conn.ReadJSON(&ackS3))
+	steerDone, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventRunCompleted,
+		ThreadID: th.Id,
+		RunID:    steerRun.Id,
+		Data:     json.RawMessage(`{"final_text":"Turn2Steered"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "s4", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 4, Payload: steerDone}))
+	var ackS4 Envelope
+	require.NoError(t, conn.ReadJSON(&ackS4))
+
+	require.Eventually(t, func() bool {
+		r, gerr := st.GetRun(rctx, steerRun.Id)
+		return gerr == nil && r.Status == model.AgentRunStatusCompleted
+	}, 2*time.Second, 10*time.Millisecond)
+	finalSteerPost, err := host.GetPost(rctx, steerPost.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "Turn1 Turn2Steered", finalSteerPost.Message)
 }
