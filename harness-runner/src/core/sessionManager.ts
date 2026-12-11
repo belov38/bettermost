@@ -57,6 +57,7 @@ interface ActiveRunEntry {
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: string[];
+  accumulatedText: string;
 }
 
 interface LoadedThreadEntry {
@@ -246,6 +247,7 @@ export class SessionManager {
           abortController: new AbortController(),
           phase: "preparing",
           pendingSteers: [],
+          accumulatedText: "",
         };
         this.activeRuns.set(p.run_id, runEntry);
         this.loadedThreads.set(p.thread_id, {
@@ -795,10 +797,25 @@ export class SessionManager {
       this.mcpProxy.deactivateRun(threadId, runId);
     }
     this.coalescer.flushRun(runId);
+    let outEvent = event;
+    if (
+      event.kind === "run.completed" &&
+      active &&
+      active.accumulatedText.length > 0 &&
+      (typeof event.data.final_text !== "string" || event.data.final_text.length === 0)
+    ) {
+      outEvent = {
+        ...event,
+        data: {
+          ...event.data,
+          final_text: active.accumulatedText,
+        },
+      };
+    }
     this.markRunSettled(runId);
     this.activeRuns.delete(runId);
     this.cleanupRunAttachmentsByRunId(runId);
-    this.sink.sendRunEvent(event);
+    this.sink.sendRunEvent(outEvent);
   }
 
   private markRunSettled(runId: string): void {
@@ -820,6 +837,12 @@ export class SessionManager {
 
     if ((event.kind === "text.delta" || event.kind === "reasoning.delta") && runId) {
       const delta = typeof event.data.delta === "string" ? event.data.delta : "";
+      if (event.kind === "text.delta" && delta.length > 0) {
+        const active = this.activeRuns.get(runId);
+        if (active) {
+          active.accumulatedText += delta;
+        }
+      }
       const nativeItemId =
         typeof event.data.native_item_id === "string" ? event.data.native_item_id : undefined;
       this.coalescer.append({

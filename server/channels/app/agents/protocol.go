@@ -91,18 +91,20 @@ func NewEnvelope(msgType MessageType, payload any) (*Envelope, error) {
 // --- Runner -> Server Payloads ---
 
 type ActiveRunCursor struct {
-	RunID   string `json:"run_id"`
-	LastSeq int64  `json:"last_seq"`
+	RunID        string `json:"run_id"`
+	LastSeq      int64  `json:"last_seq"`
+	LastAckedSeq int64  `json:"last_acked_seq,omitempty"`
 }
 
 type RunnerHelloPayload struct {
-	EnvironmentID   string                         `json:"environment_id"`
-	RunnerVersion   string                         `json:"runner_version"`
-	ProtocolVersion int                            `json:"protocol_version"`
-	WorkspaceRoot   string                         `json:"workspace_root,omitempty"`
-	PodName         string                         `json:"pod_name,omitempty"`
-	Providers       []*model.AgentProviderInstance `json:"providers"`
-	ActiveRuns      []ActiveRunCursor              `json:"active_runs,omitempty"`
+	EnvironmentID           string                         `json:"environment_id"`
+	RunnerVersion           string                         `json:"runner_version"`
+	ProtocolVersion         int                            `json:"protocol_version"`
+	WorkspaceRoot           string                         `json:"workspace_root,omitempty"`
+	PodName                 string                         `json:"pod_name,omitempty"`
+	Providers               []*model.AgentProviderInstance `json:"providers"`
+	ActiveRuns              []ActiveRunCursor              `json:"active_runs,omitempty"`
+	ActiveRunsAuthoritative bool                           `json:"active_runs_authoritative,omitempty"`
 }
 
 type RunnerHeartbeatPayload struct {

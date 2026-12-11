@@ -21,12 +21,12 @@ import (
 const (
 	defaultPostCheckpointInterval = 2500 * time.Millisecond
 
-	maxProjectedToolCallsBytes    = 64 * 1024
-	maxProjectedToolArgBytes      = 4 * 1024
-	maxProjectedToolArgStrBytes   = 256
-	maxProjectedToolResultBytes   = 2048
-	maxProjectedToolDescBytes     = 512
-	maxProjectedHTMLMetaStrBytes  = 512
+	maxProjectedToolCallsBytes   = 64 * 1024
+	maxProjectedToolArgBytes     = 4 * 1024
+	maxProjectedToolArgStrBytes  = 256
+	maxProjectedToolResultBytes  = 2048
+	maxProjectedToolDescBytes    = 512
+	maxProjectedHTMLMetaStrBytes = 512
 )
 
 // AgentsToolCallStatus mirrors mobile/app/products/agents/types/index.ts ToolCallStatus.
@@ -142,14 +142,14 @@ type UserInputQuestionOption struct {
 
 // UserInputQuestion represents one question in a Codex/runner user_input request.opened payload.
 type UserInputQuestion struct {
-	ID              string                    `json:"id"`
-	Header          string                    `json:"header,omitempty"`
-	Question        string                    `json:"question"`
-	Options         []UserInputQuestionOption `json:"options,omitempty"`
-	MultiSelect     bool                      `json:"multi_select,omitempty"`
-	MultiSelectAlt  bool                      `json:"multiSelect,omitempty"`
-	IsOther         *bool                     `json:"isOther,omitempty"`
-	AllowFreeForm   *bool                     `json:"allow_free_form,omitempty"`
+	ID             string                    `json:"id"`
+	Header         string                    `json:"header,omitempty"`
+	Question       string                    `json:"question"`
+	Options        []UserInputQuestionOption `json:"options,omitempty"`
+	MultiSelect    bool                      `json:"multi_select,omitempty"`
+	MultiSelectAlt bool                      `json:"multiSelect,omitempty"`
+	IsOther        *bool                     `json:"isOther,omitempty"`
+	AllowFreeForm  *bool                     `json:"allow_free_form,omitempty"`
 }
 
 // PostUpdater persists periodic checkpoints and terminal updates to assistant custom_llmbot posts.
@@ -449,8 +449,9 @@ type runStreamState struct {
 
 	// postMu serializes all UpdateResponsePost writes for this run so a periodic checkpoint
 	// can never overwrite a finalized post.
-	postMu    sync.Mutex
-	finalized bool
+	postMu              sync.Mutex
+	finalized           bool
+	resumedFromFailover bool
 }
 
 // Projector translates runner events into Agents 2.x + Harness WebSocket events,
@@ -856,6 +857,155 @@ func (p *Projector) HandleRunTerminal(
 	return fullText, nil
 }
 
+// HasRunStream reports whether this projector already holds in-memory stream state for runID.
+func (p *Projector) HasRunStream(runID string) bool {
+	if runID == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.streams[runID]
+	return ok
+}
+
+// RestoreRunBaseline seeds a fresh run stream state on a failover pod from the previously
+// persisted response post plus persisted turn items and runtime requests so continuation deltas
+// append to checkpointed text instead of overwriting it, pre-failover reasoning/tool calls/
+// annotations survive into PersistRunTerminal, and st.seq starts at baseSeq so browsers never
+// drop continuation chunks behind the prior pod's lastSeq.
+func (p *Projector) RestoreRunBaseline(
+	meta RunProjectionMeta,
+	post *model.Post,
+	items []*model.AgentTurnItem,
+	reqs []*model.AgentRuntimeRequest,
+	baseSeq int64,
+) {
+	if meta.RunID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, exists := p.streams[meta.RunID]; exists {
+		return
+	}
+	st := p.getOrCreateLocked(meta)
+	st.resumedFromFailover = true
+	if baseSeq > st.seq {
+		st.seq = baseSeq
+	}
+	if post != nil && post.Message != "" {
+		st.text.WriteString(post.Message)
+	}
+
+	// Reconstruct active reasoning, tool calls, work log entries, and annotations from Postgres
+	// turn items and runtime requests (which are written incrementally, unlike post.Props).
+	syntheticReasoningID := "reasoning_" + meta.RunID
+	hasExplicitReasoning := false
+	for _, item := range items {
+		if item != nil && item.Kind == model.AgentTurnItemKindReasoning && item.NativeItemId != syntheticReasoningID {
+			hasExplicitReasoning = true
+			break
+		}
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		switch item.Kind {
+		case model.AgentTurnItemKindReasoning:
+			if hasExplicitReasoning && item.NativeItemId == syntheticReasoningID {
+				continue
+			}
+			var rPayload struct {
+				Summary   string `json:"summary"`
+				Text      string `json:"text"`
+				Signature string `json:"signature"`
+			}
+			if json.Unmarshal(item.Payload, &rPayload) == nil {
+				summary := rPayload.Summary
+				if summary == "" {
+					summary = rPayload.Text
+				}
+				if summary != "" {
+					if st.reasoning.Len() > 0 {
+						st.reasoning.WriteString("\n")
+					}
+					st.reasoning.WriteString(summary)
+				}
+				if rPayload.Signature != "" {
+					st.reasoningSig = rPayload.Signature
+				}
+			}
+		case model.AgentTurnItemKindToolCall, model.AgentTurnItemKindCommand, model.AgentTurnItemKindFileChange:
+			tc := sanitizeToolCallForProjection(turnItemToToolCall(item))
+			entryTitle := item.Title
+			if isSecretProjectionTool(tc.Name) || isSecretProjectionTool(item.Title) {
+				entryTitle = ""
+			}
+			upsertToolCallLocked(st, tc)
+			upsertWorkLogEntryLocked(st, RunStreamWorkLogEntry{
+				ID:        tc.ID,
+				Kind:      string(item.Kind),
+				Name:      tc.Name,
+				Title:     entryTitle,
+				Status:    string(item.Status),
+				Result:    tc.Result,
+				Arguments: tc.Arguments,
+			})
+		case model.AgentTurnItemKindAnnotation:
+			ann := turnItemToAnnotation(item)
+			ann.Index = len(st.annotations) + 1
+			st.annotations = append(st.annotations, ann)
+		}
+	}
+	for _, req := range reqs {
+		if req == nil {
+			continue
+		}
+		for _, tc := range runtimeRequestToToolCalls(req) {
+			if idx, exists := st.toolCallIdx[tc.ID]; exists {
+				existingStatus := st.toolCalls[idx].Status
+				if existingStatus == ToolCallStatusSuccess ||
+					existingStatus == ToolCallStatusError ||
+					existingStatus == ToolCallStatusRejected {
+					// Preserve already-completed tool call status & Result rather than
+					// reverting to historical Approved/Accepted request state.
+					continue
+				}
+			}
+			upsertToolCallLocked(st, tc)
+		}
+	}
+
+	// Fallback to post.Props when present and not already restored from turn items.
+	if post == nil {
+		return
+	}
+	if st.reasoning.Len() == 0 {
+		if reasoning, ok := post.GetProp("reasoning_summary").(string); ok && reasoning != "" {
+			st.reasoning.WriteString(reasoning)
+		}
+	}
+	if len(st.toolCalls) == 0 {
+		if rawTools, ok := post.GetProp("tool_calls").(string); ok && rawTools != "" {
+			var toolCalls []AgentsToolCall
+			if json.Unmarshal([]byte(rawTools), &toolCalls) == nil {
+				for _, tc := range toolCalls {
+					upsertToolCallLocked(st, tc)
+				}
+			}
+		}
+	}
+	if len(st.annotations) == 0 {
+		if rawAnn, ok := post.GetProp("annotations").(string); ok && rawAnn != "" {
+			var annotations []AgentsAnnotation
+			if json.Unmarshal([]byte(rawAnn), &annotations) == nil {
+				st.annotations = append(st.annotations, annotations...)
+			}
+		}
+	}
+}
+
 // PersistRunTerminal writes the final assistant post + metadata props to Postgres WITHOUT
 // clearing in-memory stream state or emitting WS end/cancel. Callers MUST invoke PublishRunTerminal
 // only after the atomic UpdateRunStatus commit succeeds in Postgres.
@@ -879,9 +1029,14 @@ func (p *Projector) PersistRunTerminal(
 	reasoning := st.reasoning.String()
 	toolCalls := append([]AgentsToolCall(nil), st.toolCalls...)
 	annotations := append([]AgentsAnnotation(nil), st.annotations...)
+	resumedFromFailover := st.resumedFromFailover
 	p.mu.Unlock()
 
-	if fullText == "" && finalTextFallback != "" {
+	// On cross-pod failover completion (resumedFromFailover && status == Completed), the runner's
+	// final_text is the authoritative complete run response (covering both uncheckpointed prefix
+	// gaps and replay-duplicated chunks). For Interrupted/Failed runs, keep the fuller restored
+	// stream text unless empty so partial completed items never clobber later streamed output.
+	if finalTextFallback != "" && (fullText == "" || (resumedFromFailover && status == model.AgentRunStatusCompleted)) {
 		fullText = finalTextFallback
 	}
 	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {

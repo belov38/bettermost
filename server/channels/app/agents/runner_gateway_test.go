@@ -85,7 +85,7 @@ func TestRunnerGatewayAuth(t *testing.T) {
 
 	t.Run("rejects invalid bearer token with localized 401 AppError", func(t *testing.T) {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer invalid-token"},
+			"Authorization":               []string{"Bearer invalid-token"},
 			"X-Bettermost-Environment-Id": []string{env.Id},
 		}
 		_, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -97,7 +97,7 @@ func TestRunnerGatewayAuth(t *testing.T) {
 
 	t.Run("rejects mismatched X-Bettermost-Environment-Id with localized 403 AppError", func(t *testing.T) {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + rawToken},
+			"Authorization":               []string{"Bearer " + rawToken},
 			"X-Bettermost-Environment-Id": []string{model.NewId()},
 		}
 		_, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -109,7 +109,7 @@ func TestRunnerGatewayAuth(t *testing.T) {
 
 	t.Run("accepts valid bearer token and matching environment header", func(t *testing.T) {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + rawToken},
+			"Authorization":               []string{"Bearer " + rawToken},
 			"X-Bettermost-Environment-Id": []string{env.Id},
 		}
 		conn, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -154,7 +154,7 @@ func TestRunnerGatewayHelloTouchesActivityFromNonReady(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 
 	hdr := http.Header{
-		"Authorization":              []string{"Bearer " + tok},
+		"Authorization":               []string{"Bearer " + tok},
 		"X-Bettermost-Environment-Id": []string{env.Id},
 	}
 	c, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -242,7 +242,7 @@ func TestRunnerGatewayCrossEnvironmentIsolation(t *testing.T) {
 
 	dial := func(tok, envID string) *websocket.Conn {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + tok},
+			"Authorization":               []string{"Bearer " + tok},
 			"X-Bettermost-Environment-Id": []string{envID},
 		}
 		c, _, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -392,7 +392,7 @@ func TestRunnerGatewayContiguousSeqNoSkipOnFailure(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
 
 	hdr := http.Header{
-		"Authorization":              []string{"Bearer " + rawToken},
+		"Authorization":               []string{"Bearer " + rawToken},
 		"X-Bettermost-Environment-Id": []string{env.Id},
 	}
 	c, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -514,7 +514,7 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 
 	dial := func() *websocket.Conn {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + rawToken},
+			"Authorization":               []string{"Bearer " + rawToken},
 			"X-Bettermost-Environment-Id": []string{env.Id},
 		}
 		c, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -717,7 +717,7 @@ func TestRunnerGatewayDisconnectGraceCleanup(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
 
 	hdr := http.Header{
-		"Authorization":              []string{"Bearer " + rawToken},
+		"Authorization":               []string{"Bearer " + rawToken},
 		"X-Bettermost-Environment-Id": []string{env.Id},
 	}
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -1315,4 +1315,388 @@ func TestRegisterConnStampsHeartbeat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "node-A", got.ConnectedNodeId)
 	assert.InDelta(t, model.GetMillis(), got.LastHeartbeatAt, 2000, "claim must stamp lastheartbeatat ~ now")
+}
+
+// Regression test for cross-pod mid-turn failover: when pod A dies after ACKing seq 1..5
+// and the runner reconnects to pod B (empty in-memory seqTracker), pod B must seed seqTracker
+// from runner.hello active_runs.last_acked_seq (and fallback cleanly for older runners on non-queued runs)
+// without rejecting subsequent frames with out_of_order_seq, while still enforcing strict ordering afterwards.
+func TestCrossPodFailoverSeqContinuity(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	userID := model.NewId()
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-failover-seq",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	thread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "failover-thread",
+	})
+	require.NoError(t, err)
+
+	// Two already-running turns (simulating Pod A already processed seq 1..5 and died)
+	// plus one queued turn (must still enforce seq == 1).
+	runSeeded, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	runLegacy, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	runQueued, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusQueued,
+	})
+	require.NoError(t, err)
+
+	var seenSeqs []int64
+	var seenMu sync.Mutex
+	gwB := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-B",
+		OnEvent: func(_ context.Context, _ string, evt *RunnerEventPayload, seq int64) error {
+			seenMu.Lock()
+			seenSeqs = append(seenSeqs, seq)
+			seenMu.Unlock()
+			return nil
+		},
+	})
+	defer gwB.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gwB.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:   env.Id,
+		RunnerVersion:   "0.1.0",
+		ProtocolVersion: ProtocolVersion,
+		ActiveRuns: []ActiveRunCursor{
+			{RunID: runSeeded.Id, LastSeq: 5, LastAckedSeq: 5},
+			{RunID: runLegacy.Id, LastSeq: 4}, // older runner omitting LastAckedSeq
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-b",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPayload,
+	}))
+
+	var helloAckEnv Envelope
+	require.NoError(t, conn.ReadJSON(&helloAckEnv))
+	var helloAck ServerAckPayload
+	require.NoError(t, json.Unmarshal(helloAckEnv.Payload, &helloAck))
+	require.Empty(t, helloAck.Error)
+	ackedByRun := map[string]int64{}
+	for _, a := range helloAck.AckedRuns {
+		ackedByRun[a.RunID] = a.LastAckedSeq
+	}
+	assert.Equal(t, int64(5), ackedByRun[runSeeded.Id], "pod B must seed seqTracker from last_acked_seq")
+	assert.Equal(t, int64(0), ackedByRun[runLegacy.Id])
+
+	sendEventAndReadAck := func(runID string, seq int64) ServerAckPayload {
+		t.Helper()
+		payload, mErr := json.Marshal(RunnerEventPayload{
+			Kind:     EventTextDelta,
+			ThreadID: thread.Id,
+			RunID:    runID,
+			Data:     json.RawMessage(`{"delta":"ok"}`),
+		})
+		require.NoError(t, mErr)
+		require.NoError(t, conn.WriteJSON(Envelope{
+			ID:      model.NewId(),
+			Type:    MsgRunnerEvent,
+			TS:      model.GetMillis(),
+			Seq:     seq,
+			Payload: payload,
+		}))
+		var ackEnv Envelope
+		require.NoError(t, conn.ReadJSON(&ackEnv))
+		var ack ServerAckPayload
+		require.NoError(t, json.Unmarshal(ackEnv.Payload, &ack))
+		return ack
+	}
+
+	// Seeded run accepts seq=6 and seq=7, then strictly rejects out-of-order seq=9!
+	ack6 := sendEventAndReadAck(runSeeded.Id, 6)
+	assert.Empty(t, ack6.Error)
+	assert.Equal(t, int64(6), ack6.AckSeq)
+
+	ack7 := sendEventAndReadAck(runSeeded.Id, 7)
+	assert.Empty(t, ack7.Error)
+	assert.Equal(t, int64(7), ack7.AckSeq)
+
+	ack9 := sendEventAndReadAck(runSeeded.Id, 9)
+	assert.Equal(t, "out_of_order_seq", ack9.Error)
+
+	// Legacy runner without last_acked_seq on an already-running run succeeds on first failover frame (seq=5),
+	// then strictly enforces seq=6 and rejects seq=8.
+	ackLeg5 := sendEventAndReadAck(runLegacy.Id, 5)
+	assert.Empty(t, ackLeg5.Error)
+	assert.Equal(t, int64(5), ackLeg5.AckSeq)
+
+	ackLeg8 := sendEventAndReadAck(runLegacy.Id, 8)
+	assert.Equal(t, "out_of_order_seq", ackLeg8.Error)
+
+	// Queued run must STILL reject seq=2 if seq=1 was never processed.
+	ackQueued2 := sendEventAndReadAck(runQueued.Id, 2)
+	assert.Equal(t, "out_of_order_seq", ackQueued2.Error)
+
+	// A -> B -> A ping-pong failover: runner returns to Pod B after another pod ACKed through seq=10.
+	// Pod B holds retained cursor 7 and must advance monotonically to 10 so seq=11 succeeds.
+	helloPingPong, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
+		ActiveRuns: []ActiveRunCursor{
+			{RunID: runSeeded.Id, LastSeq: 10, LastAckedSeq: 10},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-pingpong",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPingPong,
+	}))
+	var ppAckEnv Envelope
+	require.NoError(t, conn.ReadJSON(&ppAckEnv))
+	var ppAck ServerAckPayload
+	require.NoError(t, json.Unmarshal(ppAckEnv.Payload, &ppAck))
+	require.Len(t, ppAck.AckedRuns, 1)
+	assert.Equal(t, int64(10), ppAck.AckedRuns[0].LastAckedSeq)
+
+	ack11 := sendEventAndReadAck(runSeeded.Id, 11)
+	assert.Empty(t, ack11.Error)
+	assert.Equal(t, int64(11), ack11.AckSeq)
+
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	assert.Equal(t, []int64{6, 7, 5, 11}, seenSeqs)
+}
+
+// Regression test: if the first continuation event on a failover pod (seq=6) fails in OnEvent,
+// the gateway must retain the baseline cursor (5) so seq=7 is rejected with out_of_order_seq
+// while retrying seq=6 still succeeds.
+func TestFailoverFirstEventFailureRetainsBaselineCursor(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	userID := model.NewId()
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-fail-first-seq",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+	thread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "fail-first-seq",
+	})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	var attempts atomic.Int32
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-B",
+		OnEvent: func(_ context.Context, _ string, _ *RunnerEventPayload, seq int64) error {
+			if seq == 6 && attempts.Add(1) == 1 {
+				return errors.New("transient db write error")
+			}
+			return nil
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, _ := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:   env.Id,
+		RunnerVersion:   "0.1.0",
+		ProtocolVersion: ProtocolVersion,
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "h1", Type: MsgRunnerHello, TS: model.GetMillis(), Payload: helloPayload}))
+	var helloAck Envelope
+	require.NoError(t, conn.ReadJSON(&helloAck))
+
+	sendSeq := func(seq int64) ServerAckPayload {
+		t.Helper()
+		payload, _ := json.Marshal(RunnerEventPayload{
+			Kind:     EventTextDelta,
+			ThreadID: thread.Id,
+			RunID:    run.Id,
+			Data:     json.RawMessage(`{"delta":"x"}`),
+		})
+		require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: seq, Payload: payload}))
+		var envResp Envelope
+		require.NoError(t, conn.ReadJSON(&envResp))
+		var ack ServerAckPayload
+		require.NoError(t, json.Unmarshal(envResp.Payload, &ack))
+		return ack
+	}
+
+	// First attempt at seq=6 fails in OnEvent.
+	ack6Fail := sendSeq(6)
+	assert.Equal(t, "event processing failed", ack6Fail.Error)
+
+	// seq=7 MUST be rejected rather than re-seeding baseline to 6 and bypassing failed seq=6!
+	ack7 := sendSeq(7)
+	assert.Equal(t, "out_of_order_seq", ack7.Error)
+
+	// Retrying seq=6 succeeds, and then seq=7 succeeds.
+	ack6Retry := sendSeq(6)
+	assert.Empty(t, ack6Retry.Error)
+	assert.Equal(t, int64(6), ack6Retry.AckSeq)
+
+	ack7OK := sendSeq(7)
+	assert.Empty(t, ack7OK.Error)
+	assert.Equal(t, int64(7), ack7OK.AckSeq)
+}
+
+func TestRunnerGatewayDisconnectAfterRemoteOwnershipTakeoverDoesNotDeadlock(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-disconnect-ownership-lost",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	var lostCount atomic.Int32
+	lostCh := make(chan string, 1)
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:                 st,
+		Logger:                logger,
+		NodeID:                "node-A",
+		DisconnectGracePeriod: 5 * time.Second,
+		OnOwnershipLost: func(envID string) {
+			lostCount.Add(1)
+			select {
+			case lostCh <- envID:
+			default:
+			}
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+
+	// Record an active sequence cursor on node-A so we can verify ownership-loss clears it.
+	gw.seqs.record(env.Id, "run-active-1", 4, false, time.Now())
+
+	// Node-B claims ownership in PostgreSQL BEFORE node-A's socket closes.
+	_, err = st.ClaimEnvironmentOwnership(rctx, env.Id, "node-B", tokenHash, model.AgentEnvStatusReady, model.GetMillis())
+	require.NoError(t, err)
+
+	// Closing node-A's socket triggers handleDisconnect while holding envMutex(env.Id).
+	// UpdateEnvironmentStatusIfOwnerMatches returns updated=false -> must call notifyOwnershipLostLocked
+	// without self-deadlocking envMutex, cancel the grace timer, clear active seqs, and fire OnOwnershipLost.
+	require.NoError(t, conn.Close())
+
+	select {
+	case lostEnvID := <-lostCh:
+		assert.Equal(t, env.Id, lostEnvID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleDisconnect deadlocked or failed to invoke OnOwnershipLost after remote takeover")
+	}
+
+	assert.Equal(t, int32(1), lostCount.Load())
+
+	// Verify envMutex(env.Id) is released (can be acquired immediately) and grace timer + active seqs are cleared.
+	lockAcquired := make(chan struct{})
+	go func() {
+		emu := gw.envMutex(env.Id)
+		emu.Lock()
+		emu.Unlock()
+		close(lockAcquired)
+	}()
+	select {
+	case <-lockAcquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("envMutex remained locked after handleDisconnect")
+	}
+
+	gw.mu.Lock()
+	_, hasGraceTimer := gw.graceTimers[env.Id]
+	gw.mu.Unlock()
+	assert.False(t, hasGraceTimer, "grace timer must be canceled when ownership was already lost")
+
+	gw.seqs.mu.Lock()
+	_, hasActiveSeq := gw.seqs.active[envRunKey{envID: env.Id, runID: "run-active-1"}]
+	gw.seqs.mu.Unlock()
+	assert.False(t, hasActiveSeq, "stale active seq cursor must be cleared when ownership was lost")
 }

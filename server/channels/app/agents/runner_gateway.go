@@ -66,13 +66,14 @@ type RunnerGatewayConfig struct {
 	IsTailscaleEnabled func() bool
 	TailscaleVerifier  TailscalePeerVerifier
 
-	OnRunnerReady          func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{})
+	OnRunnerReady          func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}, activeRunsAuthoritative bool)
 	OnRunnerDisconnect     func(ctx context.Context, envID string, connGen uint64)
 	OnHeartbeat            func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
 	OnEvent                func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
 	OnProviderAuthProgress func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
 	OnDisconnectExpired    func(ctx context.Context, envID string)
 	OnOwnershipLost        func(envID string)
+	OnRunCursorAdvanced    func(runID string)
 }
 
 type envRunKey struct {
@@ -167,6 +168,17 @@ func (t *seqTracker) markTerminal(envID, runID string, now time.Time) {
 	delete(t.active, key)
 	t.terminal[key] = terminalSeqEntry{lastAckedSeq: seq, recordedAt: now}
 	t.evictLocked(now)
+}
+
+func (t *seqTracker) clearEnvActive(envID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	for key := range t.active {
+		if key.envID == envID {
+			delete(t.active, key)
+		}
+	}
 }
 
 func (t *seqTracker) markEnvActiveTerminal(envID string, now time.Time) {
@@ -295,6 +307,7 @@ type RunnerGateway struct {
 	nextConnGen      uint64
 	accessSweepEpoch uint64
 	conns            map[string]*runnerConn
+	lastClaimedEpoch map[string]int64
 	probedEnvs       map[string]bool
 	graceTimers      map[string]graceEntry
 	suspendingEnvs   map[string]struct{}
@@ -324,13 +337,14 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 				WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.ws_upgrade.app_error", status)
 			},
 		},
-		seqs:           newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
-		conns:          make(map[string]*runnerConn),
-		probedEnvs:     make(map[string]bool),
-		graceTimers:    make(map[string]graceEntry),
-		suspendingEnvs: make(map[string]struct{}),
-		envLocks:       make(map[string]*sync.Mutex),
-		runLocks:       make(map[envRunKey]*runLockEntry),
+		seqs:             newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
+		conns:            make(map[string]*runnerConn),
+		lastClaimedEpoch: make(map[string]int64),
+		probedEnvs:       make(map[string]bool),
+		graceTimers:      make(map[string]graceEntry),
+		suspendingEnvs:   make(map[string]struct{}),
+		envLocks:         make(map[string]*sync.Mutex),
+		runLocks:         make(map[envRunKey]*runLockEntry),
 	}
 }
 
@@ -537,22 +551,22 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 		prev         *runnerConn
 		claimedEpoch int64
 	)
+	releaseClaim := func() {
+		if claimedEpoch > 0 && g.cfg.Store != nil {
+			_, _ = g.cfg.Store.UpdateEnvironmentStatusIfOwnerMatches(
+				rctx, conn.envID, g.cfg.NodeID, claimedEpoch, model.AgentEnvStatusDegraded, 0,
+			)
+		}
+	}
 	for {
 		g.mu.Lock()
 		if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
 			g.mu.Unlock()
+			releaseClaim()
 			return false
 		}
 		policyEpoch := g.accessSweepEpoch
 		g.mu.Unlock()
-
-		releaseClaim := func() {
-			if claimedEpoch > 0 && g.cfg.Store != nil {
-				_, _ = g.cfg.Store.UpdateEnvironmentStatusIfOwnerMatches(
-					rctx, conn.envID, g.cfg.NodeID, claimedEpoch, model.AgentEnvStatusDegraded, 0,
-				)
-			}
-		}
 
 		if g.cfg.IsUserAllowed != nil && !g.cfg.IsUserAllowed(rctx, conn.ownerUserID) {
 			releaseClaim()
@@ -595,6 +609,32 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 			delete(g.graceTimers, conn.envID)
 		}
 		delete(g.suspendingEnvs, conn.envID)
+		prevEpoch := g.lastClaimedEpoch[conn.envID]
+		ownershipGap := prevEpoch > 0 && claimedEpoch > prevEpoch+1
+		if claimedEpoch > 0 {
+			g.lastClaimedEpoch[conn.envID] = claimedEpoch
+		}
+		if ownershipGap {
+			// Another pod owned envID in between (A -> B -> A ping-pong failover within grace):
+			// retire any predecessor, clear stale active seq cursors, and evict retained local streams
+			// BEFORE re-checking accessSweepEpoch/closed and publishing conn.
+			stalePrev := g.conns[conn.envID]
+			delete(g.conns, conn.envID)
+			onLost := g.cfg.OnOwnershipLost
+			g.mu.Unlock()
+
+			if stalePrev != nil {
+				if g.cfg.OnRunnerDisconnect != nil {
+					g.cfg.OnRunnerDisconnect(context.Background(), stalePrev.envID, stalePrev.gen)
+				}
+				stalePrev.close()
+			}
+			g.seqs.clearEnvActive(conn.envID)
+			if onLost != nil {
+				onLost(conn.envID)
+			}
+			continue
+		}
 		prev = g.conns[conn.envID]
 		g.conns[conn.envID] = conn
 		g.mu.Unlock()
@@ -664,6 +704,15 @@ func (g *RunnerGateway) CurrentConnGen(envID string) uint64 {
 	defer g.mu.Unlock()
 	if conn := g.conns[envID]; conn != nil {
 		return conn.gen
+	}
+	return 0
+}
+
+func (g *RunnerGateway) CurrentOwnerEpoch(envID string) int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if conn := g.conns[envID]; conn != nil {
+		return conn.ownerEpoch.Load()
 	}
 	return 0
 }
@@ -1072,23 +1121,29 @@ func (g *RunnerGateway) sendAck(conn *runnerConn, ack ServerAckPayload) {
 	_ = conn.enqueue(outboundMsg{data: data})
 }
 
-func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool) {
+func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool, error) {
 	masterCtx := store.RequestContextWithMaster(rctx)
 	run, err := g.cfg.Store.GetRun(masterCtx, runID)
 	if err != nil {
-		return nil, nil, false
+		if isStoreNotFound(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
 	}
 	if expectedThreadID != "" && run.AgentThreadId != expectedThreadID {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	thread, err := g.cfg.Store.GetThread(masterCtx, run.AgentThreadId)
 	if err != nil {
-		return nil, nil, false
+		if isStoreNotFound(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
 	}
 	if thread.EnvironmentId != envID {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
-	return run, thread, true
+	return run, thread, true, nil
 }
 
 func (g *RunnerGateway) handleProviderAuthProgress(conn *runnerConn, envMsg *Envelope) {
@@ -1147,7 +1202,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 		)
 		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "environment ownership lost"})
 		g.retireConnIfCurrent(conn)
-		g.notifyOwnershipLost(conn.envID)
+		g.notifyOwnershipLost(conn.envID, conn.ownerEpoch.Load())
 		return
 	}
 	// Reset idle timer when an environment first connects or transitions into ready from a non-ready state
@@ -1190,6 +1245,9 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
+	// Always retain every verified reported run ID in activeRunSet so legacy duplicate-dispatch
+	// protection works for non-authoritative runners too; pass hello.ActiveRunsAuthoritative
+	// separately so absence-based orphan interruption runs only when the runner advertises it.
 	nowTime := time.Now()
 	ackedRuns := make([]AckedRunCursor, 0, len(hello.ActiveRuns))
 	activeRunSet := make(map[string]struct{}, len(hello.ActiveRuns))
@@ -1197,7 +1255,16 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 		if ar.RunID == "" {
 			continue
 		}
-		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, ar.RunID, "")
+		run, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, ar.RunID, "")
+		if verifyErr != nil {
+			g.logger().Warn("Transient store failure verifying runner.hello active_run; rejecting hello for clean reconnect",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", ar.RunID),
+				mlog.Err(verifyErr),
+			)
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to verify active runs"})
+			return
+		}
 		if !owned {
 			g.logger().Warn("Rejected unauthorized run in runner.hello.active_runs",
 				mlog.String("env_id", conn.envID),
@@ -1206,15 +1273,59 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			continue
 		}
 		activeRunSet[ar.RunID] = struct{}{}
-		if lastAcked, ok, _ := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
+		// Serialize cursor read/rebase and stale-stream eviction against any in-flight
+		// runner.event for ar.RunID from a prior connection on this pod.
+		unlockRun := g.acquireRunLock(conn.envID, ar.RunID)
+		if !g.isCurrentConn(conn) {
+			unlockRun()
+			return
+		}
+		if lastAcked, ok, isTerminal := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
+			// On A -> B -> A ping-pong failover, Pod A may hold a stale non-terminal cursor
+			// behind what Pod B already acknowledged. Advance monotonically to validated
+			// last_acked_seq while preserving terminal state and the queued-run restriction.
+			if !isTerminal && !run.Status.IsTerminal() && run.Status != model.AgentRunStatusQueued && ar.LastAckedSeq > lastAcked {
+				seedSeq := ar.LastAckedSeq
+				if ar.LastSeq > 0 && seedSeq > ar.LastSeq {
+					seedSeq = ar.LastSeq
+				}
+				if seedSeq > lastAcked {
+					g.mu.Lock()
+					onRebased := g.cfg.OnRunCursorAdvanced
+					g.mu.Unlock()
+					if onRebased != nil {
+						// Invalidate any stale retained projector stream on this pod before accepting
+						// progress acknowledged by another owner so the next event refreshes from Postgres.
+						onRebased(ar.RunID)
+					}
+					g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
+					lastAcked = seedSeq
+				}
+			}
+			unlockRun()
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: lastAcked})
 			continue
 		}
 		if run.Status.IsTerminal() {
 			g.seqs.record(conn.envID, ar.RunID, ar.LastSeq, true, nowTime)
+			unlockRun()
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: ar.LastSeq})
 			continue
 		}
+		// On cross-pod failover, the new pod has no local seqTracker history for an already-started run.
+		// Seed seqTracker from the runner's last server-acknowledged seq so subsequent frames continue
+		// seamlessly instead of failing with out_of_order_seq.
+		if ar.LastAckedSeq > 0 && run.Status != model.AgentRunStatusQueued {
+			seedSeq := ar.LastAckedSeq
+			if ar.LastSeq > 0 && seedSeq > ar.LastSeq {
+				seedSeq = ar.LastSeq
+			}
+			g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
+			unlockRun()
+			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: seedSeq})
+			continue
+		}
+		unlockRun()
 		ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: 0})
 	}
 
@@ -1234,7 +1345,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	onReady := g.cfg.OnRunnerReady
 	g.mu.Unlock()
 	if onReady != nil && g.isCurrentConn(conn) {
-		onReady(context.Background(), conn.envID, conn.gen, activeRunSet)
+		onReady(context.Background(), conn.envID, conn.gen, activeRunSet, hello.ActiveRunsAuthoritative)
 	}
 }
 
@@ -1276,7 +1387,7 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 			mlog.String("node_id", g.cfg.NodeID),
 		)
 		g.retireConnIfCurrent(conn)
-		g.notifyOwnershipLost(conn.envID)
+		g.notifyOwnershipLost(conn.envID, conn.ownerEpoch.Load())
 		return
 	}
 
@@ -1312,7 +1423,17 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 
 		// Verify run/thread ownership BEFORE allocating any per-run lock entry!
-		if _, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID); !owned {
+		_, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		if verifyErr != nil {
+			g.logger().Warn("Transient store failure verifying runner.event ownership; closing socket for clean replay",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.Err(verifyErr),
+			)
+			conn.close()
+			return
+		}
+		if !owned {
 			g.logger().Warn("Rejected unauthorized run-scoped runner.event",
 				mlog.String("env_id", conn.envID),
 				mlog.String("run_id", evt.RunID),
@@ -1331,7 +1452,16 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 
 		// Re-read fresh run under run lock.
-		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		run, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		if verifyErr != nil {
+			g.logger().Warn("Transient store failure reloading runner.event run; closing socket for clean replay",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.Err(verifyErr),
+			)
+			conn.close()
+			return
+		}
 		if !owned {
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "unauthorized run"})
 			return
@@ -1354,6 +1484,14 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			return
 		}
 
+		// Backwards-compatible cross-pod failover fallback: if this pod has never seen runID before
+		// (e.g. an older runner that did not send last_acked_seq in runner.hello reconnected after
+		// another pod died), and Postgres already shows the run out of queued state, accept this first
+		// event as the continuation cursor while enforcing strict contiguous seq for every frame after.
+		if !found && envMsg.Seq > 1 && run.Status != model.AgentRunStatusQueued {
+			lastAcked = envMsg.Seq - 1
+		}
+
 		// Enforce strict contiguous seq progression so a later frame cannot skip a failed earlier seq.
 		if envMsg.Seq != lastAcked+1 {
 			g.logger().Warn("Rejected out-of-order runner.event seq",
@@ -1364,6 +1502,13 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			)
 			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, RefID: envMsg.ID, Error: "out_of_order_seq"})
 			return
+		}
+
+		// Record the initial baseline cursor BEFORE calling OnEvent so a failure on this first frame
+		// (including seq=1 or the first failover continuation seq=N+1) cannot be bypassed by a later
+		// frame advancing the cumulative ACK, while still permitting retries of envMsg.Seq.
+		if !found {
+			g.seqs.record(conn.envID, evt.RunID, lastAcked, false, nowTime)
 		}
 	} else if evt.ThreadID != "" {
 		thread, err := g.cfg.Store.GetThread(store.RequestContextWithMaster(rctx), evt.ThreadID)
@@ -1476,7 +1621,7 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 			delete(g.graceTimers, envID)
 		}
 		g.mu.Unlock()
-		g.notifyOwnershipLost(envID)
+		g.notifyOwnershipLostLocked(envID, expectedEpoch)
 		return
 	}
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
@@ -1573,7 +1718,7 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	}
 	if !cleared {
 		// Another HA node or newer reconnect already claimed this environment: evict stale local streams.
-		g.notifyOwnershipLost(envID)
+		g.notifyOwnershipLostLocked(envID, expectedEpoch)
 		return
 	}
 
@@ -1584,6 +1729,44 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	}
 
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+}
+
+// WithEnvOwnership serializes fn against connection registration and grace-expiry cleanup for envID,
+// verifies that connGen is still the active connection on this pod AND still owns envID in PostgreSQL,
+// and executes fn while holding the per-environment lifecycle mutex.
+func (g *RunnerGateway) WithEnvOwnership(rctx request.CTX, envID string, connGen uint64, fn func() error) (bool, error) {
+	if envID == "" || connGen == 0 {
+		return false, nil
+	}
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return false, nil
+	}
+	conn := g.conns[envID]
+	g.mu.Unlock()
+	if conn == nil || conn.gen != connGen {
+		return false, nil
+	}
+
+	if epoch := conn.ownerEpoch.Load(); epoch > 0 && g.cfg.Store != nil {
+		env, err := g.cfg.Store.GetEnvironment(store.RequestContextWithMaster(rctx), envID)
+		if err != nil {
+			return true, err
+		}
+		if env == nil || strings.TrimSpace(env.ConnectedNodeId) != g.cfg.NodeID || env.OwnerEpoch != epoch ||
+			(conn.authTokenHash != "" && env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash) {
+			g.retireConnIfCurrent(conn)
+			g.notifyOwnershipLostLocked(envID, epoch)
+			return false, nil
+		}
+	}
+
+	return true, fn()
 }
 
 // verifyConnOwnership confirms conn still holds authoritative PostgreSQL ownership
@@ -1609,21 +1792,41 @@ func (g *RunnerGateway) verifyConnOwnership(rctx request.CTX, conn *runnerConn) 
 	if env == nil || strings.TrimSpace(env.ConnectedNodeId) != g.cfg.NodeID || env.OwnerEpoch != epoch ||
 		(conn.authTokenHash != "" && env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash) {
 		g.retireConnIfCurrent(conn)
-		g.notifyOwnershipLost(conn.envID)
+		g.notifyOwnershipLost(conn.envID, epoch)
 		return false
 	}
 	return true
 }
 
-func (g *RunnerGateway) notifyOwnershipLost(envID string) {
+func (g *RunnerGateway) notifyOwnershipLost(envID string, lostEpoch int64) {
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+	g.notifyOwnershipLostLocked(envID, lostEpoch)
+}
+
+// notifyOwnershipLostLocked MUST be called while holding g.envMutex(envID).
+// Fences eviction against newer connections, newer claimed epochs, and newer grace timers
+// so a delayed disconnect/ownership check from an older connection never wipes a returned owner.
+func (g *RunnerGateway) notifyOwnershipLostLocked(envID string, lostEpoch int64) {
 	g.mu.Lock()
-	// Never evict tracking or stream buffers if a newer connection on this same pod now owns envID.
 	if g.conns[envID] != nil {
+		g.mu.Unlock()
+		return
+	}
+	if lostEpoch > 0 && g.lastClaimedEpoch[envID] > lostEpoch {
+		g.mu.Unlock()
+		return
+	}
+	if ge, hasGrace := g.graceTimers[envID]; hasGrace && (lostEpoch == 0 || ge.ownerEpoch > lostEpoch) {
 		g.mu.Unlock()
 		return
 	}
 	cb := g.cfg.OnOwnershipLost
 	g.mu.Unlock()
+	// Drop stale active seq cursors so a future A -> B -> A failover (including from older runners
+	// omitting last_acked_seq) is never trapped behind an obsolete pre-failover cursor on this pod.
+	g.seqs.clearEnvActive(envID)
 	if cb != nil {
 		cb(envID)
 	}

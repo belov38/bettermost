@@ -417,7 +417,6 @@ export class RunnerWsClient {
         socket.close();
         return;
       }
-      this.reconnectAttempt = 0;
       void this.onOpen(socket);
     });
 
@@ -479,14 +478,20 @@ export class RunnerWsClient {
       return;
     }
 
-    const activeRuns: ActiveRunRef[] = [];
+    const activeRunIds = new Set<string>(this.options.getHeartbeatState().activeRunIds);
     for (const [runId, buffer] of this.runBuffers) {
-      if (buffer.entries.length > 0) {
-        activeRuns.push({
-          run_id: runId,
-          last_seq: buffer.nextSeq - 1,
-        });
+      if (buffer.entries.length > 0 || !buffer.terminal) {
+        activeRunIds.add(runId);
       }
+    }
+    const activeRuns: ActiveRunRef[] = [];
+    for (const runId of activeRunIds) {
+      const buffer = this.runBuffers.get(runId);
+      activeRuns.push({
+        run_id: runId,
+        last_seq: buffer ? buffer.nextSeq - 1 : 0,
+        ...(buffer && buffer.lastAckedSeq > 0 ? { last_acked_seq: buffer.lastAckedSeq } : {}),
+      });
     }
 
     const helloFrame = makeFrame("runner.hello", {
@@ -498,6 +503,7 @@ export class RunnerWsClient {
       ...(this.options.nodeName ? { node_name: this.options.nodeName } : {}),
       providers,
       active_runs: activeRuns,
+      active_runs_authoritative: true,
     });
     this.pendingHelloId = helloFrame.id;
     this.sendRaw(socket, helloFrame);
@@ -551,6 +557,18 @@ export class RunnerWsClient {
         }
         return;
       }
+      if (payload.run_id && payload.error === "event processing failed") {
+        // Transient server-side event processing error: close socket so reconnect
+        // aligns with server's last_acked_seq and replays unacknowledged frames
+        // with exponential backoff instead of stalling on out_of_order_seq.
+        this.options.onAck?.(payload);
+        try {
+          this.ws?.close(1011, "transient event processing error");
+        } catch {
+          this.ws?.terminate();
+        }
+        return;
+      }
     }
 
     if (isHelloAck) {
@@ -560,12 +578,22 @@ export class RunnerWsClient {
         ackedByRun.set(entry.run_id, entry.last_acked_seq);
       }
 
+      let hasPendingReplay = false;
       for (const [runId, buffer] of [...this.runBuffers.entries()]) {
         const serverAcked = ackedByRun.get(runId);
         if (serverAcked !== undefined) {
           this.pruneRunEntries(runId, buffer, serverAcked);
         }
         this.sentSeqByRunOnCurrentConn.set(runId, buffer.lastAckedSeq);
+        if (buffer.entries.some((e) => (e.frame.seq ?? 0) > buffer.lastAckedSeq)) {
+          hasPendingReplay = true;
+        }
+      }
+
+      // Defer resetting reconnectAttempt whenever replay frames are pending so repeated
+      // replay failures (whether via error ACK or direct server close) preserve backoff.
+      if (!hasPendingReplay) {
+        this.reconnectAttempt = 0;
       }
 
       this.pendingHelloId = undefined;
@@ -579,6 +607,7 @@ export class RunnerWsClient {
     }
 
     if (payload.run_id && payload.ack_seq !== undefined) {
+      this.reconnectAttempt = 0;
       const buffer = this.runBuffers.get(payload.run_id);
       if (buffer) {
         this.pruneRunEntries(payload.run_id, buffer, payload.ack_seq);

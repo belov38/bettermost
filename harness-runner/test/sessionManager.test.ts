@@ -804,4 +804,41 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("populates complete final_text on run.completed for drivers that omit it (Codex/OpenCode/Antigravity)", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 20,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "ft_1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_ft",
+        thread_id: "th_ft",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "hello",
+      },
+    });
+    driver.emit({ kind: "text.delta", thread_id: "th_ft", run_id: "run_ft", data: { delta: "Hello " } });
+    driver.emit({ kind: "text.delta", thread_id: "th_ft", run_id: "run_ft", data: { delta: "world!" } });
+    // Codex emits run.completed without final_text; SessionManager must populate accumulatedText.
+    driver.emit({ kind: "run.completed", thread_id: "th_ft", run_id: "run_ft", data: {} });
+
+    const completed = runEvents.find((e) => e.run_id === "run_ft" && e.kind === "run.completed");
+    expect(completed?.data.final_text).toBe("Hello world!");
+    await sm.shutdown();
+  });
 });

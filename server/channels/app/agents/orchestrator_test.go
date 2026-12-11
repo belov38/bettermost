@@ -25,21 +25,21 @@ import (
 )
 
 type fakeAppHost struct {
-	mu            sync.Mutex
-	cfg           *model.Config
-	logger        mlog.LoggerIFace
-	pub           *fakeEventPublisher
-	bot           *model.Bot
-	channels      map[string]*model.Channel
-	channelAccess map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
-	channelErr    error
-	posts         map[string]*model.Post
-	users         map[string]*model.User
+	mu                     sync.Mutex
+	cfg                    *model.Config
+	logger                 mlog.LoggerIFace
+	pub                    *fakeEventPublisher
+	bot                    *model.Bot
+	channels               map[string]*model.Channel
+	channelAccess          map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
+	channelErr             error
+	posts                  map[string]*model.Post
+	users                  map[string]*model.User
 	files                  map[string]*model.FileInfo
 	harnessAccessOverrides map[string]string
 	updatePostErr          error
-	getPostErr    error
-	getPostCalls  int
+	getPostErr             error
+	getPostCalls           int
 }
 
 func newFakeAppHost() *fakeAppHost {
@@ -48,10 +48,10 @@ func newFakeAppHost() *fakeAppHost {
 	cfg.HarnessSettings.Enable = new(true)
 	logger, _ := mlog.NewLogger()
 	return &fakeAppHost{
-		cfg:      cfg,
-		logger:   logger,
-		pub:      &fakeEventPublisher{},
-		channels: make(map[string]*model.Channel),
+		cfg:                    cfg,
+		logger:                 logger,
+		pub:                    &fakeEventPublisher{},
+		channels:               make(map[string]*model.Channel),
 		posts:                  make(map[string]*model.Post),
 		users:                  make(map[string]*model.User),
 		files:                  make(map[string]*model.FileInfo),
@@ -1469,7 +1469,7 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 
 		// Simulate delayed onRunnerReady firing for the SAME currentGen with empty active_runs:
 		// must NOT clear rFresh's dispatchedRuns[rFresh] == currentGen and must NOT double-dispatch!
-		orch.onRunnerReady(context.Background(), env.Id, currentGen, map[string]struct{}{})
+		orch.onRunnerReady(context.Background(), env.Id, currentGen, map[string]struct{}{}, true)
 		assert.True(t, orch.isRunDispatched(rFresh.Id))
 		select {
 		case dup := <-cmds:
@@ -3708,4 +3708,381 @@ func TestOrchestrator_AcceptForSessionPromotesThreadRuntimeMode(t *testing.T) {
 	stillPendingAsk, err := st.GetRuntimeRequest(rctx, userInputReq.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRuntimeRequestStatusPending, stillPendingAsk.Status)
+}
+
+// Regression test for fast runner crash/restart within DisconnectGracePeriod:
+// when a runner SIGKILLs and reconnects with active_runs omitting an in-flight running run,
+// onRunnerReady must interrupt the orphaned run and expire its pending runtime requests while
+// preserving any active run explicitly reported in runner.hello.active_runs.
+func TestOnRunnerReadyReconcilesOrphanedActiveRuns(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 15 * time.Second,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userID := model.NewId()
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-orphan-reconcile",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	thOrphan, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "orphan-thread",
+	})
+	require.NoError(t, err)
+	orphanPost, err := host.CreatePost(rctx, &model.Post{ChannelId: thOrphan.ChannelId, Message: "working..."})
+	require.NoError(t, err)
+	runOrphan, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  thOrphan.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusRunning,
+		ResponsePostId: orphanPost.Id,
+	})
+	require.NoError(t, err)
+	pendingReq, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           runOrphan.Id,
+		AgentThreadId:   thOrphan.Id,
+		NativeRequestId: "req-orphan-1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload:         json.RawMessage(`{"tool_name":"Bash"}`),
+	})
+	require.NoError(t, err)
+
+	thSurviving, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "surviving-thread",
+	})
+	require.NoError(t, err)
+	runSurviving, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thSurviving.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(http.HandlerFunc(orch.Gateway().ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// 1. A legacy runner (ActiveRunsAuthoritative=false) sending ActiveRuns: [] must NOT
+	// falsely interrupt an in-flight running run during a server-first rolling upgrade.
+	legacyHelloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0-legacy",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRuns:              []ActiveRunCursor{},
+		ActiveRunsAuthoritative: false,
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-legacy",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: legacyHelloPayload,
+	}))
+	var legacyAck Envelope
+	require.NoError(t, conn.ReadJSON(&legacyAck))
+	stillOrphan, err := st.GetRun(rctx, runOrphan.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, stillOrphan.Status, "non-authoritative runner.hello must not interrupt active runs")
+
+	// 2. Authoritative reconnected runner reports ONLY runSurviving as active; runOrphan was lost in the crash.
+	helloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
+		ActiveRuns: []ActiveRunCursor{
+			{RunID: runSurviving.Id, LastSeq: 3, LastAckedSeq: 3},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-reconcile",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPayload,
+	}))
+
+	// Orphaned run must be interrupted and its pending runtime request expired.
+	require.Eventually(t, func() bool {
+		r, gerr := st.GetRun(rctx, runOrphan.Id)
+		return gerr == nil && r.Status == model.AgentRunStatusInterrupted
+	}, 2*time.Second, 10*time.Millisecond)
+
+	gotOrphan, err := st.GetRun(rctx, runOrphan.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, gotOrphan.Status)
+	assert.Equal(t, "runner_disconnected", gotOrphan.ErrorCode)
+
+	gotReq, err := st.GetRuntimeRequest(rctx, pendingReq.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotReq.Status)
+
+	// Surviving run reported in active_runs must remain running untouched.
+	gotSurviving, err := st.GetRun(rctx, runSurviving.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, gotSurviving.Status)
+}
+
+// Regression test: when a run fails over to a new pod whose Projector has no local stream buffer,
+// continuation deltas must append onto the checkpointed ResponsePost baseline (never overwriting it),
+// and run.completed must prefer the runner's complete final_text when present.
+func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 15 * time.Second,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userID := model.NewId()
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-baseline-restore",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	th, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "baseline-thread",
+	})
+	require.NoError(t, err)
+
+	// Simulate Pod A having checkpointed "hello " to Postgres before dying.
+	respPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "hello "})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusRunning,
+		ResponsePostId: respPost.Id,
+	})
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(http.HandlerFunc(orch.Gateway().ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, _ := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
+		ActiveRuns:              []ActiveRunCursor{{RunID: run.Id, LastSeq: 2, LastAckedSeq: 2}},
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "h1", Type: MsgRunnerHello, TS: model.GetMillis(), Payload: helloPayload}))
+	var helloAck Envelope
+	require.NoError(t, conn.ReadJSON(&helloAck))
+
+	// Continuation delta "world" arrives on fresh Pod B.
+	deltaPayload, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: th.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{"delta":"world"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "e3", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 3, Payload: deltaPayload}))
+	var ack3 Envelope
+	require.NoError(t, conn.ReadJSON(&ack3))
+
+	// Live snapshot on Pod B must contain restored "hello " + continuation "world" with a
+	// monotonically bumped sequence >= 1e9 so browsers never drop continuation chunks.
+	snap, ok := orch.Projector().GetRunStreamSnapshot(run.Id)
+	require.True(t, ok)
+	assert.Equal(t, "hello world", snap.FullText)
+	assert.GreaterOrEqual(t, snap.Seq, int64(1_000_000_000))
+
+	// Completing with authoritative final_text (e.g. covering an uncheckpointed delta from Pod A)
+	// must persist the full final_text rather than a partial failover stream.
+	donePayload, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventRunCompleted,
+		ThreadID: th.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{"final_text":"hello complete world"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "e4", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 4, Payload: donePayload}))
+	var ack4 Envelope
+	require.NoError(t, conn.ReadJSON(&ack4))
+
+	require.Eventually(t, func() bool {
+		r, gerr := st.GetRun(rctx, run.Id)
+		return gerr == nil && r.Status == model.AgentRunStatusCompleted
+	}, 2*time.Second, 10*time.Millisecond)
+
+	finalPost, err := host.GetPost(rctx, respPost.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "hello complete world", finalPost.Message)
+
+	// Replay-duplication repair: if Pod A checkpointed "hi" before its ACK reached the runner,
+	// replay into the restored baseline produces "hihi", and run.completed with complete
+	// final_text="hi" must repair the persisted post back to "hi".
+	dupPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "hi"})
+	require.NoError(t, err)
+	dupRun, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		DriverKind:     model.AgentDriverClaude,
+		Status:         model.AgentRunStatusRunning,
+		ResponsePostId: dupPost.Id,
+	})
+	require.NoError(t, err)
+	dupDelta, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: th.Id,
+		RunID:    dupRun.Id,
+		Data:     json.RawMessage(`{"delta":"hi"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "d2", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 2, Payload: dupDelta}))
+	var ackD2 Envelope
+	require.NoError(t, conn.ReadJSON(&ackD2))
+	dupDone, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventRunCompleted,
+		ThreadID: th.Id,
+		RunID:    dupRun.Id,
+		Data:     json.RawMessage(`{"final_text":"hi"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "d3", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 3, Payload: dupDone}))
+	var ackD3 Envelope
+	require.NoError(t, conn.ReadJSON(&ackD3))
+
+	require.Eventually(t, func() bool {
+		r, gerr := st.GetRun(rctx, dupRun.Id)
+		return gerr == nil && r.Status == model.AgentRunStatusCompleted
+	}, 2*time.Second, 10*time.Millisecond)
+	finalDupPost, err := host.GetPost(rctx, dupPost.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "hi", finalDupPost.Message)
+
+	// Failover paused in waiting_approval: RespondRuntimeRequest must restore checkpointed text,
+	// persisted reasoning/tool_call turn items, and monotonic seq BEFORE HandleRequestResolved
+	// creates an empty stream on the new pod.
+	waitPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "Pre-approval "})
+	require.NoError(t, err)
+	waitRun, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusWaitingApproval,
+		ResponsePostId: waitPost.Id,
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        waitRun.Id,
+		Ordinal:      0,
+		NativeItemId: "reasoning_" + waitRun.Id,
+		Kind:         model.AgentTurnItemKindReasoning,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Payload:      json.RawMessage(`{"text":"Checked workspace first"}`),
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        waitRun.Id,
+		Ordinal:      1,
+		NativeItemId: "tool_pre_1",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "Bash",
+		Payload:      json.RawMessage(`{"tool_name":"Bash","arguments":{"cmd":"ls"},"result":"file-a.txt"}`),
+	})
+	require.NoError(t, err)
+	// Historical approved request sharing NativeRequestId == NativeItemId must NOT clobber completed tool_pre_1.
+	_, err = st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           waitRun.Id,
+		AgentThreadId:   th.Id,
+		NativeRequestId: "tool_pre_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusApproved,
+		Payload:         json.RawMessage(`{"tool_name":"Bash"}`),
+	})
+	require.NoError(t, err)
+	waitReq, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           waitRun.Id,
+		AgentThreadId:   th.Id,
+		NativeRequestId: "req_wait_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload:         json.RawMessage(`{"tool_name":"Bash"}`),
+	})
+	require.NoError(t, err)
+
+	// Drain server.respond_request on the mock runner socket concurrently.
+	respondDone := make(chan error, 1)
+	go func() {
+		_, rErr := orch.RespondRuntimeRequest(rctx, waitReq.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`))
+		respondDone <- rErr
+	}()
+	var respCmd Envelope
+	for {
+		require.NoError(t, conn.ReadJSON(&respCmd))
+		if respCmd.Type == MsgServerRespondRequest {
+			break
+		}
+	}
+	require.NoError(t, <-respondDone)
+
+	waitSnap, ok := orch.Projector().GetRunStreamSnapshot(waitRun.Id)
+	require.True(t, ok)
+	assert.Equal(t, "Pre-approval ", waitSnap.FullText)
+	assert.Equal(t, "Checked workspace first", waitSnap.ReasoningText)
+	assert.GreaterOrEqual(t, waitSnap.Seq, int64(1_000_000_000))
+	var foundPreTool *AgentsToolCall
+	for i := range waitSnap.ToolCalls {
+		if waitSnap.ToolCalls[i].ID == "tool_pre_1" {
+			foundPreTool = &waitSnap.ToolCalls[i]
+			break
+		}
+	}
+	require.NotNil(t, foundPreTool)
+	assert.Equal(t, ToolCallStatusSuccess, foundPreTool.Status, "historical approved request must not overwrite completed tool status")
+	assert.Equal(t, "file-a.txt", foundPreTool.Result, "historical approved request must not wipe completed tool result")
 }
