@@ -176,17 +176,30 @@ lk_redis="$(only calls-builtin-ha-values.yaml livekit-redis.yaml)"
 has "built-in LiveKit Redis rendered for 2 replicas" "$lk_redis" "kind: Deployment"
 lk_ing="$(only calls-builtin-ha-values.yaml livekit-ingress.yaml)"
 has "LiveKit ingress host" "$lk_ing" 'host: "lk.example.com"'
-renders_nothing "no LiveKit resources when calls disabled" quickstart-values.yaml livekit-deployment.yaml
-renders_nothing "no LiveKit Redis for 1 LiveKit replica" calls-builtin-ha-values.yaml livekit-redis.yaml --set calls.livekit.replicas=1
+qs_full="$(render quickstart-values.yaml)"
+lacks "no LiveKit resources when calls disabled" "$qs_full" "component: livekit"
+one_lk_full="$(render calls-builtin-ha-values.yaml --set calls.livekit.replicas=1)"
+has "1-replica builtin LiveKit renders" "$one_lk_full" "name: rel-bettermost-livekit"
+lacks "no LiveKit Redis for 1 LiveKit replica" "$one_lk_full" "rel-bettermost-lk-redis"
 
 echo "== Calls (external LiveKit)"
+ext_full="$(render calls-external-values.yaml)"
 server_ext="$(only calls-external-values.yaml server-deployment.yaml)"
 [[ "$(env_value "$server_ext" MM_CALLS_LIVE_KIT_URL)" == 'value: "wss://lk.example.com"' ]] && ok "external LiveKit public URL" || bad "external LiveKit public URL"
 lacks "no builtin private URL for external LiveKit" "$server_ext" "MM_CALLS_LIVE_KIT_PRIVATE_URL"
 has "external LiveKit secret ref" "$server_ext" "name: external-livekit-keys"
-renders_nothing "no built-in LiveKit Deployment in external mode" calls-external-values.yaml livekit-deployment.yaml
-renders_nothing "no built-in LiveKit Secret in external mode" calls-external-values.yaml livekit-secret.yaml
-renders_nothing "no built-in LiveKit Redis in external mode" calls-external-values.yaml livekit-redis.yaml
+lacks "no built-in LiveKit Deployment in external mode" "$ext_full" "component: livekit"
+lacks "no built-in LiveKit Secret in external mode" "$ext_full" "name: rel-bettermost-livekit"
+lacks "no built-in LiveKit Redis in external mode" "$ext_full" "rel-bettermost-lk-redis"
+
+echo "== LiveKit resource names stay <= 63 chars with 56-char fullnameOverride"
+long_name="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+long_lk="$(only calls-builtin-ha-values.yaml livekit-service.yaml --set fullnameOverride="$long_name")"
+long_lk_name="$(awk '/^  name: /{print $2; exit}' <<<"$long_lk")"
+(( ${#long_lk_name} <= 63 )) && ok "livekit service name <= 63 chars (${#long_lk_name})" || bad "livekit service name > 63 chars: $long_lk_name"
+long_redis="$(only calls-builtin-ha-values.yaml livekit-redis.yaml --set fullnameOverride="$long_name")"
+long_redis_name="$(awk '/^  name: /{print $2; exit}' <<<"$long_redis")"
+(( ${#long_redis_name} <= 63 )) && ok "livekit redis name <= 63 chars (${#long_redis_name})" || bad "livekit redis name > 63 chars: $long_redis_name"
 
 echo "== label quoting for numeric nameOverride"
 numeric_server="$(only quickstart-values.yaml server-deployment.yaml --set-string nameOverride=123)"
@@ -204,6 +217,7 @@ fails_with "calls requires publicUrl or ingress host" "calls.enabled requires ca
 fails_with "calls validates mode" 'calls.livekit.mode must be either "builtin" or "external"' calls-external-values.yaml --set calls.livekit.mode=invalid
 fails_with "calls external requires existingSecret" "calls.livekit.existingSecret is required" calls-external-values.yaml --set calls.livekit.existingSecret=
 fails_with "calls multi-replica builtin requires Redis" "calls.livekit.replicas > 1 requires Redis" calls-builtin-ha-values.yaml --set calls.livekit.redis.enabled=false
+fails_with "calls builtin requires hostNetwork" "calls.livekit.hostNetwork must be true" calls-builtin-ha-values.yaml --set calls.livekit.hostNetwork=false
 fails_with "calls publicUrl must be ws/wss" "calls.livekit.publicUrl must start with wss:// or ws://" calls-external-values.yaml --set calls.livekit.publicUrl=https://lk.example.com
 
 if command -v kubeconform >/dev/null; then

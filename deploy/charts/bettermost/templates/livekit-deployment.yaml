@@ -29,6 +29,9 @@ spec:
         {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/livekit-configmap.yaml") . | sha256sum }}
+        {{- if not .Values.calls.livekit.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/livekit-secret.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.calls.livekit.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

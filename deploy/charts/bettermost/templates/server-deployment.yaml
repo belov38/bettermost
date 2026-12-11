@@ -27,9 +27,14 @@ spec:
         {{- with .Values.server.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.server.podAnnotations }}
+      {{- if or .Values.server.podAnnotations (and (eq (include "bettermost.callsBuiltin" .) "true") (not .Values.calls.livekit.existingSecret)) }}
       annotations:
+        {{- if and (eq (include "bettermost.callsBuiltin" .) "true") (not .Values.calls.livekit.existingSecret) }}
+        checksum/livekit-secret: {{ include (print $.Template.BasePath "/livekit-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.server.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
     spec:
       serviceAccountName: {{ include "bettermost.serviceAccountName" . }}

@@ -7,12 +7,13 @@ cd "$ROOT/webapp"
 if [[ ${SKIP_WEBAPP:-} != 1 ]]; then log "webapp: build"; $MISE npm run build; fi
 calls_bundle=""
 if [[ ${SKIP_CALLS:-} != 1 ]]; then
-  calls_bundle=$(ls -1 "$OUT"/com.mattermost.calls-*.tar.gz 2>/dev/null | head -n1 || true)
-  if [[ -z $calls_bundle ]]; then
-    "$ROOT/release/calls.sh"
-    calls_bundle=$(ls -1 "$OUT"/com.mattermost.calls-*.tar.gz 2>/dev/null | head -n1 || true)
+  CALLS_BASE=${CALLS_BASE:-2.0.16}
+  expected_calls="$OUT/com.mattermost.calls-${CALLS_BASE}+bettermost.${VERSION#v}.tar.gz"
+  if [[ ! -f $expected_calls ]]; then
+    CALLS_BASE="$CALLS_BASE" "$ROOT/release/calls.sh"
   fi
-  [[ -f $calls_bundle ]] || { echo "calls bundle not found in $OUT" >&2; exit 1; }
+  [[ -f $expected_calls ]] || { echo "expected calls bundle not found: $expected_calls" >&2; exit 1; }
+  calls_bundle="$expected_calls"
 fi
 cd "$ROOT/server"
 log "server: cross-compile"

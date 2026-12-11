@@ -199,3 +199,14 @@ func TestBuildPrepackagedPlugin(t *testing.T) {
 		assert.Contains(t, err.Error(), "Prepackaged plugin signature verification failed")
 	})
 }
+
+func TestIsNewerBettermostBuild(t *testing.T) {
+	assert.True(t, isNewerBettermostBuild("bettermost.0.2.2", "bettermost.0.2.1"))
+	assert.True(t, isNewerBettermostBuild("bettermost.0.2.2", "bettermost.0.2.2-nightly.20261210.1"))
+	assert.True(t, isNewerBettermostBuild("bettermost.0.2.2-nightly.20261211.2", "bettermost.0.2.2-nightly.20261210.1"))
+	assert.True(t, isNewerBettermostBuild("bettermost.0.2.2", ""))
+	assert.False(t, isNewerBettermostBuild("bettermost.0.2.2", "bettermost.0.2.2"))
+	assert.False(t, isNewerBettermostBuild("bettermost.0.2.1", "bettermost.0.2.2"))
+	assert.False(t, isNewerBettermostBuild("", "bettermost.0.2.1"))
+	assert.False(t, isNewerBettermostBuild("other.1.0.0", "bettermost.0.2.1"))
+}

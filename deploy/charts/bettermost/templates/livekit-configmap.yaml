@@ -29,7 +29,7 @@ data:
       address: {{ . | quote }}
     {{- end }}
     webhook:
-      api_key: {{ .Values.calls.livekit.webhookApiKey | quote }}
+      api_key: {{ include "bettermost.livekitWebhookApiKey" . | quote }}
       urls:
         - {{ include "bettermost.livekitWebhookUrl" . | quote }}
 {{- end }}

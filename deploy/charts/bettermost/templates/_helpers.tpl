@@ -26,11 +26,11 @@
 {{- end }}
 
 {{- define "bettermost.livekitName" -}}
-{{- printf "%s-livekit" (include "bettermost.fullname" .) }}
+{{- printf "%s-livekit" (include "bettermost.fullname" . | trunc 54 | trimSuffix "-") }}
 {{- end }}
 
 {{- define "bettermost.livekitRedisName" -}}
-{{- printf "%s-lk-redis" (include "bettermost.fullname" .) }}
+{{- printf "%s-lk-redis" (include "bettermost.fullname" . | trunc 54 | trimSuffix "-") }}
 {{- end }}
 
 {{- define "bettermost.labels" -}}
@@ -145,6 +145,19 @@ app.kubernetes.io/component: livekit-redis
 {{- end }}
 {{- end }}
 
+{{- define "bettermost.livekitWebhookApiKey" -}}
+{{- if and (eq (include "bettermost.callsBuiltin" .) "true") (not .Values.calls.livekit.existingSecret) }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace (include "bettermost.livekitName" .) }}
+{{- if and $existing $existing.data (hasKey $existing.data .Values.calls.livekit.apiKeyKey) }}
+{{- index $existing.data .Values.calls.livekit.apiKeyKey | b64dec }}
+{{- else }}
+{{- .Values.calls.livekit.webhookApiKey }}
+{{- end }}
+{{- else }}
+{{- .Values.calls.livekit.webhookApiKey }}
+{{- end }}
+{{- end }}
+
 {{- define "bettermost.livekitWebhookUrl" -}}
 {{- $explicit := .Values.calls.livekit.webhookUrl | trim }}
 {{- if $explicit }}
@@ -215,6 +228,9 @@ app.kubernetes.io/component: livekit-redis
 {{- end }}
 {{- if and (eq .Values.calls.livekit.mode "external") (not .Values.calls.livekit.existingSecret) }}
 {{- fail "calls.livekit.existingSecret is required when calls.livekit.mode is external" }}
+{{- end }}
+{{- if and (eq .Values.calls.livekit.mode "builtin") (not .Values.calls.livekit.hostNetwork) }}
+{{- fail "calls.livekit.hostNetwork must be true in builtin mode so clients can reach RTC media ports 7881/7882 directly on node IPs (use calls.livekit.mode=external otherwise)" }}
 {{- end }}
 {{- if and (eq .Values.calls.livekit.mode "builtin") (gt (int .Values.calls.livekit.replicas) 1) (not (include "bettermost.livekitRedisAddress" .)) }}
 {{- fail "calls.livekit.replicas > 1 requires Redis (keep calls.livekit.redis.enabled unset/true or set calls.livekit.redis.externalAddress)" }}
