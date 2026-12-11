@@ -1435,7 +1435,6 @@ export class ClaudeDriver implements HarnessDriver {
             jsonInput: "",
           });
           ctx.hasStreamedOutput = true;
-          ctx.accumulatedText += block.text;
           this.emit({
             kind: "item.upsert",
             thread_id: ctx.threadId,
@@ -1604,7 +1603,8 @@ export class ClaudeDriver implements HarnessDriver {
     }
     const messageId = asString(message.id) ?? asString(rawMessage.uuid);
 
-    for (const block of message.content) {
+    for (let blockIdx = 0; blockIdx < message.content.length; blockIdx++) {
+      const block = message.content[blockIdx];
       if (!isRecord(block)) continue;
       const blockType = asString(block.type);
 
@@ -1633,12 +1633,13 @@ export class ClaudeDriver implements HarnessDriver {
           },
         });
       } else if (blockType === "text" && typeof block.text === "string" && block.text.length > 0) {
+        const textBlockKey = messageId ? `${messageId}:${blockIdx}` : undefined;
         if (
           !ctx.streamedTextInCurrentMessage &&
-          (!messageId || !ctx.emittedAssistantTextIds.has(messageId))
+          (!textBlockKey || !ctx.emittedAssistantTextIds.has(textBlockKey))
         ) {
-          if (messageId) {
-            ctx.emittedAssistantTextIds.add(messageId);
+          if (textBlockKey) {
+            ctx.emittedAssistantTextIds.add(textBlockKey);
           }
           ctx.hasStreamedOutput = true;
           ctx.accumulatedText += block.text;

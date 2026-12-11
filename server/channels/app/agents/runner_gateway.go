@@ -1234,6 +1234,13 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			continue
 		}
 		activeRunSet[ar.RunID] = struct{}{}
+		// Serialize cursor read/rebase and stale-stream eviction against any in-flight
+		// runner.event for ar.RunID from a prior connection on this pod.
+		unlockRun := g.acquireRunLock(conn.envID, ar.RunID)
+		if !g.isCurrentConn(conn) {
+			unlockRun()
+			return
+		}
 		if lastAcked, ok, isTerminal := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
 			// On A -> B -> A ping-pong failover, Pod A may hold a stale non-terminal cursor
 			// behind what Pod B already acknowledged. Advance monotonically to validated
@@ -1256,11 +1263,13 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 					lastAcked = seedSeq
 				}
 			}
+			unlockRun()
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: lastAcked})
 			continue
 		}
 		if run.Status.IsTerminal() {
 			g.seqs.record(conn.envID, ar.RunID, ar.LastSeq, true, nowTime)
+			unlockRun()
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: ar.LastSeq})
 			continue
 		}
@@ -1273,9 +1282,11 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 				seedSeq = ar.LastSeq
 			}
 			g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
+			unlockRun()
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: seedSeq})
 			continue
 		}
+		unlockRun()
 		ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: 0})
 	}
 
