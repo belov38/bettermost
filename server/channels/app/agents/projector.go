@@ -899,22 +899,38 @@ func (p *Projector) RestoreRunBaseline(
 
 	// Reconstruct active reasoning, tool calls, work log entries, and annotations from Postgres
 	// turn items and runtime requests (which are written incrementally, unlike post.Props).
+	syntheticReasoningID := "reasoning_" + meta.RunID
+	hasExplicitReasoning := false
+	for _, item := range items {
+		if item != nil && item.Kind == model.AgentTurnItemKindReasoning && item.NativeItemId != syntheticReasoningID {
+			hasExplicitReasoning = true
+			break
+		}
+	}
 	for _, item := range items {
 		if item == nil {
 			continue
 		}
 		switch item.Kind {
 		case model.AgentTurnItemKindReasoning:
+			if hasExplicitReasoning && item.NativeItemId == syntheticReasoningID {
+				continue
+			}
 			var rPayload struct {
 				Summary   string `json:"summary"`
+				Text      string `json:"text"`
 				Signature string `json:"signature"`
 			}
 			if json.Unmarshal(item.Payload, &rPayload) == nil {
-				if rPayload.Summary != "" {
+				summary := rPayload.Summary
+				if summary == "" {
+					summary = rPayload.Text
+				}
+				if summary != "" {
 					if st.reasoning.Len() > 0 {
 						st.reasoning.WriteString("\n")
 					}
-					st.reasoning.WriteString(rPayload.Summary)
+					st.reasoning.WriteString(summary)
 				}
 				if rPayload.Signature != "" {
 					st.reasoningSig = rPayload.Signature
@@ -947,6 +963,16 @@ func (p *Projector) RestoreRunBaseline(
 			continue
 		}
 		for _, tc := range runtimeRequestToToolCalls(req) {
+			if idx, exists := st.toolCallIdx[tc.ID]; exists {
+				existingStatus := st.toolCalls[idx].Status
+				if existingStatus == ToolCallStatusSuccess ||
+					existingStatus == ToolCallStatusError ||
+					existingStatus == ToolCallStatusRejected {
+					// Preserve already-completed tool call status & Result rather than
+					// reverting to historical Approved/Accepted request state.
+					continue
+				}
+			}
 			upsertToolCallLocked(st, tc)
 		}
 	}
@@ -1006,9 +1032,11 @@ func (p *Projector) PersistRunTerminal(
 	resumedFromFailover := st.resumedFromFailover
 	p.mu.Unlock()
 
-	// On cross-pod failover (resumedFromFailover), the runner's final_text is the authoritative
-	// complete run response (covering both uncheckpointed prefix gaps and replay-duplicated chunks).
-	if finalTextFallback != "" && (fullText == "" || resumedFromFailover) {
+	// On cross-pod failover completion (resumedFromFailover && status == Completed), the runner's
+	// final_text is the authoritative complete run response (covering both uncheckpointed prefix
+	// gaps and replay-duplicated chunks). For Interrupted/Failed runs, keep the fuller restored
+	// stream text unless empty so partial completed items never clobber later streamed output.
+	if finalTextFallback != "" && (fullText == "" || (resumedFromFailover && status == model.AgentRunStatusCompleted)) {
 		fullText = finalTextFallback
 	}
 	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {

@@ -120,7 +120,6 @@ export class RunnerWsClient {
   private reconnectTimer: NodeJS.Timeout | undefined;
   private helloAckTimer: NodeJS.Timeout | undefined;
   private reconnectAttempt = 0;
-  private reconnectingForEventError = false;
   private helloAcked = false;
   private pendingHelloId: string | undefined;
   private replaying = false;
@@ -562,7 +561,6 @@ export class RunnerWsClient {
         // Transient server-side event processing error: close socket so reconnect
         // aligns with server's last_acked_seq and replays unacknowledged frames
         // with exponential backoff instead of stalling on out_of_order_seq.
-        this.reconnectingForEventError = true;
         this.options.onAck?.(payload);
         try {
           this.ws?.close(1011, "transient event processing error");
@@ -592,8 +590,9 @@ export class RunnerWsClient {
         }
       }
 
-      if (!this.reconnectingForEventError || !hasPendingReplay) {
-        this.reconnectingForEventError = false;
+      // Defer resetting reconnectAttempt whenever replay frames are pending so repeated
+      // replay failures (whether via error ACK or direct server close) preserve backoff.
+      if (!hasPendingReplay) {
         this.reconnectAttempt = 0;
       }
 
@@ -608,7 +607,6 @@ export class RunnerWsClient {
     }
 
     if (payload.run_id && payload.ack_seq !== undefined) {
-      this.reconnectingForEventError = false;
       this.reconnectAttempt = 0;
       const buffer = this.runBuffers.get(payload.run_id);
       if (buffer) {

@@ -614,27 +614,28 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 		if claimedEpoch > 0 {
 			g.lastClaimedEpoch[conn.envID] = claimedEpoch
 		}
-		prev = g.conns[conn.envID]
 		if ownershipGap {
 			// Another pod owned envID in between (A -> B -> A ping-pong failover within grace):
-			// clear stale active seq cursors and evict retained local streams BEFORE publishing conn
-			// so the returning runner refreshes baseline + monotonic seq from Postgres.
+			// retire any predecessor, clear stale active seq cursors, and evict retained local streams
+			// BEFORE re-checking accessSweepEpoch/closed and publishing conn.
+			stalePrev := g.conns[conn.envID]
 			delete(g.conns, conn.envID)
 			onLost := g.cfg.OnOwnershipLost
 			g.mu.Unlock()
 
+			if stalePrev != nil {
+				if g.cfg.OnRunnerDisconnect != nil {
+					g.cfg.OnRunnerDisconnect(context.Background(), stalePrev.envID, stalePrev.gen)
+				}
+				stalePrev.close()
+			}
 			g.seqs.clearEnvActive(conn.envID)
 			if onLost != nil {
 				onLost(conn.envID)
 			}
-
-			g.mu.Lock()
-			if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
-				g.mu.Unlock()
-				releaseClaim()
-				return false
-			}
+			continue
 		}
+		prev = g.conns[conn.envID]
 		g.conns[conn.envID] = conn
 		g.mu.Unlock()
 		break
@@ -1201,7 +1202,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 		)
 		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "environment ownership lost"})
 		g.retireConnIfCurrent(conn)
-		g.notifyOwnershipLost(conn.envID)
+		g.notifyOwnershipLost(conn.envID, conn.ownerEpoch.Load())
 		return
 	}
 	// Reset idle timer when an environment first connects or transitions into ready from a non-ready state
@@ -1386,7 +1387,7 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 			mlog.String("node_id", g.cfg.NodeID),
 		)
 		g.retireConnIfCurrent(conn)
-		g.notifyOwnershipLost(conn.envID)
+		g.notifyOwnershipLost(conn.envID, conn.ownerEpoch.Load())
 		return
 	}
 
@@ -1620,7 +1621,7 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 			delete(g.graceTimers, envID)
 		}
 		g.mu.Unlock()
-		g.notifyOwnershipLost(envID)
+		g.notifyOwnershipLost(envID, expectedEpoch)
 		return
 	}
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
@@ -1717,7 +1718,7 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	}
 	if !cleared {
 		// Another HA node or newer reconnect already claimed this environment: evict stale local streams.
-		g.notifyOwnershipLost(envID)
+		g.notifyOwnershipLostLocked(envID, expectedEpoch)
 		return
 	}
 
@@ -1760,7 +1761,7 @@ func (g *RunnerGateway) WithEnvOwnership(rctx request.CTX, envID string, connGen
 		if env == nil || strings.TrimSpace(env.ConnectedNodeId) != g.cfg.NodeID || env.OwnerEpoch != epoch ||
 			(conn.authTokenHash != "" && env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash) {
 			g.retireConnIfCurrent(conn)
-			g.notifyOwnershipLost(envID)
+			g.notifyOwnershipLostLocked(envID, epoch)
 			return false, nil
 		}
 	}
@@ -1791,16 +1792,33 @@ func (g *RunnerGateway) verifyConnOwnership(rctx request.CTX, conn *runnerConn) 
 	if env == nil || strings.TrimSpace(env.ConnectedNodeId) != g.cfg.NodeID || env.OwnerEpoch != epoch ||
 		(conn.authTokenHash != "" && env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash) {
 		g.retireConnIfCurrent(conn)
-		g.notifyOwnershipLost(conn.envID)
+		g.notifyOwnershipLost(conn.envID, epoch)
 		return false
 	}
 	return true
 }
 
-func (g *RunnerGateway) notifyOwnershipLost(envID string) {
+func (g *RunnerGateway) notifyOwnershipLost(envID string, lostEpoch int64) {
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+	g.notifyOwnershipLostLocked(envID, lostEpoch)
+}
+
+// notifyOwnershipLostLocked MUST be called while holding g.envMutex(envID).
+// Fences eviction against newer connections, newer claimed epochs, and newer grace timers
+// so a delayed disconnect/ownership check from an older connection never wipes a returned owner.
+func (g *RunnerGateway) notifyOwnershipLostLocked(envID string, lostEpoch int64) {
 	g.mu.Lock()
-	// Never evict tracking or stream buffers if a newer connection on this same pod now owns envID.
 	if g.conns[envID] != nil {
+		g.mu.Unlock()
+		return
+	}
+	if lostEpoch > 0 && g.lastClaimedEpoch[envID] > lostEpoch {
+		g.mu.Unlock()
+		return
+	}
+	if ge, hasGrace := g.graceTimers[envID]; hasGrace && (lostEpoch == 0 || ge.ownerEpoch > lostEpoch) {
 		g.mu.Unlock()
 		return
 	}

@@ -2222,6 +2222,9 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 	}
 
 	meta := o.projectionMetaForRun(thread, freshRun)
+	if err := o.ensureFailoverRunBaseline(masterCtx, thread.EnvironmentId, freshRun, meta, 0); err != nil {
+		return err
+	}
 
 	// Step 1: Persist final assistant post BEFORE committing terminal status in Postgres.
 	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
@@ -3612,6 +3615,20 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 	}
 
 	// Synchronously confirm WebSocket WriteMessage delivery BEFORE marking resolved in Postgres.
+	meta := RunProjectionMeta{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		OwnerUserID:    thread.OwnerUserId,
+		ResponsePostID: run.ResponsePostId,
+	}
+	// Restore pre-failover stream baseline BEFORE sending the command to the runner so a
+	// transient baseline read error fails cleanly without burning the request or poisoning
+	// the projector with an empty stream.
+	if err := o.ensureFailoverRunBaseline(masterCtx, thread.EnvironmentId, run, meta, 0); err != nil {
+		return nil, err
+	}
+	o.trackRun(thread.EnvironmentId, meta)
+
 	if err := o.gateway.SendCommandSync(rctx.Context(), thread.EnvironmentId, MsgServerRespondRequest, ServerRespondRequestPayload{
 		RequestID:       req.Id,
 		RunID:           req.RunId,
@@ -3635,20 +3652,6 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		_ = o.store.UpdateRunStatus(masterCtx, run.Id, model.AgentRunStatusRunning, "", "", "", nil, 0)
 	}
 
-	meta := RunProjectionMeta{
-		RunID:          run.Id,
-		ThreadID:       thread.Id,
-		OwnerUserID:    thread.OwnerUserId,
-		ResponsePostID: run.ResponsePostId,
-	}
-	// Restore pre-failover stream baseline before HandleRequestResolved creates a blank stream
-	// on a failover pod while the run was paused waiting for user approval/input.
-	if err := o.ensureFailoverRunBaseline(masterCtx, thread.EnvironmentId, run, meta, 0); err != nil {
-		o.host.Logger().Warn("Failed to restore failover baseline before HandleRequestResolved",
-			mlog.String("run_id", run.Id),
-			mlog.Err(err),
-		)
-	}
 	o.projector.HandleRequestResolved(meta, req)
 
 	// When the owner clicks "Allow for this thread" (acceptForSession / acceptAlways) on an
@@ -4296,10 +4299,12 @@ func isPermanentRunnerPayloadError(err error) bool {
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	var invalidErr *store.ErrInvalidInput
+	var conflictErr *store.ErrConflict
 	var appErr *model.AppError
 	return errors.As(err, &syntaxErr) ||
 		errors.As(err, &typeErr) ||
 		errors.As(err, &invalidErr) ||
+		errors.As(err, &conflictErr) ||
 		(errors.As(err, &appErr) && appErr.StatusCode == 400)
 }
 
@@ -4343,7 +4348,21 @@ func (o *Orchestrator) ensureFailoverRunBaseline(rctx request.CTX, envID string,
 	return nil
 }
 
-func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *RunnerEventPayload, seq int64) error {
+func (o *Orchestrator) onRunnerEvent(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error {
+	err := o.onRunnerEventInternal(ctx, envID, evt, seq)
+	if err != nil && evt != nil && !evt.Kind.IsTerminal() && isPermanentRunnerPayloadError(err) {
+		o.host.Logger().Warn("Dropping non-terminal runner event with permanent invalid payload",
+			mlog.String("env_id", envID),
+			mlog.String("run_id", evt.RunID),
+			mlog.String("kind", string(evt.Kind)),
+			mlog.Err(err),
+		)
+		return nil
+	}
+	return err
+}
+
+func (o *Orchestrator) onRunnerEventInternal(_ context.Context, envID string, evt *RunnerEventPayload, seq int64) error {
 	rctx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 
 	switch evt.Kind {
@@ -4747,8 +4766,16 @@ func (o *Orchestrator) finalizeRun(
 		return nil
 	}
 
+	// Restore pre-failover baseline before PersistRunTerminal on server-initiated terminal paths
+	// (e.g. reconcileOrphanedActiveRuns after failover) where no prior onRunnerEvent populated the projector.
+	if err := o.ensureFailoverRunBaseline(masterCtx, envID, freshRun, meta, 0); err != nil {
+		unlockRun()
+		unlockThread()
+		return err
+	}
+
 	// Load existing turn items once before PersistRunTerminal so completed text items can supply
-	// finalTextFallback for older runners that omit final_text on run.completed (zero extra queries).
+	// finalTextFallback on run.completed for older runners that omit final_text (zero extra queries).
 	existingItems, iErr := o.store.ListTurnItemsByRun(masterCtx, run.Id)
 	if iErr != nil {
 		unlockRun()
@@ -4756,7 +4783,7 @@ func (o *Orchestrator) finalizeRun(
 		return fmt.Errorf("list turn items before finalize: %w", iErr)
 	}
 	hasCompletedText := false
-	if finalTextFallback == "" {
+	if finalTextFallback == "" && status == model.AgentRunStatusCompleted {
 		var itemText strings.Builder
 		for _, it := range existingItems {
 			if it != nil && it.Kind == model.AgentTurnItemKindText && it.Status == model.AgentTurnItemStatusCompleted {
@@ -5465,6 +5492,15 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 	if onUntracked != nil {
 		for _, id := range clearedIDs {
 			onUntracked(id)
+		}
+	}
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	for _, meta := range metas {
+		if meta.RunID != "" && !o.projector.HasRunStream(meta.RunID) {
+			if run, rErr := o.store.GetRun(masterCtx, meta.RunID); rErr == nil && run != nil {
+				_ = o.ensureFailoverRunBaseline(masterCtx, envID, run, meta, 0)
+			}
 		}
 	}
 

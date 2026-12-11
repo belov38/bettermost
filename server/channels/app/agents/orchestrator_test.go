@@ -4022,7 +4022,7 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 		NativeItemId: "reasoning_" + waitRun.Id,
 		Kind:         model.AgentTurnItemKindReasoning,
 		Status:       model.AgentTurnItemStatusCompleted,
-		Payload:      json.RawMessage(`{"summary":"Checked workspace first"}`),
+		Payload:      json.RawMessage(`{"text":"Checked workspace first"}`),
 	})
 	require.NoError(t, err)
 	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
@@ -4032,7 +4032,17 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 		Kind:         model.AgentTurnItemKindToolCall,
 		Status:       model.AgentTurnItemStatusCompleted,
 		Title:        "Bash",
-		Payload:      json.RawMessage(`{"tool_name":"Bash","arguments":{"cmd":"ls"}}`),
+		Payload:      json.RawMessage(`{"tool_name":"Bash","arguments":{"cmd":"ls"},"result":"file-a.txt"}`),
+	})
+	require.NoError(t, err)
+	// Historical approved request sharing NativeRequestId == NativeItemId must NOT clobber completed tool_pre_1.
+	_, err = st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           waitRun.Id,
+		AgentThreadId:   th.Id,
+		NativeRequestId: "tool_pre_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusApproved,
+		Payload:         json.RawMessage(`{"tool_name":"Bash"}`),
 	})
 	require.NoError(t, err)
 	waitReq, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
@@ -4065,5 +4075,14 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	assert.Equal(t, "Pre-approval ", waitSnap.FullText)
 	assert.Equal(t, "Checked workspace first", waitSnap.ReasoningText)
 	assert.GreaterOrEqual(t, waitSnap.Seq, int64(1_000_000_000))
-	assert.NotEmpty(t, waitSnap.ToolCalls)
+	var foundPreTool *AgentsToolCall
+	for i := range waitSnap.ToolCalls {
+		if waitSnap.ToolCalls[i].ID == "tool_pre_1" {
+			foundPreTool = &waitSnap.ToolCalls[i]
+			break
+		}
+	}
+	require.NotNil(t, foundPreTool)
+	assert.Equal(t, ToolCallStatusSuccess, foundPreTool.Status, "historical approved request must not overwrite completed tool status")
+	assert.Equal(t, "file-a.txt", foundPreTool.Result, "historical approved request must not wipe completed tool result")
 }
