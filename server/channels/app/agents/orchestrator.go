@@ -2288,13 +2288,23 @@ func (o *Orchestrator) cancelThreadRunsLocked(rctx request.CTX, thread *model.Ag
 }
 
 func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID string, now int64) error {
+	return o.expirePendingRequestsForRunWithStatus(rctx, runID, model.AgentRuntimeRequestStatusCancelled, json.RawMessage(`{}`), now)
+}
+
+func (o *Orchestrator) expirePendingRequestsForRunWithStatus(
+	rctx request.CTX,
+	runID string,
+	targetStatus model.AgentRuntimeRequestStatus,
+	response json.RawMessage,
+	now int64,
+) error {
 	masterCtx := store.RequestContextWithMaster(rctx)
 	reqs, err := o.store.ListRequestsByRun(masterCtx, runID)
 	if err != nil {
 		return err
 	}
 	for _, req := range reqs {
-		if req.Status != model.AgentRuntimeRequestStatusPending {
+		if req == nil || req.Status != model.AgentRuntimeRequestStatusPending {
 			continue
 		}
 		unlockReq := o.lockRequest(req.Id)
@@ -2311,7 +2321,7 @@ func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID strin
 			unlockReq()
 			continue
 		}
-		resolveErr := o.store.ResolveRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusCancelled, json.RawMessage(`{}`), now)
+		resolveErr := o.store.ResolveRuntimeRequest(masterCtx, req.Id, targetStatus, response, now)
 		unlockReq()
 		if resolveErr != nil {
 			var conflict *store.ErrConflict
@@ -3631,6 +3641,14 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		OwnerUserID:    thread.OwnerUserId,
 		ResponsePostID: run.ResponsePostId,
 	}
+	// Restore pre-failover stream baseline before HandleRequestResolved creates a blank stream
+	// on a failover pod while the run was paused waiting for user approval/input.
+	if err := o.ensureFailoverRunBaseline(masterCtx, thread.EnvironmentId, run, meta, 0); err != nil {
+		o.host.Logger().Warn("Failed to restore failover baseline before HandleRequestResolved",
+			mlog.String("run_id", run.Id),
+			mlog.Err(err),
+		)
+	}
 	o.projector.HandleRequestResolved(meta, req)
 
 	// When the owner clicks "Allow for this thread" (acceptForSession / acceptAlways) on an
@@ -4179,16 +4197,8 @@ func (o *Orchestrator) reconcileOrphanedActiveRuns(envID string, connGen uint64,
 			}
 
 			now := model.GetMillis()
-			reqs, reqErr := o.store.ListRequestsByRun(masterCtx, freshRun.Id)
-			if reqErr != nil {
-				return fmt.Errorf("list pending requests for orphan run %s: %w", freshRun.Id, reqErr)
-			}
-			for _, req := range reqs {
-				if req != nil && req.Status == model.AgentRuntimeRequestStatusPending {
-					if resErr := o.store.ResolveRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusExpired, nil, now); resErr != nil {
-						return fmt.Errorf("expire pending request %s for orphan run %s: %w", req.Id, freshRun.Id, resErr)
-					}
-				}
+			if reqErr := o.expirePendingRequestsForRunWithStatus(masterCtx, freshRun.Id, model.AgentRuntimeRequestStatusExpired, nil, now); reqErr != nil {
+				return fmt.Errorf("expire pending requests for orphan run %s: %w", freshRun.Id, reqErr)
 			}
 			if _, secErr := o.store.CancelRunSecretRequests(masterCtx, freshRun.Id, now); secErr != nil {
 				return fmt.Errorf("cancel secret requests for orphan run %s: %w", freshRun.Id, secErr)
@@ -4277,6 +4287,60 @@ func (o *Orchestrator) onDisconnectExpired(_ context.Context, envID string) {
 	rctx := request.EmptyContext(o.host.Logger())
 	o.MarkEnvironmentReset(envID, HandoffTriggerEnvironmentReset)
 	o.cancelTrackedEnvStreams(rctx, envID, sanitizeRunErrorMessage("runner_disconnected"))
+}
+
+func isPermanentRunnerPayloadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	var invalidErr *store.ErrInvalidInput
+	var appErr *model.AppError
+	return errors.As(err, &syntaxErr) ||
+		errors.As(err, &typeErr) ||
+		errors.As(err, &invalidErr) ||
+		(errors.As(err, &appErr) && appErr.StatusCode == 400)
+}
+
+// ensureFailoverRunBaseline restores a cross-pod failover run's response post, turn items
+// (reasoning, tool calls, annotations), and runtime requests into the local Projector before
+// any continuation event or approval response creates a blank stream state. Fails closed on
+// transient read errors so an empty baseline never overwrites persisted state.
+func (o *Orchestrator) ensureFailoverRunBaseline(rctx request.CTX, envID string, run *model.AgentRun, meta RunProjectionMeta, seq int64) error {
+	if run == nil || run.Status == model.AgentRunStatusQueued || o.projector.HasRunStream(run.Id) {
+		return nil
+	}
+	masterCtx := store.RequestContextWithMaster(rctx)
+	var existingPost *model.Post
+	if meta.ResponsePostID != "" && o.host != nil {
+		p, pErr := o.host.GetPost(masterCtx, meta.ResponsePostID)
+		if pErr != nil {
+			var appErr *model.AppError
+			isNotFound := isStoreNotFound(pErr) || (errors.As(pErr, &appErr) && appErr.StatusCode == 404)
+			if !isNotFound {
+				return fmt.Errorf("restore failover response baseline for run %s: %w", run.Id, pErr)
+			}
+		} else {
+			existingPost = p
+		}
+	}
+	items, itemsErr := o.store.ListTurnItemsByRun(masterCtx, run.Id)
+	if itemsErr != nil {
+		return fmt.Errorf("restore failover turn items for run %s: %w", run.Id, itemsErr)
+	}
+	reqs, reqsErr := o.store.ListRequestsByRun(masterCtx, run.Id)
+	if reqsErr != nil {
+		return fmt.Errorf("restore failover runtime requests for run %s: %w", run.Id, reqsErr)
+	}
+	var baseSeq int64 = 1_000_000_000
+	if epoch := o.gateway.CurrentOwnerEpoch(envID); epoch > 0 {
+		baseSeq = epoch * 1_000_000_000
+	} else if seq > 0 && seq*1_000 > baseSeq {
+		baseSeq = seq * 1_000
+	}
+	o.projector.RestoreRunBaseline(meta, existingPost, items, reqs, baseSeq)
+	return nil
 }
 
 func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *RunnerEventPayload, seq int64) error {
@@ -4386,31 +4450,8 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 		OwnerUserID:    thread.OwnerUserId,
 		ResponsePostID: run.ResponsePostId,
 	}
-	// On cross-pod failover, this pod's Projector has no in-memory stream buffer yet while Postgres
-	// already has a checkpointed ResponsePost from the previous pod. Restore the checkpoint baseline
-	// before projecting continuation deltas so live checkpoints never overwrite earlier text, and
-	// fail closed on transient GetPost errors so a failed read never installs an empty baseline.
-	if run.Status != model.AgentRunStatusQueued && !o.projector.HasRunStream(run.Id) {
-		var existingPost *model.Post
-		if meta.ResponsePostID != "" && o.host != nil {
-			p, pErr := o.host.GetPost(rctx, meta.ResponsePostID)
-			if pErr != nil {
-				var appErr *model.AppError
-				isNotFound := isStoreNotFound(pErr) || (errors.As(pErr, &appErr) && appErr.StatusCode == 404)
-				if !isNotFound {
-					return fmt.Errorf("restore failover response baseline for run %s: %w", run.Id, pErr)
-				}
-			} else {
-				existingPost = p
-			}
-		}
-		var baseSeq int64 = 1_000_000_000
-		if epoch := o.gateway.CurrentOwnerEpoch(envID); epoch > 0 {
-			baseSeq = epoch * 1_000_000_000
-		} else if seq > 0 && seq*1_000 > baseSeq {
-			baseSeq = seq * 1_000
-		}
-		o.projector.RestoreRunBaseline(meta, existingPost, baseSeq)
+	if err := o.ensureFailoverRunBaseline(rctx, envID, run, meta, seq); err != nil {
+		return err
 	}
 	o.trackRun(envID, meta)
 	connGen := o.gateway.CurrentConnGen(envID)
@@ -4507,7 +4548,11 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 	case EventItemUpsert:
 		var data ItemUpsertData
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
-			return err
+			o.host.Logger().Warn("Dropping malformed item.upsert runner event payload",
+				mlog.String("run_id", run.Id),
+				mlog.Err(err),
+			)
+			return nil
 		}
 		savedItem, err := o.store.UpsertTurnItem(rctx, &model.AgentTurnItem{
 			RunId:        run.Id,
@@ -4515,10 +4560,17 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 			NativeItemId: data.NativeItemID,
 			Kind:         data.Kind,
 			Status:       data.Status,
-			Title:        data.Title,
+			Title:        truncateRunes(data.Title, model.AgentTurnItemTitleMaxRunes),
 			Payload:      data.Payload,
 		})
 		if err != nil {
+			if isPermanentRunnerPayloadError(err) {
+				o.host.Logger().Warn("Dropping invalid item.upsert runner event payload",
+					mlog.String("run_id", run.Id),
+					mlog.Err(err),
+				)
+				return nil
+			}
 			return err
 		}
 		o.projector.HandleItemUpsert(meta, savedItem)
@@ -4695,6 +4747,40 @@ func (o *Orchestrator) finalizeRun(
 		return nil
 	}
 
+	// Load existing turn items once before PersistRunTerminal so completed text items can supply
+	// finalTextFallback for older runners that omit final_text on run.completed (zero extra queries).
+	existingItems, iErr := o.store.ListTurnItemsByRun(masterCtx, run.Id)
+	if iErr != nil {
+		unlockRun()
+		unlockThread()
+		return fmt.Errorf("list turn items before finalize: %w", iErr)
+	}
+	hasCompletedText := false
+	if finalTextFallback == "" {
+		var itemText strings.Builder
+		for _, it := range existingItems {
+			if it != nil && it.Kind == model.AgentTurnItemKindText && it.Status == model.AgentTurnItemStatusCompleted {
+				hasCompletedText = true
+				var tp struct {
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(it.Payload, &tp) == nil && tp.Text != "" {
+					itemText.WriteString(tp.Text)
+				}
+			}
+		}
+		if itemText.Len() > 0 {
+			finalTextFallback = itemText.String()
+		}
+	} else {
+		for _, it := range existingItems {
+			if it != nil && it.Kind == model.AgentTurnItemKindText && it.Status == model.AgentTurnItemStatusCompleted {
+				hasCompletedText = true
+				break
+			}
+		}
+	}
+
 	// Step 1: Persist final assistant post BEFORE UpdateRunStatus (atomic commit point).
 	// If post persistence fails, run stays active in Postgres, stream stays intact, and ACK is withheld.
 	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, status, finalTextFallback, safeErrorMessage, errorCode)
@@ -4705,34 +4791,19 @@ func (o *Orchestrator) finalizeRun(
 	}
 
 	// Step 2: Persist fallback final_text turn item if no completed text item was emitted by runner.
-	if finalText != "" {
-		existingItems, iErr := o.store.ListTurnItemsByRun(masterCtx, run.Id)
-		if iErr != nil {
+	if finalText != "" && !hasCompletedText {
+		textPayload, _ := json.Marshal(map[string]string{"text": finalText})
+		if _, upErr := o.store.UpsertTurnItem(masterCtx, &model.AgentTurnItem{
+			RunId:        run.Id,
+			Ordinal:      9999,
+			NativeItemId: "final_text_" + run.Id,
+			Kind:         model.AgentTurnItemKindText,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Payload:      textPayload,
+		}); upErr != nil {
 			unlockRun()
 			unlockThread()
-			return fmt.Errorf("list turn items before finalize: %w", iErr)
-		}
-		hasCompletedText := false
-		for _, it := range existingItems {
-			if it.Kind == model.AgentTurnItemKindText && it.Status == model.AgentTurnItemStatusCompleted {
-				hasCompletedText = true
-				break
-			}
-		}
-		if !hasCompletedText {
-			textPayload, _ := json.Marshal(map[string]string{"text": finalText})
-			if _, upErr := o.store.UpsertTurnItem(masterCtx, &model.AgentTurnItem{
-				RunId:        run.Id,
-				Ordinal:      9999,
-				NativeItemId: "final_text_" + run.Id,
-				Kind:         model.AgentTurnItemKindText,
-				Status:       model.AgentTurnItemStatusCompleted,
-				Payload:      textPayload,
-			}); upErr != nil {
-				unlockRun()
-				unlockThread()
-				return fmt.Errorf("persist fallback final_text item: %w", upErr)
-			}
+			return fmt.Errorf("persist fallback final_text item: %w", upErr)
 		}
 	}
 

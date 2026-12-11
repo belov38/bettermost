@@ -869,10 +869,17 @@ func (p *Projector) HasRunStream(runID string) bool {
 }
 
 // RestoreRunBaseline seeds a fresh run stream state on a failover pod from the previously
-// persisted response post so continuation deltas append to checkpointed text instead of
-// overwriting it, starts st.seq at baseSeq so browsers never drop continuation chunks behind
-// the prior pod's lastSeq, and marks the stream so PersistRunTerminal can repair uncheckpointed gaps.
-func (p *Projector) RestoreRunBaseline(meta RunProjectionMeta, post *model.Post, baseSeq int64) {
+// persisted response post plus persisted turn items and runtime requests so continuation deltas
+// append to checkpointed text instead of overwriting it, pre-failover reasoning/tool calls/
+// annotations survive into PersistRunTerminal, and st.seq starts at baseSeq so browsers never
+// drop continuation chunks behind the prior pod's lastSeq.
+func (p *Projector) RestoreRunBaseline(
+	meta RunProjectionMeta,
+	post *model.Post,
+	items []*model.AgentTurnItem,
+	reqs []*model.AgentRuntimeRequest,
+	baseSeq int64,
+) {
 	if meta.RunID == "" {
 		return
 	}
@@ -886,27 +893,89 @@ func (p *Projector) RestoreRunBaseline(meta RunProjectionMeta, post *model.Post,
 	if baseSeq > st.seq {
 		st.seq = baseSeq
 	}
+	if post != nil && post.Message != "" {
+		st.text.WriteString(post.Message)
+	}
+
+	// Reconstruct active reasoning, tool calls, work log entries, and annotations from Postgres
+	// turn items and runtime requests (which are written incrementally, unlike post.Props).
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		switch item.Kind {
+		case model.AgentTurnItemKindReasoning:
+			var rPayload struct {
+				Summary   string `json:"summary"`
+				Signature string `json:"signature"`
+			}
+			if json.Unmarshal(item.Payload, &rPayload) == nil {
+				if rPayload.Summary != "" {
+					if st.reasoning.Len() > 0 {
+						st.reasoning.WriteString("\n")
+					}
+					st.reasoning.WriteString(rPayload.Summary)
+				}
+				if rPayload.Signature != "" {
+					st.reasoningSig = rPayload.Signature
+				}
+			}
+		case model.AgentTurnItemKindToolCall, model.AgentTurnItemKindCommand, model.AgentTurnItemKindFileChange:
+			tc := sanitizeToolCallForProjection(turnItemToToolCall(item))
+			entryTitle := item.Title
+			if isSecretProjectionTool(tc.Name) || isSecretProjectionTool(item.Title) {
+				entryTitle = ""
+			}
+			upsertToolCallLocked(st, tc)
+			upsertWorkLogEntryLocked(st, RunStreamWorkLogEntry{
+				ID:        tc.ID,
+				Kind:      string(item.Kind),
+				Name:      tc.Name,
+				Title:     entryTitle,
+				Status:    string(item.Status),
+				Result:    tc.Result,
+				Arguments: tc.Arguments,
+			})
+		case model.AgentTurnItemKindAnnotation:
+			ann := turnItemToAnnotation(item)
+			ann.Index = len(st.annotations) + 1
+			st.annotations = append(st.annotations, ann)
+		}
+	}
+	for _, req := range reqs {
+		if req == nil {
+			continue
+		}
+		for _, tc := range runtimeRequestToToolCalls(req) {
+			upsertToolCallLocked(st, tc)
+		}
+	}
+
+	// Fallback to post.Props when present and not already restored from turn items.
 	if post == nil {
 		return
 	}
-	if post.Message != "" {
-		st.text.WriteString(post.Message)
+	if st.reasoning.Len() == 0 {
+		if reasoning, ok := post.GetProp("reasoning_summary").(string); ok && reasoning != "" {
+			st.reasoning.WriteString(reasoning)
+		}
 	}
-	if reasoning, ok := post.GetProp("reasoning_summary").(string); ok && reasoning != "" {
-		st.reasoning.WriteString(reasoning)
-	}
-	if rawTools, ok := post.GetProp("tool_calls").(string); ok && rawTools != "" {
-		var toolCalls []AgentsToolCall
-		if json.Unmarshal([]byte(rawTools), &toolCalls) == nil {
-			for _, tc := range toolCalls {
-				upsertToolCallLocked(st, tc)
+	if len(st.toolCalls) == 0 {
+		if rawTools, ok := post.GetProp("tool_calls").(string); ok && rawTools != "" {
+			var toolCalls []AgentsToolCall
+			if json.Unmarshal([]byte(rawTools), &toolCalls) == nil {
+				for _, tc := range toolCalls {
+					upsertToolCallLocked(st, tc)
+				}
 			}
 		}
 	}
-	if rawAnn, ok := post.GetProp("annotations").(string); ok && rawAnn != "" {
-		var annotations []AgentsAnnotation
-		if json.Unmarshal([]byte(rawAnn), &annotations) == nil {
-			st.annotations = append(st.annotations, annotations...)
+	if len(st.annotations) == 0 {
+		if rawAnn, ok := post.GetProp("annotations").(string); ok && rawAnn != "" {
+			var annotations []AgentsAnnotation
+			if json.Unmarshal([]byte(rawAnn), &annotations) == nil {
+				st.annotations = append(st.annotations, annotations...)
+			}
 		}
 	}
 }

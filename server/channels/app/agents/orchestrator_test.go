@@ -4003,4 +4003,67 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	finalDupPost, err := host.GetPost(rctx, dupPost.Id)
 	require.NoError(t, err)
 	assert.Equal(t, "hi", finalDupPost.Message)
+
+	// Failover paused in waiting_approval: RespondRuntimeRequest must restore checkpointed text,
+	// persisted reasoning/tool_call turn items, and monotonic seq BEFORE HandleRequestResolved
+	// creates an empty stream on the new pod.
+	waitPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "Pre-approval "})
+	require.NoError(t, err)
+	waitRun, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusWaitingApproval,
+		ResponsePostId: waitPost.Id,
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        waitRun.Id,
+		Ordinal:      0,
+		NativeItemId: "reasoning_" + waitRun.Id,
+		Kind:         model.AgentTurnItemKindReasoning,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Payload:      json.RawMessage(`{"summary":"Checked workspace first"}`),
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        waitRun.Id,
+		Ordinal:      1,
+		NativeItemId: "tool_pre_1",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "Bash",
+		Payload:      json.RawMessage(`{"tool_name":"Bash","arguments":{"cmd":"ls"}}`),
+	})
+	require.NoError(t, err)
+	waitReq, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           waitRun.Id,
+		AgentThreadId:   th.Id,
+		NativeRequestId: "req_wait_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload:         json.RawMessage(`{"tool_name":"Bash"}`),
+	})
+	require.NoError(t, err)
+
+	// Drain server.respond_request on the mock runner socket concurrently.
+	respondDone := make(chan error, 1)
+	go func() {
+		_, rErr := orch.RespondRuntimeRequest(rctx, waitReq.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`))
+		respondDone <- rErr
+	}()
+	var respCmd Envelope
+	for {
+		require.NoError(t, conn.ReadJSON(&respCmd))
+		if respCmd.Type == MsgServerRespondRequest {
+			break
+		}
+	}
+	require.NoError(t, <-respondDone)
+
+	waitSnap, ok := orch.Projector().GetRunStreamSnapshot(waitRun.Id)
+	require.True(t, ok)
+	assert.Equal(t, "Pre-approval ", waitSnap.FullText)
+	assert.Equal(t, "Checked workspace first", waitSnap.ReasoningText)
+	assert.GreaterOrEqual(t, waitSnap.Seq, int64(1_000_000_000))
+	assert.NotEmpty(t, waitSnap.ToolCalls)
 }

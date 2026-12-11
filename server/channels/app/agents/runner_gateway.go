@@ -170,6 +170,17 @@ func (t *seqTracker) markTerminal(envID, runID string, now time.Time) {
 	t.evictLocked(now)
 }
 
+func (t *seqTracker) clearEnvActive(envID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	for key := range t.active {
+		if key.envID == envID {
+			delete(t.active, key)
+		}
+	}
+}
+
 func (t *seqTracker) markEnvActiveTerminal(envID string, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -296,6 +307,7 @@ type RunnerGateway struct {
 	nextConnGen      uint64
 	accessSweepEpoch uint64
 	conns            map[string]*runnerConn
+	lastClaimedEpoch map[string]int64
 	probedEnvs       map[string]bool
 	graceTimers      map[string]graceEntry
 	suspendingEnvs   map[string]struct{}
@@ -325,13 +337,14 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 				WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.ws_upgrade.app_error", status)
 			},
 		},
-		seqs:           newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
-		conns:          make(map[string]*runnerConn),
-		probedEnvs:     make(map[string]bool),
-		graceTimers:    make(map[string]graceEntry),
-		suspendingEnvs: make(map[string]struct{}),
-		envLocks:       make(map[string]*sync.Mutex),
-		runLocks:       make(map[envRunKey]*runLockEntry),
+		seqs:             newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
+		conns:            make(map[string]*runnerConn),
+		lastClaimedEpoch: make(map[string]int64),
+		probedEnvs:       make(map[string]bool),
+		graceTimers:      make(map[string]graceEntry),
+		suspendingEnvs:   make(map[string]struct{}),
+		envLocks:         make(map[string]*sync.Mutex),
+		runLocks:         make(map[envRunKey]*runLockEntry),
 	}
 }
 
@@ -596,7 +609,32 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 			delete(g.graceTimers, conn.envID)
 		}
 		delete(g.suspendingEnvs, conn.envID)
+		prevEpoch := g.lastClaimedEpoch[conn.envID]
+		ownershipGap := prevEpoch > 0 && claimedEpoch > prevEpoch+1
+		if claimedEpoch > 0 {
+			g.lastClaimedEpoch[conn.envID] = claimedEpoch
+		}
 		prev = g.conns[conn.envID]
+		if ownershipGap {
+			// Another pod owned envID in between (A -> B -> A ping-pong failover within grace):
+			// clear stale active seq cursors and evict retained local streams BEFORE publishing conn
+			// so the returning runner refreshes baseline + monotonic seq from Postgres.
+			delete(g.conns, conn.envID)
+			onLost := g.cfg.OnOwnershipLost
+			g.mu.Unlock()
+
+			g.seqs.clearEnvActive(conn.envID)
+			if onLost != nil {
+				onLost(conn.envID)
+			}
+
+			g.mu.Lock()
+			if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
+				g.mu.Unlock()
+				releaseClaim()
+				return false
+			}
+		}
 		g.conns[conn.envID] = conn
 		g.mu.Unlock()
 		break
@@ -1768,6 +1806,9 @@ func (g *RunnerGateway) notifyOwnershipLost(envID string) {
 	}
 	cb := g.cfg.OnOwnershipLost
 	g.mu.Unlock()
+	// Drop stale active seq cursors so a future A -> B -> A failover (including from older runners
+	// omitting last_acked_seq) is never trapped behind an obsolete pre-failover cursor on this pod.
+	g.seqs.clearEnvActive(envID)
 	if cb != nil {
 		cb(envID)
 	}
