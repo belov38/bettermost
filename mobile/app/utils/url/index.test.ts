@@ -174,6 +174,11 @@ describe('sanitizeUrl', () => {
     test('should use http for a scheme-less host:port url when useHttp is true', () => {
         expect(sanitizeUrl('chat.example.com:8065', true)).toBe('http://chat.example.com:8065');
     });
+
+    test('should keep a port that is only the default for the other protocol', () => {
+        expect(sanitizeUrl('chat.example.com:443', true)).toBe('http://chat.example.com:443');
+        expect(sanitizeUrl('chat.example.com:80')).toBe('https://chat.example.com:80');
+    });
 });
 
 describe('getUrlAfterRedirect', () => {

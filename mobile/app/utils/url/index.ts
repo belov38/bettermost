@@ -93,7 +93,10 @@ export function sanitizeUrl(url: string, useHttp = false) {
     const explicitProtocol = hasExplicitScheme ? preUrl.protocol : '';
     let protocol = useHttp && explicitProtocol !== 'https:' ? 'http:' : explicitProtocol;
 
-    if (!hasExplicitScheme || !preUrl.host || preUrl.protocol === 'file:') {
+    if (!hasExplicitScheme) {
+        // Parse with the scheme we will emit so url-parse only drops that scheme's default port.
+        preUrl = urlParse((useHttp ? 'http://' : 'https://') + stripTrailingSlashes(url), true);
+    } else if (!preUrl.host || preUrl.protocol === 'file:') {
         preUrl = urlParse('https://' + stripTrailingSlashes(url), true);
     }
 
