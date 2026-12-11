@@ -1477,3 +1477,107 @@ func TestCrossPodFailoverSeqContinuity(t *testing.T) {
 	defer seenMu.Unlock()
 	assert.Equal(t, []int64{6, 7, 5}, seenSeqs)
 }
+
+// Regression test: if the first continuation event on a failover pod (seq=6) fails in OnEvent,
+// the gateway must retain the baseline cursor (5) so seq=7 is rejected with out_of_order_seq
+// while retrying seq=6 still succeeds.
+func TestFailoverFirstEventFailureRetainsBaselineCursor(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	userID := model.NewId()
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-fail-first-seq",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+	thread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "fail-first-seq",
+	})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	var attempts atomic.Int32
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-B",
+		OnEvent: func(_ context.Context, _ string, _ *RunnerEventPayload, seq int64) error {
+			if seq == 6 && attempts.Add(1) == 1 {
+				return errors.New("transient db write error")
+			}
+			return nil
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, _ := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:   env.Id,
+		RunnerVersion:   "0.1.0",
+		ProtocolVersion: ProtocolVersion,
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "h1", Type: MsgRunnerHello, TS: model.GetMillis(), Payload: helloPayload}))
+	var helloAck Envelope
+	require.NoError(t, conn.ReadJSON(&helloAck))
+
+	sendSeq := func(seq int64) ServerAckPayload {
+		t.Helper()
+		payload, _ := json.Marshal(RunnerEventPayload{
+			Kind:     EventTextDelta,
+			ThreadID: thread.Id,
+			RunID:    run.Id,
+			Data:     json.RawMessage(`{"delta":"x"}`),
+		})
+		require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: seq, Payload: payload}))
+		var envResp Envelope
+		require.NoError(t, conn.ReadJSON(&envResp))
+		var ack ServerAckPayload
+		require.NoError(t, json.Unmarshal(envResp.Payload, &ack))
+		return ack
+	}
+
+	// First attempt at seq=6 fails in OnEvent.
+	ack6Fail := sendSeq(6)
+	assert.Equal(t, "event processing failed", ack6Fail.Error)
+
+	// seq=7 MUST be rejected rather than re-seeding baseline to 6 and bypassing failed seq=6!
+	ack7 := sendSeq(7)
+	assert.Equal(t, "out_of_order_seq", ack7.Error)
+
+	// Retrying seq=6 succeeds, and then seq=7 succeeds.
+	ack6Retry := sendSeq(6)
+	assert.Empty(t, ack6Retry.Error)
+	assert.Equal(t, int64(6), ack6Retry.AckSeq)
+
+	ack7OK := sendSeq(7)
+	assert.Empty(t, ack7OK.Error)
+	assert.Equal(t, int64(7), ack7OK.AckSeq)
+}

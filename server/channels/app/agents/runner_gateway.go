@@ -1072,23 +1072,29 @@ func (g *RunnerGateway) sendAck(conn *runnerConn, ack ServerAckPayload) {
 	_ = conn.enqueue(outboundMsg{data: data})
 }
 
-func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool) {
+func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool, error) {
 	masterCtx := store.RequestContextWithMaster(rctx)
 	run, err := g.cfg.Store.GetRun(masterCtx, runID)
 	if err != nil {
-		return nil, nil, false
+		if isStoreNotFound(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
 	}
 	if expectedThreadID != "" && run.AgentThreadId != expectedThreadID {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	thread, err := g.cfg.Store.GetThread(masterCtx, run.AgentThreadId)
 	if err != nil {
-		return nil, nil, false
+		if isStoreNotFound(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
 	}
 	if thread.EnvironmentId != envID {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
-	return run, thread, true
+	return run, thread, true, nil
 }
 
 func (g *RunnerGateway) handleProviderAuthProgress(conn *runnerConn, envMsg *Envelope) {
@@ -1190,20 +1196,29 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
-	// Preserve nil vs non-nil activeRunSet so OnRunnerReady can distinguish an authoritative
-	// active_runs inventory (including an explicit empty array after runner restart) from legacy
-	// callers that omit active_runs altogether.
+	// Only create a non-nil activeRunSet when the runner explicitly advertises authoritative
+	// active_runs inventory (active_runs_authoritative=true) so older runners that only report
+	// runs with unacked buffered frames never have quiet active runs falsely interrupted.
 	nowTime := time.Now()
 	ackedRuns := make([]AckedRunCursor, 0, len(hello.ActiveRuns))
 	var activeRunSet map[string]struct{}
-	if hello.ActiveRuns != nil {
+	if hello.ActiveRunsAuthoritative {
 		activeRunSet = make(map[string]struct{}, len(hello.ActiveRuns))
 	}
 	for _, ar := range hello.ActiveRuns {
 		if ar.RunID == "" {
 			continue
 		}
-		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, ar.RunID, "")
+		run, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, ar.RunID, "")
+		if verifyErr != nil {
+			g.logger().Warn("Transient store failure verifying runner.hello active_run; rejecting hello for clean reconnect",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", ar.RunID),
+				mlog.Err(verifyErr),
+			)
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to verify active runs"})
+			return
+		}
 		if !owned {
 			g.logger().Warn("Rejected unauthorized run in runner.hello.active_runs",
 				mlog.String("env_id", conn.envID),
@@ -1211,7 +1226,9 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			)
 			continue
 		}
-		activeRunSet[ar.RunID] = struct{}{}
+		if activeRunSet != nil {
+			activeRunSet[ar.RunID] = struct{}{}
+		}
 		if lastAcked, ok, _ := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: lastAcked})
 			continue
@@ -1330,7 +1347,17 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 
 		// Verify run/thread ownership BEFORE allocating any per-run lock entry!
-		if _, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID); !owned {
+		_, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		if verifyErr != nil {
+			g.logger().Warn("Transient store failure verifying runner.event ownership; closing socket for clean replay",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.Err(verifyErr),
+			)
+			conn.close()
+			return
+		}
+		if !owned {
 			g.logger().Warn("Rejected unauthorized run-scoped runner.event",
 				mlog.String("env_id", conn.envID),
 				mlog.String("run_id", evt.RunID),
@@ -1349,7 +1376,16 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 
 		// Re-read fresh run under run lock.
-		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		run, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		if verifyErr != nil {
+			g.logger().Warn("Transient store failure reloading runner.event run; closing socket for clean replay",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.Err(verifyErr),
+			)
+			conn.close()
+			return
+		}
 		if !owned {
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "unauthorized run"})
 			return
@@ -1390,6 +1426,13 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			)
 			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, RefID: envMsg.ID, Error: "out_of_order_seq"})
 			return
+		}
+
+		// Record the initial baseline cursor BEFORE calling OnEvent so a failure on this first frame
+		// (including seq=1 or the first failover continuation seq=N+1) cannot be bypassed by a later
+		// frame advancing the cumulative ACK, while still permitting retries of envMsg.Seq.
+		if !found {
+			g.seqs.record(conn.envID, evt.RunID, lastAcked, false, nowTime)
 		}
 	} else if evt.ThreadID != "" {
 		thread, err := g.cfg.Store.GetThread(store.RequestContextWithMaster(rctx), evt.ThreadID)
@@ -1610,6 +1653,44 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	}
 
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+}
+
+// WithEnvOwnership serializes fn against connection registration and grace-expiry cleanup for envID,
+// verifies that connGen is still the active connection on this pod AND still owns envID in PostgreSQL,
+// and executes fn while holding the per-environment lifecycle mutex.
+func (g *RunnerGateway) WithEnvOwnership(rctx request.CTX, envID string, connGen uint64, fn func() error) (bool, error) {
+	if envID == "" || connGen == 0 {
+		return false, nil
+	}
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return false, nil
+	}
+	conn := g.conns[envID]
+	g.mu.Unlock()
+	if conn == nil || conn.gen != connGen {
+		return false, nil
+	}
+
+	if epoch := conn.ownerEpoch.Load(); epoch > 0 && g.cfg.Store != nil {
+		env, err := g.cfg.Store.GetEnvironment(store.RequestContextWithMaster(rctx), envID)
+		if err != nil {
+			return true, err
+		}
+		if env == nil || strings.TrimSpace(env.ConnectedNodeId) != g.cfg.NodeID || env.OwnerEpoch != epoch ||
+			(conn.authTokenHash != "" && env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash) {
+			g.retireConnIfCurrent(conn)
+			g.notifyOwnershipLost(envID)
+			return false, nil
+		}
+	}
+
+	return true, fn()
 }
 
 // verifyConnOwnership confirms conn still holds authoritative PostgreSQL ownership

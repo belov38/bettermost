@@ -983,6 +983,7 @@ describe("RunnerWsClient", () => {
     const hello2 = server.received.filter((f) => f.type === "runner.hello")[1]!;
     expect(hello2.type).toBe("runner.hello");
     if (hello2.type === "runner.hello") {
+      expect(hello2.payload.active_runs_authoritative).toBe(true);
       expect(hello2.payload.active_runs).toEqual([
         { run_id: "run_quiet", last_seq: 2, last_acked_seq: 2 },
         { run_id: "run_fresh", last_seq: 0 },

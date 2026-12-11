@@ -97,13 +97,14 @@ type ActiveRunCursor struct {
 }
 
 type RunnerHelloPayload struct {
-	EnvironmentID   string                         `json:"environment_id"`
-	RunnerVersion   string                         `json:"runner_version"`
-	ProtocolVersion int                            `json:"protocol_version"`
-	WorkspaceRoot   string                         `json:"workspace_root,omitempty"`
-	PodName         string                         `json:"pod_name,omitempty"`
-	Providers       []*model.AgentProviderInstance `json:"providers"`
-	ActiveRuns      []ActiveRunCursor              `json:"active_runs,omitempty"`
+	EnvironmentID           string                         `json:"environment_id"`
+	RunnerVersion           string                         `json:"runner_version"`
+	ProtocolVersion         int                            `json:"protocol_version"`
+	WorkspaceRoot           string                         `json:"workspace_root,omitempty"`
+	PodName                 string                         `json:"pod_name,omitempty"`
+	Providers               []*model.AgentProviderInstance `json:"providers"`
+	ActiveRuns              []ActiveRunCursor              `json:"active_runs,omitempty"`
+	ActiveRunsAuthoritative bool                           `json:"active_runs_authoritative,omitempty"`
 }
 
 type RunnerHeartbeatPayload struct {

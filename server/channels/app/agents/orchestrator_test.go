@@ -3795,11 +3795,34 @@ func TestOnRunnerReadyReconcilesOrphanedActiveRuns(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 
-	// Reconnected runner reports ONLY runSurviving as active; runOrphan was lost in the crash.
+	// 1. A legacy runner (ActiveRunsAuthoritative=false) sending ActiveRuns: [] must NOT
+	// falsely interrupt an in-flight running run during a server-first rolling upgrade.
+	legacyHelloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0-legacy",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRuns:              []ActiveRunCursor{},
+		ActiveRunsAuthoritative: false,
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-legacy",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: legacyHelloPayload,
+	}))
+	var legacyAck Envelope
+	require.NoError(t, conn.ReadJSON(&legacyAck))
+	stillOrphan, err := st.GetRun(rctx, runOrphan.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, stillOrphan.Status, "non-authoritative runner.hello must not interrupt active runs")
+
+	// 2. Authoritative reconnected runner reports ONLY runSurviving as active; runOrphan was lost in the crash.
 	helloPayload, err := json.Marshal(RunnerHelloPayload{
-		EnvironmentID:   env.Id,
-		RunnerVersion:   "0.1.0",
-		ProtocolVersion: ProtocolVersion,
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
 		ActiveRuns: []ActiveRunCursor{
 			{RunID: runSurviving.Id, LastSeq: 3, LastAckedSeq: 3},
 		},
@@ -3831,4 +3854,112 @@ func TestOnRunnerReadyReconcilesOrphanedActiveRuns(t *testing.T) {
 	gotSurviving, err := st.GetRun(rctx, runSurviving.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRunStatusRunning, gotSurviving.Status)
+}
+
+// Regression test: when a run fails over to a new pod whose Projector has no local stream buffer,
+// continuation deltas must append onto the checkpointed ResponsePost baseline (never overwriting it),
+// and run.completed must prefer the runner's complete final_text when present.
+func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 15 * time.Second,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userID := model.NewId()
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-baseline-restore",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	th, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "baseline-thread",
+	})
+	require.NoError(t, err)
+
+	// Simulate Pod A having checkpointed "hello " to Postgres before dying.
+	respPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "hello "})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusRunning,
+		ResponsePostId: respPost.Id,
+	})
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(http.HandlerFunc(orch.Gateway().ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, _ := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
+		ActiveRuns:              []ActiveRunCursor{{RunID: run.Id, LastSeq: 2, LastAckedSeq: 2}},
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "h1", Type: MsgRunnerHello, TS: model.GetMillis(), Payload: helloPayload}))
+	var helloAck Envelope
+	require.NoError(t, conn.ReadJSON(&helloAck))
+
+	// Continuation delta "world" arrives on fresh Pod B.
+	deltaPayload, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: th.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{"delta":"world"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "e3", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 3, Payload: deltaPayload}))
+	var ack3 Envelope
+	require.NoError(t, conn.ReadJSON(&ack3))
+
+	// Live snapshot on Pod B must contain restored "hello " + continuation "world".
+	snap, ok := orch.Projector().GetRunStreamSnapshot(run.Id)
+	require.True(t, ok)
+	assert.Equal(t, "hello world", snap.FullText)
+
+	// Completing with authoritative final_text (e.g. covering an uncheckpointed delta from Pod A)
+	// must persist the full final_text rather than a partial failover stream.
+	donePayload, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventRunCompleted,
+		ThreadID: th.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{"final_text":"hello complete world"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "e4", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 4, Payload: donePayload}))
+	var ack4 Envelope
+	require.NoError(t, conn.ReadJSON(&ack4))
+
+	require.Eventually(t, func() bool {
+		r, gerr := st.GetRun(rctx, run.Id)
+		return gerr == nil && r.Status == model.AgentRunStatusCompleted
+	}, 2*time.Second, 10*time.Millisecond)
+
+	finalPost, err := host.GetPost(rctx, respPost.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "hello complete world", finalPost.Message)
 }

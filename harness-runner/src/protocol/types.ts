@@ -155,6 +155,7 @@ export interface RunnerHelloPayload {
   readonly node_name?: string;
   readonly providers: ReadonlyArray<AgentProviderInstance>;
   readonly active_runs?: ReadonlyArray<ActiveRunRef>;
+  readonly active_runs_authoritative?: boolean;
 }
 
 export interface RunnerHeartbeatPayload {

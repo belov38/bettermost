@@ -21,12 +21,12 @@ import (
 const (
 	defaultPostCheckpointInterval = 2500 * time.Millisecond
 
-	maxProjectedToolCallsBytes    = 64 * 1024
-	maxProjectedToolArgBytes      = 4 * 1024
-	maxProjectedToolArgStrBytes   = 256
-	maxProjectedToolResultBytes   = 2048
-	maxProjectedToolDescBytes     = 512
-	maxProjectedHTMLMetaStrBytes  = 512
+	maxProjectedToolCallsBytes   = 64 * 1024
+	maxProjectedToolArgBytes     = 4 * 1024
+	maxProjectedToolArgStrBytes  = 256
+	maxProjectedToolResultBytes  = 2048
+	maxProjectedToolDescBytes    = 512
+	maxProjectedHTMLMetaStrBytes = 512
 )
 
 // AgentsToolCallStatus mirrors mobile/app/products/agents/types/index.ts ToolCallStatus.
@@ -142,14 +142,14 @@ type UserInputQuestionOption struct {
 
 // UserInputQuestion represents one question in a Codex/runner user_input request.opened payload.
 type UserInputQuestion struct {
-	ID              string                    `json:"id"`
-	Header          string                    `json:"header,omitempty"`
-	Question        string                    `json:"question"`
-	Options         []UserInputQuestionOption `json:"options,omitempty"`
-	MultiSelect     bool                      `json:"multi_select,omitempty"`
-	MultiSelectAlt  bool                      `json:"multiSelect,omitempty"`
-	IsOther         *bool                     `json:"isOther,omitempty"`
-	AllowFreeForm   *bool                     `json:"allow_free_form,omitempty"`
+	ID             string                    `json:"id"`
+	Header         string                    `json:"header,omitempty"`
+	Question       string                    `json:"question"`
+	Options        []UserInputQuestionOption `json:"options,omitempty"`
+	MultiSelect    bool                      `json:"multi_select,omitempty"`
+	MultiSelectAlt bool                      `json:"multiSelect,omitempty"`
+	IsOther        *bool                     `json:"isOther,omitempty"`
+	AllowFreeForm  *bool                     `json:"allow_free_form,omitempty"`
 }
 
 // PostUpdater persists periodic checkpoints and terminal updates to assistant custom_llmbot posts.
@@ -449,8 +449,9 @@ type runStreamState struct {
 
 	// postMu serializes all UpdateResponsePost writes for this run so a periodic checkpoint
 	// can never overwrite a finalized post.
-	postMu    sync.Mutex
-	finalized bool
+	postMu              sync.Mutex
+	finalized           bool
+	resumedFromFailover bool
 }
 
 // Projector translates runner events into Agents 2.x + Harness WebSocket events,
@@ -856,6 +857,56 @@ func (p *Projector) HandleRunTerminal(
 	return fullText, nil
 }
 
+// HasRunStream reports whether this projector already holds in-memory stream state for runID.
+func (p *Projector) HasRunStream(runID string) bool {
+	if runID == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.streams[runID]
+	return ok
+}
+
+// RestoreRunBaseline seeds a fresh run stream state on a failover pod from the previously
+// persisted response post so continuation deltas append to checkpointed text instead of
+// overwriting it, and marks the stream so PersistRunTerminal prefers an authoritative final_text.
+func (p *Projector) RestoreRunBaseline(meta RunProjectionMeta, post *model.Post) {
+	if meta.RunID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, exists := p.streams[meta.RunID]; exists {
+		return
+	}
+	st := p.getOrCreateLocked(meta)
+	st.resumedFromFailover = true
+	if post == nil {
+		return
+	}
+	if post.Message != "" {
+		st.text.WriteString(post.Message)
+	}
+	if reasoning, ok := post.GetProp("reasoning_summary").(string); ok && reasoning != "" {
+		st.reasoning.WriteString(reasoning)
+	}
+	if rawTools, ok := post.GetProp("tool_calls").(string); ok && rawTools != "" {
+		var toolCalls []AgentsToolCall
+		if json.Unmarshal([]byte(rawTools), &toolCalls) == nil {
+			for _, tc := range toolCalls {
+				upsertToolCallLocked(st, tc)
+			}
+		}
+	}
+	if rawAnn, ok := post.GetProp("annotations").(string); ok && rawAnn != "" {
+		var annotations []AgentsAnnotation
+		if json.Unmarshal([]byte(rawAnn), &annotations) == nil {
+			st.annotations = append(st.annotations, annotations...)
+		}
+	}
+}
+
 // PersistRunTerminal writes the final assistant post + metadata props to Postgres WITHOUT
 // clearing in-memory stream state or emitting WS end/cancel. Callers MUST invoke PublishRunTerminal
 // only after the atomic UpdateRunStatus commit succeeds in Postgres.
@@ -879,9 +930,10 @@ func (p *Projector) PersistRunTerminal(
 	reasoning := st.reasoning.String()
 	toolCalls := append([]AgentsToolCall(nil), st.toolCalls...)
 	annotations := append([]AgentsAnnotation(nil), st.annotations...)
+	resumedFromFailover := st.resumedFromFailover
 	p.mu.Unlock()
 
-	if fullText == "" && finalTextFallback != "" {
+	if finalTextFallback != "" && (fullText == "" || resumedFromFailover) {
 		fullText = finalTextFallback
 	}
 	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {

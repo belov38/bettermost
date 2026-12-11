@@ -504,6 +504,7 @@ export class RunnerWsClient {
       ...(this.options.nodeName ? { node_name: this.options.nodeName } : {}),
       providers,
       active_runs: activeRuns,
+      active_runs_authoritative: true,
     });
     this.pendingHelloId = helloFrame.id;
     this.sendRaw(socket, helloFrame);
