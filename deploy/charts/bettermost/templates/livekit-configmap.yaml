@@ -29,7 +29,6 @@ data:
       address: {{ . | quote }}
     {{- end }}
     webhook:
-      api_key: {{ include "bettermost.livekitWebhookApiKey" . | quote }}
       urls:
         - {{ include "bettermost.livekitWebhookUrl" . | quote }}
 {{- end }}

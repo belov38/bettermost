@@ -167,13 +167,19 @@ has "LiveKit uses ClusterFirstWithHostNet" "$lk_dep" "dnsPolicy: ClusterFirstWit
 has "LiveKit rolls with maxSurge 0" "$lk_dep" "maxSurge: 0"
 has "LiveKit spreads across hosts" "$lk_dep" "requiredDuringSchedulingIgnoredDuringExecution"
 has "LiveKit injects LIVEKIT_KEYS" "$lk_dep" 'value: "$(LIVEKIT_API_KEY): $(LIVEKIT_API_SECRET)"'
+has "LiveKit injects LIVEKIT_WEBHOOK_API_KEY" "$lk_dep" 'value: "$(LIVEKIT_API_KEY)"'
+has "LiveKit disables SA token mount" "$lk_dep" "automountServiceAccountToken: false"
+has "LiveKit runs non-root" "$lk_dep" "runAsNonRoot: true"
 lk_cm="$(only calls-builtin-ha-values.yaml livekit-configmap.yaml)"
+lacks "LiveKit ConfigMap omits static webhook api_key" "$lk_cm" "api_key:"
 has "LiveKit webhook points at internal server service" "$lk_cm" "http://rel-bettermost-server.$NS.svc.cluster.local:8065/plugins/com.mattermost.calls/livekit-webhook"
 has "LiveKit points at built-in Redis" "$lk_cm" "address: \"rel-bettermost-lk-redis.$NS.svc.cluster.local:6379\""
 lk_sec="$(only calls-builtin-ha-values.yaml livekit-secret.yaml)"
 has "generated LiveKit secret kept on uninstall" "$lk_sec" 'helm.sh/resource-policy: keep'
 lk_redis="$(only calls-builtin-ha-values.yaml livekit-redis.yaml)"
 has "built-in LiveKit Redis rendered for 2 replicas" "$lk_redis" "kind: Deployment"
+has "LiveKit Redis disables SA token mount" "$lk_redis" "automountServiceAccountToken: false"
+has "LiveKit Redis runs non-root" "$lk_redis" "runAsNonRoot: true"
 lk_ing="$(only calls-builtin-ha-values.yaml livekit-ingress.yaml)"
 has "LiveKit ingress host" "$lk_ing" 'host: "lk.example.com"'
 qs_full="$(render quickstart-values.yaml)"

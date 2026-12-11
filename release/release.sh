@@ -47,9 +47,10 @@ job_cmd() {
 }
 selected=${ONLY:-server calls push-proxy desktop-mac desktop-win desktop-linux android}
 [[ ${PUBLISH_ONLY:-} == 1 ]] && selected=
-# If both server and calls are selected, build calls first so release/server.sh
-# reuses its bundle for prepackaged_plugins instead of racing on plugins/calls/dist.
-if [[ " $selected " == *" server "* && " $selected " == *" calls "* ]]; then
+# If server is selected and calls are not skipped, build calls first (even when ONLY
+# omits `calls`) so plugins/calls dependencies are installed in the clean worktree and
+# release/server.sh reuses the built bundle without racing on plugins/calls/dist.
+if [[ " $selected " == *" server "* && ${SKIP_CALLS:-} != 1 ]]; then
   echo "==> calls (log: $logs/calls.log)"
   (cd "$ROOT" && bash -c "$(job_cmd calls)") > "$logs/calls.log" 2>&1 || { echo "FAILED: calls (see $logs/)" >&2; exit 1; }
   selected=$(echo " $selected " | sed 's/ calls / /g')

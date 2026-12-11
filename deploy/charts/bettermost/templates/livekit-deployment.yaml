@@ -36,9 +36,14 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      automountServiceAccountToken: false
       {{- if .Values.calls.livekit.hostNetwork }}
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      {{- with .Values.calls.livekit.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -71,10 +76,10 @@ spec:
           args:
             - "--config"
             - "/etc/livekit/livekit.yaml"
+          {{- with .Values.calls.livekit.securityContext }}
           securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ int .Values.calls.livekit.port }}
@@ -98,6 +103,8 @@ spec:
                   key: {{ .Values.calls.livekit.apiSecretKey }}
             - name: LIVEKIT_KEYS
               value: "$(LIVEKIT_API_KEY): $(LIVEKIT_API_SECRET)"
+            - name: LIVEKIT_WEBHOOK_API_KEY
+              value: "$(LIVEKIT_API_KEY)"
             {{- with .Values.calls.livekit.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

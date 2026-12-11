@@ -96,7 +96,7 @@ This sets the server's `HarnessSettings` for the Kubernetes provisioner and crea
 - **Credentials** are generated on first install into the `<release>-bettermost-s3` Secret and reused on upgrade. GitOps tools that render without cluster access (Argo CD) would regenerate them on every sync: create the Secret yourself (keys `accessKeyId`, `secretAccessKey`) and set `localS3.existingSecret`.
 - **Uninstall keeps** the versitygw PVC and its credentials Secret (`helm.sh/resource-policy: keep`). Delete them by hand to drop the files.
 - **Filesystem:** versitygw stores object metadata in extended attributes. On a filesystem without xattr support add `localS3.posixArgs: ["--nometa"]`.
-- **OpenShift:** the `restricted` SCC assigns its own UID; set `server.podSecurityContext: null` and `localS3.podSecurityContext: null` (Helm merges `{}` with defaults instead of removing them).
+- **OpenShift:** the `restricted` SCC assigns its own UID; set `server.podSecurityContext: null`, `localS3.podSecurityContext: null`, `calls.livekit.podSecurityContext: null`, and `calls.livekit.redis.podSecurityContext: null` (Helm merges `{}` with defaults instead of removing them).
 - **Moving to external S3 later:** run an initial sync (`rclone sync` from the versitygw Service to the new bucket), pause writes briefly (e.g. scale `server.replicas=0` or enable maintenance mode), run a final sync so no in-flight uploads are missed, then `helm upgrade --set localS3.enabled=false` with the `s3.*` values and resume replicas.
 
 ## Calls (LiveKit)
@@ -107,7 +107,7 @@ Bettermost server images ship the slim `com.mattermost.calls` v2 plugin prepacka
   - With `calls.livekit.replicas: 1`, no Redis is needed.
   - With `calls.livekit.replicas: 2+`, a built-in ephemeral Redis is deployed automatically for distributed room routing (set `calls.livekit.redis.externalAddress` for managed Redis HA).
   - Built-in LiveKit requires `hostNetwork: true` (at most one pod per node; open `7882/udp` and `7881/tcp` on node firewalls) and signaling goes through `calls.livekit.ingress`. On LAN/NAT clusters without public node IPs, set `calls.livekit.rtc.useExternalIp: false`.
-  - **GitOps (Argo CD / Flux):** like `localS3`, renderers without cluster access cannot `lookup` the generated LiveKit Secret and would regenerate `apiSecret` on every render. Pre-create the Secret (keys `apiKey`, `apiSecret`, with `apiSecret` >= 32 characters) and set `calls.livekit.existingSecret` (plus `calls.livekit.webhookApiKey` if `apiKey` differs from `calls-plugin`).
+  - **GitOps (Argo CD / Flux):** like `localS3`, renderers without cluster access cannot `lookup` the generated LiveKit Secret and would regenerate `apiSecret` on every render. Pre-create the Secret (keys `apiKey`, `apiSecret`, with `apiSecret` >= 32 characters) and set `calls.livekit.existingSecret`.
 - **External LiveKit (`calls.livekit.mode: external`):** connects Bettermost Calls to an existing LiveKit deployment (for example a dedicated VPS with a public IP via `plugins/calls/deploy/compose/` or LiveKit Cloud). Provide `calls.livekit.publicUrl` and `calls.livekit.existingSecret` (keys `apiKey`, `apiSecret`). In external mode the chart renders no LiveKit config: configure your external LiveKit server to send webhooks to `https://<your-bettermost-host>/plugins/com.mattermost.calls/livekit-webhook` with `webhook.api_key` matching the `apiKey` in `calls.livekit.existingSecret`.
 
 See `ci/calls-builtin-ha-values.yaml` and `ci/calls-external-values.yaml` for complete examples.

@@ -145,19 +145,6 @@ app.kubernetes.io/component: livekit-redis
 {{- end }}
 {{- end }}
 
-{{- define "bettermost.livekitWebhookApiKey" -}}
-{{- if and (eq (include "bettermost.callsBuiltin" .) "true") (not .Values.calls.livekit.existingSecret) }}
-{{- $existing := lookup "v1" "Secret" .Release.Namespace (include "bettermost.livekitName" .) }}
-{{- if and $existing $existing.data (hasKey $existing.data .Values.calls.livekit.apiKeyKey) }}
-{{- index $existing.data .Values.calls.livekit.apiKeyKey | b64dec }}
-{{- else }}
-{{- .Values.calls.livekit.webhookApiKey }}
-{{- end }}
-{{- else }}
-{{- .Values.calls.livekit.webhookApiKey }}
-{{- end }}
-{{- end }}
-
 {{- define "bettermost.livekitWebhookUrl" -}}
 {{- $explicit := .Values.calls.livekit.webhookUrl | trim }}
 {{- if $explicit }}

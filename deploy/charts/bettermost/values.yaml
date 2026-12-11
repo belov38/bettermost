@@ -239,8 +239,6 @@ calls:
     existingSecret: ""
     apiKeyKey: apiKey
     apiSecretKey: apiSecret
-    # API key name written into LiveKit's webhook.api_key (must match the key in existingSecret).
-    webhookApiKey: calls-plugin
 
     # --- Built-in LiveKit settings (used only when mode is "builtin") ---
     replicas: 1
@@ -282,6 +280,15 @@ calls:
           memory: 64Mi
         limits:
           memory: 256Mi
+      podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
     ingress:
       enabled: false
       className: ""
@@ -297,6 +304,15 @@ calls:
         memory: 256Mi
       limits:
         memory: 1Gi
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 1000
+      fsGroup: 1000
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
     nodeSelector: {}
     tolerations: []
     affinity: {}
