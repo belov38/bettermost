@@ -573,6 +573,11 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		OnProviderAuthProgress: orch.onRunnerProviderAuthProgress,
 		OnDisconnectExpired:    orch.onDisconnectExpired,
 		OnOwnershipLost:        orch.onRunnerOwnershipLost,
+		OnRunCursorAdvanced: func(runID string) {
+			if orch.projector != nil && runID != "" {
+				orch.projector.EvictRuns([]string{runID})
+			}
+		},
 	})
 	orch.gateway = gw
 

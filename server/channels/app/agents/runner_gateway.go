@@ -73,6 +73,7 @@ type RunnerGatewayConfig struct {
 	OnProviderAuthProgress func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
 	OnDisconnectExpired    func(ctx context.Context, envID string)
 	OnOwnershipLost        func(envID string)
+	OnRunCursorAdvanced    func(runID string)
 }
 
 type envRunKey struct {
@@ -1243,6 +1244,14 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 					seedSeq = ar.LastSeq
 				}
 				if seedSeq > lastAcked {
+					g.mu.Lock()
+					onRebased := g.cfg.OnRunCursorAdvanced
+					g.mu.Unlock()
+					if onRebased != nil {
+						// Invalidate any stale retained projector stream on this pod before accepting
+						// progress acknowledged by another owner so the next event refreshes from Postgres.
+						onRebased(ar.RunID)
+					}
 					g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
 					lastAcked = seedSeq
 				}

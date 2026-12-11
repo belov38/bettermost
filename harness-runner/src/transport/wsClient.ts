@@ -558,6 +558,18 @@ export class RunnerWsClient {
         }
         return;
       }
+      if (payload.run_id && payload.error === "event processing failed") {
+        // Transient server-side event processing error: close socket so reconnect
+        // aligns with server's last_acked_seq and replays unacknowledged frames
+        // instead of stalling subsequent frames on out_of_order_seq.
+        this.options.onAck?.(payload);
+        try {
+          this.ws?.close(1011, "transient event processing error");
+        } catch {
+          this.ws?.terminate();
+        }
+        return;
+      }
     }
 
     if (isHelloAck) {

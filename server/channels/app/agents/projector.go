@@ -937,10 +937,9 @@ func (p *Projector) PersistRunTerminal(
 	resumedFromFailover := st.resumedFromFailover
 	p.mu.Unlock()
 
-	// Only replace restored failover text when finalTextFallback is strictly longer than
-	// fullText: complete runner final_text repairs uncheckpointed prefix gaps, while a
-	// shorter last-result-only final_text (e.g. Claude steer turns) never truncates earlier output.
-	if finalTextFallback != "" && (fullText == "" || (resumedFromFailover && len(finalTextFallback) > len(fullText))) {
+	// On cross-pod failover (resumedFromFailover), the runner's final_text is the authoritative
+	// complete run response (covering both uncheckpointed prefix gaps and replay-duplicated chunks).
+	if finalTextFallback != "" && (fullText == "" || resumedFromFailover) {
 		fullText = finalTextFallback
 	}
 	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {

@@ -231,6 +231,7 @@ interface ActiveClaudeTurn {
   readonly pendingUserMessageUuids: string[];
   lastQueuedTurnCount: number;
   accumulatedUsage?: AgentTokenUsage;
+  accumulatedText: string;
   lastSuccessResult?: { readonly finalText?: string };
   abortController: AbortController;
   inputQueue: AsyncPushQueue<SDKUserMessage>;
@@ -805,6 +806,7 @@ export class ClaudeDriver implements HarnessDriver {
       assistantMessageSeq: 0,
       pendingUserMessageUuids: [],
       lastQueuedTurnCount: 0,
+      accumulatedText: "",
       abortController: new AbortController(),
       inputQueue: new AsyncPushQueue<SDKUserMessage>(),
       streamingBlocks: new Map(),
@@ -998,6 +1000,7 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.lastQueuedTurnCount = 0;
         ctx.lastSuccessResult = undefined;
         ctx.accumulatedUsage = undefined;
+        ctx.accumulatedText = "";
       }
 
       const initialUuid = crypto.randomUUID();
@@ -1369,7 +1372,8 @@ export class ClaudeDriver implements HarnessDriver {
         typeof rawMessage.queued_turn_count === "number" ? rawMessage.queued_turn_count : 0;
       ctx.lastQueuedTurnCount = queuedTurnCount;
 
-      ctx.lastSuccessResult = { ...(resultText !== undefined ? { finalText: resultText } : {}) };
+      const completeFinalText = ctx.accumulatedText || resultText;
+      ctx.lastSuccessResult = { ...(completeFinalText !== undefined ? { finalText: completeFinalText } : {}) };
 
       // Keep the input queue open until all accepted steer turns have produced their result (#2)
       if (ctx.pendingUserMessageUuids.length > 0 || queuedTurnCount > 0) {
@@ -1384,7 +1388,7 @@ export class ClaudeDriver implements HarnessDriver {
         ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
         data: {
           ...(totalUsage ? { usage: totalUsage } : {}),
-          ...(resultText !== undefined ? { final_text: resultText } : {}),
+          ...(completeFinalText !== undefined ? { final_text: completeFinalText } : {}),
         },
       });
       return "continue";
@@ -1431,6 +1435,7 @@ export class ClaudeDriver implements HarnessDriver {
             jsonInput: "",
           });
           ctx.hasStreamedOutput = true;
+          ctx.accumulatedText += block.text;
           this.emit({
             kind: "item.upsert",
             thread_id: ctx.threadId,
@@ -1467,6 +1472,7 @@ export class ClaudeDriver implements HarnessDriver {
           if (text.length === 0) return;
           ctx.hasStreamedOutput = true;
           ctx.streamedTextInCurrentMessage = true;
+          ctx.accumulatedText += text;
           const blockState = ctx.streamingBlocks.get(index);
           if (blockState) {
             blockState.text += text;
@@ -1635,6 +1641,7 @@ export class ClaudeDriver implements HarnessDriver {
             ctx.emittedAssistantTextIds.add(messageId);
           }
           ctx.hasStreamedOutput = true;
+          ctx.accumulatedText += block.text;
           this.emit({
             kind: "text.delta",
             thread_id: ctx.threadId,

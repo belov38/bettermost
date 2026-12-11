@@ -990,4 +990,66 @@ describe("RunnerWsClient", () => {
       ]);
     }
   });
+
+  it("reconnects and replays unacked frames when server returns a transient event processing failed ACK", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+
+    const ackWaiter = makeAckWaiter();
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: ["run_retry"], loadedThreadIds: ["th_1"] }),
+      onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
+    });
+    cleanups.push(() => client.stop());
+
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    const hello1 = server.received[0]!;
+    server.sendToLatest({
+      id: "ack_h1",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello1.id, acked_runs: [] },
+    });
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === hello1.id));
+
+    client.sendRunEvent({ kind: "text.delta", thread_id: "th_1", run_id: "run_retry", data: { delta: "A" } });
+    await server.waitForFrames((frames) =>
+      frames.some((f) => f.type === "runner.event" && f.payload.run_id === "run_retry"),
+    );
+    const evFrame = server.received.find((f) => f.type === "runner.event" && f.payload.run_id === "run_retry")!;
+
+    // Simulate transient server-side OnEvent failure (e.g. GetPost baseline read failed)
+    server.sendToLatest({
+      id: "ack_err",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: evFrame.id, run_id: "run_retry", error: "event processing failed" },
+    });
+
+    // Runner must reconnect, re-hello, and replay seq 1 cleanly!
+    await server.waitForFrames((frames) => frames.filter((f) => f.type === "runner.hello").length === 2);
+    const hello2 = server.received.filter((f) => f.type === "runner.hello")[1]!;
+    const beforeReplay = server.received.length;
+    server.sendToLatest({
+      id: "ack_h2",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello2.id, acked_runs: [{ run_id: "run_retry", last_acked_seq: 0 }] },
+    });
+    await server.waitForFrames(
+      (frames) => frames.slice(beforeReplay).some((f) => f.type === "runner.event" && f.seq === 1),
+    );
+  });
 });

@@ -1049,7 +1049,9 @@ describe("ClaudeDriver", () => {
       .map((e) => String(e.data.delta))
       .join("");
     expect(allText).toBe("Turn1 Turn2Steered");
-    expect(events.filter((e) => e.kind === "run.completed")).toHaveLength(1);
+    const completed = events.filter((e) => e.kind === "run.completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0]!.data.final_text).toBe("Turn1 Turn2Steered");
   });
 
   it("forces destination:'session' on acceptForSession suggestions and honors suppressAlwaysAllowRule (#8)", async () => {

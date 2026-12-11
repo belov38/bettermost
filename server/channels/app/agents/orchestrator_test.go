@@ -3965,41 +3965,42 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "hello complete world", finalPost.Message)
 
-	// Steer-turn safeguard: a shorter last-result-only final_text (e.g. Claude steer turn)
-	// must NOT truncate restored multi-turn text ("Turn1 Turn2Steered").
-	steerPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "Turn1 "})
+	// Replay-duplication repair: if Pod A checkpointed "hi" before its ACK reached the runner,
+	// replay into the restored baseline produces "hihi", and run.completed with complete
+	// final_text="hi" must repair the persisted post back to "hi".
+	dupPost, err := host.CreatePost(rctx, &model.Post{ChannelId: th.ChannelId, Message: "hi"})
 	require.NoError(t, err)
-	steerRun, err := st.SaveRun(rctx, &model.AgentRun{
+	dupRun, err := st.SaveRun(rctx, &model.AgentRun{
 		AgentThreadId:  th.Id,
 		DriverKind:     model.AgentDriverClaude,
 		Status:         model.AgentRunStatusRunning,
-		ResponsePostId: steerPost.Id,
+		ResponsePostId: dupPost.Id,
 	})
 	require.NoError(t, err)
-	steerDelta, _ := json.Marshal(RunnerEventPayload{
+	dupDelta, _ := json.Marshal(RunnerEventPayload{
 		Kind:     EventTextDelta,
 		ThreadID: th.Id,
-		RunID:    steerRun.Id,
-		Data:     json.RawMessage(`{"delta":"Turn2Steered"}`),
+		RunID:    dupRun.Id,
+		Data:     json.RawMessage(`{"delta":"hi"}`),
 	})
-	require.NoError(t, conn.WriteJSON(Envelope{ID: "s3", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 3, Payload: steerDelta}))
-	var ackS3 Envelope
-	require.NoError(t, conn.ReadJSON(&ackS3))
-	steerDone, _ := json.Marshal(RunnerEventPayload{
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "d2", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 2, Payload: dupDelta}))
+	var ackD2 Envelope
+	require.NoError(t, conn.ReadJSON(&ackD2))
+	dupDone, _ := json.Marshal(RunnerEventPayload{
 		Kind:     EventRunCompleted,
 		ThreadID: th.Id,
-		RunID:    steerRun.Id,
-		Data:     json.RawMessage(`{"final_text":"Turn2Steered"}`),
+		RunID:    dupRun.Id,
+		Data:     json.RawMessage(`{"final_text":"hi"}`),
 	})
-	require.NoError(t, conn.WriteJSON(Envelope{ID: "s4", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 4, Payload: steerDone}))
-	var ackS4 Envelope
-	require.NoError(t, conn.ReadJSON(&ackS4))
+	require.NoError(t, conn.WriteJSON(Envelope{ID: "d3", Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 3, Payload: dupDone}))
+	var ackD3 Envelope
+	require.NoError(t, conn.ReadJSON(&ackD3))
 
 	require.Eventually(t, func() bool {
-		r, gerr := st.GetRun(rctx, steerRun.Id)
+		r, gerr := st.GetRun(rctx, dupRun.Id)
 		return gerr == nil && r.Status == model.AgentRunStatusCompleted
 	}, 2*time.Second, 10*time.Millisecond)
-	finalSteerPost, err := host.GetPost(rctx, steerPost.Id)
+	finalDupPost, err := host.GetPost(rctx, dupPost.Id)
 	require.NoError(t, err)
-	assert.Equal(t, "Turn1 Turn2Steered", finalSteerPost.Message)
+	assert.Equal(t, "hi", finalDupPost.Message)
 }
