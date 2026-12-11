@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
 # Server for linux amd64/arm64: bettermost-server-<ver>-linux-<arch>.tar.gz with the
-# webapp, config, i18n, templates and fonts (layout of upstream's `make package`,
-# minus the prepackaged upstream plugins). Portable: no GNU sed needed.
+# webapp, config, i18n, templates, fonts, and the slim prepackaged Bettermost Calls
+# plugin (set SKIP_CALLS=1 to omit it). Portable: no GNU sed needed.
 . "$(dirname "$0")/lib.sh"
 cd "$ROOT/webapp"
 if [[ ${SKIP_WEBAPP:-} != 1 ]]; then log "webapp: build"; $MISE npm run build; fi
+calls_bundle=""
+if [[ ${SKIP_CALLS:-} != 1 ]]; then
+  calls_bundle=$(ls -1 "$OUT"/com.mattermost.calls-*.tar.gz 2>/dev/null | head -n1 || true)
+  if [[ -z $calls_bundle ]]; then
+    "$ROOT/release/calls.sh"
+    calls_bundle=$(ls -1 "$OUT"/com.mattermost.calls-*.tar.gz 2>/dev/null | head -n1 || true)
+  fi
+  [[ -f $calls_bundle ]] || { echo "calls bundle not found in $OUT" >&2; exit 1; }
+fi
 cd "$ROOT/server"
 log "server: cross-compile"
 $MISE make build-linux GOBIN="$PWD/bin" BUILD_ENTERPRISE=false BUILD_NUMBER="${VERSION#v}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 base=$stage/mattermost
-mkdir -p "$base/config" "$base/i18n" "$base/client" "$base/logs" "$base/bin"
+mkdir -p "$base/config" "$base/i18n" "$base/client" "$base/logs" "$base/bin" "$base/prepackaged_plugins"
 cp config/README.md "$base/config/"
 OUTPUT_CONFIG="$base/config/config.json" $MISE go run ./scripts/config_generator
 perl -0pi -e 's/"ConsoleLevel": "DEBUG"/"ConsoleLevel": "INFO"/; s|"SiteURL": "http://localhost:8065"|"SiteURL": ""|;
@@ -32,6 +41,31 @@ for arch in amd64 arm64; do
   [[ $host_os_arch == "linux_$arch" ]] && bindir=bin
   cp "$bindir/mattermost" "$bindir/mmctl" "$base/bin/"
   file "$base/bin/mattermost" | grep -q "$([[ $arch = amd64 ]] && echo x86-64 || echo aarch64)"
+  rm -f "$base/prepackaged_plugins/com.mattermost.calls.tar.gz"
+  if [[ -n $calls_bundle ]]; then
+    calls_stage="$stage/calls-$arch"
+    rm -rf "$calls_stage" && mkdir -p "$calls_stage"
+    tar -xzf "$calls_bundle" -C "$calls_stage"
+    calls_dir="$calls_stage/com.mattermost.calls"
+    target_bin="plugin-linux-$arch"
+    [[ -f "$calls_dir/server/dist/$target_bin" ]] || { echo "missing $target_bin in $calls_bundle" >&2; exit 1; }
+    for f in "$calls_dir"/server/dist/plugin-*; do
+      [[ $(basename "$f") == "$target_bin" ]] || rm -f "$f"
+    done
+    python3 -c '
+import json, sys
+p, plat, bin_path = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(p, "r", encoding="utf-8") as f:
+    m = json.load(f)
+m["server"]["executables"] = {plat: bin_path}
+m["server"]["executable"] = ""
+with open(p, "w", encoding="utf-8") as f:
+    json.dump(m, f, indent=2)
+    f.write("\n")
+' "$calls_dir/plugin.json" "linux-$arch" "server/dist/$target_bin"
+    COPYFILE_DISABLE=1 tar -C "$calls_stage" --no-xattrs -czf "$base/prepackaged_plugins/com.mattermost.calls.tar.gz" com.mattermost.calls 2>/dev/null \
+      || COPYFILE_DISABLE=1 tar -C "$calls_stage" -czf "$base/prepackaged_plugins/com.mattermost.calls.tar.gz" com.mattermost.calls
+  fi
   out="$OUT/bettermost-server-${VERSION}-linux-$arch.tar.gz"
   log "package $out"
   COPYFILE_DISABLE=1 tar -C "$stage" --no-xattrs -czf "$out" mattermost 2>/dev/null || COPYFILE_DISABLE=1 tar -C "$stage" -czf "$out" mattermost

@@ -103,6 +103,22 @@ Voice and video calls inside a multi-replica deployment need an external `rtcd` 
 - **OpenShift:** the `restricted` SCC assigns its own UID; set `server.podSecurityContext: null` and `localS3.podSecurityContext: null` (Helm merges `{}` with defaults instead of removing them).
 - **Moving to external S3 later:** run an initial sync (`rclone sync` from the versitygw Service to the new bucket), pause writes briefly (e.g. scale `server.replicas=0` or enable maintenance mode), run a final sync so no in-flight uploads are missed, then `helm upgrade --set localS3.enabled=false` with the `s3.*` values and resume replicas.
 
+## Calls (LiveKit)
+
+Bettermost server images ship the slim `com.mattermost.calls` v2 plugin prepackaged. Enable `calls.enabled=true` to wire Calls end-to-end without manual plugin uploads:
+
+- **Built-in LiveKit (`calls.livekit.mode: builtin`, default):** deploys `livekit/livekit-server` inside the release, auto-generates and preserves the API key/secret Secret (`helm.sh/resource-policy: keep`), routes Calls admin API traffic over the internal LiveKit Service, and delivers LiveKit webhooks directly to the internal Bettermost Server Service.
+  - With `calls.livekit.replicas: 1`, no Redis is needed.
+  - With `calls.livekit.replicas: 2+`, a built-in ephemeral Redis is deployed automatically for distributed room routing (set `calls.livekit.redis.externalAddress` for managed Redis HA).
+  - LiveKit pods default to `hostNetwork: true` (at most one per node; open `7882/udp` and `7881/tcp` on node firewalls) and signaling goes through `calls.livekit.ingress`. On LAN/NAT clusters without public node IPs, set `calls.livekit.rtc.useExternalIp: false`.
+- **External LiveKit (`calls.livekit.mode: external`):** connects Bettermost Calls to an existing LiveKit deployment (for example a dedicated VPS with a public IP via `plugins/calls/deploy/compose/` or LiveKit Cloud). Provide `calls.livekit.publicUrl` and `calls.livekit.existingSecret` (keys `apiKey`, `apiSecret`).
+
+See `ci/calls-builtin-ha-values.yaml` and `ci/calls-external-values.yaml` for complete examples.
+
+## Plugins
+
+Server pods mount `emptyDir` for `/mattermost/plugins` and `/mattermost/client/plugins`. Plugins uploaded via System Console or `mmctl` (enable `plugins.enableUploads: true`) are persisted in the S3 file store (`plugins/`) and synced automatically across all replicas via `pgcluster`.
+
 ## Testing the chart
 
 `deploy/charts/bettermost/tests/verify.sh` lints and renders the chart with each file in `ci/` and checks the properties above (no server PVC, soft spreading, PDB and clustering on with replicas, required values fail early). It needs `helm`, and validates against the Kubernetes schemas when `kubeconform` is installed.

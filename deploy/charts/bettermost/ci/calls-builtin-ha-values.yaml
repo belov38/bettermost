@@ -1,0 +1,19 @@
+# 2-pod HA server with built-in 2-pod LiveKit + Redis for Calls v2 and plugin uploads enabled.
+siteUrl: https://chat.example.com
+server:
+  replicas: 2
+database:
+  existingSecret: bettermost-db
+plugins:
+  enableUploads: true
+calls:
+  enabled: true
+  livekit:
+    mode: builtin
+    replicas: 2
+    ingress:
+      enabled: true
+      className: nginx
+      host: lk.example.com
+      tls:
+        secretName: lk-example-com-tls

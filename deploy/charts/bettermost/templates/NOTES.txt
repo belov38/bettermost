@@ -3,6 +3,9 @@ Bettermost {{ .Chart.AppVersion }} is installing as {{ include "bettermost.serve
 Server replicas: {{ if .Values.hpa.enabled }}{{ .Values.hpa.minReplicas }}-{{ .Values.hpa.maxReplicas }} (HPA){{ else }}{{ .Values.server.replicas }}{{ end }}
 Cluster mode:    {{ include "bettermost.clusterEnabled" . }}
 File store:      {{ if .Values.localS3.enabled }}built-in versitygw ({{ include "bettermost.s3Name" . }}:{{ .Values.localS3.port }}, bucket {{ .Values.localS3.bucket }}){{ else }}external S3 ({{ .Values.s3.endpoint }}/{{ .Values.s3.bucket }}){{ end }}
+{{- if .Values.calls.enabled }}
+Calls (LiveKit): {{ if eq .Values.calls.livekit.mode "builtin" }}built-in ({{ .Values.calls.livekit.replicas }} replica(s), public {{ include "bettermost.livekitPublicUrl" . }}){{ else }}external ({{ include "bettermost.livekitPublicUrl" . }}){{ end }}
+{{- end }}
 
 Watch the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "bettermost.serverName" . }}

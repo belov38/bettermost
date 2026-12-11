@@ -1,0 +1,77 @@
+{{- if eq (include "bettermost.livekitRedisBuiltin" .) "true" }}
+# Single-instance ephemeral Redis for built-in multi-replica LiveKit room routing.
+# For production LiveKit HA that survives Redis restarts, point
+# calls.livekit.redis.externalAddress at a managed Redis.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "bettermost.livekitRedisName" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: livekit-redis
+spec:
+  replicas: 1
+  # Never run two independent ephemeral Redis pods at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "bettermost.livekitRedisSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bettermost.livekitRedisSelectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: redis
+          image: {{ printf "%s:%s" .Values.calls.livekit.redis.image.repository .Values.calls.livekit.redis.image.tag }}
+          imagePullPolicy: {{ .Values.calls.livekit.redis.image.pullPolicy }}
+          args:
+            - "--save"
+            - ""
+            - "--appendonly"
+            - "no"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          {{- with .Values.calls.livekit.redis.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "bettermost.livekitRedisName" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: livekit-redis
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bettermost.livekitRedisSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+      protocol: TCP
+{{- end }}

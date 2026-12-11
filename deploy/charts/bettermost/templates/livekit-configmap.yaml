@@ -1,0 +1,35 @@
+{{- if eq (include "bettermost.callsBuiltin" .) "true" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bettermost.livekitName" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+data:
+  livekit.yaml: |
+    port: {{ int .Values.calls.livekit.port }}
+    bind_addresses:
+      - "0.0.0.0"
+    logging:
+      level: {{ .Values.calls.livekit.logLevel }}
+    rtc:
+      tcp_port: {{ int .Values.calls.livekit.rtc.tcpPort }}
+      udp_port: {{ int .Values.calls.livekit.rtc.udpPort }}
+      use_ice_lite: {{ .Values.calls.livekit.rtc.useIceLite }}
+      use_external_ip: {{ .Values.calls.livekit.rtc.useExternalIp }}
+      {{- if .Values.calls.livekit.rtc.nodeIp }}
+      node_ip: {{ .Values.calls.livekit.rtc.nodeIp | quote }}
+      {{- end }}
+      {{- with .Values.calls.livekit.rtc.turnServers }}
+      turn_servers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- with (include "bettermost.livekitRedisAddress" .) }}
+    redis:
+      address: {{ . | quote }}
+    {{- end }}
+    webhook:
+      api_key: {{ .Values.calls.livekit.webhookApiKey | quote }}
+      urls:
+        - {{ include "bettermost.livekitWebhookUrl" . | quote }}
+{{- end }}

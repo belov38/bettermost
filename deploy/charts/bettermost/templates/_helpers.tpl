@@ -25,6 +25,14 @@
 {{- printf "%s-s3" (include "bettermost.fullname" .) }}
 {{- end }}
 
+{{- define "bettermost.livekitName" -}}
+{{- printf "%s-livekit" (include "bettermost.fullname" .) }}
+{{- end }}
+
+{{- define "bettermost.livekitRedisName" -}}
+{{- printf "%s-lk-redis" (include "bettermost.fullname" .) }}
+{{- end }}
+
 {{- define "bettermost.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" | quote }}
 app.kubernetes.io/name: {{ include "bettermost.name" . | quote }}
@@ -46,6 +54,18 @@ app.kubernetes.io/component: server
 app.kubernetes.io/name: {{ include "bettermost.name" . | quote }}
 app.kubernetes.io/instance: {{ .Release.Name | quote }}
 app.kubernetes.io/component: s3
+{{- end }}
+
+{{- define "bettermost.livekitSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "bettermost.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+app.kubernetes.io/component: livekit
+{{- end }}
+
+{{- define "bettermost.livekitRedisSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "bettermost.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+app.kubernetes.io/component: livekit-redis
 {{- end }}
 
 {{- define "bettermost.serviceAccountName" -}}
@@ -95,6 +115,64 @@ app.kubernetes.io/component: s3
 {{- .Values.agents.runnerWsEndpointUrl | trim }}
 {{- end }}
 
+{{- define "bettermost.callsBuiltin" -}}
+{{- if and .Values.calls.enabled (eq .Values.calls.livekit.mode "builtin") }}true{{ end }}
+{{- end }}
+
+{{- define "bettermost.livekitSecretName" -}}
+{{- if eq (include "bettermost.callsBuiltin" .) "true" }}
+{{- default (include "bettermost.livekitName" .) .Values.calls.livekit.existingSecret }}
+{{- else }}
+{{- .Values.calls.livekit.existingSecret }}
+{{- end }}
+{{- end }}
+
+{{- define "bettermost.livekitPublicUrl" -}}
+{{- $explicit := .Values.calls.livekit.publicUrl | trim }}
+{{- if $explicit }}
+{{- $explicit }}
+{{- else if and (eq (include "bettermost.callsBuiltin" .) "true") .Values.calls.livekit.ingress.enabled .Values.calls.livekit.ingress.host }}
+{{- if .Values.calls.livekit.ingress.tls.secretName }}wss://{{ .Values.calls.livekit.ingress.host }}{{ else }}ws://{{ .Values.calls.livekit.ingress.host }}{{ end }}
+{{- end }}
+{{- end }}
+
+{{- define "bettermost.livekitPrivateUrl" -}}
+{{- $explicit := .Values.calls.livekit.privateUrl | trim }}
+{{- if $explicit }}
+{{- $explicit }}
+{{- else if eq (include "bettermost.callsBuiltin" .) "true" }}
+{{- printf "http://%s.%s.svc.cluster.local:%d" (include "bettermost.livekitName" .) .Release.Namespace (int .Values.calls.livekit.port) }}
+{{- end }}
+{{- end }}
+
+{{- define "bettermost.livekitWebhookUrl" -}}
+{{- $explicit := .Values.calls.livekit.webhookUrl | trim }}
+{{- if $explicit }}
+{{- $explicit }}
+{{- else }}
+{{- printf "http://%s.%s.svc.cluster.local:%d/plugins/com.mattermost.calls/livekit-webhook" (include "bettermost.serverName" .) .Release.Namespace (int .Values.service.port) }}
+{{- end }}
+{{- end }}
+
+{{- define "bettermost.livekitRedisBuiltin" -}}
+{{- if and (eq (include "bettermost.callsBuiltin" .) "true") (not (.Values.calls.livekit.redis.externalAddress | trim)) }}
+{{- if kindIs "bool" .Values.calls.livekit.redis.enabled }}
+{{- if .Values.calls.livekit.redis.enabled }}true{{ end }}
+{{- else if gt (int .Values.calls.livekit.replicas) 1 }}
+{{- "true" }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "bettermost.livekitRedisAddress" -}}
+{{- $ext := .Values.calls.livekit.redis.externalAddress | trim }}
+{{- if $ext }}
+{{- $ext }}
+{{- else if eq (include "bettermost.livekitRedisBuiltin" .) "true" }}
+{{- printf "%s.%s.svc.cluster.local:6379" (include "bettermost.livekitRedisName" .) .Release.Namespace }}
+{{- end }}
+{{- end }}
+
 {{/* Fails rendering early with a readable message when required values are missing. */}}
 {{- define "bettermost.validate" -}}
 {{- if not .Values.database.existingSecret }}
@@ -122,6 +200,27 @@ app.kubernetes.io/component: s3
 {{- end }}
 {{- else if not (hasPrefix "https://" (.Values.siteUrl | trim)) }}
 {{- fail "agents.enabled requires either an https:// siteUrl or an explicit wss:// agents.runnerWsEndpointUrl" }}
+{{- end }}
+{{- end }}
+{{- if .Values.calls.enabled }}
+{{- if not (has .Values.calls.livekit.mode (list "builtin" "external")) }}
+{{- fail "calls.livekit.mode must be either \"builtin\" or \"external\"" }}
+{{- end }}
+{{- $lkPub := include "bettermost.livekitPublicUrl" . | trim }}
+{{- if not $lkPub }}
+{{- fail "calls.enabled requires calls.livekit.publicUrl (or calls.livekit.ingress.enabled + host when mode is builtin)" }}
+{{- end }}
+{{- if not (or (hasPrefix "wss://" $lkPub) (hasPrefix "ws://" $lkPub)) }}
+{{- fail "calls.livekit.publicUrl must start with wss:// or ws://" }}
+{{- end }}
+{{- if and (eq .Values.calls.livekit.mode "external") (not .Values.calls.livekit.existingSecret) }}
+{{- fail "calls.livekit.existingSecret is required when calls.livekit.mode is external" }}
+{{- end }}
+{{- if and (eq .Values.calls.livekit.mode "builtin") (gt (int .Values.calls.livekit.replicas) 1) (not (include "bettermost.livekitRedisAddress" .)) }}
+{{- fail "calls.livekit.replicas > 1 requires Redis (keep calls.livekit.redis.enabled unset/true or set calls.livekit.redis.externalAddress)" }}
+{{- end }}
+{{- if and (eq .Values.calls.livekit.mode "builtin") .Values.calls.livekit.ingress.enabled (not .Values.calls.livekit.ingress.host) }}
+{{- fail "calls.livekit.ingress.host is required when calls.livekit.ingress.enabled is true" }}
 {{- end }}
 {{- end }}
 {{- end }}

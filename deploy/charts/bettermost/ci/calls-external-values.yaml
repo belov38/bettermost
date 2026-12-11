@@ -1,0 +1,12 @@
+# 2-pod HA server wired to an external LiveKit server (e.g. dedicated VPS with public IP).
+siteUrl: https://chat.example.com
+server:
+  replicas: 2
+database:
+  existingSecret: bettermost-db
+calls:
+  enabled: true
+  livekit:
+    mode: external
+    publicUrl: wss://lk.example.com
+    existingSecret: external-livekit-keys
