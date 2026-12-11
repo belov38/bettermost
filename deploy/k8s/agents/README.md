@@ -36,7 +36,7 @@ This directory contains production-ready Kubernetes / k3s manifests for isolatin
        "K8s": {
          "Enable": true,
          "Namespace": "bettermost-runners",
-         "RunnerImage": "ghcr.io/bettermost/bettermost-runner:latest",
+         "RunnerImage": "ghcr.io/belov38/bettermost-runner:latest",
          "ImagePullPolicy": "IfNotPresent",
          "RuntimeClassName": "",
          "StorageClassName": "",

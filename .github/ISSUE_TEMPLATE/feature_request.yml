@@ -1,0 +1,45 @@
+name: Feature request
+description: Propose a new feature or improvement for Bettermost
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: checkboxes
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I have searched [existing issues](https://github.com/belov38/bettermost/issues) and did not find a matching request.
+          required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Area
+      options:
+        - Server / API
+        - Webapp
+        - Desktop
+        - Mobile (iOS / Android)
+        - Native AI Agents / Runner
+        - Calls v2 / LiveKit
+        - Push Proxy / Notifications
+        - Docker / Kubernetes / Helm Deployment
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What problem are you trying to solve, or what workflow would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

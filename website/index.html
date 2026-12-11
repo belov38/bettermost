@@ -4,7 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bettermost — Open-Source Self-Hosted Team Messaging &amp; Native AI Agents</title>
-  <meta name="description" content="Bettermost is an open-source, self-hosted team messaging platform with voice calls and native isolated AI coding agents. 100% AGPL/Apache-2.0, zero telemetry.">
+  <meta name="description" content="Bettermost is an open-source, self-hosted team messaging platform with voice messages, LiveKit Calls v2, native isolated AI agents (Codex, Claude Code, OpenCode, Antigravity), OIDC SSO, and PostgreSQL-only HA. 100% AGPL/Apache-2.0, zero default telemetry.">
+  <meta name="theme-color" content="#15112E">
+  <meta property="og:title" content="Bettermost — Open-Source Self-Hosted Team Messaging &amp; Native AI Agents">
+  <meta property="og:description" content="Self-hosted team chat, LiveKit Calls v2, voice messages, isolated per-user AI coding agents, built-in OIDC SSO, and leaderless PostgreSQL-only HA.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://bettermost.org/">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -32,14 +37,16 @@
   <main>
     <section class="hero">
       <div class="container">
-        <div class="badge">v0.2.0 Released &middot; AGPL v3 / Apache 2.0</div>
+        <a class="badge" href="https://github.com/belov38/bettermost/releases/tag/v0.3.0" target="_blank" rel="noopener">
+          v0.3.0 Released &middot; AGPL v3 / Apache 2.0
+        </a>
         <h1>Team messaging built for <span class="accent">humans and AI agents</span></h1>
         <p class="lead">
-          Open-source, self-hosted chat, voice calls, and isolated per-user AI agents (Codex, Claude Code, OpenCode) in one unified platform — with zero vendor lock-in and zero default telemetry.
+          Open-source, self-hosted chat, voice messages, LiveKit Calls v2, and isolated per-user AI agents (Codex, Claude Code, OpenCode, Antigravity) — with built-in OIDC SSO, leaderless PostgreSQL-only HA, and zero default telemetry.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="#downloads">Download Clients</a>
-          <a class="btn btn-secondary" href="#self-host">Self-Host with Docker</a>
+          <a class="btn btn-primary" href="#self-host">Self-Host Now</a>
+          <a class="btn btn-secondary" href="#downloads">Download Clients</a>
           <a class="btn btn-secondary" href="https://github.com/belov38/bettermost" target="_blank" rel="noopener">View Source</a>
         </div>
         <div class="code-pill">
@@ -60,21 +67,42 @@
             <span class="tag tag-mint">Native AI Agents</span>
             <h3>Isolated Sandboxes per User</h3>
             <p>
-              Run Codex, Claude Code, and OpenCode natively inside channels, DMs, and scheduled jobs. Each employee gets an isolated Kubernetes StatefulSet or Docker container with automatic idle suspend and System Console access control.
+              Run Codex, Claude Code, OpenCode, and Google Antigravity natively in DMs, <code>@mention</code> channel threads, and scheduled jobs. Each user gets an isolated Kubernetes StatefulSet (with optional gVisor or Kata) or Docker container with automatic idle suspend and cross-pod leaderless routing.
             </p>
           </div>
           <div class="card">
-            <span class="tag">Team Messaging &amp; Calls</span>
-            <h3>Channels, Threads &amp; Voice</h3>
+            <span class="tag">Messaging, Voice &amp; Calls v2</span>
+            <h3>Channels, Voice Messages &amp; LiveKit</h3>
             <p>
-              Real-time channels, threaded discussions, file search, markdown, interactive HTML widgets, and self-hosted WebRTC voice calls via the open-source Calls plugin — backed by PostgreSQL 18.
+              Real-time channels, threaded discussions, messenger-style voice messages with waveform playback, interactive HTML widgets, and prepackaged Calls v2 (voice, video, screen sharing) powered by LiveKit — backed by PostgreSQL 18.
+            </p>
+          </div>
+          <div class="card">
+            <span class="tag tag-mint">Cloud-Native HA</span>
+            <h3>PostgreSQL-Only Clustering &amp; Helm</h3>
+            <p>
+              Stateless server pods with stdout-only logging and leaderless multi-replica HA over PostgreSQL <code>LISTEN/NOTIFY</code> — no Redis or gossip ports required. Ships with a portable Helm chart featuring built-in <code>versitygw</code> S3 (or AWS S3 / R2 / GCS) and built-in or external LiveKit.
+            </p>
+          </div>
+          <div class="card">
+            <span class="tag">Auth &amp; Onboarding</span>
+            <h3>Built-In OIDC SSO &amp; QR Sign-In</h3>
+            <p>
+              Connect Keycloak, Google, Microsoft Entra ID, or GitLab via OpenID Connect with zero license gates. Add servers and sign in on mobile effortlessly with reusable server/team invite QR codes and single-use workstation-to-mobile QR login.
             </p>
           </div>
           <div class="card">
             <span class="tag tag-mint">Privacy First</span>
             <h3>Zero Default Telemetry</h3>
             <p>
-              All data stays on your server. Diagnostics, crash reporting, and external update pings are off by default. Optional push notifications via <code>push.bettermost.org</code> support ID-Only mode so message text never leaves your server.
+              All data stays on your server. Diagnostics, crash reporting, and external update pings are off by default. Optional push delivery via <code>push.bettermost.org</code> uses ID-Only mode (<code>id_loaded</code>) so message text never leaves your server.
+            </p>
+          </div>
+          <div class="card">
+            <span class="tag">100% Open Source</span>
+            <h3>Unified Monorepo, No Gates</h3>
+            <p>
+              Server, React webapp, Electron desktop, React Native mobile, Calls v2, Push Proxy, Helm chart, and AI Agent runner live in one repository under AGPL v3 / Apache 2.0 — with no Source Available or proprietary enterprise code.
             </p>
           </div>
         </div>
@@ -85,44 +113,44 @@
       <div class="container">
         <h2 class="section-title">Downloads</h2>
         <p class="section-sub">
-          Signed desktop installers, mobile apps, server binaries, and multi-arch container images are published with verified <code>SHA256SUMS</code> on GitHub Releases.
+          Signed desktop installers, mobile builds, server binaries, and multi-arch container images are published with verified <code>SHA256SUMS</code> on GitHub Releases.
         </p>
         <div class="grid-3">
           <div class="card">
             <span class="tag tag-mint">Desktop</span>
             <h3>macOS, Windows &amp; Linux</h3>
             <ul>
-              <li>macOS (`.dmg`, `.zip`) — Apple Silicon, Intel &amp; Universal, Developer ID signed &amp; notarized</li>
-              <li>Windows (`.msi`, `.zip`) — x64 &amp; ARM64, Authenticode signed</li>
-              <li>Linux (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`) — x64 &amp; ARM64</li>
+              <li>macOS (<code>.dmg</code>, <code>.zip</code>) — Apple Silicon, Intel &amp; Universal, Developer ID signed &amp; notarized</li>
+              <li>Windows (<code>.msi</code>, <code>.zip</code>) — x64 &amp; ARM64, Authenticode signed</li>
+              <li>Linux (<code>.deb</code>, <code>.rpm</code>, <code>.AppImage</code>, <code>.tar.gz</code>) — x64 &amp; ARM64</li>
             </ul>
-            <p style="margin-top: 16px;">
+            <div class="card-footer">
               <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/releases/latest" target="_blank" rel="noopener">Get Desktop Releases &rarr;</a>
-            </p>
+            </div>
           </div>
           <div class="card">
             <span class="tag">Mobile</span>
             <h3>iOS &amp; Android</h3>
             <ul>
-              <li>Full channel, thread, voice call, and native AI Agent support</li>
-              <li>Signed Android APK available on GitHub Releases</li>
-              <li>iOS TestFlight &amp; App Store / Google Play builds rolling out</li>
+              <li>Full channel, thread, voice message, Calls v2, in-app QR scanner &amp; sign-in, and native AI Agent support</li>
+              <li>Signed Android APK on GitHub Releases (plus RuStore alpha builds; opt-in RuStore Push &amp; Huawei Push Kit)</li>
+              <li>Automated iOS TestFlight builds; App Store &amp; Google Play releases rolling out</li>
             </ul>
-            <p style="margin-top: 16px;">
+            <div class="card-footer">
               <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/releases/latest" target="_blank" rel="noopener">Get Mobile Builds &rarr;</a>
-            </p>
+            </div>
           </div>
           <div class="card">
-            <span class="tag tag-mint">Server &amp; Runner</span>
-            <h3>Docker &amp; Linux Binaries</h3>
+            <span class="tag tag-mint">Server &amp; Deploy</span>
+            <h3>Docker, Helm &amp; Linux Tarballs</h3>
             <ul>
-              <li>Server: <code>ghcr.io/belov38/bettermost:latest</code> (amd64 &amp; arm64)</li>
-              <li>AI Agent Runner: <code>ghcr.io/belov38/bettermost-runner:latest</code></li>
-              <li>Push Proxy &amp; Calls plugin tarballs on GitHub Releases</li>
+              <li>Server image: <code>ghcr.io/belov38/bettermost:latest</code> (and <code>:nightly</code>), amd64 &amp; arm64, with webapp &amp; prepackaged Calls v2</li>
+              <li>Portable Kubernetes Helm chart (<code>deploy/charts/bettermost</code>) &amp; Docker Compose (<code>deploy/docker</code>)</li>
+              <li>Server, Push Proxy, and standalone Calls v2 tarballs + <code>SHA256SUMS</code> on GitHub Releases</li>
             </ul>
-            <p style="margin-top: 16px;">
+            <div class="card-footer">
               <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/releases/latest" target="_blank" rel="noopener">All Release Assets &rarr;</a>
-            </p>
+            </div>
           </div>
         </div>
       </div>
@@ -132,20 +160,63 @@
       <div class="container">
         <h2 class="section-title">Quick Self-Host Setup</h2>
         <p class="section-sub">
-          Deploy Bettermost Server with PostgreSQL 18 and connect to our stateless push relay (<code>https://push.bettermost.org</code>) in ID-Only privacy mode — or host your own <code>bettermost-push-proxy</code>.
+          Start a single node in minutes with Docker Compose, or deploy stateless multi-replica HA on Kubernetes with the portable Helm chart.
         </p>
         <div class="grid-2">
           <div class="card">
-            <h3>Container Images</h3>
-            <pre>docker pull ghcr.io/belov38/bettermost:latest
-docker pull ghcr.io/belov38/bettermost-runner:latest
-docker pull ghcr.io/belov38/bettermost-push-proxy:latest</pre>
+            <span class="tag tag-mint">Docker Compose &middot; Single Node</span>
+            <h3>Run with PostgreSQL 18</h3>
+            <p class="card-desc">
+              Runs <code>ghcr.io/belov38/bettermost:v0.3.0</code> (server, webapp &amp; Calls v2) with PostgreSQL 18, DB-backed config, and optional ID-Only push notifications.
+            </p>
+            <pre><code>git clone --depth 1 https://github.com/belov38/bettermost.git
+cd bettermost/deploy/docker
+cp .env.example .env   # set POSTGRES_PASSWORD &amp; BETTERMOST_SITE_URL
+docker compose up -d</code></pre>
+            <div class="card-footer">
+              <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/tree/main/deploy/docker" target="_blank" rel="noopener">Docker Compose Guide &rarr;</a>
+            </div>
           </div>
           <div class="card">
-            <h3>Recommended Push Settings</h3>
-            <pre>MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS=true
+            <span class="tag">Kubernetes &middot; Single Pod or HA</span>
+            <h3>Portable Helm Chart</h3>
+            <p class="card-desc">
+              Stateless server pods, PostgreSQL-only HA (<code>--set server.replicas=3</code>), built-in <code>versitygw</code> S3 or external S3, plus optional LiveKit Calls &amp; AI Agents.
+            </p>
+            <pre><code>kubectl create namespace chat
+kubectl -n chat create secret generic bettermost-db \
+  --from-literal=uri='postgres://user:pass@pg-host:5432/bettermost?sslmode=require'
+
+helm install chat deploy/charts/bettermost -n chat \
+  --set database.existingSecret=bettermost-db \
+  --set siteUrl=https://chat.example.com</code></pre>
+            <div class="card-footer">
+              <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/tree/main/deploy/charts/bettermost" target="_blank" rel="noopener">Helm Chart Docs &rarr;</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2 grid-gap-top">
+          <div class="card">
+            <h3>Recommended Push Relay Settings</h3>
+            <p class="card-desc">
+              Use the stateless relay at <code>https://push.bettermost.org</code> in ID-Only mode (message text stays on your server), or run your own <code>push-proxy</code>.
+            </p>
+            <pre><code>MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS=true
 MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER=https://push.bettermost.org
-MM_EMAILSETTINGS_PUSHNOTIFICATIONCONTENTS=id_loaded</pre>
+MM_EMAILSETTINGS_PUSHNOTIFICATIONCONTENTS=id_loaded</code></pre>
+          </div>
+          <div class="card">
+            <h3>Release Channels &amp; Images</h3>
+            <p class="card-desc">
+              Multi-arch server images (<code>linux/amd64</code>, <code>linux/arm64</code>) are published on GHCR for stable releases and daily <code>main</code> nightlies.
+            </p>
+            <pre><code># Stable release (recommended)
+docker pull ghcr.io/belov38/bettermost:v0.3.0
+docker pull ghcr.io/belov38/bettermost:latest
+
+# Daily prerelease from main
+docker pull ghcr.io/belov38/bettermost:nightly</code></pre>
           </div>
         </div>
       </div>
@@ -161,6 +232,7 @@ MM_EMAILSETTINGS_PUSHNOTIFICATIONCONTENTS=id_loaded</pre>
         <a href="/about">About</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="/terms">Terms of Service</a>
+        <a href="https://github.com/belov38/bettermost/releases" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/belov38/bettermost/issues" target="_blank" rel="noopener">Support</a>
         <a href="https://github.com/belov38/bettermost" target="_blank" rel="noopener">GitHub</a>
       </div>
