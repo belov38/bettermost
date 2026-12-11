@@ -86,11 +86,14 @@ export function isSecureUrl(url: string) {
 }
 
 // useHttp never downgrades a URL that explicitly uses https.
+// A scheme-less "host:port" would otherwise be parsed by url-parse as scheme "host:".
 export function sanitizeUrl(url: string, useHttp = false) {
+    const hasExplicitScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(url);
     let preUrl = urlParse(url, true);
-    let protocol = useHttp && preUrl.protocol !== 'https:' ? 'http:' : preUrl.protocol;
+    const explicitProtocol = hasExplicitScheme ? preUrl.protocol : '';
+    let protocol = useHttp && explicitProtocol !== 'https:' ? 'http:' : explicitProtocol;
 
-    if (!preUrl.host || preUrl.protocol === 'file:') {
+    if (!hasExplicitScheme || !preUrl.host || preUrl.protocol === 'file:') {
         preUrl = urlParse('https://' + stripTrailingSlashes(url), true);
     }
 
