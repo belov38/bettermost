@@ -1610,3 +1610,93 @@ func TestFailoverFirstEventFailureRetainsBaselineCursor(t *testing.T) {
 	assert.Empty(t, ack7OK.Error)
 	assert.Equal(t, int64(7), ack7OK.AckSeq)
 }
+
+func TestRunnerGatewayDisconnectAfterRemoteOwnershipTakeoverDoesNotDeadlock(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-disconnect-ownership-lost",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	var lostCount atomic.Int32
+	lostCh := make(chan string, 1)
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:                 st,
+		Logger:                logger,
+		NodeID:                "node-A",
+		DisconnectGracePeriod: 5 * time.Second,
+		OnOwnershipLost: func(envID string) {
+			lostCount.Add(1)
+			select {
+			case lostCh <- envID:
+			default:
+			}
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+
+	// Record an active sequence cursor on node-A so we can verify ownership-loss clears it.
+	gw.seqs.record(env.Id, "run-active-1", 4, false, time.Now())
+
+	// Node-B claims ownership in PostgreSQL BEFORE node-A's socket closes.
+	_, err = st.ClaimEnvironmentOwnership(rctx, env.Id, "node-B", tokenHash, model.AgentEnvStatusReady, model.GetMillis())
+	require.NoError(t, err)
+
+	// Closing node-A's socket triggers handleDisconnect while holding envMutex(env.Id).
+	// UpdateEnvironmentStatusIfOwnerMatches returns updated=false -> must call notifyOwnershipLostLocked
+	// without self-deadlocking envMutex, cancel the grace timer, clear active seqs, and fire OnOwnershipLost.
+	require.NoError(t, conn.Close())
+
+	select {
+	case lostEnvID := <-lostCh:
+		assert.Equal(t, env.Id, lostEnvID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleDisconnect deadlocked or failed to invoke OnOwnershipLost after remote takeover")
+	}
+
+	assert.Equal(t, int32(1), lostCount.Load())
+
+	// Verify envMutex(env.Id) is released (can be acquired immediately) and grace timer + active seqs are cleared.
+	lockAcquired := make(chan struct{})
+	go func() {
+		emu := gw.envMutex(env.Id)
+		emu.Lock()
+		emu.Unlock()
+		close(lockAcquired)
+	}()
+	select {
+	case <-lockAcquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("envMutex remained locked after handleDisconnect")
+	}
+
+	gw.mu.Lock()
+	_, hasGraceTimer := gw.graceTimers[env.Id]
+	gw.mu.Unlock()
+	assert.False(t, hasGraceTimer, "grace timer must be canceled when ownership was already lost")
+
+	gw.seqs.mu.Lock()
+	_, hasActiveSeq := gw.seqs.active[envRunKey{envID: env.Id, runID: "run-active-1"}]
+	gw.seqs.mu.Unlock()
+	assert.False(t, hasActiveSeq, "stale active seq cursor must be cleared when ownership was lost")
+}

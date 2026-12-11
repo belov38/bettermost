@@ -551,22 +551,22 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 		prev         *runnerConn
 		claimedEpoch int64
 	)
+	releaseClaim := func() {
+		if claimedEpoch > 0 && g.cfg.Store != nil {
+			_, _ = g.cfg.Store.UpdateEnvironmentStatusIfOwnerMatches(
+				rctx, conn.envID, g.cfg.NodeID, claimedEpoch, model.AgentEnvStatusDegraded, 0,
+			)
+		}
+	}
 	for {
 		g.mu.Lock()
 		if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
 			g.mu.Unlock()
+			releaseClaim()
 			return false
 		}
 		policyEpoch := g.accessSweepEpoch
 		g.mu.Unlock()
-
-		releaseClaim := func() {
-			if claimedEpoch > 0 && g.cfg.Store != nil {
-				_, _ = g.cfg.Store.UpdateEnvironmentStatusIfOwnerMatches(
-					rctx, conn.envID, g.cfg.NodeID, claimedEpoch, model.AgentEnvStatusDegraded, 0,
-				)
-			}
-		}
 
 		if g.cfg.IsUserAllowed != nil && !g.cfg.IsUserAllowed(rctx, conn.ownerUserID) {
 			releaseClaim()
@@ -1621,7 +1621,7 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 			delete(g.graceTimers, envID)
 		}
 		g.mu.Unlock()
-		g.notifyOwnershipLost(envID, expectedEpoch)
+		g.notifyOwnershipLostLocked(envID, expectedEpoch)
 		return
 	}
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
