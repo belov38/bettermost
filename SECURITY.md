@@ -1,25 +1,35 @@
-Security
-========
+# Security Policy
 
-Safety and data security is of the utmost priority for the Mattermost community. If you are a security researcher and have discovered a security vulnerability in our codebase, we would appreciate your help in disclosing it to us in a responsible manner.
+## Reporting a Vulnerability
 
-Reporting security issues
--------------------------
+**Please do not report security vulnerabilities through public GitHub issues.**
 
-**Please do not use GitHub issues for security-sensitive communication.**
+To report a vulnerability in Bettermost (server, webapp, mobile, desktop, `harness-runner`, `push-proxy`, Calls plugin, Helm chart, or `push.bettermost.org`), please use one of the following private channels:
 
-Security issues in the community test server, any of the open source codebases maintained by Mattermost, or any of our commercial offerings should be reported via email to [responsibledisclosure@mattermost.com](mailto:responsibledisclosure@mattermost.com). Mattermost is committed to working together with researchers and keeping them updated throughout the patching process. Researchers who responsibly report valid security issues will be publicly credited for their efforts (if they so choose).
+1. **GitHub Security Advisories (Preferred):** [Report a vulnerability privately](https://github.com/belov38/bettermost/security/advisories/new) on the Bettermost repository.
+2. **Email:** Send details to [support@bettermost.org](mailto:support@bettermost.org).
 
-For a more detailed description of the disclosure process and a list of researchers who have previously contributed to the disclosure program, see [Report a Security Vulnerability](https://mattermost.com/security-vulnerability-report/) on the Mattermost website.
+Please include:
 
-Security updates
-----------------
+- A clear description of the vulnerability and its potential impact.
+- The affected component(s) and version/tag (or commit SHA).
+- Minimal steps to reproduce or a proof of concept.
+- Any suggested mitigations or patches, if available.
 
-Mattermost has a mandatory upgrade policy, and updates are only provided for the latest 3 releases and the current Extended Support Release (ESR). Critical updates are delivered as dot releases. Details on security updates are announced 30 days after the availability of the update.
+We aim to acknowledge reports promptly, coordinate remediation, and credit reporters in the release advisory unless anonymity is requested.
 
-For more details about the security content of past releases, see the [Security Updates](https://mattermost.com/security-updates/) page on the Mattermost website. For timely notifications about new security updates, subscribe to the [Security Bulletins Mailing List](https://mattermost.com/security-updates/#sign-up).
+## Supported Versions
 
-Contributing to this policy
----------------------------
+Security fixes are applied to `main` (built daily as `:nightly`) and shipped in the latest stable release series on [GitHub Releases](https://github.com/belov38/bettermost/releases):
 
-If you have feedback or suggestions on improving this policy document, please [create an issue](https://github.com/mattermost/mattermost-server/issues/new).
+| Channel / Version | Supported |
+| --- | --- |
+| Latest stable (`v0.3.x`) | Yes |
+| Daily `nightly` (`main`) | Yes |
+| Older minor releases (`< v0.3.0`) | No — upgrade to latest stable |
+
+## Upstream Security Advisories
+
+Bettermost is an independent fork of Mattermost. Upstream security advisories are monitored via [`UPSTREAM.yaml`](UPSTREAM.yaml) and `tools/check-upstream.py`, and applicable fixes are ported to Bettermost on a best-effort basis.
+
+If you discover a vulnerability that originates in upstream Mattermost, please also consider reporting it to Mattermost via their [Responsible Disclosure Policy](https://mattermost.com/security-vulnerability-report/).

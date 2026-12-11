@@ -1,0 +1,63 @@
+# Bettermost single-node Docker Compose deployment.
+#
+# Quick start:
+#   cp .env.example .env    # edit BETTERMOST_DOMAIN and POSTGRES_PASSWORD
+#   docker compose up -d
+#
+# For multi-replica HA, built-in S3, LiveKit Calls, or Kubernetes AI Agents,
+# use the Helm chart in deploy/charts/bettermost instead.
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bettermost}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-bettermost}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bettermost} -d ${POSTGRES_DB:-bettermost}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  bettermost:
+    image: ghcr.io/belov38/bettermost:${BETTERMOST_IMAGE_TAG:-v0.3.0}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${BETTERMOST_PORT:-8065}:8065"
+    environment:
+      TZ: ${TZ:-UTC}
+      MM_SERVICESETTINGS_SITEURL: ${BETTERMOST_SITE_URL:-http://localhost:8065}
+      MM_SERVICESETTINGS_LISTENADDRESS: ":8065"
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      # Pass password via PGPASSWORD so special characters (%, @, :, /, #) never break URI parsing.
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MM_SQLSETTINGS_DATASOURCE: postgres://${POSTGRES_USER:-bettermost}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
+      # Store System Console configuration in PostgreSQL alongside data.
+      MM_CONFIG: postgres://${POSTGRES_USER:-bettermost}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
+      # Optional: stateless mobile push relay in ID-Only privacy mode.
+      MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS: ${BETTERMOST_SEND_PUSH:-true}
+      MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER: ${BETTERMOST_PUSH_SERVER:-https://push.bettermost.org}
+      MM_EMAILSETTINGS_PUSHNOTIFICATIONCONTENTS: ${BETTERMOST_PUSH_CONTENTS:-id_loaded}
+      MM_PLUGINSETTINGS_ENABLEUPLOADS: ${BETTERMOST_ENABLE_PLUGIN_UPLOADS:-true}
+    volumes:
+      - bettermost_data:/mattermost/data
+      - bettermost_plugins:/mattermost/plugins
+      - bettermost_client_plugins:/mattermost/client/plugins
+
+volumes:
+  postgres_data:
+  bettermost_data:
+  bettermost_plugins:
+  bettermost_client_plugins:

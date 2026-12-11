@@ -1,64 +1,74 @@
 name: Bug report
-description: Create a report about an issue you found
+description: Report a bug in Bettermost Server, Webapp, Desktop, Mobile, AI Agents, Calls, or Deployment
 title: "[Bug]: "
-labels: "Bug Report/Open"
+labels: ["bug"]
 body:
-- type: checkboxes
-  attributes:
-    label: Before you file a bug report
-    description: Please ensure you can confirm the following
-    options:
-      - label: I have checked the [issue tracker](https://github.com/mattermost/mattermost/issues) and have not found an issue that matches the one I'm filing.
-        required: true
-      - label: "This issue is not a troubleshooting question. Troubleshooting questions go here: https://forum.mattermost.com/c/trouble-shoot/16."
-        required: true
-      - label: "This issue is not a feature request. You can request features and make product suggestions here: https://mattermost.uservoice.com/forums/306457-general/."
-        required: true
-      - label: This issue reproduces on one of the [currently supported server versions](https://docs.mattermost.com/about/mattermost-server-releases.html#latest-releases).
-        required: true
-      - label: I have read the [contribution guidelines](https://github.com/mattermost/mattermost/blob/master/CONTRIBUTING.md) and the [Mattermost Handbook Contribution Guidelines](https://handbook.mattermost.com/contributors/contributors/guidelines/contribution-guidelines).
-        required: true
-- type: input
-  attributes:
-    label: Mattermost Server Version
-    description: |
-      What version of the Mattermost server are you using? You can find it by going to [Main Menu] > [About Mattermost].
-  validations:
-    required: true
-- type: input
-  attributes:
-    label: Operating System
-    description: |
-      What operating system does this issue occur on?
-      Example: Windows 10
-  validations:
-    required: true
-- type: textarea
-  attributes:
-    label: Steps to reproduce
-    description: |
-      Include a clear description of the steps taken to reproduce this issue.
-      It is also helpful to attach a screenshot or video if applicable.
-  validations:
-    required: true
-- type: textarea
-  attributes:
-    label: Expected behavior
-    description: Include a clear description of what you expect to happen.
-  validations:
-    required: true
-- type: textarea
-  attributes:
-    label: Observed behavior
-    description: Include a clear description of what actually happens.
-  validations:
-    required: true
-- type: textarea
-  attributes:
-    label: Log Output
-    description: Please include output from the log files.
-    render: shell
-- type: textarea
-  attributes:
-    label: Additional Information
-    description: If you have anything else to add to the ticket, you may do so here.
+  - type: checkboxes
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I have searched [existing issues](https://github.com/belov38/bettermost/issues) and did not find a duplicate.
+          required: true
+        - label: This is not a security vulnerability (report security issues privately via [SECURITY.md](https://github.com/belov38/bettermost/blob/main/SECURITY.md)).
+          required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Server
+        - Webapp
+        - Desktop (macOS / Windows / Linux)
+        - Mobile (iOS / Android)
+        - Native AI Agents / Runner
+        - Calls v2 / LiveKit
+        - Push Proxy / Notifications
+        - Docker / Kubernetes / Helm Deployment
+        - Website / Docs
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Bettermost Version
+      description: Release tag, container image tag, or commit SHA (e.g. `v0.3.0`, `nightly`).
+      placeholder: v0.3.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS / client platform and deployment method (e.g. Docker Compose, Helm on k3s, macOS 15 arm64, iOS 18).
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to reproduce the issue. Screenshots or recordings are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Sanitized server, runner, or client logs (redact secrets and tokens).
+      render: shell
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context

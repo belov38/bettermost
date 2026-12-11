@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy — Bettermost</title>
+  <meta name="theme-color" content="#15112E">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -29,7 +30,7 @@
 
   <main class="prose">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: December 8, 2026</p>
+    <p class="updated">Last updated: December 12, 2026</p>
 
     <p>
       Bettermost is an open-source, self-hosted team messaging platform published by Bettermost Contributors (BELOV.AI LIMITED). This Privacy Policy explains how Bettermost mobile, desktop, and web clients and the optional Bettermost Push Relay (<code>https://push.bettermost.org</code>) handle data.
@@ -37,7 +38,7 @@
 
     <h2>1. Self-Hosted Architecture</h2>
     <p>
-      Bettermost clients connect exclusively to the self-hosted Bettermost server(s) you configure. Your messages, files, voice calls, user profiles, and AI agent sessions are stored and processed by your organization's or server administrator's infrastructure, under their privacy policy and retention rules — not by Bettermost.
+      Bettermost clients connect exclusively to the self-hosted Bettermost server(s) you configure. Your messages, voice messages, files, voice/video calls, user profiles, and AI agent sessions are stored and processed by your organization's or server administrator's infrastructure, under their privacy policy and retention rules — not by Bettermost.
     </p>
 
     <h2>2. No Third-Party Tracking or Analytics</h2>
@@ -49,10 +50,10 @@
 
     <h2>3. Push Notifications (<code>push.bettermost.org</code>)</h2>
     <p>
-      To deliver mobile push notifications through Apple Push Notification service (APNs) and Firebase Cloud Messaging (FCM) to official Bettermost mobile apps, self-hosted servers may relay push payloads through our stateless push proxy at <code>https://push.bettermost.org</code> (or through a self-hosted <code>bettermost-push-proxy</code>).
+      To deliver mobile push notifications through Apple Push Notification service (APNs), Firebase Cloud Messaging (FCM), and — on opt-in Android distribution builds — RuStore Push or Huawei Push Kit, self-hosted servers may relay push payloads through our stateless push proxy at <code>https://push.bettermost.org</code> (or through a self-hosted <code>bettermost-push-proxy</code>).
     </p>
     <ul>
-      <li><strong>ID-Only Mode (Recommended):</strong> When a server configures <code>PushNotificationContents = "id_loaded"</code>, only opaque identifiers (device token, post/channel ID, badge count, and acknowledgement ID) transit the push relay and Apple/Google networks. The mobile app fetches notification content directly from your self-hosted server.</li>
+      <li><strong>ID-Only Mode (Recommended):</strong> When a server configures <code>PushNotificationContents = "id_loaded"</code>, only opaque identifiers (device token, post/channel ID, badge count, and acknowledgement ID) transit the push relay and platform push networks. The mobile app fetches notification content directly from your self-hosted server.</li>
       <li><strong>Stateless Relay:</strong> <code>push.bettermost.org</code> does not store message contents in a database. Transient operational logs record only aggregate counts, HTTP status codes, and rate-limiting metadata for abuse prevention.</li>
     </ul>
 
@@ -60,7 +61,7 @@
     <p>Depending on the features you choose to use, the Bettermost mobile and desktop apps may request:</p>
     <ul>
       <li><strong>Notifications:</strong> to display incoming messages, mentions, and calls.</li>
-      <li><strong>Microphone &amp; Camera:</strong> strictly when you join a voice/video call or capture media to attach to a message.</li>
+      <li><strong>Microphone &amp; Camera:</strong> strictly when you record a voice message, join a voice/video call, scan a server/sign-in QR code, or capture media to attach to a message.</li>
       <li><strong>Photos &amp; Files:</strong> strictly when you choose to upload or download attachments.</li>
       <li><strong>Local Network:</strong> to allow connecting to self-hosted Bettermost servers running on private or corporate networks.</li>
     </ul>

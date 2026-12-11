@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/belov38/bettermost/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Bettermost Website & Downloads
+    url: https://bettermost.org
+    about: Overview, client downloads, and self-hosting quickstarts.
+  - name: GitHub Releases & Changelog
+    url: https://github.com/belov38/bettermost/releases
+    about: Stable releases, nightly prereleases, and SHA256SUMS.

@@ -131,6 +131,7 @@ web/sass-files/sass/.sass-cache/
 *config.codekit
 *.sass-cache
 *styles.css
+!website/styles.css
 
 # Default local file storage
 data/*

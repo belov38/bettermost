@@ -48,7 +48,7 @@ spec:
         fsGroup: 2000
       containers:
         - name: bettermost
-          image: ghcr.io/belov38/bettermost:v0.2.1
+          image: ghcr.io/belov38/bettermost:v0.3.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -90,7 +90,7 @@ spec:
             - name: MM_HARNESSSETTINGS_PROVISIONERMODE
               value: "k8s"
             - name: MM_HARNESSSETTINGS_RUNNERIMAGE
-              value: "ghcr.io/belov38/bettermost-runner:v0.2.1"
+              value: "ghcr.io/belov38/bettermost-runner:latest"
             - name: MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL
               value: "wss://chat.bettermost.org/api/v4/harness/runner/ws"
             - name: MM_HARNESSSETTINGS_TRUSTEDPROXYCIDRS
@@ -100,7 +100,7 @@ spec:
             - name: MM_HARNESSSETTINGS_K8S_NAMESPACE
               value: "bettermost-runners"
             - name: MM_HARNESSSETTINGS_K8S_RUNNERIMAGE
-              value: "ghcr.io/belov38/bettermost-runner:v0.2.1"
+              value: "ghcr.io/belov38/bettermost-runner:latest"
             - name: MM_HARNESSSETTINGS_K8S_STORAGECLASSNAME
               value: "local-path"
           readinessProbe:
