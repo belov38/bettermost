@@ -183,7 +183,10 @@ docker compose up -d</code></pre>
             <p class="card-desc">
               Stateless server pods, PostgreSQL-only HA (<code>--set server.replicas=3</code>), built-in <code>versitygw</code> S3 or external S3, plus optional LiveKit Calls &amp; AI Agents.
             </p>
-            <pre><code>kubectl create namespace chat
+            <pre><code>git clone --depth 1 https://github.com/belov38/bettermost.git
+cd bettermost
+
+kubectl create namespace chat
 kubectl -n chat create secret generic bettermost-db \
   --from-literal=uri='postgres://user:pass@pg-host:5432/bettermost?sslmode=require'
 

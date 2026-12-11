@@ -19,7 +19,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-bettermost}
       TZ: ${TZ:-UTC}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bettermost} -d ${POSTGRES_DB:-bettermost}"]
       interval: 10s
@@ -41,9 +41,11 @@ services:
       MM_SERVICESETTINGS_SITEURL: ${BETTERMOST_SITE_URL:-http://localhost:8065}
       MM_SERVICESETTINGS_LISTENADDRESS: ":8065"
       MM_SQLSETTINGS_DRIVERNAME: postgres
-      MM_SQLSETTINGS_DATASOURCE: postgres://${POSTGRES_USER:-bettermost}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
+      # Pass password via PGPASSWORD so special characters (%, @, :, /, #) never break URI parsing.
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MM_SQLSETTINGS_DATASOURCE: postgres://${POSTGRES_USER:-bettermost}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
       # Store System Console configuration in PostgreSQL alongside data.
-      MM_CONFIG: postgres://${POSTGRES_USER:-bettermost}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
+      MM_CONFIG: postgres://${POSTGRES_USER:-bettermost}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
       # Optional: stateless mobile push relay in ID-Only privacy mode.
       MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS: ${BETTERMOST_SEND_PUSH:-true}
       MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER: ${BETTERMOST_PUSH_SERVER:-https://push.bettermost.org}

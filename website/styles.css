@@ -422,7 +422,8 @@ footer {
   .hero {
     padding: 56px 0 40px;
   }
-  .grid-2 {
+  .grid-2,
+  .grid-3 {
     grid-template-columns: 1fr;
   }
 }
