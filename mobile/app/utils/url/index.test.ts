@@ -165,6 +165,20 @@ describe('sanitizeUrl', () => {
     test('should keep an explicit https protocol when useHttp is true', () => {
         expect(sanitizeUrl('https://example.com', true)).toBe('https://example.com');
     });
+
+    test('should not treat the host of a scheme-less host:port url as its protocol', () => {
+        expect(sanitizeUrl('localhost:18443')).toBe('https://localhost:18443');
+        expect(sanitizeUrl('qr.example.com:8065/sub/path')).toBe('https://qr.example.com:8065/sub/path');
+    });
+
+    test('should use http for a scheme-less host:port url when useHttp is true', () => {
+        expect(sanitizeUrl('chat.example.com:8065', true)).toBe('http://chat.example.com:8065');
+    });
+
+    test('should keep a port that is only the default for the other protocol', () => {
+        expect(sanitizeUrl('chat.example.com:443', true)).toBe('http://chat.example.com:443');
+        expect(sanitizeUrl('chat.example.com:80')).toBe('https://chat.example.com:80');
+    });
 });
 
 describe('getUrlAfterRedirect', () => {
