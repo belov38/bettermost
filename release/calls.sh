@@ -8,4 +8,5 @@ cd "$ROOT/plugins/calls"
 log "calls: make dist ($CALLS_BASE+bettermost.${VERSION#v})"
 rm -rf dist
 $MISE make dist BUILD_TAG_CURRENT="v$CALLS_BASE+bettermost.${VERSION#v}"
+rm -f "$OUT"/com.mattermost.calls-*.tar.gz
 cp dist/*.tar.gz "$OUT/"

@@ -81,6 +81,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Masterminds/semver/v3"
 
@@ -292,6 +293,7 @@ func (ch *Channels) InstallMarketplacePlugin(request *model.InstallMarketplacePl
 	logger.Info("Installing plugin from marketplace")
 
 	var pluginFile, signatureFile io.ReadSeeker
+	fromPrepackaged := false
 
 	prepackagedPlugin, appErr := ch.getPrepackagedPlugin(request.Id, request.Version)
 	if appErr != nil && appErr.Id != "app.plugin.marketplace_plugins.not_found.app_error" {
@@ -304,14 +306,17 @@ func (ch *Channels) InstallMarketplacePlugin(request *model.InstallMarketplacePl
 		}
 		defer fileReader.Close()
 
-		signatureReader, err := os.Open(prepackagedPlugin.SignaturePath)
-		if err != nil {
-			return nil, model.NewAppError("InstallMarketplacePlugin", "app.plugin.install_marketplace_plugin.app_error", nil, fmt.Sprintf("failed to open prepackaged plugin signature %s", prepackagedPlugin.SignaturePath), http.StatusInternalServerError).Wrap(err)
+		if prepackagedPlugin.SignaturePath != "" {
+			signatureReader, err := os.Open(prepackagedPlugin.SignaturePath)
+			if err != nil {
+				return nil, model.NewAppError("InstallMarketplacePlugin", "app.plugin.install_marketplace_plugin.app_error", nil, fmt.Sprintf("failed to open prepackaged plugin signature %s", prepackagedPlugin.SignaturePath), http.StatusInternalServerError).Wrap(err)
+			}
+			defer signatureReader.Close()
+			signatureFile = signatureReader
 		}
-		defer signatureReader.Close()
 
 		pluginFile = fileReader
-		signatureFile = signatureReader
+		fromPrepackaged = true
 		logger.Debug("Found matching pre-packaged plugin", mlog.String("bundle_path", prepackagedPlugin.Path), mlog.String("signature_path", prepackagedPlugin.SignaturePath))
 	}
 
@@ -351,6 +356,7 @@ func (ch *Channels) InstallMarketplacePlugin(request *model.InstallMarketplacePl
 				}
 				pluginFile = bytes.NewReader(downloadedPluginBytes)
 				signatureFile = signature
+				fromPrepackaged = false
 			} else {
 				logger.Debug("Preferring pre-packaged plugin over version in remote marketplace", mlog.String("version", plugin.Manifest.Version), mlog.String("download_url", plugin.DownloadURL))
 			}
@@ -360,13 +366,18 @@ func (ch *Channels) InstallMarketplacePlugin(request *model.InstallMarketplacePl
 	if pluginFile == nil {
 		return nil, model.NewAppError("InstallMarketplacePlugin", "app.plugin.marketplace_plugins.not_found.app_error", nil, "", http.StatusInternalServerError)
 	}
+	requireSignature := ch.cfgSvc.Config().PluginSettings.RequirePluginSignature != nil &&
+		*ch.cfgSvc.Config().PluginSettings.RequirePluginSignature
 	if signatureFile == nil {
-		return nil, model.NewAppError("InstallMarketplacePlugin", "app.plugin.marketplace_plugins.signature_not_found.app_error", nil, "", http.StatusInternalServerError)
-	}
-
-	appErr = ch.verifyPlugin(logger, pluginFile, signatureFile)
-	if appErr != nil {
-		return nil, appErr
+		if !fromPrepackaged || requireSignature {
+			return nil, model.NewAppError("InstallMarketplacePlugin", "app.plugin.marketplace_plugins.signature_not_found.app_error", nil, "", http.StatusInternalServerError)
+		}
+		logger.Debug("Installing unsigned prepackaged marketplace plugin (RequirePluginSignature is false)")
+	} else {
+		appErr = ch.verifyPlugin(logger, pluginFile, signatureFile)
+		if appErr != nil {
+			return nil, appErr
+		}
 	}
 
 	manifest, appErr := ch.installPlugin(pluginFile, signatureFile, installPluginLocallyAlways)
@@ -499,7 +510,7 @@ func (ch *Channels) installExtractedPlugin(manifest *model.Manifest, fromPluginD
 				return nil, model.NewAppError("installExtractedPlugin", "app.plugin.invalid_version.app_error", nil, "", http.StatusInternalServerError).Wrap(vErr)
 			}
 
-			if version.LessThanEqual(existingVersion) {
+			if version.LessThan(existingVersion) || (version.Equal(existingVersion) && !isNewerBettermostBuild(version.Metadata(), existingVersion.Metadata())) {
 				logger.Warn("Skipping local installation of plugin since not a newer version", mlog.String("version", version.String()), mlog.String("existing_version", existingVersion.String()))
 				return nil, model.NewAppError("installExtractedPlugin", "app.plugin.skip_installation.app_error", map[string]any{"Id": manifest.Id}, "", http.StatusInternalServerError)
 			}
@@ -651,4 +662,28 @@ func getBundleStorePath(id string) string {
 // signature, if one exists.
 func getSignatureStorePath(id string) string {
 	return filepath.Join(fileStorePluginFolder, fmt.Sprintf("%s.tar.gz.sig", id))
+}
+
+// isNewerBettermostBuild breaks SemVer ties when two bundles share the same upstream X.Y.Z
+// base version and encode the Bettermost release in build metadata (e.g. "+bettermost.0.2.2").
+func isNewerBettermostBuild(newMeta, existingMeta string) bool {
+	const prefix = "bettermost."
+	newSuffix, ok := strings.CutPrefix(newMeta, prefix)
+	if !ok || newSuffix == "" {
+		return false
+	}
+	existingSuffix, existingHasPrefix := strings.CutPrefix(existingMeta, prefix)
+	if !existingHasPrefix {
+		// Bettermost prepackaged build supersedes an unbranded upstream build of the same base version.
+		return existingMeta == ""
+	}
+	if newSuffix == existingSuffix {
+		return false
+	}
+	newVer, newErr := semver.NewVersion(newSuffix)
+	existingVer, existingErr := semver.NewVersion(existingSuffix)
+	if newErr == nil && existingErr == nil {
+		return newVer.GreaterThan(existingVer)
+	}
+	return newSuffix > existingSuffix
 }

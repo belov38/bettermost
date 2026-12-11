@@ -152,6 +152,61 @@ has "runner NetworkPolicy allows server port" "$rbac" "port: 8065"
 server_off="$(only quickstart-values.yaml server-deployment.yaml)"
 lacks "harness off when agents disabled" "$server_off" "MM_HARNESSSETTINGS_K8S_ENABLE"
 
+echo "== Calls (built-in HA LiveKit + Redis)"
+server="$(only calls-builtin-ha-values.yaml server-deployment.yaml)"
+[[ "$(env_value "$server" MM_PLUGINSETTINGS_ENABLEUPLOADS)" == 'value: "true"' ]] && ok "plugin uploads enabled" || bad "plugin uploads enabled"
+[[ "$(env_value "$server" MM_CALLS_LIVE_KIT_URL)" == 'value: "wss://lk.example.com"' ]] && ok "derived wss LiveKit public URL" || bad "derived wss LiveKit public URL: $(env_value "$server" MM_CALLS_LIVE_KIT_URL)"
+[[ "$(env_value "$server" MM_CALLS_LIVE_KIT_PRIVATE_URL)" == "value: \"http://rel-bettermost-livekit.$NS.svc.cluster.local:7880\"" ]] && ok "in-cluster LiveKit private URL" || bad "in-cluster LiveKit private URL"
+has "Calls API key from secret" "$server" "- name: MM_CALLS_LIVE_KIT_API_KEY"
+has "Calls API secret from secret" "$server" "- name: MM_CALLS_LIVE_KIT_API_SECRET"
+[[ "$(env_value "$server" MM_CALLS_DEFAULT_ENABLED)" == 'value: "true"' ]] && ok "Calls defaultEnabled true" || bad "Calls defaultEnabled true"
+lk_dep="$(only calls-builtin-ha-values.yaml livekit-deployment.yaml)"
+has "LiveKit has 2 replicas" "$lk_dep" "replicas: 2"
+has "LiveKit uses hostNetwork" "$lk_dep" "hostNetwork: true"
+has "LiveKit uses ClusterFirstWithHostNet" "$lk_dep" "dnsPolicy: ClusterFirstWithHostNet"
+has "LiveKit rolls with maxSurge 0" "$lk_dep" "maxSurge: 0"
+has "LiveKit spreads across hosts" "$lk_dep" "requiredDuringSchedulingIgnoredDuringExecution"
+has "LiveKit injects LIVEKIT_KEYS" "$lk_dep" 'value: "$(LIVEKIT_API_KEY): $(LIVEKIT_API_SECRET)"'
+has "LiveKit injects LIVEKIT_WEBHOOK_API_KEY" "$lk_dep" 'value: "$(LIVEKIT_API_KEY)"'
+has "LiveKit disables SA token mount" "$lk_dep" "automountServiceAccountToken: false"
+has "LiveKit runs non-root" "$lk_dep" "runAsNonRoot: true"
+lk_cm="$(only calls-builtin-ha-values.yaml livekit-configmap.yaml)"
+lacks "LiveKit ConfigMap omits static webhook api_key" "$lk_cm" "api_key:"
+has "LiveKit webhook points at internal server service" "$lk_cm" "http://rel-bettermost-server.$NS.svc.cluster.local:8065/plugins/com.mattermost.calls/livekit-webhook"
+has "LiveKit points at built-in Redis" "$lk_cm" "address: \"rel-bettermost-lk-redis.$NS.svc.cluster.local:6379\""
+lk_sec="$(only calls-builtin-ha-values.yaml livekit-secret.yaml)"
+has "generated LiveKit secret kept on uninstall" "$lk_sec" 'helm.sh/resource-policy: keep'
+lk_redis="$(only calls-builtin-ha-values.yaml livekit-redis.yaml)"
+has "built-in LiveKit Redis rendered for 2 replicas" "$lk_redis" "kind: Deployment"
+has "LiveKit Redis disables SA token mount" "$lk_redis" "automountServiceAccountToken: false"
+has "LiveKit Redis runs non-root" "$lk_redis" "runAsNonRoot: true"
+lk_ing="$(only calls-builtin-ha-values.yaml livekit-ingress.yaml)"
+has "LiveKit ingress host" "$lk_ing" 'host: "lk.example.com"'
+qs_full="$(render quickstart-values.yaml)"
+lacks "no LiveKit resources when calls disabled" "$qs_full" "component: livekit"
+one_lk_full="$(render calls-builtin-ha-values.yaml --set calls.livekit.replicas=1)"
+has "1-replica builtin LiveKit renders" "$one_lk_full" "name: rel-bettermost-livekit"
+lacks "no LiveKit Redis for 1 LiveKit replica" "$one_lk_full" "rel-bettermost-lk-redis"
+
+echo "== Calls (external LiveKit)"
+ext_full="$(render calls-external-values.yaml)"
+server_ext="$(only calls-external-values.yaml server-deployment.yaml)"
+[[ "$(env_value "$server_ext" MM_CALLS_LIVE_KIT_URL)" == 'value: "wss://lk.example.com"' ]] && ok "external LiveKit public URL" || bad "external LiveKit public URL"
+lacks "no builtin private URL for external LiveKit" "$server_ext" "MM_CALLS_LIVE_KIT_PRIVATE_URL"
+has "external LiveKit secret ref" "$server_ext" "name: external-livekit-keys"
+lacks "no built-in LiveKit Deployment in external mode" "$ext_full" "component: livekit"
+lacks "no built-in LiveKit Secret in external mode" "$ext_full" "name: rel-bettermost-livekit"
+lacks "no built-in LiveKit Redis in external mode" "$ext_full" "rel-bettermost-lk-redis"
+
+echo "== LiveKit resource names stay <= 63 chars with 56-char fullnameOverride"
+long_name="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+long_lk="$(only calls-builtin-ha-values.yaml livekit-service.yaml --set fullnameOverride="$long_name")"
+long_lk_name="$(awk '/^  name: /{print $2; exit}' <<<"$long_lk")"
+(( ${#long_lk_name} <= 63 )) && ok "livekit service name <= 63 chars (${#long_lk_name})" || bad "livekit service name > 63 chars: $long_lk_name"
+long_redis="$(only calls-builtin-ha-values.yaml livekit-redis.yaml --set fullnameOverride="$long_name")"
+long_redis_name="$(awk '/^  name: /{print $2; exit}' <<<"$long_redis")"
+(( ${#long_redis_name} <= 63 )) && ok "livekit redis name <= 63 chars (${#long_redis_name})" || bad "livekit redis name > 63 chars: $long_redis_name"
+
 echo "== label quoting for numeric nameOverride"
 numeric_server="$(only quickstart-values.yaml server-deployment.yaml --set-string nameOverride=123)"
 has "numeric nameOverride is quoted string" "$numeric_server" 'app.kubernetes.io/name: "123"'
@@ -164,6 +219,12 @@ fails_with "cluster cannot be off with replicas" "cluster.enabled cannot be fals
 fails_with "ingress needs host" "ingress.host is required" quickstart-values.yaml --set ingress.enabled=true
 fails_with "agents refuses plaintext ws://" "must use wss:// or https://" agents-values.yaml --set agents.runnerWsEndpointUrl=ws://plain.local:8065/ws
 fails_with "agents requires https siteUrl or explicit wss" "requires either an https:// siteUrl" agents-values.yaml --set siteUrl=http://insecure.local
+fails_with "calls requires publicUrl or ingress host" "calls.enabled requires calls.livekit.publicUrl" quickstart-values.yaml --set calls.enabled=true
+fails_with "calls validates mode" 'calls.livekit.mode must be either "builtin" or "external"' calls-external-values.yaml --set calls.livekit.mode=invalid
+fails_with "calls external requires existingSecret" "calls.livekit.existingSecret is required" calls-external-values.yaml --set calls.livekit.existingSecret=
+fails_with "calls multi-replica builtin requires Redis" "calls.livekit.replicas > 1 requires Redis" calls-builtin-ha-values.yaml --set calls.livekit.redis.enabled=false
+fails_with "calls builtin requires hostNetwork" "calls.livekit.hostNetwork must be true" calls-builtin-ha-values.yaml --set calls.livekit.hostNetwork=false
+fails_with "calls publicUrl must be ws/wss" "calls.livekit.publicUrl must start with wss:// or ws://" calls-external-values.yaml --set calls.livekit.publicUrl=https://lk.example.com
 
 if command -v kubeconform >/dev/null; then
 	echo "== kubeconform"

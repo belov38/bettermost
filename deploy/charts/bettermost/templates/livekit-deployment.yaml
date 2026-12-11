@@ -1,0 +1,139 @@
+{{- if eq (include "bettermost.callsBuiltin" .) "true" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "bettermost.livekitName" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: livekit
+spec:
+  replicas: {{ .Values.calls.livekit.replicas }}
+  {{- if .Values.calls.livekit.hostNetwork }}
+  # With hostNetwork each node can host at most one LiveKit pod on ports
+  # 7880/7881/7882, so roll one pod at a time without surging.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "bettermost.livekitSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bettermost.livekitSelectorLabels" . | nindent 8 }}
+        {{- with .Values.calls.livekit.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/livekit-configmap.yaml") . | sha256sum }}
+        {{- if not .Values.calls.livekit.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/livekit-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.calls.livekit.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- if .Values.calls.livekit.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      {{- with .Values.calls.livekit.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.calls.livekit.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.calls.livekit.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.calls.livekit.affinity }}
+      affinity:
+        {{- toYaml .Values.calls.livekit.affinity | nindent 8 }}
+      {{- else if and .Values.calls.livekit.hostNetwork (gt (int .Values.calls.livekit.replicas) 1) }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "bettermost.livekitSelectorLabels" . | nindent 18 }}
+      {{- end }}
+      containers:
+        - name: livekit
+          image: {{ printf "%s:%s" .Values.calls.livekit.image.repository .Values.calls.livekit.image.tag }}
+          imagePullPolicy: {{ .Values.calls.livekit.image.pullPolicy }}
+          args:
+            - "--config"
+            - "/etc/livekit/livekit.yaml"
+          {{- with .Values.calls.livekit.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ int .Values.calls.livekit.port }}
+              protocol: TCP
+            - name: rtc-tcp
+              containerPort: {{ int .Values.calls.livekit.rtc.tcpPort }}
+              protocol: TCP
+            - name: rtc-udp
+              containerPort: {{ int .Values.calls.livekit.rtc.udpPort }}
+              protocol: UDP
+          env:
+            - name: LIVEKIT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.livekitSecretName" . }}
+                  key: {{ .Values.calls.livekit.apiKeyKey }}
+            - name: LIVEKIT_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.livekitSecretName" . }}
+                  key: {{ .Values.calls.livekit.apiSecretKey }}
+            - name: LIVEKIT_KEYS
+              value: "$(LIVEKIT_API_KEY): $(LIVEKIT_API_SECRET)"
+            - name: LIVEKIT_WEBHOOK_API_KEY
+              value: "$(LIVEKIT_API_KEY)"
+            {{- with .Values.calls.livekit.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.calls.livekit.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          {{- with .Values.calls.livekit.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/livekit
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "bettermost.livekitName" . }}
+{{- end }}

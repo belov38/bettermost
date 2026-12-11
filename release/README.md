@@ -22,7 +22,7 @@ from the promoted commit; it does not reuse the nightly image. Hotfix without wa
 pending gate makes Nightly pick an older green commit), run **Nightly** from the Actions tab,
 check that the new nightly's commit contains the fix, then promote it with `FROM`.
 
-The nightly covers the server and webapp. Desktop, Android, calls and push-proxy are built for
+The nightly covers the server, webapp, and bundled Calls plugin. Desktop, Android, and push-proxy are built for
 the first time by `make release`; smoke-test them before answering its publish prompt.
 
 Release notes (`release/notes.py`) list the `release-note` blocks of every PR since the previous
@@ -40,7 +40,7 @@ the tag (`lib.sh` refuses a tree that differs from the tag outside `release/`).
 
 | Script | Output | Signing |
 |---|---|---|
-| `server.sh` | `bettermost-server-<v>-linux-{amd64,arm64}.tar.gz` (server + webapp) | — |
+| `server.sh` | `bettermost-server-<v>-linux-{amd64,arm64}.tar.gz` (server + webapp + slim prepackaged Calls) | — |
 | `calls.sh` | `com.mattermost.calls-<upstream>+bettermost.<v>.tar.gz` (`CALLS_BASE` = upstream version) | — |
 | `push-proxy.sh` | `bettermost-push-proxy-<v>-linux-{amd64,arm64}.tar.gz` | — |
 | `docker.sh` | `ghcr.io/<owner>/bettermost:<v>` + `:latest` (`ALIAS=nightly` in CI), amd64 + arm64 (needs `server.sh` output) | — |

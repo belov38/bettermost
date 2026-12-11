@@ -1,0 +1,18 @@
+{{- if eq (include "bettermost.callsBuiltin" .) "true" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "bettermost.livekitName" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: livekit
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bettermost.livekitSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ int .Values.calls.livekit.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

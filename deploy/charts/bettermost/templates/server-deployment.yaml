@@ -27,9 +27,14 @@ spec:
         {{- with .Values.server.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.server.podAnnotations }}
+      {{- if or .Values.server.podAnnotations (and (eq (include "bettermost.callsBuiltin" .) "true") (not .Values.calls.livekit.existingSecret)) }}
       annotations:
+        {{- if and (eq (include "bettermost.callsBuiltin" .) "true") (not .Values.calls.livekit.existingSecret) }}
+        checksum/livekit-secret: {{ include (print $.Template.BasePath "/livekit-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.server.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
     spec:
       serviceAccountName: {{ include "bettermost.serviceAccountName" . }}
@@ -203,6 +208,34 @@ spec:
             - name: MM_HARNESSSETTINGS_K8S_STORAGECLASSNAME
               value: {{ . | quote }}
             {{- end }}
+            {{- end }}
+            {{- if .Values.plugins.enableUploads }}
+            - name: MM_PLUGINSETTINGS_ENABLEUPLOADS
+              value: "true"
+            {{- end }}
+            {{- if .Values.calls.enabled }}
+            - name: MM_CALLS_LIVE_KIT_URL
+              value: {{ include "bettermost.livekitPublicUrl" . | quote }}
+            {{- with (include "bettermost.livekitPrivateUrl" .) }}
+            - name: MM_CALLS_LIVE_KIT_PRIVATE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: MM_CALLS_LIVE_KIT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.livekitSecretName" . }}
+                  key: {{ .Values.calls.livekit.apiKeyKey }}
+            - name: MM_CALLS_LIVE_KIT_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.livekitSecretName" . }}
+                  key: {{ .Values.calls.livekit.apiSecretKey }}
+            - name: MM_CALLS_DEFAULT_ENABLED
+              value: {{ .Values.calls.defaultEnabled | toString | quote }}
+            - name: MM_CALLS_ENABLE_RINGING
+              value: {{ .Values.calls.enableRinging | toString | quote }}
+            - name: MM_CALLS_ENABLE_DM_VIDEO
+              value: {{ .Values.calls.enableDMVideo | toString | quote }}
             {{- end }}
             {{- with .Values.server.extraEnv }}
             {{- toYaml . | nindent 12 }}

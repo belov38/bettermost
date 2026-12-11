@@ -2193,8 +2193,9 @@ func TestInstallMarketplacePluginPrepackagedDisabled(t *testing.T) {
 		require.NoError(t, err)
 
 		th := SetupConfig(t, func(cfg *model.Config) {
-			// Disable auto-installing prepackaged plugins
+			// Disable auto-installing prepackaged plugins and require signatures
 			*cfg.PluginSettings.AutomaticPrepackagedPlugins = false
+			*cfg.PluginSettings.RequirePluginSignature = true
 			cfg.PluginSettings.SignaturePublicKeyFiles = []string{
 				filepath.Join(path, "development-private-key.asc"),
 			}

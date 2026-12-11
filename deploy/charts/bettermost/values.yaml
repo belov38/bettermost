@@ -205,3 +205,116 @@ agents:
   # excluding RFC1918/metadata/CGNAT, and this release's Bettermost server pods).
   networkPolicy:
     enabled: true
+
+# Plugin management.
+plugins:
+  # Allow system admins to upload custom .tar.gz plugin bundles via System Console / mmctl.
+  # Uploaded bundles are persisted in S3 and synced automatically across all server pods.
+  enableUploads: false
+
+# Voice, video, and screen-sharing calls (Calls v2 backed by LiveKit).
+# Bettermost server images ship the slim Calls plugin prepackaged, so enabling
+# this section wires Calls + LiveKit end-to-end without manual plugin uploads.
+calls:
+  enabled: false
+  # Enable calls in all channels by default (otherwise channels opt in individually).
+  defaultEnabled: true
+  # Ringing notifications for DM/GM calls.
+  enableRinging: true
+  # Camera video in DM calls.
+  enableDMVideo: true
+  livekit:
+    # "builtin"  — deploy LiveKit inside this release (1 pod without Redis, or 2+ pods with Redis)
+    # "external" — connect to an existing LiveKit server (e.g. VPS with public IP or LiveKit Cloud)
+    mode: builtin
+    # Public WebSocket URL clients use for LiveKit signaling (e.g. wss://lk.example.com).
+    # For mode=builtin with ingress.enabled=true, derived from ingress.host if left empty.
+    publicUrl: ""
+    # Private URL the Calls plugin uses for LiveKit admin API requests.
+    # For mode=builtin, defaults to the in-cluster LiveKit Service.
+    privateUrl: ""
+    # Secret holding keys `apiKey` and `apiSecret` (apiSecret must be >= 32 characters).
+    # For mode=builtin, empty generates a Secret on install and keeps it across upgrades.
+    # For mode=external, existingSecret is required.
+    existingSecret: ""
+    apiKeyKey: apiKey
+    apiSecretKey: apiSecret
+
+    # --- Built-in LiveKit settings (used only when mode is "builtin") ---
+    replicas: 1
+    image:
+      repository: livekit/livekit-server
+      tag: v1.13.10
+      pullPolicy: IfNotPresent
+    logLevel: info
+    port: 7880
+    rtc:
+      tcpPort: 7881
+      udpPort: 7882
+      useIceLite: true
+      # Set false on LAN/NAT clusters without public node IPs (or set nodeIp explicitly).
+      useExternalIp: true
+      # Optional explicit node IP advertised in ICE candidates (for single-node NAT/LAN).
+      nodeIp: ""
+      # Optional external TURN relays (e.g. coturn on TLS 443).
+      turnServers: []
+    # Media needs direct reachability on the node's IP, so LiveKit pods default to
+    # hostNetwork (at most one LiveKit pod per node).
+    hostNetwork: true
+    # Webhook target LiveKit POSTs call lifecycle events to. Empty defaults to the
+    # in-cluster Bettermost server Service (no external hairpinning needed).
+    webhookUrl: ""
+    # Distributed room-routing Redis (required when builtin replicas > 1).
+    redis:
+      # null = deploy built-in ephemeral Redis automatically when replicas > 1 and externalAddress is empty.
+      enabled: null
+      # External Redis host:port (e.g. managed Redis for production LiveKit HA).
+      externalAddress: ""
+      image:
+        repository: redis
+        tag: 8.10.2-alpine
+        pullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+      podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+    ingress:
+      enabled: false
+      className: ""
+      host: ""
+      annotations: {}
+      tls:
+        secretName: ""
+    extraEnv: []
+    extraEnvFrom: []
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 1000
+      fsGroup: 1000
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    podAnnotations: {}
+    podLabels: {}

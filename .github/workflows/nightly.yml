@@ -105,7 +105,8 @@ jobs:
         run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
       # release/lib.sh only builds a tree that matches its tag. The tag is pushed by `publish`.
       - run: git tag "$VERSION" HEAD
-      - run: make setup-server setup-webapp
+      - run: make setup-server setup-webapp setup-calls
+      - run: release/calls.sh
       - run: release/server.sh
       - uses: actions/upload-artifact@v4
         with:

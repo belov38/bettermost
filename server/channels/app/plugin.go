@@ -1184,12 +1184,16 @@ func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
 			}
 			defer bundleReader.Close()
 
-			signatureReader, err := os.Open(p.SignaturePath)
-			if err != nil {
-				logger.Error("Failed to read transitionally prepackaged plugin signature", mlog.Err(err))
-				return
+			var signatureReader io.ReadSeeker
+			if p.SignaturePath != "" {
+				sigFile, err := os.Open(p.SignaturePath)
+				if err != nil {
+					logger.Error("Failed to read transitionally prepackaged plugin signature", mlog.Err(err))
+					return
+				}
+				defer sigFile.Close()
+				signatureReader = sigFile
 			}
-			defer signatureReader.Close()
 
 			// Write the plugin to the filestore, but don't bother notifying the peers,
 			// as there's no reason to reload the plugin to run the same version again.
@@ -1207,24 +1211,29 @@ func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
 
 // buildPrepackagedPlugin builds a PrepackagedPlugin from the plugin at the given path, additionally returning the directory in which it was extracted.
 func (ch *Channels) buildPrepackagedPlugin(logger *mlog.Logger, pluginPath *pluginSignaturePath, pluginFile io.ReadSeeker, tmpDir string) (*plugin.PrepackagedPlugin, string, error) {
-	// Always require signature for prepackaged plugins
+	requireSignature := ch.cfgSvc.Config().PluginSettings.RequirePluginSignature != nil &&
+		*ch.cfgSvc.Config().PluginSettings.RequirePluginSignature
+
 	if pluginPath.signaturePath == "" {
-		return nil, "", errors.Errorf("Prepackaged plugin missing required signature file")
-	}
+		if requireSignature {
+			return nil, "", errors.Errorf("Prepackaged plugin missing required signature file")
+		}
+		logger.Debug("Loading unsigned prepackaged plugin (RequirePluginSignature is false)")
+	} else {
+		// Open signature file
+		signatureFile, sigErr := os.Open(pluginPath.signaturePath)
+		if sigErr != nil {
+			return nil, "", errors.Wrapf(sigErr, "Failed to open prepackaged plugin signature %s", pluginPath.signaturePath)
+		}
+		defer signatureFile.Close()
 
-	// Open signature file
-	signatureFile, sigErr := os.Open(pluginPath.signaturePath)
-	if sigErr != nil {
-		return nil, "", errors.Wrapf(sigErr, "Failed to open prepackaged plugin signature %s", pluginPath.signaturePath)
-	}
-	defer signatureFile.Close()
-
-	// Verify signature extraction
-	if _, err := pluginFile.Seek(0, io.SeekStart); err != nil {
-		return nil, "", errors.Wrapf(err, "Failed to seek to start of plugin file for signature verification: %s", pluginPath.bundlePath)
-	}
-	if appErr := ch.verifyPlugin(logger, pluginFile, signatureFile); appErr != nil {
-		return nil, "", errors.Wrapf(appErr, "Prepackaged plugin signature verification failed for %s using %s", pluginPath.bundlePath, pluginPath.signaturePath)
+		// Verify signature extraction
+		if _, err := pluginFile.Seek(0, io.SeekStart); err != nil {
+			return nil, "", errors.Wrapf(err, "Failed to seek to start of plugin file for signature verification: %s", pluginPath.bundlePath)
+		}
+		if appErr := ch.verifyPlugin(logger, pluginFile, signatureFile); appErr != nil {
+			return nil, "", errors.Wrapf(appErr, "Prepackaged plugin signature verification failed for %s using %s", pluginPath.bundlePath, pluginPath.signaturePath)
+		}
 	}
 
 	// Extract plugin after signature verification
