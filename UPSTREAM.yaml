@@ -42,9 +42,9 @@ components:
     branch: main
     initial_tag: v2.46.2
     initial_commit: abc2c164
-    watermark_commit: c8741c60
-    watermark_date: "2026-12-08"
-    bettermost_commit: 659f0b9e
+    watermark_commit: 2ce7c089
+    watermark_date: "2026-12-14"
+    bettermost_commit: 889e4f99
     excludes:
       - .github/
       - .ruby-version
@@ -57,9 +57,9 @@ components:
     branch: master
     initial_tag: v6.4.0
     initial_commit: 8bc5c9ca
-    watermark_commit: 07925032
-    watermark_date: "2026-12-08"
-    bettermost_commit: 7d9a39a0
+    watermark_commit: 92bf0003
+    watermark_date: "2026-12-14"
+    bettermost_commit: c2feae67
     excludes:
       - .github/
       - .coderabbit.yaml
@@ -71,9 +71,9 @@ components:
     branch: v2
     initial_tag: v2.0.16
     initial_commit: 1b2337f4
-    watermark_commit: e7933d5c
-    watermark_date: "2026-12-08"
-    bettermost_commit: 1399e865
+    watermark_commit: 34e915b1
+    watermark_date: "2026-12-14"
+    bettermost_commit: 2bf1a8e0
     excludes:
       - server/enterprise/
 
@@ -132,11 +132,11 @@ tracked_prs:
     status: adapted
     category: security
     upstream_state_at_import: open
-    upstream_head_sha: 663f884b85191db6fcdbb8b00ce14f46ed6b214d
+    upstream_head_sha: 72a847f81f2a00f58729a33c406f95fca36ea445
     bettermost_commit: "0fcefd12, 7cae52af"
     date: "2026-12-04"
     title: "Apply URL scheme allowlist to markdown autolinks and block unsafe links"
-    notes: "Substantially reworked vs upstream PR (which had CHANGES_REQUESTED): wired urlFilter into @mattermost/commonmark Parser so rejected tokens stay plain text, added distinctUntilChanged for CustomUrlSchemes, normalized control chars before scheme check, enforced isUrlSafe() + x-* neutralized scheme blocking across renderLink/openLink/parseCitationUrl. Synced 2026-12-09 to head 663f884b: renderLink also renders explicit [label](scheme:) links with unconfigured schemes as plain text (upstream 8853b039 behaviour) and imports upstream's CustomUrlSchemes wiring test."
+    notes: "Substantially reworked vs upstream PR (which had CHANGES_REQUESTED): wired urlFilter into @mattermost/commonmark Parser so rejected tokens stay plain text, added distinctUntilChanged for CustomUrlSchemes, normalized control chars before scheme check, enforced isUrlSafe() + x-* neutralized scheme blocking across renderLink/openLink/parseCitationUrl. Synced 2026-12-09 to head 663f884b: renderLink also renders explicit [label](scheme:) links with unconfigured schemes as plain text (upstream 8853b039 behaviour) and imports upstream's CustomUrlSchemes wiring test. 2026-12-15: upstream head 72a847f8 is a merge of main with no functional PR delta."
 
   - repo: mattermost/mattermost-push-proxy
     pr: 172
@@ -198,6 +198,7 @@ tracked_prs:
     status: adapted
     category: security
     upstream_state_at_import: open
+    upstream_state: merged
     upstream_head_sha: 9992dcbc8177a80a8d18a4b7b8d43cfe31ffd44d
     bettermost_commit: "bc605bf9, f2b11a5e"
     date: "2026-12-04"
@@ -510,6 +511,306 @@ tracked_prs:
     date: "2026-12-10"
     title: "Sign in with a QR code from a workstation session via mattermost:// deep link"
     notes: "Adapted for Bettermost Mobile: accepts bettermost:// and https:// QR deep links, preserves Android RuStore Push handling (getDeviceTokenForLogin + post-login syncSessionPropsForServer), adapts +native-intent.ts redirectSystemPath (preserving #10409) with alertShown suppression and warm-start post-sign-in modal/sheet dismissal + route replacement, adds post-resolve DatabaseManager.searchUrl guard before NetworkManager.createClient in getMobileQrLoginPreview/mobileQrLogin, validates preview/login REST payloads without raw resp fallback, tracks redeemAttempted accurately only once loginByMobileQrToken is invoked, handles cold-start launch.ts signedIn routing accurately on refused/cancelled QR links, awaits setServerCredentials and rolls back session/client/Keychain/database on post-redeem failure (01a0ceb6, 88720e8b), and uses Bettermost-branded i18n strings."
+
+  - repo: mattermost/mattermost
+    pr: 40676
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: f2bc7b88
+    date: "2026-12-15"
+    title: "Apply server timeouts to the port 80 forwarders"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40662
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 24b4db12
+    date: "2026-12-15"
+    title: "Validate interactive dialog open requests before full decode"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 38785
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 1abf0aef
+    date: "2026-12-15"
+    title: "MM-70919: Update scheme handling on channel and board creation"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40864
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: ef29a36e
+    date: "2026-12-15"
+    title: "Limit concurrent password checks"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40778
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: fde69f42
+    date: "2026-12-15"
+    title: "MM-72315: Bound websocket request frames, behind a feature flag"
+    notes: "Applied with original author preserved; resolved context in feature_flags.go, sanitized_config.json, and default_feature_flags.ts where enterprise SamlResponseXMLLimits is absent."
+
+  - repo: mattermost/mattermost
+    pr: 40826
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: d10d8962
+    date: "2026-12-15"
+    title: "[MM-72661] Improve user management validation"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40831
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 1acd5ee2
+    date: "2026-12-15"
+    title: "[MM-72831] Improve configuration update validation"
+    notes: "Applied with original author preserved; preserved Bettermost branding in admin_definition.tsx context lines."
+
+  - repo: mattermost/mattermost
+    pr: 40637
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: b0f1ba6c
+    date: "2026-12-15"
+    title: "[MM-66559] Stop MaxFileSize from capping plugin uploads"
+    notes: "Prerequisite for #40853. Applied with original author preserved; excluded .cursor/ and upstream docs/."
+
+  - repo: mattermost/mattermost
+    pr: 40853
+    status: adapted
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: ca817097
+    date: "2026-12-15"
+    title: "[MM-72863] Cap plugin bundles installed from a URL and stop buffering them in memory"
+    notes: "Original author preserved; kept Bettermost fromPrepackaged=false in plugin_install.go and excluded upstream docs/."
+
+  - repo: mattermost/mattermost
+    pr: 40912
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 3aa6ee66
+    date: "2026-12-15"
+    title: "MM-72884: Limit Content-Type header length"
+    notes: "Applied with original author preserved; resolved context in feature_flags.go and sanitized_config.json where enterprise SamlResponseXMLLimits is absent."
+
+  - repo: mattermost/mattermost
+    pr: 40354
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: c98a3f04
+    date: "2026-12-15"
+    title: "Improve OAuth data handling in session management"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 39012
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: merged
+    bettermost_commit: a000c597
+    date: "2026-12-15"
+    title: "Drop a user's emptied entry from the hub's connection index"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 41003
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: ccf271bc
+    date: "2026-12-15"
+    title: "[MM-72968] Stop logging email recipients when sending mail"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/desktop
+    pr: 4134
+    status: adapted
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 48520f39
+    date: "2026-12-15"
+    title: "Escape backslashes and quotes in Linux desktop entry Exec path"
+    notes: "Original author preserved; adapted desktop file name and executable path to org.bettermost.desktop.desktop / bettermost-desktop."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1430
+    status: cherry-picked
+    category: ux
+    upstream_state_at_import: merged
+    bettermost_commit: 5b7040a2
+    date: "2026-12-15"
+    title: "[MM-72718] Smooth the chat drawer open and close in the expanded call window"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1446
+    status: cherry-picked
+    category: chore
+    upstream_state_at_import: merged
+    bettermost_commit: 93977cbd
+    date: "2026-12-15"
+    title: "Pin mmgotool to a fixed mattermost commit"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1445
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 6ee69477
+    date: "2026-12-15"
+    title: "[MM-72850] Record video usage stats on v2"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1448
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: merged
+    bettermost_commit: 18dbc8e5
+    date: "2026-12-15"
+    title: "[MM-69187] Test that a reconnect republish keeps the existing screen share"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1447
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 3c4dfb80
+    date: "2026-12-15"
+    title: "Fixes for Video 1:1 Bug bash"
+    notes: "Original author preserved; preserved Bettermost branding in en.json context line."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1451
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: merged
+    bettermost_commit: 1bef3744
+    date: "2026-12-15"
+    title: "[MM-69214] Read from the writer where replica lag causes hard failures"
+    notes: "Original author preserved; resolved api_test.go context line around skipped #1432."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1449
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: merged
+    bettermost_commit: 1fe0d0ed
+    date: "2026-12-15"
+    title: "[MM-68557] WebSocket reconnect for call-state sync"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1454
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: e0aee6f4
+    date: "2026-12-15"
+    title: "[MM-72936][MM-72952] Use saved camera device when starting video"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1452
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 3ecaf6b4
+    date: "2026-12-15"
+    title: "[MM-68564] Reconnection state UI integration"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1421
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 2bf1a8e0
+    date: "2026-12-15"
+    title: "Pass the plugin id to recorder/transcriber jobs and the desktop app"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10460
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: merged
+    bettermost_commit: 7115f33e
+    date: "2026-12-15"
+    title: "[MM-71630] Don't show \"Removed from channel\" when the channel fetch fails on reconnect"
+    notes: "Original author preserved; adjusted single import context line in common.ts."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 9272
+    status: cherry-picked
+    category: ux
+    upstream_state_at_import: merged
+    bettermost_commit: 394f7669
+    date: "2026-12-15"
+    title: "Fix: Add horizontal margin to custom status emoji in post header"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10465
+    status: cherry-picked
+    category: ux
+    upstream_state_at_import: merged
+    bettermost_commit: ee35e96e
+    date: "2026-12-15"
+    title: "MM-72723 Promote shared-to channels in the mobile share picker's Recent list"
+    notes: "Original author preserved; excluded ios/Podfile.lock per UPSTREAM.yaml."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10450
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 889e4f99
+    date: "2026-12-15"
+    title: "[MM-60952] Stop reopening closed DMs and GMs on reconnect and channel restore"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/desktop
+    pr: 4133
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 117a4ec1
+    date: "2026-12-15"
+    title: "[MM-61373] Don't launch the app after MSI install by service accounts"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/desktop
+    pr: 4139
+    status: adapted
+    category: ux
+    upstream_state_at_import: merged
+    bettermost_commit: c2feae67
+    date: "2026-12-15"
+    title: "Switch the app's language as soon as it changes in Settings"
+    notes: "Original author preserved; inlined resolveLanguage in desktop/src/main/i18nManager.ts to avoid pulling upstream translation pipeline #4135."
 
 skipped_prs:
   - repo: mattermost/mattermost
@@ -946,3 +1247,83 @@ skipped_prs:
     pr: 1432
     date: "2026-12-09"
     reason: "FIPS-mode gating of recordings/transcriptions; Bettermost ships no FIPS build."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1450
+    date: "2026-12-15"
+    reason: "Go 1.27.4 already pinned in Bettermost."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10398
+    date: "2026-12-15"
+    reason: "Required channel attributes (Enterprise Advanced / ABAC feature); not used in Bettermost AGPL build."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10444
+    date: "2026-12-15"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10458
+    date: "2026-12-15"
+    reason: "Upstream build number bump; Bettermost manages its own build numbers."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10463
+    date: "2026-12-15"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10466
+    date: "2026-12-15"
+    reason: "Upstream build number bump; Bettermost manages its own build numbers."
+
+  - repo: mattermost/desktop
+    pr: 4131
+    date: "2026-12-15"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/desktop
+    pr: 4132
+    date: "2026-12-15"
+    reason: "Upstream GitHub Actions workflow change only."
+
+  - repo: mattermost/desktop
+    pr: 4135
+    date: "2026-12-15"
+    reason: "Upstream automated translation pipeline preparation; conflicts with Bettermost rebranded strings."
+
+  - repo: mattermost/desktop
+    pr: 4140
+    date: "2026-12-15"
+    reason: "Upstream automated translation pipeline; conflicts with Bettermost rebranded strings."
+
+  - repo: mattermost/desktop
+    pr: 4141
+    date: "2026-12-15"
+    reason: "Upstream automated translation pipeline tests only."
+
+  - repo: mattermost/desktop
+    pr: 4143
+    date: "2026-12-15"
+    reason: "Upstream GitHub Actions dependency bump only."
+
+  - repo: mattermost/desktop
+    pr: 4144
+    date: "2026-12-15"
+    reason: "Upstream NOTICE.txt update for upstream deps only."
+
+  - repo: mattermost/desktop
+    pr: 4145
+    date: "2026-12-15"
+    reason: "Upstream automated translation run; conflicts with Bettermost rebranded strings."
+
+  - repo: mattermost/desktop
+    pr: 4146
+    date: "2026-12-15"
+    reason: "Upstream translation string rewordings; sync translations separately with branding audit."
+
+  - repo: mattermost/desktop
+    pr: 4150
+    date: "2026-12-15"
+    reason: "Upstream .coderabbit.yaml config only (excluded in UPSTREAM.yaml)."
