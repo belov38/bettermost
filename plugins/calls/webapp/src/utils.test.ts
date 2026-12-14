@@ -12,6 +12,7 @@ import {flushLogsToAccumulated, getClientLogs} from './log';
 import {pluginId, version as pluginVersion} from './manifest';
 import {
     callStartedTimestampFn,
+    desktopAcceptsPluginID,
     getCallPropsFromPost,
     getCallRecordingPropsFromPost,
     getCallsClient,
@@ -25,6 +26,7 @@ import {
     lowerHandOnUnmute,
     maxAttemptsReachedErr,
     mirrorSelfView,
+    playSound,
     resyncLiveCallState,
     runWithRetry,
     selfFirstSortSessions,
@@ -79,6 +81,27 @@ describe('utils', () => {
                 version: testCase.actual,
             };
             expect(shouldRenderDesktopWidget()).toEqual(testCase.expected);
+            delete window.desktop;
+        }));
+    });
+
+    describe('desktopAcceptsPluginID', () => {
+        const testCases = [
+            {description: 'no desktop', actual: undefined, expected: false},
+            {description: 'older minor', actual: '6.3.5', expected: false},
+            {description: 'older patch', actual: '6.4.1', expected: false},
+            {description: 'equals', actual: '6.4.2', expected: true},
+            {description: 'greater patch', actual: '6.4.3', expected: true},
+            {description: 'greater minor', actual: '6.5.0', expected: true},
+            {description: 'develop build', actual: '6.5.0-develop.1', expected: true},
+            {description: 'greater major', actual: '7.0.0', expected: true},
+        ];
+
+        testCases.forEach((testCase) => it(testCase.description, () => {
+            if (testCase.actual) {
+                window.desktop = {version: testCase.actual};
+            }
+            expect(desktopAcceptsPluginID()).toEqual(testCase.expected);
             delete window.desktop;
         }));
     });
@@ -1046,5 +1069,26 @@ describe('lowerHandOnUnmute', () => {
 
         window.localStorage.setItem(STORAGE_CALLS_LOWER_HAND_ON_UNMUTE, 'on');
         expect(lowerHandOnUnmute()).toBe(true);
+    });
+});
+
+describe('playSound', () => {
+    const originalAudio = window.Audio;
+
+    afterEach(() => {
+        window.Audio = originalAudio;
+    });
+
+    test('logs a sound the browser blocked instead of leaving the rejection unhandled', async () => {
+        const play = jest.fn().mockRejectedValue(new DOMException('blocked', 'NotAllowedError'));
+        window.Audio = jest.fn(() => ({play, remove: jest.fn()})) as unknown as typeof Audio;
+
+        playSound('join_self');
+        await Promise.resolve();
+        await Promise.resolve();
+        flushLogsToAccumulated();
+
+        expect(play).toHaveBeenCalled();
+        expect(getClientLogs()).toContain('sound join_self not played');
     });
 });

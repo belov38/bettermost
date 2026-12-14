@@ -800,6 +800,11 @@
     "description": "API validation error when creating a channel; 'team_id' is a literal JSON field name and must not be translated."
   },
   {
+    "id": "api.channel.create_channel.scheme_scope.error",
+    "translation": "Unable to set the scheme on the channel because the supplied scheme is not a channel scheme.",
+    "description": "API error when creating a channel with a scheme that is not a channel scheme."
+  },
+  {
     "id": "api.channel.create_default_channels.off_topic",
     "translation": "Off-Topic",
     "description": "Display name of the 'Off-Topic' channel automatically created in every new team."
@@ -4039,6 +4044,11 @@
     "description": "API error shown to a system admin when downloading a plugin from a URL or the Marketplace fails."
   },
   {
+    "id": "api.plugin.install.file_too_large.app_error",
+    "translation": "Plugin bundle is too large. Plugins installed from a URL are limited to 1 GB, or to Maximum File Size when that is set higher.",
+    "description": "API error shown to a system admin when a plugin bundle downloaded from a URL exceeds the plugin size limit, which is 1 GB or the System Console 'Maximum File Size' setting, whichever is larger."
+  },
+  {
     "id": "api.plugin.public_key.no_file.app_error",
     "translation": "Exactly one plugin public key file must be uploaded in the public_key field.",
     "description": "Error returned by the local-mode API when a plugin-signing public key upload is missing its file; 'public_key' is the literal form field name and must not be translated."
@@ -4065,8 +4075,8 @@
   },
   {
     "id": "api.plugin.upload.file_too_large.app_error",
-    "translation": "Uploaded plugin size exceeds limit. This limit can be changed in the System Console via File Storage > Maximum File Size",
-    "description": "API error shown to a system admin when an uploaded plugin bundle exceeds the maximum file size; 'File Storage > Maximum File Size' is a System Console navigation path."
+    "translation": "Uploaded plugin is too large. Plugin uploads are limited to 1 GB, or to Maximum File Size when that is set higher.",
+    "description": "API error shown to a system admin when an uploaded plugin bundle exceeds the plugin upload size limit, which is 1 GB or the System Console 'Maximum File Size' setting, whichever is larger."
   },
   {
     "id": "api.plugin.upload.no_file.app_error",

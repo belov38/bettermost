@@ -17,6 +17,7 @@ export const defaultFeatureFlags: Record<string, string> = {
     ClassificationMarkings: 'true',
     ClusterGracefulDrain: 'true',
     ContentFlagging: 'true',
+    ContentTypeHeaderLimit: 'true',
     DiscoverableChannels: 'false',
     EnableAIPluginBridge: 'false',
     EnableAIRecaps: 'false',
@@ -54,5 +55,6 @@ export const defaultFeatureFlags: Record<string, string> = {
     TeamMembershipAccessControl: 'true',
     TestBoolFeature: 'false',
     TestFeature: 'off',
+    WebSocketFrameLimits: 'true',
     WysiwygEditor: 'false',
 };

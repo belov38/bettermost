@@ -5,26 +5,34 @@ import {AnimatePresence} from 'motion/react';
 import React from 'react';
 import {createIntl} from 'react-intl';
 import {CallStoreSyncOptions, syncCallClientToStore} from 'src/call_store_sync';
-import {CALL_EVENT, CONNECTION_QUALITY} from 'src/clients/call/constants';
+import {CALL_EVENT} from 'src/clients/call/constants';
 import {CameraError, CameraState, type DeviceStatus} from 'src/clients/call/types';
 import ScreenSharePlayer from 'src/components/screen_share_player';
-import {CallAlertConfigs, DEGRADED_CALL_QUALITY_ALERT_WAIT} from 'src/constants';
+import {CallAlertConfigs} from 'src/constants';
 import {userCameraChanged} from 'src/state/camera_on_ids/actions';
+import {CONNECTION_NOTICE_REARM_WAIT} from 'src/state/connection_quality/own_connection_notice';
 import {FakeCallClient, installFakeCallClient} from 'src/test_utils/fake_call_client';
 import {CallAlertStatesDefault, CallAlertType} from 'src/types/types';
 import {getScreenStream} from 'src/utils';
 
 import CallHeader from './call_header';
 import {CallSettingsButton} from './call_settings';
+import {chatDrawerCloseMotion} from './chat_drawer_motion';
 import DMVideoStage from './dm_video_stage';
 import CallNoticeStack from './notice_stack/call_notice_stack';
 import {ParticipantsGrid} from './participants_grid';
 import {ReactionButton} from './reaction_button';
+import ReactionRiseMotion from './reaction_rise_motion';
 
 // media-chrome ships ESM that jest doesn't transform; the helper under test doesn't use it.
 jest.mock('src/utils', () => ({
     ...jest.requireActual('src/utils'),
     getScreenStream: jest.fn(),
+}));
+
+jest.mock('./chat_drawer_motion', () => ({
+    ...jest.requireActual('./chat_drawer_motion'),
+    chatDrawerCloseMotion: jest.fn(),
 }));
 
 jest.mock('media-chrome/dist/react', () => ({
@@ -95,6 +103,8 @@ describe('ExpandedView call client events', () => {
         [CameraError.NotFound, 'cameraNotFound'],
         [CameraError.DeviceInUse, 'cameraInUse'],
         [CameraError.Disconnected, 'cameraDisconnected'],
+        [CameraError.SwitchedBySystem, 'cameraSwitchedBySystem'],
+        [CameraError.SavedCameraNotConnected, 'cameraSavedNotConnected'],
         [CameraError.Other, 'cameraFailed'],
     ])('shows only the %s camera alert for a camera error', (error, alertID) => {
         const {view, callsClient} = mountView();
@@ -121,6 +131,15 @@ describe('ExpandedView call client events', () => {
         await view.doShareScreen();
 
         expect(view.setMissingScreenPermissions).toHaveBeenCalledWith(true, true);
+    });
+
+    test('dismissing the screen sharing warning clears the share button\'s badge in both windows', () => {
+        const view = new ExpandedView({theme: {type: 'Denim', sidebarBg: '#1e325c'}, history: {}});
+        view.setMissingScreenPermissions = jest.fn();
+
+        view.dismissAlert('missingScreenPermissions');
+
+        expect(view.setMissingScreenPermissions).toHaveBeenCalledWith(false, true);
     });
 
     test('sharing from the window without a call client shows the warning', async () => {
@@ -454,6 +473,23 @@ describe('ExpandedView in a direct message video call', () => {
         expect(findElement(tree, (el) => el.type === CallSettingsButton)?.props.recordItem).toMatchObject({isRecording: false, disabled: false});
     });
 
+    test.each([
+        ['both cameras off', {}],
+        ['a camera on', {isCameraOn: true}],
+        ['video calls off', {dmVideoEnabled: false}],
+        ['a channel call', {channel: {id: 'channel-id', type: 'O', name: 'town-square'}}],
+    ])('floats our own reactions from the reactions button with %s', (_, props) => {
+        const tree = makeView(props).render();
+
+        expect(findElement(tree, (el) => el.type === ReactionRiseMotion)?.props).toEqual({sessionIDs: ['session-id']});
+    });
+
+    test('has no reaction rise motion before our session is known', () => {
+        const tree = makeView({currentSession: undefined}).render();
+
+        expect(findElement(tree, (el) => el.type === ReactionRiseMotion)).toBeNull();
+    });
+
     test('keeps the audio layout when video calls are off', () => {
         const tree = makeView({dmVideoEnabled: false}).render();
 
@@ -494,24 +530,141 @@ describe('ExpandedView in a direct message video call', () => {
         expect(warnings[0].message).toBe(message);
     });
 
-    test('hides the connection warning once dismissed, until the state changes', () => {
-        const view = makeView({ownConnectionState: 'poor'});
-        view.state = {...view.state, dismissedConnectionState: 'poor'};
-        expect(view.getHeaderWarnings()).toEqual([]);
+    describe('a dismissed connection warning', () => {
+        beforeEach(() => {
+            jest.useFakeTimers();
+        });
 
-        view.setState = jest.fn();
-        const prevProps = view.props;
-        view.props = {...view.props, ownConnectionState: 'reconnecting'};
-        view.componentDidUpdate(prevProps);
+        afterEach(() => {
+            jest.useRealTimers();
+        });
 
-        expect(view.setState).toHaveBeenCalledWith({dismissedConnectionState: null});
+        const dismissedWhilePoor = () => {
+            const view = applyStateUpdates(makeView({ownConnectionState: 'poor'}));
+            view.getHeaderWarnings()[0].onDismiss();
+            expect(view.getHeaderWarnings()).toEqual([]);
+            return view;
+        };
+
+        test('stays away while the connection flaps between poor and good', () => {
+            const view = dismissedWhilePoor();
+
+            updateProps(view, {ownConnectionState: 'good'});
+            jest.advanceTimersByTime(CONNECTION_NOTICE_REARM_WAIT - 1);
+            updateProps(view, {ownConnectionState: 'poor'});
+            jest.advanceTimersByTime(CONNECTION_NOTICE_REARM_WAIT);
+
+            expect(view.getHeaderWarnings()).toEqual([]);
+        });
+
+        test('comes back once the connection has stayed good for a while', () => {
+            const view = dismissedWhilePoor();
+
+            updateProps(view, {ownConnectionState: 'good'});
+            jest.advanceTimersByTime(CONNECTION_NOTICE_REARM_WAIT);
+            updateProps(view, {ownConnectionState: 'poor'});
+
+            expect(view.getHeaderWarnings().map((w: {id: string}) => w.id)).toEqual(['ownConnection']);
+        });
+
+        test('does not hide the reconnecting warning', () => {
+            const view = dismissedWhilePoor();
+
+            updateProps(view, {ownConnectionState: 'reconnecting'});
+
+            expect(view.getHeaderWarnings()[0].message).toBe('Reconnecting to the call…');
+        });
+
+        test('once dismissed while reconnecting, keeps the poor warning away while the connection flaps', () => {
+            const view = dismissedWhilePoor();
+            updateProps(view, {ownConnectionState: 'reconnecting'});
+            view.getHeaderWarnings()[0].onDismiss();
+
+            updateProps(view, {ownConnectionState: 'good'});
+            jest.advanceTimersByTime(CONNECTION_NOTICE_REARM_WAIT - 1);
+            updateProps(view, {ownConnectionState: 'poor'});
+
+            expect(view.getHeaderWarnings()).toEqual([]);
+        });
+
+        test('stops waiting once the call window closes', () => {
+            const view = dismissedWhilePoor();
+            updateProps(view, {ownConnectionState: 'good'});
+
+            view.componentWillUnmount();
+
+            expect(jest.getTimerCount()).toBe(0);
+        });
     });
 
-    test('replaces the call quality banner with the connection warning', () => {
-        const view = makeView();
-        view.state = {...view.state, alerts: {...view.state.alerts, degradedCallQuality: {active: true, show: true}}};
+    test.each([
+        ['poor', 'Call quality may be degraded due to unstable network conditions.'],
+        ['reconnecting', 'Reconnecting to the call…'],
+    ])('outside video mode, shows a banner while the connection is %s', (ownConnectionState, message) => {
+        const view = makeView({dmVideoEnabled: false, ownConnectionState});
 
-        expect(view.getHeaderWarnings()).toEqual([]);
+        expect(view.renderAlertBanner().props.body).toBe(message);
+        expect(view.shouldRenderAlertBanner()).toBe(true);
+    });
+
+    test('outside video mode, the connection banner comes before other alerts and is dismissed by its own state', () => {
+        const view = applyStateUpdates(makeView({dmVideoEnabled: false, ownConnectionState: 'reconnecting'}));
+        view.state = {...view.state, alerts: {...CallAlertStatesDefault, remoteAudioPlaybackBlocked: {active: true, show: true}}};
+
+        view.renderAlertBanner().props.onClose();
+
+        expect(view.state.dismissedConnectionState).toBe('reconnecting');
+        expect(view.renderAlertBanner().props.bannerText).toBe(CallAlertConfigs.remoteAudioPlaybackBlocked.bannerText);
+    });
+
+    test.each([
+        'missingAudioInput',
+        'missingAudioInputPermissions',
+        'missingScreenPermissions',
+        'screenShareBlockedByRemote',
+        'screenShareCaptureError',
+    ])('outside video mode, the %s banner comes before the connection banner', (alertID) => {
+        const view = applyStateUpdates(makeView({dmVideoEnabled: false, ownConnectionState: 'poor'}));
+        view.state = {...view.state, alerts: {...CallAlertStatesDefault, [alertID]: {active: true, show: true}}};
+
+        expect(view.renderAlertBanner().props.bannerText).toBe(CallAlertConfigs[alertID].bannerText);
+
+        view.renderAlertBanner().props.onClose();
+
+        expect(view.renderAlertBanner().props.body).toBe('Call quality may be degraded due to unstable network conditions.');
+    });
+
+    test('outside video mode, a microphone alert comes before the connection banner whatever the order of the alerts', () => {
+        const view = applyStateUpdates(makeView({dmVideoEnabled: false, ownConnectionState: 'poor'}));
+        view.state = {
+            ...view.state,
+            alerts: {
+                remoteAudioPlaybackBlocked: {active: true, show: true},
+                missingAudioInput: {active: true, show: true},
+            },
+        };
+
+        expect(view.renderAlertBanner().props.bannerText).toBe(CallAlertConfigs.missingAudioInput.bannerText);
+    });
+
+    test('lists microphone alerts, then the connection warning, then other alerts in the header', () => {
+        const view = applyStateUpdates(makeView({ownConnectionState: 'poor'}));
+        view.state = {
+            ...view.state,
+            alerts: {
+                remoteAudioPlaybackBlocked: {active: true, show: true},
+                missingAudioInput: {active: true, show: true},
+            },
+        };
+
+        expect(view.getHeaderWarnings().map((w: {id: string}) => w.id)).toEqual(['missingAudioInput', 'ownConnection', 'remoteAudioPlaybackBlocked']);
+    });
+
+    test('outside video mode, a good connection shows no banner', () => {
+        const view = makeView({dmVideoEnabled: false, ownConnectionState: 'good'});
+
+        expect(view.renderAlertBanner()).toBeNull();
+        expect(view.shouldRenderAlertBanner()).toBe(false);
     });
 
     type View = ReturnType<typeof makeView>;
@@ -759,6 +912,98 @@ describe('ExpandedView in a direct message video call', () => {
             expect(jest.getTimerCount()).toBe(0);
         });
 
+        describe('closing from the button', () => {
+            const openChatProps = {...chatProps, isRhsOpen: true, rhsSelectedThreadID: 'thread-id'};
+            let finishSlide: () => void;
+
+            beforeEach(() => {
+                (chatDrawerCloseMotion as jest.Mock).mockReset().mockReturnValue(new Promise<void>((resolve) => {
+                    finishSlide = resolve;
+                }));
+            });
+
+            test('closes the chat only after the drawer has slid out', async () => {
+                const closeRhs = jest.fn();
+                const view = makeView({...openChatProps, closeRhs});
+
+                const closing = view.toggleChat();
+                await Promise.resolve();
+                expect(closeRhs).not.toHaveBeenCalled();
+
+                finishSlide();
+                await closing;
+
+                expect(closeRhs).toHaveBeenCalledTimes(1);
+            });
+
+            test('ignores another click while the drawer is sliding out', async () => {
+                const closeRhs = jest.fn();
+                const view = makeView({...openChatProps, closeRhs});
+
+                const closing = view.toggleChat();
+                await view.toggleChat();
+                finishSlide();
+                await closing;
+
+                expect(chatDrawerCloseMotion).toHaveBeenCalledTimes(1);
+                expect(closeRhs).toHaveBeenCalledTimes(1);
+            });
+
+            describe('core close controls', () => {
+                const ctrlPeriod = () => new KeyboardEvent('keydown', {key: '.', ctrlKey: true, cancelable: true});
+
+                test('slides out first, then closes, for Ctrl+.', async () => {
+                    const closeRhs = jest.fn();
+                    const view = makeView({...openChatProps, closeRhs});
+                    const ev = ctrlPeriod();
+
+                    view.interceptChatClose(ev);
+                    await Promise.resolve();
+
+                    expect(ev.defaultPrevented).toBe(true);
+                    expect(chatDrawerCloseMotion).toHaveBeenCalledTimes(1);
+                    expect(closeRhs).not.toHaveBeenCalled();
+
+                    finishSlide();
+                    await Promise.resolve();
+                    await Promise.resolve();
+
+                    expect(closeRhs).toHaveBeenCalledTimes(1);
+                });
+
+                test('leaves the shortcut to core when chat is not open', () => {
+                    const view = makeView({...chatProps, closeRhs: jest.fn()});
+                    const ev = ctrlPeriod();
+
+                    view.interceptChatClose(ev);
+
+                    expect(ev.defaultPrevented).toBe(false);
+                    expect(chatDrawerCloseMotion).not.toHaveBeenCalled();
+                });
+
+                test('leaves the shortcut to core when there is no way to close', () => {
+                    const view = makeView(openChatProps);
+                    const ev = ctrlPeriod();
+
+                    view.interceptChatClose(ev);
+
+                    expect(ev.defaultPrevented).toBe(false);
+                });
+            });
+
+            test('does not close again when chat was closed some other way during the slide', async () => {
+                const closeRhs = jest.fn();
+                const view = makeView({...openChatProps, closeRhs});
+
+                const closing = view.toggleChat();
+                closeChat(view);
+                finishSlide();
+                await closing;
+
+                expect(closeRhs).not.toHaveBeenCalled();
+            });
+        });
+
         test('stops looking for the reply box after a second', async () => {
             const view = makeView(chatProps);
             await view.toggleChat();
@@ -827,51 +1072,6 @@ describe('ExpandedView in a direct message video call', () => {
 
             expect(document.getElementById('calls-popout-chat-button') === document.activeElement).toBe(returned);
         });
-    });
-});
-
-describe('ExpandedView call quality banner', () => {
-    beforeEach(() => {
-        jest.useFakeTimers();
-    });
-
-    afterEach(() => {
-        jest.useRealTimers();
-        window.callsClient = undefined;
-    });
-
-    test('stays away for a while after it is dismissed', () => {
-        const client = installFakeCallClient();
-        client.audioDevices = {inputs: [{deviceId: 'mic-1', label: 'Mic', kind: 'audioinput', groupId: ''} as MediaDeviceInfo], outputs: []};
-        const view = new ExpandedView({
-            intl,
-            theme: {type: 'Denim', sidebarBg: '#1e325c'},
-            history: {},
-            sessions: [session],
-            currentSession: session,
-            fetchCallState: jest.fn().mockResolvedValue(undefined),
-            syncCallClientToStore: () => jest.fn(),
-        });
-        view.setState = jest.fn((update) => {
-            view.state = {...view.state, ...(typeof update === 'function' ? update(view.state, view.props) : update)};
-        });
-        view.componentDidMount();
-        const bannerShown = () => view.state.alerts.degradedCallQuality.show;
-
-        client.emit(CALL_EVENT.QUALITY_CHANGED, CONNECTION_QUALITY.Poor);
-        expect(bannerShown()).toBe(true);
-
-        view.renderAlertBanner().props.onClose();
-        expect(bannerShown()).toBe(false);
-
-        client.emit(CALL_EVENT.QUALITY_CHANGED, CONNECTION_QUALITY.Lost);
-        expect(bannerShown()).toBe(false);
-
-        jest.advanceTimersByTime(DEGRADED_CALL_QUALITY_ALERT_WAIT);
-        client.emit(CALL_EVENT.QUALITY_CHANGED, CONNECTION_QUALITY.Poor);
-        expect(bannerShown()).toBe(true);
-
-        view.componentWillUnmount();
     });
 });
 

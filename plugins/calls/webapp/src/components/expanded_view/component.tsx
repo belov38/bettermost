@@ -16,12 +16,12 @@ import {MediaControlBar, MediaController, MediaFullscreenButton} from 'media-chr
 import {AnimatePresence, domAnimation, LazyMotion, m, MotionConfig} from 'motion/react';
 import React from 'react';
 import {OverlayTrigger, Tooltip} from 'react-bootstrap';
-import {defineMessage, IntlShape, MessageDescriptor} from 'react-intl';
+import {IntlShape, MessageDescriptor} from 'react-intl';
 import {RouteComponentProps} from 'react-router-dom';
 import {hostMuteOthers, hostRemove} from 'src/actions';
 import type {CallStoreSyncOptions} from 'src/call_store_sync';
 import type CallClient from 'src/clients/call';
-import {CALL_EVENT, CONNECTION_QUALITY} from 'src/clients/call/constants';
+import {CALL_EVENT} from 'src/clients/call/constants';
 import type {CameraError, DeviceStatus, ScreenShareTrack, ScreenSharingSession} from 'src/clients/call/types';
 import {Badge} from 'src/components/badge';
 import {CallStatusTimer} from 'src/components/call_status_timer';
@@ -53,7 +53,7 @@ import {LeaveCallMenu} from 'src/components/leave_call_menu';
 import {ReactionStream} from 'src/components/reaction_stream/reaction_stream';
 import ScreenSharePlayer from 'src/components/screen_share_player';
 import {getOwnSharingText} from 'src/components/share_surface_text';
-import {CallAlertConfigs, DEGRADED_CALL_QUALITY_ALERT_WAIT} from 'src/constants';
+import {ALERTS_BEFORE_CONNECTION_NOTICE, CallAlertConfigs} from 'src/constants';
 import {logDebug, logErr} from 'src/log';
 import {
     keyToAction,
@@ -67,9 +67,11 @@ import {
     reverseKeyMappings,
     SHARE_UNSHARE_SCREEN,
 } from 'src/shortcuts';
+import {CONNECTION_NOTICE_REARM_WAIT, ownConnectionNotice} from 'src/state/connection_quality/own_connection_notice';
 import type {ConnectionState} from 'src/state/connection_quality/reducer';
 import {ModalData} from 'src/types/mattermost-webapp';
 import {
+    CallAlertState,
     CallAlertStates,
     CallAlertStatesDefault,
     CallAlertType,
@@ -91,11 +93,12 @@ import {
 } from 'src/utils';
 import {serverDismissedAt} from 'src/utils/clock_skew';
 import {CallAlertID, CAMERA_ALERT_IDS, CAMERA_ERROR_ALERT_IDS, isVideoMode, showCameras} from 'src/video_mode';
-import styled, {createGlobalStyle, css, keyframes} from 'styled-components';
+import styled, {createGlobalStyle, css} from 'styled-components';
 
 import {MORPH_FADE_MS, MORPH_STEP_MS} from './avatar_morph';
 import CallHeader, {HeaderWarning} from './call_header';
 import {CallSettingsButton} from './call_settings';
+import {chatDrawerCloseMotion, DRAWER_ID, isChatDrawerCloseRequest, TemporaryClassChatDrawerOpenMotion} from './chat_drawer_motion';
 import ControlsButton, {CallThreadIcon, MentionsCounter, UnreadDot} from './controls_button';
 import DMVideoStage from './dm_video_stage';
 import GlobalBanner from './global_banner';
@@ -103,6 +106,7 @@ import MediaPresence from './media_presence';
 import CallNoticeStack from './notice_stack/call_notice_stack';
 import {ParticipantsGrid} from './participants_grid';
 import {ReactionButton, ReactionButtonRef} from './reaction_button';
+import ReactionRiseMotion from './reaction_rise_motion';
 import RecordingInfoPrompt from './recording_info_prompt';
 import {RemoveConfirmation} from './remove_confirmation';
 import {prefersReducedMotion} from './self_view/self_view_position';
@@ -184,22 +188,17 @@ interface State {
     currentAudioInputDevice: MediaDeviceInfo | null,
     currentAudioOutputDevice: MediaDeviceInfo | null,
 
-    // The connection state whose notice was dismissed; a change of state shows the notice again.
+    // The most severe connection state whose notice was dismissed; it clears once the connection has stayed good for CONNECTION_NOTICE_REARM_WAIT.
     dismissedConnectionState: ConnectionState | null,
 
     // Your own layout for this window. It is not shared, and it goes away with the window.
     callView: CallView,
 }
 
-const OWN_CONNECTION_MESSAGES: Record<Exclude<ConnectionState, 'good'>, MessageDescriptor> = {
-    poor: defineMessage({defaultMessage: 'Your connection is poor. Video may pause.'}),
-    reconnecting: defineMessage({defaultMessage: 'Reconnecting to the call…'}),
-};
-
 // The host webapp renders the reply box asynchronously, so it may take a moment to appear.
 const CHAT_FOCUS_ATTEMPTS = 20;
 const CHAT_FOCUS_INTERVAL_MS = 50;
-const CHAT_INPUT_SELECTOR = '#sidebar-right textarea, #sidebar-right [contenteditable="true"]';
+const CHAT_INPUT_SELECTOR = `#${DRAWER_ID} textarea, #${DRAWER_ID} [contenteditable="true"]`;
 
 const StyledMediaController = styled(MediaController)`
     width: 100%;
@@ -234,10 +233,11 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
     private readonly emojiButtonRef: React.RefObject<ReactionButtonRef>;
     private expandedRootRef = React.createRef<HTMLDivElement>();
     private pushToTalk = false;
-    private callQualityBannerLocked = false;
     private callClientUnsubscribers: Array<() => void> = [];
+    private connectionNoticeRearmTimer?: number;
     private chatFocusTimer?: number;
     private chatOpenedFromButton = false;
+    private chatClosing = false;
 
     static contextType = window.ProductApi.WebSocketProvider;
     declare context: React.ContextType<typeof window.ProductApi.WebSocketProvider>;
@@ -606,6 +606,15 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
         });
     };
 
+    rearmConnectionNoticeWhenStable = () => {
+        window.clearTimeout(this.connectionNoticeRearmTimer);
+        if (this.props.ownConnectionState === 'good' && this.state.dismissedConnectionState) {
+            this.connectionNoticeRearmTimer = window.setTimeout(() => {
+                this.setState({dismissedConnectionState: null});
+            }, CONNECTION_NOTICE_REARM_WAIT);
+        }
+    };
+
     dismissOwnConnectionNotice = () => {
         this.setState({dismissedConnectionState: this.props.ownConnectionState});
     };
@@ -616,7 +625,7 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
         }
         const input = document.querySelector<HTMLElement>(CHAT_INPUT_SELECTOR);
         if (input) {
-            input.focus();
+            input.focus({preventScroll: true});
             return;
         }
         if (attempt < CHAT_FOCUS_ATTEMPTS) {
@@ -746,9 +755,8 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
             this.setCameraErrorAlert(null);
         }
 
-        if (prevProps.ownConnectionState !== this.props.ownConnectionState && this.state.dismissedConnectionState) {
-            // eslint-disable-next-line react/no-did-update-set-state
-            this.setState({dismissedConnectionState: null});
+        if (prevProps.ownConnectionState !== this.props.ownConnectionState) {
+            this.rearmConnectionNoticeWhenStable();
         }
 
         const chatWasOpen = this.isChatOpen(prevProps);
@@ -761,7 +769,7 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
 
             // Only take focus back when it was in the panel that just closed, or was lost with it.
             const active = document.activeElement;
-            if (!active || active === document.body || document.getElementById('sidebar-right')?.contains(active)) {
+            if (!active || active === document.body || document.getElementById(DRAWER_ID)?.contains(active)) {
                 document.getElementById('calls-popout-chat-button')?.focus();
             }
         }
@@ -800,6 +808,10 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
         window.addEventListener('keydown', this.handleKBShortcuts, true);
         window.addEventListener('keyup', this.handleKeyUp, true);
         window.addEventListener('blur', this.handleBlur, true);
+
+        // slide the chat drawer out when core's own close controls are used
+        window.addEventListener('keydown', this.interceptChatClose, true);
+        window.addEventListener('click', this.interceptChatClose, true);
 
         // onClient registers a CallClient listener and records its teardown so
         // componentWillUnmount can detach it. The CallClient lives in the opener
@@ -926,41 +938,35 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
                 this.setMissingScreenPermissions(true);
             }
         }
-
-        onClient(CALL_EVENT.QUALITY_CHANGED, (quality: CONNECTION_QUALITY) => {
-            const isCallQualityDegraded = quality === CONNECTION_QUALITY.Poor || quality === CONNECTION_QUALITY.Lost;
-            const isCallQualityHealthy = quality === CONNECTION_QUALITY.Excellent || quality === CONNECTION_QUALITY.Good;
-
-            if (!this.callQualityBannerLocked && !this.state.alerts.degradedCallQuality.show && isCallQualityDegraded) {
-                this.setState({
-                    alerts: {
-                        ...this.state.alerts,
-                        degradedCallQuality: {
-                            active: true,
-                            show: true,
-                        },
-                    },
-                });
-            }
-
-            if (!this.callQualityBannerLocked && this.state.alerts.degradedCallQuality.show && isCallQualityHealthy) {
-                this.setState({
-                    alerts: {
-                        ...this.state.alerts,
-                        degradedCallQuality: {
-                            active: false,
-                            show: false,
-                        },
-                    },
-                });
-            }
-        });
     }
 
-    toggleChat = async () => {
-        if (this.props.isRhsOpen && this.props.rhsSelectedThreadID === this.props.threadID) {
-            // close rhs
+    closeChat = async () => {
+        if (this.chatClosing) {
+            return;
+        }
+        this.chatClosing = true;
+        try {
+            await chatDrawerCloseMotion();
+        } finally {
+            this.chatClosing = false;
+        }
+        if (this.isChatOpen()) {
             this.props.closeRhs?.();
+        }
+    };
+
+    interceptChatClose = (ev: Event) => {
+        if (!this.props.closeRhs || !this.isChatOpen() || !isChatDrawerCloseRequest(ev)) {
+            return;
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        void this.closeChat();
+    };
+
+    toggleChat = async () => {
+        if (this.isChatOpen()) {
+            await this.closeChat();
         } else if (this.props.channelTeam && this.props.channelTeam.id !== this.props.currentTeamID) {
             // go to call thread in channels
             this.props.history.push(`/${this.props.channelTeam.name}/pl/${this.props.threadID}`);
@@ -975,11 +981,14 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
         window.removeEventListener('keydown', this.handleKBShortcuts, true);
         window.removeEventListener('keyup', this.handleKeyUp, true);
         window.removeEventListener('blur', this.handleBlur, true);
+        window.removeEventListener('keydown', this.interceptChatClose, true);
+        window.removeEventListener('click', this.interceptChatClose, true);
         this.#unlockNavigation?.();
 
         this.callClientUnsubscribers.forEach((unsubscribe) => unsubscribe());
         this.callClientUnsubscribers = [];
         window.clearTimeout(this.chatFocusTimer);
+        window.clearTimeout(this.connectionNoticeRearmTimer);
     }
 
     dismissRecordingPrompt = (minDismissedAt = 0) => {
@@ -1021,6 +1030,13 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
     };
 
     dismissAlert = (alertID: string) => {
+        // A failed share isn't a lasting state: browsers report a cancelled picker the same way as
+        // a denial, so dismissing it also clears the share button's badge, in both windows.
+        if (alertID === 'missingScreenPermissions') {
+            this.setMissingScreenPermissions(false, true);
+            return;
+        }
+
         this.setState((prevState) => ({
             alerts: {
                 ...prevState.alerts,
@@ -1030,73 +1046,88 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
                 },
             },
         }));
-        if (alertID === 'degradedCallQuality') {
-            this.callQualityBannerLocked = true;
-            setTimeout(() => {
-                this.callQualityBannerLocked = false;
-            }, DEGRADED_CALL_QUALITY_ALERT_WAIT);
-        }
     };
 
-    // In the call window, permission, device and network warnings sit in the header.
-    // The own-connection notice replaces the call quality banner there.
+    // In the call window, permission, device and network warnings sit in the header,
+    // which only shows in video mode.
     getHeaderWarnings = (): HeaderWarning[] => {
         const {formatMessage} = this.props.intl;
-        const warnings: HeaderWarning[] = [];
 
-        const own = this.props.ownConnectionState;
-        if (own !== 'good' && this.state.dismissedConnectionState !== own) {
-            warnings.push({
-                id: 'ownConnection',
-                tone: CallAlertType.Warning,
-                icon: 'alert-outline',
-                message: formatMessage(OWN_CONNECTION_MESSAGES[own]),
-                onDismiss: this.dismissOwnConnectionNotice,
+        const alertWarnings = Object.entries(this.state.alerts)
+            .filter(([, alertState]) => alertState.show)
+            .map(([alertID, alertState]): HeaderWarning => {
+                const alertConfig = CallAlertConfigs[alertID];
+                return {
+                    id: alertID,
+                    tone: alertConfig.type,
+                    icon: alertConfig.icon,
+                    message: formatMessage(alertConfig.bannerText, alertState.args),
+                    onDismiss: alertConfig.dismissable ? () => this.dismissAlert(alertID) : undefined,
+                };
             });
-        }
 
-        for (const [alertID, alertState] of Object.entries(this.state.alerts)) {
-            if (!alertState.show || alertID === 'degradedCallQuality') {
-                continue;
-            }
-            const alertConfig = CallAlertConfigs[alertID];
-            warnings.push({
-                id: alertID,
-                tone: alertConfig.type,
-                icon: alertConfig.icon,
-                message: formatMessage(alertConfig.bannerText, alertState.args),
-                onDismiss: alertConfig.dismissable ? () => this.dismissAlert(alertID) : undefined,
-            });
-        }
+        const connectionNotice = this.getConnectionNotice();
+        const connectionWarnings: HeaderWarning[] = connectionNotice ? [{
+            id: 'ownConnection',
+            tone: CallAlertType.Warning,
+            icon: 'alert-outline',
+            message: formatMessage(connectionNotice),
+            onDismiss: this.dismissOwnConnectionNotice,
+        }] : [];
 
-        return warnings;
+        return [
+            ...alertWarnings.filter((warning) => ALERTS_BEFORE_CONNECTION_NOTICE.has(warning.id)),
+            ...connectionWarnings,
+            ...alertWarnings.filter((warning) => !ALERTS_BEFORE_CONNECTION_NOTICE.has(warning.id)),
+        ];
     };
+
+    getConnectionNotice = () => ownConnectionNotice(this.props.ownConnectionState, this.state.dismissedConnectionState, this.isVideoMode());
 
     shouldRenderAlertBanner = () => {
-        return Object.entries(this.state.alerts).filter((kv) => kv[1].show).length > 0;
+        return Boolean(this.getConnectionNotice()) || Object.values(this.state.alerts).some((alert) => alert.show);
     };
 
+    // Outside video mode there is no header, so the notice for your own connection is a banner like the alerts.
+    renderConnectionNoticeBanner = (connectionNotice: MessageDescriptor) => (
+        <GlobalBanner
+            type={CallAlertType.Warning}
+            icon='alert-outline'
+            body={this.props.intl.formatMessage(connectionNotice)}
+            onClose={this.dismissOwnConnectionNotice}
+        />
+    );
+
+    renderAlert = (alertID: string, alertState: CallAlertState) => {
+        const alertConfig = CallAlertConfigs[alertID];
+        const onClose = alertConfig.dismissable ? () => this.dismissAlert(alertID) : undefined;
+
+        return (
+            <GlobalBanner
+                {...alertConfig}
+                icon={alertConfig.icon}
+                body={this.props.intl.formatMessage(alertConfig.bannerText, alertState.args)}
+                onClose={onClose}
+            />
+        );
+    };
+
+    // Only one banner fits: a microphone or screen sharing alert, then the notice for your own connection, then any other alert.
     renderAlertBanner = () => {
-        const {formatMessage} = this.props.intl;
-        for (const keyVal of Object.entries(this.state.alerts)) {
-            const [alertID, alertState] = keyVal;
-            if (!alertState.show) {
-                continue;
-            }
+        const shownAlerts = Object.entries(this.state.alerts).filter(([, alertState]) => alertState.show);
+        const priorityAlert = shownAlerts.find(([alertID]) => ALERTS_BEFORE_CONNECTION_NOTICE.has(alertID));
+        const connectionNotice = this.getConnectionNotice();
+        const [firstAlert] = shownAlerts;
 
-            const alertConfig = CallAlertConfigs[alertID];
-            const onClose = alertConfig.dismissable ? () => this.dismissAlert(alertID) : undefined;
-
-            return (
-                <GlobalBanner
-                    {...alertConfig}
-                    icon={alertConfig.icon}
-                    body={formatMessage(alertConfig.bannerText, alertState.args)}
-                    onClose={onClose}
-                />
-            );
+        if (priorityAlert) {
+            return this.renderAlert(...priorityAlert);
         }
-
+        if (connectionNotice) {
+            return this.renderConnectionNoticeBanner(connectionNotice);
+        }
+        if (firstAlert) {
+            return this.renderAlert(...firstAlert);
+        }
         return null;
     };
 
@@ -1455,6 +1486,16 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
                             <LiveCaptionsStream/>
                         </LiveCaptionsOverlay>
                     }
+                    {this.props.currentSession &&
+                    <div className='ExpandedView__reactionRiseAnchor'>
+                        <LazyMotion
+                            features={domAnimation}
+                            strict={true}
+                        >
+                            <ReactionRiseMotion sessionIDs={[this.props.currentSession.session_id]}/>
+                        </LazyMotion>
+                    </div>
+                    }
                     <div
                         id='calls-expanded-view-controls'
                         style={this.style.controls}
@@ -1665,9 +1706,12 @@ export default class ExpandedView extends React.PureComponent<Props, State> {
                     </ul>
                 }
                 {globalRhsSupported &&
-                    <ExpandedViewGlobalsStyle
-                        callThreadSelected={this.props.rhsSelectedThreadID === this.props.threadID}
-                    />
+                    <>
+                        <ExpandedViewGlobalsStyle
+                            callThreadSelected={this.props.rhsSelectedThreadID === this.props.threadID}
+                        />
+                        <TemporaryClassChatDrawerOpenMotion open={this.isChatOpen()}/>
+                    </>
                 }
 
                 <ReactionOverlay>
@@ -1735,17 +1779,6 @@ const UnreadIndicator = ({mentions}: { mentions?: number }) => {
     );
 };
 
-// Plays each time the chat thread is shown, since the panel is display: none until then.
-const chatDrawerIn = keyframes`
-    from {
-        transform: translateX(100%);
-    }
-
-    to {
-        transform: translateX(0);
-    }
-`;
-
 const ExpandedViewGlobalsStyle = createGlobalStyle<{ callThreadSelected: boolean }>`
     body.app__body #root {
         > #global-header,
@@ -1772,6 +1805,9 @@ const ExpandedViewGlobalsStyle = createGlobalStyle<{ callThreadSelected: boolean
             border: 0;
             width: 100%;
             height: 100%;
+
+            // The drawer is transparent while it slides, so this frame would otherwise show the sidebar color.
+            background: var(--calls-bg);
         }
 
         #sidebar-right #sbrSearchFormContainer {
@@ -1800,16 +1836,6 @@ const ExpandedViewGlobalsStyle = createGlobalStyle<{ callThreadSelected: boolean
 
         #sidebar-right {
             border: 0;
-            animation: ${chatDrawerIn} var(--duration-quick, 150ms) var(--ease-entrance, ease-out);
-        }
-
-        // Keeps the drawer from showing a horizontal scrollbar while it is still off the right edge.
-        overflow-x: hidden;
-
-        @media (prefers-reduced-motion: reduce) {
-            #sidebar-right {
-                animation: none;
-            }
         }
     }
 `;
@@ -1897,7 +1923,9 @@ const CloseViewButton = styled.button`
 
 const ReactionOverlay = styled.div`
     position: absolute;
-    bottom: 96px;
+
+    // Clears the controls bar and the name label in a video tile's bottom-left corner.
+    bottom: 112px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -1917,14 +1945,16 @@ const LiveCaptionsOverlay = styled.div`
 const LeaveCallButton = styled(DotMenuButton)`
     display: inline-flex;
     border: none;
-    border-radius: 8px;
-    padding: 12px;
+    box-sizing: border-box;
+    min-width: 40px;
+    height: 40px;
+    border-radius: var(--radius-s);
+    padding: 0 10px;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     background: var(--dnd-indicator);
     width: unset;
-    height: unset;
 
     &:hover {
         background: linear-gradient(0deg, var(--error-text), var(--error-text)), linear-gradient(0deg, rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.08));

@@ -16,7 +16,7 @@ import {FormattedMessage, IntlShape} from 'react-intl';
 import {compareSemVer} from 'semver-parser';
 import {hostRemove} from 'src/actions';
 import {navigateToURL} from 'src/browser_routing';
-import {CALL_EVENT, CameraError, CONNECTION_QUALITY, type DeviceStatus} from 'src/clients/call';
+import {CALL_EVENT, CameraError, type DeviceStatus} from 'src/clients/call';
 import Avatar from 'src/components/avatar/avatar';
 import {Badge} from 'src/components/badge';
 import {CallStatusTimer} from 'src/components/call_status_timer';
@@ -51,10 +51,10 @@ import {RingbackContainer} from 'src/components/incoming_calls/ringback_containe
 import {LeaveCallMenu} from 'src/components/leave_call_menu';
 import {JoinLoadingOverlay} from 'src/components/loading_overlays';
 import {
+    ALERTS_BEFORE_CONNECTION_NOTICE,
     CallAlertConfigs,
     CallRecordingDisclaimerStrings,
     CallTranscribingDisclaimerStrings,
-    DEGRADED_CALL_QUALITY_ALERT_WAIT,
 } from 'src/constants';
 import {DTMFDigit} from 'src/dtmf';
 import {logDebug, logErr} from 'src/log';
@@ -67,6 +67,7 @@ import {
     reverseKeyMappings,
     SHARE_UNSHARE_SCREEN,
 } from 'src/shortcuts';
+import type {ConnectionState} from 'src/state/connection_quality/reducer';
 import {ModalData} from 'src/types/mattermost-webapp';
 import {
     CallAlertStates,
@@ -99,6 +100,7 @@ import DeviceControl, {DeviceControlKind} from './device_control';
 import {getSelectableDevices, getSelectedAudioDeviceId} from './device_selection';
 import JoinNotification from './join_notification';
 import MediaArea from './media_area';
+import OwnConnectionBanner from './own_connection_banner';
 import UnavailableIconWrapper from './unavailable_icon_wrapper';
 import WidgetBanner from './widget_banner';
 import WidgetButton from './widget_button';
@@ -156,6 +158,7 @@ interface Props {
     dmVideoEnabled: boolean,
     isCameraOn: boolean,
     isOtherCameraOn: boolean,
+    ownConnectionState: ConnectionState,
 }
 
 interface DraggingState {
@@ -196,7 +199,6 @@ export default class CallWidget extends React.PureComponent<Props, State> {
     private deviceMenuResizeObserver: ResizeObserver | null = null;
     private prevDevicePixelRatio = 0;
     private unsubscribers: (() => void)[] = [];
-    private callQualityBannerLocked = false;
     private readonly expandedViewWindowRef: React.MutableRefObject<Window | null>;
 
     private genStyle: () => Record<string, React.CSSProperties> = () => {
@@ -609,35 +611,6 @@ export default class CallWidget extends React.PureComponent<Props, State> {
             }
         });
 
-        window.callsClient?.on(CALL_EVENT.QUALITY_CHANGED, (quality: CONNECTION_QUALITY) => {
-            const isCallQualityDegraded = quality === CONNECTION_QUALITY.Poor || quality === CONNECTION_QUALITY.Lost;
-            const isCallQualityHealthy = quality === CONNECTION_QUALITY.Excellent || quality === CONNECTION_QUALITY.Good;
-
-            if (!this.callQualityBannerLocked && !this.state.alerts.degradedCallQuality.show && isCallQualityDegraded) {
-                this.setState({
-                    alerts: {
-                        ...this.state.alerts,
-                        degradedCallQuality: {
-                            active: true,
-                            show: true,
-                        },
-                    },
-                });
-            }
-
-            if (!this.callQualityBannerLocked && this.state.alerts.degradedCallQuality.show && isCallQualityHealthy) {
-                this.setState({
-                    alerts: {
-                        ...this.state.alerts,
-                        degradedCallQuality: {
-                            active: false,
-                            show: false,
-                        },
-                    },
-                });
-            }
-        });
-
         window.callsClient.on(CALL_EVENT.CAMERA_ERROR, (err: CameraError) => {
             this.setCameraErrorAlert(CAMERA_ERROR_ALERT_IDS[err]);
         });
@@ -812,10 +785,8 @@ export default class CallWidget extends React.PureComponent<Props, State> {
             return;
         }
 
-        const recording = this.props.callRecording;
-        const isRecording = (recording?.start_at ?? 0) > (recording?.end_at ?? 0);
-
-        if (isRecording) {
+        // The same check as the menu label, so the item always does what it says.
+        if (this.props.isRecording) {
             if (this.props.global) {
                 if (window.desktopAPI?.openStopRecordingModal) {
                     logDebug('desktopAPI.openStopRecordingModal');
@@ -1216,7 +1187,7 @@ export default class CallWidget extends React.PureComponent<Props, State> {
 
         const RecordIcon = this.props.isRecording ? RecordSquareIcon : RecordCircleIcon;
 
-        const recordingActionLabel = this.props.isRecording ? formatMessage({defaultMessage: 'Stop recording'}) : formatMessage({defaultMessage: 'Record call'});
+        const recordingActionLabel = this.props.isRecording ? formatMessage({defaultMessage: 'Stop recording'}) : formatMessage({defaultMessage: 'Start recording'});
 
         // There's nothing to record until the callee picks up, so the action stays
         // disabled while a DM or phone call is still ringing.
@@ -1524,11 +1495,12 @@ export default class CallWidget extends React.PureComponent<Props, State> {
         );
     };
 
-    renderAlertBanners = () => {
+    // Microphone and screen sharing alerts go before the notice for your own connection, and the rest after it.
+    renderAlertBanners = (beforeConnectionNotice: boolean) => {
         const {formatMessage} = this.props.intl;
         return Object.entries(this.state.alerts).map((keyVal) => {
             const [alertID, alertState] = keyVal;
-            if (!alertState.show) {
+            if (!alertState.show || ALERTS_BEFORE_CONNECTION_NOTICE.has(alertID) !== beforeConnectionNotice) {
                 return null;
             }
 
@@ -1537,6 +1509,13 @@ export default class CallWidget extends React.PureComponent<Props, State> {
             let onClose;
             if (alertConfig.dismissable) {
                 onClose = () => {
+                    // A failed share isn't a lasting state: browsers report a cancelled picker the same way
+                    // as a denial, so dismissing it also clears the share button's badge, in both windows.
+                    if (alertID === 'missingScreenPermissions') {
+                        this.setMissingScreenPermissions(false, true);
+                        return;
+                    }
+
                     this.setState({
                         alerts: {
                             ...this.state.alerts,
@@ -1546,12 +1525,6 @@ export default class CallWidget extends React.PureComponent<Props, State> {
                             },
                         },
                     });
-                    if (alertID === 'degradedCallQuality') {
-                        this.callQualityBannerLocked = true;
-                        setTimeout(() => {
-                            this.callQualityBannerLocked = false;
-                        }, DEGRADED_CALL_QUALITY_ALERT_WAIT);
-                    }
                 };
             }
 
@@ -2029,7 +2002,12 @@ export default class CallWidget extends React.PureComponent<Props, State> {
                     {showLeaveMenuShim && <div style={this.style.leaveMenuShim}/>}
                     {this.renderIncomingCalls()}
                     {this.renderNotificationBar()}
-                    {this.renderAlertBanners()}
+                    {this.renderAlertBanners(true)}
+                    <OwnConnectionBanner
+                        ownConnectionState={this.props.ownConnectionState}
+                        videoMode={this.isVideoMode()}
+                    />
+                    {this.renderAlertBanners(false)}
                     {this.renderRecordingDisclaimer()}
                     {Boolean(this.state.removeConfirmation) &&
                         Boolean(this.props.sessionsMap[this.state.removeConfirmation?.sessionID || '']) &&
