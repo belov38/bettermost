@@ -345,7 +345,7 @@ describe('own connection banner', () => {
 
         const banners = screen.getAllByTestId(/^calls-widget-banner-(alert|connection)$/).map((element) => element.textContent);
         expect(banners).toEqual([
-            expect.stringContaining('Allow microphone access to Mattermost.'),
+            expect.stringContaining('Allow microphone access to Bettermost.'),
             expect.stringContaining('Call quality may be degraded due to unstable network conditions.'),
             expect.stringContaining('The audio input device has changed to Headset.'),
         ]);
