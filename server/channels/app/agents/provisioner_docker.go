@@ -30,7 +30,6 @@ const (
 	defaultDockerSocketPath  = "/var/run/docker.sock"
 	defaultDockerAPIVersion  = "v1.43"
 	defaultDockerBaseURL     = "http://docker"
-	defaultDockerRunnerImage = defaultK8sRunnerImage
 	defaultDockerCPULimit    = defaultK8sCPULimit
 	defaultDockerMemoryLimit = defaultK8sMemoryLimit
 	defaultDockerPidsLimit   = int64(512)
@@ -47,6 +46,8 @@ const (
 	dockerRunnerTokenEnvKey  = "BETTERMOST_RUNNER_TOKEN"
 	dockerRequestTimeout     = 30 * time.Second
 	dockerDialTimeout        = 10 * time.Second
+	// A runner image is about 1 GB; pulls get their own deadline instead of dockerRequestTimeout.
+	dockerPullTimeout = 15 * time.Minute
 )
 
 var (
@@ -133,7 +134,7 @@ func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL str
 	cfg := DockerProvisionerConfig{
 		SocketPath:                  defaultDockerSocketPath,
 		APIVersion:                  defaultDockerAPIVersion,
-		RunnerImage:                 defaultDockerRunnerImage,
+		RunnerImage:                 DefaultRunnerImage(),
 		CPULimit:                    defaultDockerCPULimit,
 		MemoryLimit:                 defaultDockerMemoryLimit,
 		PidsLimit:                   defaultDockerPidsLimit,
@@ -150,12 +151,16 @@ func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL str
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerNetwork)); v != "" {
 		cfg.Network = v
 	}
-	if v := strings.TrimSpace(model.SafeDereference(harness.RunnerImage)); v != "" {
-		cfg.RunnerImage = v
+	// The K8s image is a fallback only when the Docker setting is blank, as before; the stored
+	// default means "this server's release runner" and must not pick up a custom K8s image.
+	image := ""
+	if strings.TrimSpace(model.SafeDereference(harness.RunnerImage)) != "" {
+		image = configuredRunnerImage(harness.RunnerImage)
 	} else if harness.K8s != nil {
-		if kv := strings.TrimSpace(model.SafeDereference(harness.K8s.RunnerImage)); kv != "" {
-			cfg.RunnerImage = kv
-		}
+		image = configuredRunnerImage(harness.K8s.RunnerImage)
+	}
+	if image != "" {
+		cfg.RunnerImage = image
 	}
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerCPULimit)); v != "" {
 		cfg.CPULimit = v
@@ -206,7 +211,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 		cfg.BaseURL = defaultDockerBaseURL
 	}
 	if strings.TrimSpace(cfg.RunnerImage) == "" {
-		cfg.RunnerImage = defaultDockerRunnerImage
+		cfg.RunnerImage = DefaultRunnerImage()
 	}
 	if strings.TrimSpace(cfg.CPULimit) == "" {
 		cfg.CPULimit = defaultDockerCPULimit
@@ -233,6 +238,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 	}
 
 	httpClient := cfg.HTTPClient
+	pullClient := cfg.HTTPClient
 	if httpClient == nil {
 		dialer := &net.Dialer{Timeout: dockerDialTimeout}
 		socketPath := cfg.SocketPath
@@ -247,6 +253,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 			Transport: transport,
 			Timeout:   dockerRequestTimeout,
 		}
+		pullClient = &http.Client{Transport: transport}
 	}
 
 	return &DockerProvisioner{
@@ -258,6 +265,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 			baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
 			apiVersion: strings.Trim(cfg.APIVersion, "/"),
 			httpClient: httpClient,
+			pullClient: pullClient,
 		},
 	}, nil
 }
@@ -286,6 +294,9 @@ func (p *DockerProvisioner) EnsureEnvironment(ctx context.Context, env *model.Ag
 	}
 
 	if existing == nil {
+		if err := p.ensureRunnerImage(ctx); err != nil {
+			return err
+		}
 		if err := p.createContainer(ctx, env, names, rawToken, nil); err != nil {
 			return fmt.Errorf("create docker container %s: %w", names.container, err)
 		}
@@ -333,7 +344,20 @@ func (p *DockerProvisioner) ensureRunning(ctx context.Context, env *model.AgentE
 	if err != nil && !isDockerNotFound(err) {
 		return fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
-	if existing != nil && (hardRecreate || (!existing.State.Running && p.containerNeedsPolicyReconcile(existing))) {
+	needsRecreate := func(c *dockerContainerInspect) bool {
+		return c != nil && (hardRecreate || (!c.State.Running && p.containerNeedsPolicyReconcile(c)))
+	}
+	if needsRecreate(existing) {
+		// Pull first, then read the container again: another server node sharing this Docker
+		// host may have rotated its token or secrets during a long pull.
+		if err := p.ensureRunnerImage(ctx); err != nil {
+			return err
+		}
+		if existing, err = p.inspectContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
+			return fmt.Errorf("inspect docker container %s: %w", names.container, err)
+		}
+	}
+	if needsRecreate(existing) {
 		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 		if err := p.recreateContainer(ctx, env, names, curToken, userSecrets, true); err != nil {
 			return fmt.Errorf("recreate docker container %s with image %s: %w", names.container, p.cfg.RunnerImage, err)
@@ -408,6 +432,11 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 	if len(set) > 0 || len(del) > 0 {
 		unlock := p.lockContainer(names.container)
 		defer unlock()
+		// Before reading the token and secrets, so they are current when the container is
+		// replaced even if the pull is long.
+		if err := p.ensureRunnerImage(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	existing, err := p.inspectContainer(ctx, names.container)
@@ -454,6 +483,11 @@ func (p *DockerProvisioner) RotateRunnerTokenIfCurrent(
 	}
 	if strings.TrimSpace(rawToken) == "" {
 		return false, store.NewErrInvalidInput("AgentEnvironment", "runner_token", "empty")
+	}
+	// Pull first: a failed pull must leave the old container in place, and a long pull must not
+	// sit between the stillCurrent check and the replacement (another node may rotate meanwhile).
+	if err := p.ensureRunnerImage(ctx); err != nil {
+		return false, err
 	}
 
 	if stillCurrent != nil {
@@ -647,6 +681,30 @@ func (p *DockerProvisioner) inspectContainer(ctx context.Context, name string) (
 	return &resp, nil
 }
 
+// ensureRunnerImage pulls the runner image when the Docker host does not have it. The default
+// image follows the server release, so an upgraded server asks for a tag the host never pulled.
+func (p *DockerProvisioner) ensureRunnerImage(ctx context.Context) error {
+	image := p.cfg.RunnerImage
+	err := p.client.doJSON(ctx, http.MethodGet, "/images/"+image+"/json", nil, nil)
+	if err == nil {
+		return nil
+	}
+	if !isDockerNotFound(err) {
+		return fmt.Errorf("inspect runner image %s: %w", image, err)
+	}
+	if p.cfg.Logger != nil {
+		p.cfg.Logger.Info("Pulling agent runner image", mlog.String("image", image))
+	}
+	pullCtx, cancel := context.WithTimeout(ctx, dockerPullTimeout)
+	defer cancel()
+	if err := p.client.pullImage(pullCtx, image); err != nil {
+		return fmt.Errorf("pull runner image %s: %w", image, err)
+	}
+	return nil
+}
+
+// createContainer expects the runner image on the host: callers run ensureRunnerImage first,
+// before they stop or remove anything.
 func (p *DockerProvisioner) createContainer(ctx context.Context, env *model.AgentEnvironment, names dockerResourceNames, rawToken string, userSecrets map[string]string) error {
 	envVars, secretsHash := p.buildContainerEnv(env, rawToken, userSecrets)
 	labels := buildDockerLabels(env, secretsHash)
@@ -723,6 +781,10 @@ func (p *DockerProvisioner) recreateContainer(
 	userSecrets map[string]string,
 	startAfter bool,
 ) error {
+	// Pull before stopping the old container, so a missing image leaves it untouched.
+	if err := p.ensureRunnerImage(ctx); err != nil {
+		return err
+	}
 	if err := p.stopContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
 		return err
 	}
@@ -918,6 +980,58 @@ type dockerHTTPClient struct {
 	baseURL    string
 	apiVersion string
 	httpClient *http.Client
+	// pullClient has no overall timeout; pullImage bounds it with its context.
+	pullClient *http.Client
+}
+
+// pullImage runs POST /images/create and reads its progress stream to the end: Docker reports a
+// failed pull (unknown tag, auth, network) as an {"error": ...} message in a 200 response.
+func (c *dockerHTTPClient) pullImage(ctx context.Context, image string) error {
+	client := c.pullClient
+	if client == nil {
+		client = c.httpClient
+	}
+	query := url.Values{"fromImage": {image}}
+	if !imageRefHasTagOrDigest(image) {
+		// Without a tag Docker pulls every tag of the repository.
+		query.Set("tag", "latest")
+	}
+	fullURL := c.baseURL + "/" + c.apiVersion + "/images/create?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, nil)
+	if err != nil {
+		return fmt.Errorf("build docker request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, dockerMaxErrorBodyBytes))
+		msg := strings.TrimSpace(string(rawErr))
+		var errPayload struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(rawErr, &errPayload) == nil && errPayload.Message != "" {
+			msg = errPayload.Message
+		}
+		return &dockerAPIError{StatusCode: resp.StatusCode, Message: msg}
+	}
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var msg struct {
+			Error string `json:"error"`
+		}
+		if err := dec.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("read docker pull progress: %w", err)
+		}
+		if msg.Error != "" {
+			return errors.New(msg.Error)
+		}
+	}
 }
 
 func (c *dockerHTTPClient) doJSON(ctx context.Context, method, reqPath string, reqBody any, respOut any) error {
@@ -992,4 +1106,13 @@ func effectiveAntigravityCliChannel(v string) string {
 		return model.AntigravityCliChannelLatest
 	}
 	return model.AntigravityCliChannelPinned
+}
+
+// imageRefHasTagOrDigest reports whether an image reference names a tag or digest. A colon
+// before the last "/" is a registry port, not a tag.
+func imageRefHasTagOrDigest(image string) bool {
+	if strings.Contains(image, "@") {
+		return true
+	}
+	return strings.Contains(image[strings.LastIndex(image, "/")+1:], ":")
 }

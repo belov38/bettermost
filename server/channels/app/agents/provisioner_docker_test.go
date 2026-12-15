@@ -37,6 +37,11 @@ type fakeDockerDaemon struct {
 	calls       []string
 	failOnMatch string
 	failStatus  int
+	// Images the host does not have (every other image is present); pullError fails their pull.
+	missingImages map[string]bool
+	pullError     string
+	// onPull runs (under the daemon lock) while a pull is in flight.
+	onPull func(d *fakeDockerDaemon)
 }
 
 func newFakeDockerDaemon() *fakeDockerDaemon {
@@ -201,6 +206,31 @@ func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(d.containers, name)
 		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
+		image := strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json")
+		if d.missingImages[image] {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "No such image: " + image})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "sha256:" + image})
+
+	case r.Method == http.MethodPost && p == "/images/create":
+		image := r.URL.Query().Get("fromImage")
+		w.WriteHeader(http.StatusOK)
+		enc := json.NewEncoder(w)
+		_ = enc.Encode(map[string]string{"status": "Pulling from " + image})
+		if d.onPull != nil {
+			d.onPull(d)
+		}
+		if d.pullError != "" {
+			_ = enc.Encode(map[string]string{"error": d.pullError})
+			return
+		}
+		delete(d.missingImages, image)
+		_ = enc.Encode(map[string]string{"status": "Downloaded newer image for " + image})
 
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -844,4 +874,202 @@ func TestDockerProvisioner_Wake_HardRecreateRecreatesRunningContainer(t *testing
 	assert.True(t, c.running)
 	_, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
 	assert.Equal(t, "bar", secrets["FOO"])
+}
+
+func TestDockerProvisioner_PullsMissingRunnerImageBeforeRecreate(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.mu.Unlock()
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	pull, stop := -1, -1
+	for i, c := range daemon.calls {
+		path, _, _ := strings.Cut(c, "?")
+		if pull < 0 && strings.HasSuffix(path, "/images/create") {
+			pull = i
+		}
+		if stop < 0 && strings.HasSuffix(path, "/containers/"+name+"/stop") {
+			stop = i
+		}
+	}
+	require.GreaterOrEqual(t, pull, 0, "calls: %v", daemon.calls)
+	require.GreaterOrEqual(t, stop, 0, "calls: %v", daemon.calls)
+	require.Less(t, pull, stop, "the image must be pulled before the old container is stopped; calls: %v", daemon.calls)
+	assert.Equal(t, "new", daemon.containers[name].req.Image)
+	assert.True(t, daemon.containers[name].running)
+}
+
+func TestDockerProvisioner_FailedPullKeepsOldContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.pullError = "manifest unknown"
+	daemon.mu.Unlock()
+
+	err := prov.EnsureRunning(context.Background(), env)
+	require.ErrorContains(t, err, "pull runner image new: manifest unknown")
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	ctr := daemon.containers[name]
+	require.NotNil(t, ctr, "the old container keeps its name")
+	assert.Equal(t, "old", ctr.req.Image)
+	for _, c := range daemon.calls {
+		assert.NotContains(t, c, "/containers/"+name+"/rename", "a failed pull must not touch the old container")
+		assert.NotContains(t, c, "/containers/create")
+	}
+}
+
+func TestDockerProvisioner_CreatePullsMissingImage(t *testing.T) {
+	daemon := newFakeDockerDaemon()
+	daemon.missingImages = map[string]bool{"ghcr.io/belov38/bettermost-runner:v0.3.2": true}
+	srv := httptest.NewServer(daemon)
+	defer srv.Close()
+	prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+		BaseURL:         srv.URL,
+		HTTPClient:      srv.Client(),
+		RunnerImage:     "ghcr.io/belov38/bettermost-runner:v0.3.2",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerDocker,
+		WorkspaceRoot:   "/workspace",
+	}
+
+	require.NoError(t, prov.EnsureEnvironment(context.Background(), env, "tok-initial-123"))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	assert.Empty(t, daemon.missingImages, "the runner image must have been pulled")
+	assert.Contains(t, daemon.calls, "GET /v1.43/images/ghcr.io/belov38/bettermost-runner:v0.3.2/json")
+}
+
+func TestDockerProvisioner_TokenRotationFailedPullKeepsOldContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.pullError = "manifest unknown"
+	daemon.mu.Unlock()
+
+	rotated, err := prov.RotateRunnerToken(context.Background(), env, "tok-rotated-456")
+	require.ErrorContains(t, err, "pull runner image new: manifest unknown")
+	assert.False(t, rotated)
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	ctr := daemon.containers[name]
+	require.NotNil(t, ctr, "a failed pull must not remove the runner")
+	assert.Equal(t, "old", ctr.req.Image)
+	assert.True(t, ctr.running)
+	token, _ := parseDockerEnvVarsForContainer(ctr.req.Env, ctr.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+}
+
+func TestDockerProvisioner_TokenRotationPullsBeforeOwnershipCheck(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.mu.Unlock()
+
+	pulledBeforeCheck := false
+	rotated, err := prov.RotateRunnerTokenIfCurrent(context.Background(), env, "tok-rotated-456", func() (bool, error) {
+		daemon.mu.Lock()
+		defer daemon.mu.Unlock()
+		pulledBeforeCheck = len(daemon.missingImages) == 0
+		return true, nil
+	})
+	require.NoError(t, err)
+	assert.True(t, rotated)
+	assert.True(t, pulledBeforeCheck, "a long pull must not sit between the ownership check and the replacement")
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	token, _ := parseDockerEnvVarsForContainer(daemon.containers[name].req.Env, daemon.containers[name].req.Labels)
+	assert.Equal(t, "tok-rotated-456", token)
+	assert.Equal(t, "new", daemon.containers[name].req.Image)
+}
+
+func TestDockerPullPinsLatestForUntaggedImages(t *testing.T) {
+	for image, tagged := range map[string]bool{
+		"ghcr.io/belov38/bettermost-runner:v0.3.2":           true,
+		"ghcr.io/belov38/bettermost-runner":                  false,
+		"registry.example.com:5000/runner":                   false,
+		"registry.example.com:5000/runner:1":                 true,
+		"ghcr.io/belov38/bettermost-runner@sha256:" + "ab12": true,
+		"runner": false,
+	} {
+		assert.Equal(t, tagged, imageRefHasTagOrDigest(image), image)
+	}
+
+	daemon := newFakeDockerDaemon()
+	daemon.missingImages = map[string]bool{"registry.example.com:5000/runner": true}
+	srv := httptest.NewServer(daemon)
+	defer srv.Close()
+	prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+		BaseURL:         srv.URL,
+		HTTPClient:      srv.Client(),
+		RunnerImage:     "registry.example.com:5000/runner",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+	require.NoError(t, prov.ensureRunnerImage(context.Background()))
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	assert.Contains(t, daemon.calls, "POST /v1.43/images/create?fromImage=registry.example.com%3A5000%2Frunner&tag=latest")
+}
+
+// Another server node sharing the Docker host rotates the runner token while this node pulls.
+func rotateTokenDuringPull(name, token string) func(d *fakeDockerDaemon) {
+	return func(d *fakeDockerDaemon) {
+		c := d.containers[name]
+		env := make([]string, 0, len(c.req.Env))
+		for _, e := range c.req.Env {
+			if strings.HasPrefix(e, dockerRunnerTokenEnvKey+"=") {
+				e = dockerRunnerTokenEnvKey + "=" + token
+			}
+			env = append(env, e)
+		}
+		c.req.Env = env
+	}
+}
+
+func TestDockerProvisioner_WakeUsesTokenRotatedDuringPull(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.onPull = rotateTokenDuringPull(name, "tok-rotated-elsewhere")
+	daemon.mu.Unlock()
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	token, secrets := parseDockerEnvVarsForContainer(daemon.containers[name].req.Env, daemon.containers[name].req.Labels)
+	assert.Equal(t, "tok-rotated-elsewhere", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+	assert.Equal(t, "new", daemon.containers[name].req.Image)
+}
+
+func TestDockerProvisioner_SyncSecretsUsesTokenRotatedDuringPull(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.onPull = rotateTokenDuringPull(name, "tok-rotated-elsewhere")
+	daemon.mu.Unlock()
+
+	_, err := prov.SyncSecrets(context.Background(), env, map[string]string{"BAZ": "qux"}, nil)
+	require.NoError(t, err)
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	token, secrets := parseDockerEnvVarsForContainer(daemon.containers[name].req.Env, daemon.containers[name].req.Labels)
+	assert.Equal(t, "tok-rotated-elsewhere", token)
+	assert.Equal(t, map[string]string{"FOO": "bar", "BAZ": "qux"}, secrets)
 }

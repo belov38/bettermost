@@ -41,7 +41,6 @@ const (
 	defaultK8sTokenCacheTTL = time.Minute
 
 	defaultK8sNamespace       = "bettermost-runners"
-	defaultK8sRunnerImage     = "ghcr.io/bettermost/bettermost-runner:latest"
 	defaultK8sImagePullPolicy = "IfNotPresent"
 	defaultK8sWorkspaceSizeGi = 20
 	defaultK8sCPURequest      = "500m"
@@ -231,7 +230,7 @@ type K8sProvisionerConfig struct {
 func K8sProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string, logger mlog.LoggerIFace) K8sProvisionerConfig {
 	cfg := K8sProvisionerConfig{
 		Namespace:                   defaultK8sNamespace,
-		RunnerImage:                 defaultK8sRunnerImage,
+		RunnerImage:                 DefaultRunnerImage(),
 		ImagePullPolicy:             defaultK8sImagePullPolicy,
 		WorkspaceSizeGi:             defaultK8sWorkspaceSizeGi,
 		CPURequest:                  defaultK8sCPURequest,
@@ -249,7 +248,7 @@ func K8sProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string
 		if v := strings.TrimSpace(model.SafeDereference(harness.K8s.Namespace)); v != "" {
 			cfg.Namespace = v
 		}
-		if v := strings.TrimSpace(model.SafeDereference(harness.K8s.RunnerImage)); v != "" {
+		if v := configuredRunnerImage(harness.K8s.RunnerImage); v != "" {
 			cfg.RunnerImage = v
 		}
 		if v := strings.TrimSpace(model.SafeDereference(harness.K8s.ImagePullPolicy)); v != "" {
@@ -307,7 +306,7 @@ func NewK8sProvisioner(cfg K8sProvisionerConfig) (*K8sProvisioner, error) {
 		return nil, fmt.Errorf("%w: namespace %q", ErrInvalidK8sResourceName, cfg.Namespace)
 	}
 	if cfg.RunnerImage == "" {
-		cfg.RunnerImage = defaultK8sRunnerImage
+		cfg.RunnerImage = DefaultRunnerImage()
 	}
 	if cfg.ImagePullPolicy == "" {
 		cfg.ImagePullPolicy = defaultK8sImagePullPolicy

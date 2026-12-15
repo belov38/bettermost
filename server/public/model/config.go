@@ -3293,7 +3293,7 @@ func (s *HarnessSettings) SetDefaults() {
 		s.ProvisionerMode = new("")
 	}
 	if s.RunnerImage == nil {
-		s.RunnerImage = new("ghcr.io/bettermost/bettermost-runner:latest")
+		s.RunnerImage = new(HarnessDefaultRunnerImage)
 	}
 	if s.DockerSocketPath == nil {
 		s.DockerSocketPath = new("/var/run/docker.sock")
@@ -3353,6 +3353,12 @@ func (s *HarnessSettings) SetDefaults() {
 	s.Tailscale.SetDefaults()
 }
 
+// HarnessDefaultRunnerImage is the stored default of HarnessSettings.RunnerImage and
+// K8s.RunnerImage. The server runs the runner image released with it instead
+// (agents.DefaultRunnerImage); the default is non-empty so a config saved by this version
+// still validates on older servers, which required a runner image.
+const HarnessDefaultRunnerImage = "ghcr.io/belov38/bettermost-runner:latest"
+
 func (s *HarnessK8sSettings) SetDefaults() {
 	if s.Enable == nil {
 		s.Enable = new(false)
@@ -3361,7 +3367,7 @@ func (s *HarnessK8sSettings) SetDefaults() {
 		s.Namespace = new("bettermost-runners")
 	}
 	if s.RunnerImage == nil {
-		s.RunnerImage = new("ghcr.io/bettermost/bettermost-runner:latest")
+		s.RunnerImage = new(HarnessDefaultRunnerImage)
 	}
 	if s.ImagePullPolicy == nil {
 		s.ImagePullPolicy = new("IfNotPresent")
@@ -5962,13 +5968,6 @@ func (s *HarnessSettings) isValid() *AppError {
 			if s.DockerSocketPath == nil || strings.TrimSpace(*s.DockerSocketPath) == "" {
 				return NewAppError("Config.IsValid", "model.config.is_valid.harness.docker.socket_path.app_error", nil, "", http.StatusBadRequest)
 			}
-			runnerImage := strings.TrimSpace(SafeDereference(s.RunnerImage))
-			if runnerImage == "" && s.K8s != nil {
-				runnerImage = strings.TrimSpace(SafeDereference(s.K8s.RunnerImage))
-			}
-			if runnerImage == "" {
-				return NewAppError("Config.IsValid", "model.config.is_valid.harness.docker.runner_image.app_error", nil, "", http.StatusBadRequest)
-			}
 		}
 	}
 
@@ -5977,9 +5976,6 @@ func (s *HarnessSettings) isValid() *AppError {
 	if s.K8s != nil && k8sEnabled {
 		if s.K8s.Namespace == nil || *s.K8s.Namespace == "" {
 			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.namespace.app_error", nil, "", http.StatusBadRequest)
-		}
-		if s.K8s.RunnerImage == nil || *s.K8s.RunnerImage == "" {
-			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.runner_image.app_error", nil, "", http.StatusBadRequest)
 		}
 		if s.K8s.WorkspaceSizeGi == nil || *s.K8s.WorkspaceSizeGi < 1 {
 			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.workspace_size_gi.app_error", nil, "", http.StatusBadRequest)

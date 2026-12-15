@@ -77,9 +77,10 @@ if [[ ${YES:-} != 1 ]]; then
   [[ $a == [yY]* ]] || { echo "not published; rerun with SKIP_PUBLISH unset when ready"; exit 0; }
 fi
 "$ROOT/release/chart.sh" package
-"$ROOT/release/docker.sh"
+# Runner first: a server image defaults to the runner tagged with its own version.
 "$ROOT/release/images.sh" build
 "$ROOT/release/images.sh" tag
+"$ROOT/release/docker.sh"
 "$ROOT/release/chart.sh" push
 if ! gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
   notes=$(mktemp)

@@ -52,6 +52,7 @@ This directory contains production-ready Kubernetes / k3s manifests for isolatin
    }
    ```
 
+   > - The default `RunnerImage` (`ghcr.io/belov38/bettermost-runner:latest`, or empty) runs the runner released with the server, tagged with the server's version, so runners upgrade with the server. Set it only to pin another image or a mirror. Prefer the default over empty: servers older than v0.3.3 reject an empty runner image if you roll back.
    > - When Bettermost runs **in-cluster** (`KubeconfigPath: ""`), `K8sProvisioner` automatically uses `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, `/var/run/secrets/kubernetes.io/serviceaccount/token` (with automatic token-rotation reload), and `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`.
    > - When Bettermost runs **outside** the cluster against a dedicated k3s/K8s host, set `KubeconfigPath` to a standard kubeconfig file using bearer `token` / `tokenFile` or mTLS client certificate + key.
    > - If `K8s.Enable` is `true` and Kubernetes client initialization fails, Bettermost **fails closed** (returns `UnavailableK8sProvisioner` rather than silently falling back to external/BYO).
