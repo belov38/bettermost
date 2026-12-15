@@ -248,4 +248,10 @@ jobs:
           args=(upload "$APK")
           [[ $ACTION == submit ]] && args+=(--submit)
           [[ -n $whats_new ]] && args+=("--whats-new=$whats_new")
-          node release/rustore-publish.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          node release/rustore-publish.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          if [[ $status == 3 && -n $TAG ]]; then
+            echo "::notice::No published RuStore release version yet; the APK is kept as a workflow artifact."
+            exit 0
+          fi
+          exit "$status"

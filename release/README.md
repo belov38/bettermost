@@ -79,7 +79,9 @@ release uploads a new RuStore version and sends it to moderation with manual pub
 press **Publish** in RuStore Console after moderation passes. Run it by hand with
 `action=check` (list versions), `build`, `draft` or `submit`. The versionCode defaults to
 one above every version RuStore already has. Secrets and the `PAUSE_RUSTORE` switch are listed
-in the workflow header. The API creates release and beta versions only; alpha uploads stay manual.
+in the workflow header. The API creates release and beta versions only; alpha uploads stay manual. It also needs a release
+version that is already published: publish the first one in RuStore Console. Until then a release run
+keeps the APK as a workflow artifact and skips the upload with a notice.
 An upload replaces an existing release draft in RuStore Console and stops if an alpha or beta
 draft exists.
 Manual runs work only from `main` or a `v*` tag, so the signing secrets never reach other branches.
