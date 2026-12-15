@@ -15,8 +15,9 @@
 # must rebuild every image. The build step pushes only src-* tags, so nothing a user pulls moves
 # until `tag`, which the workflows run after every other artifact built.
 #
-# ONLY="runner website" limits both steps; IMAGE_PREFIX overrides ghcr.io/<owner>/, BUILDER the
-# buildx builder.
+# IMAGES_ONLY="runner website" limits both steps (not ONLY: release.sh uses that for artifacts
+# and its children inherit it). IMAGE_PREFIX overrides ghcr.io/<owner>/, BUILDER the buildx
+# builder.
 . "$(dirname "$0")/lib.sh"
 RECIPE=r1
 IMAGE_PREFIX=${IMAGE_PREFIX:-ghcr.io/$(tr '[:upper:]' '[:lower:]' <<< "${REPO%%/*}")/}
@@ -32,7 +33,7 @@ website website
 EOF
 }
 
-selected() { [[ -z ${ONLY:-} || " $ONLY " == *" $1 "* ]]; }
+selected() { [[ -z ${IMAGES_ONLY:-} || " $IMAGES_ONLY " == *" $1 "* ]]; }
 
 src_tag() {
   local tree
@@ -40,7 +41,16 @@ src_tag() {
   echo "src-$RECIPE-${tree:0:12}"
 }
 
-exists() { docker buildx imagetools inspect "$1" >/dev/null 2>&1; }
+# exists IMAGE: 0 if the tag exists, 1 if the registry says it does not. Any other failure
+# (network, auth, rate limit) aborts: treating it as "missing" would rebuild and overwrite the
+# src-* image a nightly already shipped.
+exists() {
+  local out
+  if out=$(docker buildx imagetools inspect "$1" 2>&1); then return 0; fi
+  if grep -qiE ': not found$|manifest unknown|name unknown' <<< "$out"; then return 1; fi
+  echo "cannot inspect $1: $out" >&2
+  exit 1
+}
 
 build() {
   docker buildx inspect "$BUILDER" >/dev/null 2>&1 ||
