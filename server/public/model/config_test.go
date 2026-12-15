@@ -5531,7 +5531,7 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 	require.False(t, *c.HarnessSettings.EnableChannelMentions)
 	require.False(t, *c.HarnessSettings.EnableBackgroundCompaction)
 	require.Equal(t, "", *c.HarnessSettings.ProvisionerMode)
-	require.Equal(t, "", *c.HarnessSettings.RunnerImage)
+	require.Equal(t, HarnessDefaultRunnerImage, *c.HarnessSettings.RunnerImage)
 	require.Equal(t, "/var/run/docker.sock", *c.HarnessSettings.DockerSocketPath)
 	require.Equal(t, "", *c.HarnessSettings.DockerNetwork)
 	require.Equal(t, "2000m", *c.HarnessSettings.DockerCPULimit)

@@ -17,6 +17,14 @@ const (
 	legacyDefaultRunnerImage = "ghcr.io/bettermost/bettermost-runner:latest"
 )
 
+// Settings that mean "the runner of this server's release": empty, the stored default, and the
+// legacy default. To pin the moving :latest tag on purpose, use its digest or a mirror.
+var followServerRunnerImages = map[string]bool{
+	"":                              true,
+	model.HarnessDefaultRunnerImage: true,
+	legacyDefaultRunnerImage:        true,
+}
+
 // Release builds stamp model.BuildNumber with the release without its leading "v":
 // 0.3.2 or 0.3.3-nightly.20261216.11 (release/server.sh).
 var releaseBuildNumber = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
@@ -30,11 +38,11 @@ func DefaultRunnerImage() string {
 	return runnerImageRepository + ":latest"
 }
 
-// configuredRunnerImage returns the admin's runner image setting, or "" when it is unset or
-// still holds the legacy default.
+// configuredRunnerImage returns the admin's runner image setting, or "" when it means "follow
+// the server" (followServerRunnerImages).
 func configuredRunnerImage(setting *string) string {
 	v := strings.TrimSpace(model.SafeDereference(setting))
-	if v == legacyDefaultRunnerImage {
+	if followServerRunnerImages[v] {
 		return ""
 	}
 	return v

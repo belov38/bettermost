@@ -3293,8 +3293,7 @@ func (s *HarnessSettings) SetDefaults() {
 		s.ProvisionerMode = new("")
 	}
 	if s.RunnerImage == nil {
-		// Empty: the runner image released with this server (agents.DefaultRunnerImage).
-		s.RunnerImage = new("")
+		s.RunnerImage = new(HarnessDefaultRunnerImage)
 	}
 	if s.DockerSocketPath == nil {
 		s.DockerSocketPath = new("/var/run/docker.sock")
@@ -3354,6 +3353,12 @@ func (s *HarnessSettings) SetDefaults() {
 	s.Tailscale.SetDefaults()
 }
 
+// HarnessDefaultRunnerImage is the stored default of HarnessSettings.RunnerImage and
+// K8s.RunnerImage. The server runs the runner image released with it instead
+// (agents.DefaultRunnerImage); the default is non-empty so a config saved by this version
+// still validates on older servers, which required a runner image.
+const HarnessDefaultRunnerImage = "ghcr.io/belov38/bettermost-runner:latest"
+
 func (s *HarnessK8sSettings) SetDefaults() {
 	if s.Enable == nil {
 		s.Enable = new(false)
@@ -3362,8 +3367,7 @@ func (s *HarnessK8sSettings) SetDefaults() {
 		s.Namespace = new("bettermost-runners")
 	}
 	if s.RunnerImage == nil {
-		// Empty: the runner image released with this server (agents.DefaultRunnerImage).
-		s.RunnerImage = new("")
+		s.RunnerImage = new(HarnessDefaultRunnerImage)
 	}
 	if s.ImagePullPolicy == nil {
 		s.ImagePullPolicy = new("IfNotPresent")

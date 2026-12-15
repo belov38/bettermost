@@ -30,6 +30,7 @@ func TestConfiguredRunnerImageTreatsLegacyDefaultAsUnset(t *testing.T) {
 	assert.Equal(t, "", configuredRunnerImage(nil))
 	assert.Equal(t, "", configuredRunnerImage(model.NewPointer(" ")))
 	assert.Equal(t, "", configuredRunnerImage(model.NewPointer(legacyDefaultRunnerImage)))
+	assert.Equal(t, "", configuredRunnerImage(model.NewPointer(model.HarnessDefaultRunnerImage)))
 	assert.Equal(t, "registry.example.com/runner:1", configuredRunnerImage(model.NewPointer(" registry.example.com/runner:1 ")))
 }
 
@@ -40,6 +41,8 @@ func TestProvisionersUseReleaseRunnerImageForLegacyConfig(t *testing.T) {
 
 	harness := model.HarnessSettings{}
 	harness.SetDefaults()
+	// The stored default follows the server too.
+	assert.Equal(t, "ghcr.io/belov38/bettermost-runner:v0.3.2", K8sProvisionerConfigFromModel(harness, "https://chat.example.com", nil).RunnerImage)
 	harness.RunnerImage = model.NewPointer(legacyDefaultRunnerImage)
 	harness.K8s.RunnerImage = model.NewPointer(legacyDefaultRunnerImage)
 

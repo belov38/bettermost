@@ -290,6 +290,9 @@ func (p *DockerProvisioner) EnsureEnvironment(ctx context.Context, env *model.Ag
 	}
 
 	if existing == nil {
+		if err := p.ensureRunnerImage(ctx); err != nil {
+			return err
+		}
 		if err := p.createContainer(ctx, env, names, rawToken, nil); err != nil {
 			return fmt.Errorf("create docker container %s: %w", names.container, err)
 		}
@@ -459,6 +462,11 @@ func (p *DockerProvisioner) RotateRunnerTokenIfCurrent(
 	if strings.TrimSpace(rawToken) == "" {
 		return false, store.NewErrInvalidInput("AgentEnvironment", "runner_token", "empty")
 	}
+	// Pull first: a failed pull must leave the old container in place, and a long pull must not
+	// sit between the stillCurrent check and the replacement (another node may rotate meanwhile).
+	if err := p.ensureRunnerImage(ctx); err != nil {
+		return false, err
+	}
 
 	if stillCurrent != nil {
 		current, curErr := stillCurrent()
@@ -473,10 +481,6 @@ func (p *DockerProvisioner) RotateRunnerTokenIfCurrent(
 	existing, err := p.inspectContainer(ctx, names.container)
 	if err != nil {
 		return false, fmt.Errorf("inspect docker container %s: %w", names.container, err)
-	}
-	// Before the old container is stopped and removed: a failed pull must leave it in place.
-	if err := p.ensureRunnerImage(ctx); err != nil {
-		return false, err
 	}
 	_, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 	wasRunning := existing.State.Running
@@ -677,10 +681,9 @@ func (p *DockerProvisioner) ensureRunnerImage(ctx context.Context) error {
 	return nil
 }
 
+// createContainer expects the runner image on the host: callers run ensureRunnerImage first,
+// before they stop or remove anything.
 func (p *DockerProvisioner) createContainer(ctx context.Context, env *model.AgentEnvironment, names dockerResourceNames, rawToken string, userSecrets map[string]string) error {
-	if err := p.ensureRunnerImage(ctx); err != nil {
-		return err
-	}
 	envVars, secretsHash := p.buildContainerEnv(env, rawToken, userSecrets)
 	labels := buildDockerLabels(env, secretsHash)
 	labels[dockerSecretKeysLabel] = strings.Join(sortedUserSecretKeys(userSecrets), ",")
@@ -966,7 +969,12 @@ func (c *dockerHTTPClient) pullImage(ctx context.Context, image string) error {
 	if client == nil {
 		client = c.httpClient
 	}
-	fullURL := c.baseURL + "/" + c.apiVersion + "/images/create?fromImage=" + url.QueryEscape(image)
+	query := url.Values{"fromImage": {image}}
+	if !imageRefHasTagOrDigest(image) {
+		// Without a tag Docker pulls every tag of the repository.
+		query.Set("tag", "latest")
+	}
+	fullURL := c.baseURL + "/" + c.apiVersion + "/images/create?" + query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, nil)
 	if err != nil {
 		return fmt.Errorf("build docker request: %w", err)
@@ -1076,4 +1084,13 @@ func effectiveAntigravityCliChannel(v string) string {
 		return model.AntigravityCliChannelLatest
 	}
 	return model.AntigravityCliChannelPinned
+}
+
+// imageRefHasTagOrDigest reports whether an image reference names a tag or digest. A colon
+// before the last "/" is a registry port, not a tag.
+func imageRefHasTagOrDigest(image string) bool {
+	if strings.Contains(image, "@") {
+		return true
+	}
+	return strings.Contains(image[strings.LastIndex(image, "/")+1:], ":")
 }

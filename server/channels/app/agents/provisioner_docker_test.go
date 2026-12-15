@@ -883,17 +883,17 @@ func TestDockerProvisioner_PullsMissingRunnerImageBeforeRecreate(t *testing.T) {
 	defer daemon.mu.Unlock()
 	pull, stop := -1, -1
 	for i, c := range daemon.calls {
-		if pull < 0 && strings.Contains(c, "/images/create?fromImage=new") {
+		path, _, _ := strings.Cut(c, "?")
+		if pull < 0 && strings.HasSuffix(path, "/images/create") {
 			pull = i
 		}
-		if stop < 0 && strings.HasSuffix(c, "/containers/"+name+"/stop") {
+		if stop < 0 && strings.HasSuffix(path, "/containers/"+name+"/stop") {
 			stop = i
 		}
 	}
 	require.GreaterOrEqual(t, pull, 0, "calls: %v", daemon.calls)
-	if stop >= 0 {
-		require.Less(t, pull, stop, "the image must be pulled before the old container is stopped; calls: %v", daemon.calls)
-	}
+	require.GreaterOrEqual(t, stop, 0, "calls: %v", daemon.calls)
+	require.Less(t, pull, stop, "the image must be pulled before the old container is stopped; calls: %v", daemon.calls)
 	assert.Equal(t, "new", daemon.containers[name].req.Image)
 	assert.True(t, daemon.containers[name].running)
 }
@@ -965,4 +965,57 @@ func TestDockerProvisioner_TokenRotationFailedPullKeepsOldContainer(t *testing.T
 	assert.True(t, ctr.running)
 	token, _ := parseDockerEnvVarsForContainer(ctr.req.Env, ctr.req.Labels)
 	assert.Equal(t, "tok-initial-123", token)
+}
+
+func TestDockerProvisioner_TokenRotationPullsBeforeOwnershipCheck(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.mu.Unlock()
+
+	pulledBeforeCheck := false
+	rotated, err := prov.RotateRunnerTokenIfCurrent(context.Background(), env, "tok-rotated-456", func() (bool, error) {
+		daemon.mu.Lock()
+		defer daemon.mu.Unlock()
+		pulledBeforeCheck = len(daemon.missingImages) == 0
+		return true, nil
+	})
+	require.NoError(t, err)
+	assert.True(t, rotated)
+	assert.True(t, pulledBeforeCheck, "a long pull must not sit between the ownership check and the replacement")
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	token, _ := parseDockerEnvVarsForContainer(daemon.containers[name].req.Env, daemon.containers[name].req.Labels)
+	assert.Equal(t, "tok-rotated-456", token)
+	assert.Equal(t, "new", daemon.containers[name].req.Image)
+}
+
+func TestDockerPullPinsLatestForUntaggedImages(t *testing.T) {
+	for image, tagged := range map[string]bool{
+		"ghcr.io/belov38/bettermost-runner:v0.3.2":           true,
+		"ghcr.io/belov38/bettermost-runner":                  false,
+		"registry.example.com:5000/runner":                   false,
+		"registry.example.com:5000/runner:1":                 true,
+		"ghcr.io/belov38/bettermost-runner@sha256:" + "ab12": true,
+		"runner":                                             false,
+	} {
+		assert.Equal(t, tagged, imageRefHasTagOrDigest(image), image)
+	}
+
+	daemon := newFakeDockerDaemon()
+	daemon.missingImages = map[string]bool{"registry.example.com:5000/runner": true}
+	srv := httptest.NewServer(daemon)
+	defer srv.Close()
+	prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+		BaseURL:         srv.URL,
+		HTTPClient:      srv.Client(),
+		RunnerImage:     "registry.example.com:5000/runner",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+	require.NoError(t, prov.ensureRunnerImage(context.Background()))
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	assert.Contains(t, daemon.calls, "POST /v1.43/images/create?fromImage=registry.example.com%3A5000%2Frunner&tag=latest")
 }
