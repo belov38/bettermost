@@ -2,7 +2,8 @@
 ARG BUILDER_IMAGE=cgr.dev/chainguard/go:latest-dev
 ARG BASE_IMAGE=cgr.dev/chainguard/static:latest
 
-FROM ${BUILDER_IMAGE} AS builder
+# Cross-compile on the build host (CGO is off) instead of emulating the target arch.
+FROM --platform=$BUILDPLATFORM ${BUILDER_IMAGE} AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./

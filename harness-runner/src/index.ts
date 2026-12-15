@@ -45,7 +45,8 @@ import { OpenCodeDriver } from "./drivers/opencode/opencodeDriver.js";
 import { RunnerWsClient } from "./transport/wsClient.js";
 
 const execFileAsync = promisify(execFile);
-const RUNNER_VERSION = "0.1.0";
+// Set by the image build (harness-runner/Dockerfile); "dev" outside a release image.
+const RUNNER_VERSION = process.env.BETTERMOST_RUNNER_VERSION?.trim() || "dev";
 const CLI_VALIDATE_TIMEOUT_MS = 10_000;
 const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
 const STARTUP_INSTALL_RETRY_MS = 5_000;
