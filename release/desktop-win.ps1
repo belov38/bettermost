@@ -1,26 +1,43 @@
-# Runs on the Windows signing host. Builds the desktop app for Windows (x64 + arm64,
-# .zip + .msi) from an extracted source tree and signs every binary with Trusted Signing.
+# Builds the desktop app for Windows (x64 + arm64, .zip + .msi) from a source tree and signs
+# every binary with Trusted Signing. Runs on the Windows signing host (desktop-win.sh, with
+# -Kit) or on a GitHub Actions Windows runner (release.yml, with -Dlib and -Metadata after
+# azure/login, Node from actions/setup-node).
 param(
-  [Parameter(Mandatory)] [string]$Src,       # extracted repo (desktop\ and release\)
-  [string]$NodeVersion = '24.16.0',
-  [Parameter(Mandatory)] [string]$Kit,       # Trusted Signing kit (see release/local.env.example)
+  [Parameter(Mandatory)] [string]$Src,       # repo checkout (desktop\ and release\)
+  [string]$NodeVersion = '24.16.0',          # downloaded next to $Src unless -SystemNode
+  [switch]$SystemNode,                       # use the node already on PATH
+  [string]$Kit,                              # Trusted Signing kit (see release/local.env.example)
+  [string]$Dlib,                             # or: Azure.CodeSigning.Dlib.dll, az and .NET on PATH
+  [string]$Metadata,                         # with -Dlib: the dlib's metadata.json
   [Parameter(Mandatory)] [string]$Publisher, # expected signer, e.g. 'My Company Ltd'
   [switch]$SkipBuild                         # only sign + verify an existing build
 )
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $tools = Split-Path -Parent $Src
-$node = Join-Path $tools "node-v$NodeVersion-win-x64"
-if (-not (Test-Path "$node\node.exe")) {
-  Invoke-WebRequest "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-win-x64.zip" -OutFile "$tools\node.zip"
-  Expand-Archive "$tools\node.zip" $tools -Force; Remove-Item "$tools\node.zip"
+if (-not $SystemNode) {
+  $node = Join-Path $tools "node-v$NodeVersion-win-x64"
+  if (-not (Test-Path "$node\node.exe")) {
+    Invoke-WebRequest "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-win-x64.zip" -OutFile "$tools\node.zip"
+    Expand-Archive "$tools\node.zip" $tools -Force; Remove-Item "$tools\node.zip"
+  }
+  $env:PATH = "$node;$env:PATH"
 }
-$env:PATH = "$node;$env:PATH"
-$env:WIN_SIGN_KIT = $Kit
+if ($Kit) {
+  $env:WIN_SIGN_KIT = $Kit
+  $Metadata = "$Kit\metadata.json"
+} elseif ($Dlib -and $Metadata) {
+  $env:WIN_SIGN_DLIB = $Dlib
+} else {
+  throw 'pass -Kit, or -Dlib and -Metadata'
+}
 $md = Join-Path $tools 'sign-metadata.json'
-$meta = Get-Content "$Kit\metadata.json" -Raw | ConvertFrom-Json
-$meta.CorrelationId = 'bettermost-desktop'
+$meta = Get-Content $Metadata -Raw | ConvertFrom-Json
+$meta | Add-Member -Force CorrelationId 'bettermost-desktop'
 $meta | ConvertTo-Json | Set-Content $md -Encoding ascii
 $env:WIN_SIGN_METADATA = $md
+# electron-builder.ts switches to its own azureSignOptions when AZURE_CLIENT_ID is set; signing
+# goes through win-sign.js instead.
+Remove-Item Env:AZURE_CLIENT_ID -ErrorAction SilentlyContinue
 Set-Location "$Src\desktop"
 function Run { $exe = $args[0]; [string[]]$rest = if ($args.Count -gt 1) { $args[1..($args.Count - 1)] } else { @() }; & $exe @rest; if ($LASTEXITCODE -ne 0) { throw "$args failed: $LASTEXITCODE" } }
 if (-not $SkipBuild) {

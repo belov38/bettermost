@@ -59,7 +59,8 @@ fi
 
 need RUSTORE_PROJECT_ID
 [[ -n ${RUSTORE_PROJECT_ID//[[:space:]]/} ]] || die "RUSTORE_PROJECT_ID is blank"
-git -C "$ROOT" diff --quiet HEAD -- || die "Build the RuStore APK from a clean Git checkout"
+# release/ may come from a newer commit than the one being built (CI overlays it).
+git -C "$ROOT" diff --quiet HEAD -- . ':!release' || die "Build the RuStore APK from a clean Git checkout"
 source_commit=$(git -C "$ROOT" rev-parse HEAD)
 
 destination="$OUT/$code"

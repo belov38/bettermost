@@ -12,8 +12,11 @@
 
 ```
 make tag-stable VERSION=v0.3.0 FROM=v0.2.1-nightly.20261210.4   # the nightly you tested
-make release VERSION=v0.3.0
 ```
+
+Pushing the stable tag starts `.github/workflows/release.yml`, which builds, signs and
+publishes everything in GitHub Actions (see [Stable build in CI](#stable-build-in-ci)).
+`make release VERSION=v0.3.0` remains as a local fallback.
 
 Run the nightly you promote first (deploy its `:<tag>` image, not the moving `:nightly`, and
 smoke-test upgrades from the last stable), then pass that tag as `FROM`. Without `FROM` the
@@ -23,12 +26,36 @@ pending gate makes Nightly pick an older green commit), run **Nightly** from the
 check that the new nightly's commit contains the fix, then promote it with `FROM`.
 
 The nightly covers the server, webapp, and bundled Calls plugin. Desktop, Android, and push-proxy are built for
-the first time by `make release`; smoke-test them before answering its publish prompt.
+the first time by the stable release.
 
 Release notes (`release/notes.py`) list the `release-note` blocks of every PR since the previous
 stable tag (since the previous tag of any kind for a nightly), then the full PR list.
 
-## Stable build
+## Stable build in CI
+
+`.github/workflows/release.yml` runs on a pushed `vX.Y.Z` tag, or from Actions → Release →
+Run workflow with the tag (to retry; it refuses a tag whose release is already published).
+It requires a green `CI Gate` on the tag's commit, checks out the tag and overlays `release/`
+from the workflow's commit, then builds in parallel:
+
+| Job | Runner | Signing |
+|---|---|---|
+| server, Calls, push-proxy | `boat-large` | — |
+| Android APK | `ubuntu-latest` | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_ALIAS` |
+| desktop Linux | `ubuntu-latest` (x64), `ubuntu-24.04-arm` (arm64) | — |
+| desktop macOS | `macos-latest` | `MAC_CERT_P12_BASE64` + `MAC_CERT_PASSWORD` (Developer ID .p12, imported into a temporary keychain); notarization with the App Store Connect key `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` |
+| desktop Windows | `windows-latest`, environment `release` | Azure Artifact Signing through OIDC: `azure/login` with variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then signtool with the `Microsoft.ArtifactSigning.Client` dlib (version and SHA-256 pinned in the workflow) and variables `WIN_SIGN_ENDPOINT`, `WIN_SIGN_ACCOUNT`, `WIN_SIGN_PROFILE`, `WIN_SIGN_PUBLISHER` |
+
+Only when every build succeeds, `publish` drafts the GitHub release with notes and all assets
+plus `SHA256SUMS`, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:latest`, publishes the
+release as latest, and starts the RuStore workflow for the tag (a release created with
+`GITHUB_TOKEN` does not trigger it by itself).
+
+The Azure app registration needs a federated credential with subject
+`repo:<owner>/<repo>:environment:release` and the role *Artifact Signing Certificate Profile
+Signer* on the signing account. The `release` environment allows only `main` and tags `v*`.
+
+## Stable build (local fallback)
 
 `make release` (`release.sh`) checks that the tag is pushed, makes a clean worktree of it
 next to this checkout (`../bettermost-v0.2.0`), builds every artifact in parallel (logs in

@@ -11,6 +11,8 @@ name: RuStore
 #     build   build and verify the APK, keep it as a workflow artifact
 #     draft   build, then upload a RuStore draft without sending it to moderation
 #     submit  build, upload and send to moderation
+#   With `tag`, the manual run builds that tag's commit instead of the branch it was started
+#   from (the Release workflow starts `submit` this way, since its release event cannot).
 #
 # Repository secrets:
 #   RUSTORE_KEY_ID, RUSTORE_PRIVATE_KEY      RuStore Console -> API RuStore key
@@ -33,6 +35,10 @@ on:
         default: check
       version_code:
         description: Optional versionCode (blank = one above every version RuStore has)
+        type: string
+        default: ""
+      tag:
+        description: Optional release tag to build (blank = the selected branch)
         type: string
         default: ""
       whats_new:
@@ -97,6 +103,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_ACTION: ${{ inputs.action }}
+          INPUT_TAG: ${{ inputs.tag }}
           TAG: ${{ github.event.release.tag_name }}
           GH_TOKEN: ${{ github.token }}
           HAS_KEY_ID: ${{ secrets.RUSTORE_KEY_ID != '' }}
@@ -113,6 +120,10 @@ jobs:
           else
             action=$INPUT_ACTION
             sha=$GITHUB_SHA
+            if [[ -n $INPUT_TAG ]]; then
+              [[ $INPUT_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must be a stable vX.Y.Z tag"; exit 1; }
+              sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$INPUT_TAG" --jq .sha)
+            fi
           fi
 
           missing=()
@@ -148,6 +159,11 @@ jobs:
         if: steps.target.outputs.skip != 'true'
         with:
           ref: ${{ steps.target.outputs.sha }}
+
+      # An older release commit may predate rustore-publish.mjs; use this workflow's release/.
+      - name: Use this workflow's release scripts
+        if: steps.target.outputs.skip != 'true'
+        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
 
       - name: Pick versionCode
         id: code
@@ -238,7 +254,7 @@ jobs:
           ACTION: ${{ steps.target.outputs.action }}
           APK: ${{ steps.build.outputs.apk }}
           INPUT_WHATS_NEW: ${{ inputs.whats_new }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
           whats_new=$INPUT_WHATS_NEW
