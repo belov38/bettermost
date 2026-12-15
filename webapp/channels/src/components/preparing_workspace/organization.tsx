@@ -34,7 +34,7 @@ type Props = PreparingWorkspacePageProps & {
     setOrganization: (organization: Form['organization']) => void;
     className?: string;
     createTeam: (OrganizationName: string) => Promise<{error: string | null; newTeam: Team | null | undefined}>;
-    updateTeam: (teamToUpdate: Team) => Promise<{error: string | null; updatedTeam: Team | null}>;
+    updateTeam: (teamToUpdate: Partial<Team> & {id: string}) => Promise<{error: string | null; updatedTeam: Team | null}>;
     setInviteId: (inviteId: string) => void;
 };
 
@@ -43,10 +43,11 @@ const Organization = (props: Props) => {
     const dispatch = useDispatch();
 
     const [triedNext, setTriedNext] = useState(false);
+    const [submitting, setSubmitting] = useState(false);
+    const [teamApiError, setTeamApiError] = useState<typeof TeamApiError | null>(null);
     const nodeRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(undefined);
     const validation = teamNameToUrl(props.organization || '');
-    const teamApiError = useRef<typeof TeamApiError | null>(null);
 
     const teams = useSelector(getActiveTeamsList);
     useEffect(() => {
@@ -55,66 +56,66 @@ const Organization = (props: Props) => {
         }
     }, [teams]);
 
-    const setApiCallError = () => {
-        teamApiError.current = TeamApiError;
-    };
-
-    const updateTeamNameFromOrgName = async () => {
-        if (!inputRef.current?.value) {
-            return;
-        }
-        const name = inputRef.current?.value.trim();
-
+    // Each returns true when the step may advance.
+    const updateTeamNameFromOrgName = async (name: string): Promise<boolean> => {
         const currentTeam = teams[0];
-
-        if (currentTeam && name && name !== currentTeam.display_name) {
-            const {error} = await props.updateTeam({...currentTeam, display_name: name});
-            if (error !== null) {
-                setApiCallError();
-            }
+        if (!currentTeam || name === currentTeam.display_name) {
+            return true;
         }
+        const {error} = await props.updateTeam({id: currentTeam.id, display_name: name});
+        return error === null;
     };
 
-    const createTeamFromOrgName = async () => {
-        if (!inputRef.current?.value) {
-            return;
+    const createTeamFromOrgName = async (name: string): Promise<boolean> => {
+        const {error, newTeam} = await props.createTeam(name);
+        if (error !== null || newTeam == null) {
+            props.setInviteId('');
+            return false;
         }
-        const name = inputRef.current?.value.trim();
-
-        if (name) {
-            const {error, newTeam} = await props.createTeam(name);
-            if (error !== null || newTeam == null) {
-                props.setInviteId('');
-                setApiCallError();
-                return;
-            }
-            props.setInviteId(newTeam.invite_id);
-        }
+        props.setInviteId(newTeam.invite_id);
+        return true;
     };
 
     const handleOnChange = (e: ChangeEvent<HTMLInputElement>) => {
         props.setOrganization(e.target.value);
-        teamApiError.current = null;
+        setTeamApiError(null);
     };
 
-    const onNext = (e?: React.KeyboardEvent | React.MouseEvent) => {
+    const onNext = async (e?: React.KeyboardEvent | React.MouseEvent) => {
         if (e && (e as React.KeyboardEvent).key) {
             if ((e as React.KeyboardEvent).key !== Constants.KeyCodes.ENTER[0]) {
                 return;
             }
         }
+        if (submitting) {
+            return;
+        }
         if (!triedNext) {
             setTriedNext(true);
+        }
+        setTeamApiError(null);
+
+        // Stay on this step and show the status instead of finishing setup without a team.
+        const name = (props.organization || '').trim();
+        if (validation.error || !name) {
+            return;
         }
 
         // if there is already a team, maybe because a page reload, then just update the teamname
         const thereIsAlreadyATeam = teams.length > 0;
-        teamApiError.current = null;
 
-        if (!validation.error && !thereIsAlreadyATeam) {
-            createTeamFromOrgName();
-        } else if (!validation.error && thereIsAlreadyATeam) {
-            updateTeamNameFromOrgName();
+        setSubmitting(true);
+        let succeeded = false;
+        try {
+            succeeded = thereIsAlreadyATeam ? await updateTeamNameFromOrgName(name) : await createTeamFromOrgName(name);
+        } catch {
+            succeeded = false;
+        }
+        setSubmitting(false);
+
+        if (!succeeded) {
+            setTeamApiError(TeamApiError);
+            return;
         }
         props.next?.();
     };
@@ -180,16 +181,17 @@ const Organization = (props: Props) => {
                                     value={props.organization || ''}
                                     onChange={(e) => handleOnChange(e)}
                                     onKeyUp={onNext}
+                                    disabled={submitting}
                                     autoFocus={true}
                                     ref={inputRef as unknown as any}
                                 />
-                                {triedNext ? <OrganizationStatus error={validation.error || teamApiError.current}/> : null}
+                                {triedNext ? <OrganizationStatus error={validation.error || teamApiError}/> : null}
                             </PageBody>
                             <button
                                 className='primary-button'
                                 data-testid='continue'
                                 onClick={onNext}
-                                disabled={!props.organization}
+                                disabled={!props.organization || submitting}
                             >
                                 <FormattedMessage
                                     id={'onboarding_wizard.next'}

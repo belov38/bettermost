@@ -8,6 +8,7 @@ import type {IntlShape, MessageDescriptor} from 'react-intl';
 import {getModule} from 'module_registry';
 import Constants from 'utils/constants';
 import {latinise} from 'utils/latinise';
+import {transliterateCyrillic} from 'utils/transliterate';
 
 import {unescapeHtmlEntities} from './markdown/renderer';
 
@@ -304,13 +305,30 @@ export const BadUrlReasons = {
     Taken: 'Taken',
 } as const;
 
+// Builds a stable ASCII slug for a name that has no Latin or Cyrillic letters (e.g. CJK or Arabic),
+// so that the same name always maps to the same slug across renders and requests.
+export function fallbackTeamSlug(name: string): string {
+    // 32-bit FNV-1a
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < name.length; i++) {
+        hash ^= name.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    return `team-${(hash >>> 0).toString(36)}`;
+}
+
 export function teamNameToUrl(teamName: string): UrlValidationCheck {
     // borrowed from team_url, which has some peculiarities tied to being a part of a two screen UI
     // that allows more variation between team name and url than we allow in usages of this function
-    const url = cleanUpUrlable(teamName.trim());
+    const trimmed = teamName.trim();
+    if (!trimmed) {
+        return {url: '', error: BadUrlReasons.Empty};
+    }
 
+    // Team URLs must be ASCII, but the display name keeps the original characters.
+    let url = cleanUpUrlable(transliterateCyrillic(trimmed));
     if (!url) {
-        return {url, error: BadUrlReasons.Empty};
+        url = fallbackTeamSlug(trimmed);
     }
 
     if (url.length < Constants.MIN_TEAMNAME_LENGTH || url.length > Constants.MAX_TEAMNAME_LENGTH) {

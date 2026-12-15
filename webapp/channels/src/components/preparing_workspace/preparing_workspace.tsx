@@ -64,7 +64,7 @@ const WAIT_FOR_REDIRECT_TIME = 2000 - START_TRANSITIONING_OUT;
 
 export type Actions = {
     createTeam: (team: Team) => Promise<ActionResult>;
-    updateTeam: (team: Team) => Promise<ActionResult>;
+    patchTeam: (team: Partial<Team> & {id: string}) => Promise<ActionResult>;
     checkIfTeamExists: (teamName: string) => Promise<ActionResult<boolean>>;
     getProfiles: (page: number, perPage: number, options: Record<string, any>) => Promise<ActionResult>;
 };
@@ -105,13 +105,21 @@ const PreparingWorkspace = ({
     const isConfigSiteUrlUnset = !configSiteUrl || isConfigSiteUrlDefault;
     const [showSiteUrlStep, setShowSiteUrlStep] = useState(false);
 
-    const stepOrder = [
+    // Set together with showSiteUrlStep, so that callbacks that run before the next render see it too.
+    const showSiteUrlStepRef = useRef(false);
+
+    const getStepOrder = (withSiteUrl: boolean) => [
         isSelfHosted && WizardSteps.Organization,
-        showSiteUrlStep && WizardSteps.SiteUrl,
+        withSiteUrl && WizardSteps.SiteUrl,
         pluginsEnabled && WizardSteps.Plugins,
         WizardSteps.InviteMembers,
         WizardSteps.LaunchingWorkspace,
     ].filter((x) => Boolean(x)) as WizardStep[];
+    const stepOrder = getStepOrder(showSiteUrlStep);
+
+    // Step callbacks can run after an await, when the order may have gained the Site URL step.
+    const getStepOrderRef = useRef(getStepOrder);
+    getStepOrderRef.current = getStepOrder;
 
     // first steporder that is not false
     const firstShowablePage = stepOrder[0];
@@ -146,7 +154,8 @@ const PreparingWorkspace = ({
             }
             const setByEnv = Boolean(envConfig.data?.ServiceSettings?.SiteURL);
             const restricted = Boolean(adminConfig.data?.ExperimentalSettings?.RestrictSystemAdmin);
-            setShowSiteUrlStep(!setByEnv && !restricted);
+            showSiteUrlStepRef.current = !setByEnv && !restricted;
+            setShowSiteUrlStep(showSiteUrlStepRef.current);
         });
     }, []);
 
@@ -204,14 +213,19 @@ const PreparingWorkspace = ({
     };
     const makeNext = useCallback((currentStep: WizardStep) => {
         return function innerMakeNext() {
-            const stepIndex = stepOrder.indexOf(currentStep);
-            if (stepIndex === -1 || stepIndex >= stepOrder.length) {
+            const currentOrder = getStepOrderRef.current(showSiteUrlStepRef.current);
+            const stepIndex = currentOrder.indexOf(currentStep);
+            if (stepIndex === -1 || stepIndex >= currentOrder.length) {
                 return;
             }
-            setStepHistory([currentStep, stepOrder[stepIndex + 1]]);
+            const nextStep = currentOrder[stepIndex + 1];
+
+            // Update the ref now, so that configs that load before the next render don't add a step behind the admin.
+            currentStepRef.current = nextStep;
+            setStepHistory([currentStep, nextStep]);
             setSubmitError(null);
         };
-    }, [stepOrder]);
+    }, []);
 
     const redirectWithError = useCallback((redirectTo: WizardStep, error: string) => {
         setStepHistory([WizardSteps.LaunchingWorkspace, redirectTo]);
@@ -227,8 +241,9 @@ const PreparingWorkspace = ({
         return {error: null, newTeam: data.data};
     };
 
-    const updateTeam = async (teamToUpdate: Team): Promise<{error: string | null; updatedTeam: Team | null}> => {
-        const data = await actions.updateTeam(teamToUpdate);
+    // Patch only the given fields so a rename never replays cached invitation or privacy settings.
+    const updateTeam = async (teamToUpdate: Partial<Team> & {id: string}): Promise<{error: string | null; updatedTeam: Team | null}> => {
+        const data = await actions.patchTeam(teamToUpdate);
         if (data.error) {
             return {error: genericSubmitError, updatedTeam: null};
         }
@@ -238,6 +253,24 @@ const PreparingWorkspace = ({
     const sendForm = async () => {
         const sendFormStart = Date.now();
         setSubmissionState(SubmissionStates.Submitting);
+
+        // Completing setup without a team leaves the admin on a blank workspace, so send them
+        // back to the step that creates it.
+        if (!team) {
+            // Without an Organization step (Cloud) no step in this wizard can create the team.
+            if (!stepOrder.includes(WizardSteps.Organization)) {
+                history.push('/create_team');
+                return;
+            }
+            redirectWithError(
+                WizardSteps.Organization,
+                intl.formatMessage({
+                    id: 'onboarding_wizard.submit_error.no_team',
+                    defaultMessage: 'Your workspace wasn’t created. Check the organization name and try again.',
+                }),
+            );
+            return;
+        }
 
         if (!form.teamMembers.skipped && !isConfigSiteUrlDefault && !isSelfHosted) {
             try {
@@ -284,7 +317,7 @@ const PreparingWorkspace = ({
 
         const goToChannels = () => {
             dispatch({type: GeneralTypes.SHOW_LAUNCHING_WORKSPACE, open: true});
-            history.push(`/${team.name}/channels/${Constants.DEFAULT_CHANNEL}`);
+            history.push(team ? `/${team.name}/channels/${Constants.DEFAULT_CHANNEL}` : '/create_team');
         };
 
         const sendFormEnd = Date.now();

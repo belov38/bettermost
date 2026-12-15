@@ -71,11 +71,10 @@ describe('components/preparing_workspace/preparing_workspace', () => {
         },
     });
 
-    const renderWizard = (state = makeState(), createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}})) => {
-        const history = createMemoryHistory();
+    const renderWizard = (state = makeState(), createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}}), history = createMemoryHistory(), patchTeam = jest.fn().mockResolvedValue({data: {id: 'team1'}})) => {
         const actions = {
             createTeam,
-            updateTeam: jest.fn().mockResolvedValue({data: {id: 'team1'}}),
+            patchTeam,
             checkIfTeamExists: jest.fn().mockResolvedValue({data: false}),
             getProfiles: jest.fn().mockResolvedValue({data: []}),
         };
@@ -141,25 +140,118 @@ describe('components/preparing_workspace/preparing_workspace', () => {
         });
     });
 
-    test('keeps the entered URL when the new team is created after the admin has left the Organization step', async () => {
-        const state = makeState();
+    const noTeamsState = (config: Record<string, string> = {}, cloud = false) => {
+        const state = makeState(config, cloud);
         state.entities!.teams = {currentTeamId: '', teams: {}, myMembers: {}};
+        return state;
+    };
+
+    test('stays on the Organization step until the team is created', async () => {
         let resolveCreateTeam: (result: unknown) => void = () => {};
         const createTeam = jest.fn(() => new Promise((resolve) => {
             resolveCreateTeam = resolve;
         }));
-        renderWizard(state, createTeam);
+        renderWizard(noTeamsState(), createTeam);
         await waitForConfigs();
-        await completeOrganization();
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(createTeam).toHaveBeenCalledTimes(1);
+        expect(screen.getByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+
+        await act(async () => resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}}));
+        await waitFor(() => expect(screen.queryByPlaceholderText('Organization name')).not.toBeInTheDocument());
 
         await userEvent.clear(screen.getByRole('textbox'));
         await userEvent.type(screen.getByRole('textbox'), 'https://chat.example.com');
         await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
         expect(await screen.findByText(inviteTitle)).toBeInTheDocument();
-
-        await act(async () => resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}}));
-
         expect(screen.getByTestId('shareLinkInput')).toHaveValue('https://chat.example.com/signup_user_complete/?id=invite1');
+    });
+
+    test('creates the team with an ASCII URL for a Cyrillic organization name', async () => {
+        const createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}});
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Компания');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(await screen.findByText(inviteTitle)).toBeInTheDocument();
+        expect(createTeam).toHaveBeenCalledWith(expect.objectContaining({display_name: 'Компания', name: 'kompaniya'}));
+    });
+
+    test('does not advance and shows the reason when the organization name is invalid', async () => {
+        const createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}});
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'A');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(await screen.findByText(/Organization name must be between 2 and 64 characters/)).toBeInTheDocument();
+        expect(screen.getByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(screen.queryByText(inviteTitle)).not.toBeInTheDocument();
+        expect(createTeam).not.toHaveBeenCalled();
+    });
+
+    test('does not advance and shows an error when the team cannot be created', async () => {
+        const createTeam = jest.fn().mockResolvedValue({error: new Error('failed')});
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(await screen.findByText('There was an error, please try again.')).toBeInTheDocument();
+        expect(screen.getByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(screen.queryByText(inviteTitle)).not.toBeInTheDocument();
+        expect(completeSetup).not.toHaveBeenCalled();
+    });
+
+    test('does not complete setup when no team exists', async () => {
+        // The create call reports success, but no team reaches the store.
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}));
+        await completeOrganization();
+
+        await userEvent.click(await screen.findByRole('button', {name: 'Finish setup'}));
+
+        expect(await screen.findByText('Your workspace wasn’t created. Check the organization name and try again.')).toBeInTheDocument();
+        expect(await screen.findByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(completeSetup).not.toHaveBeenCalled();
+    });
+
+    test('sends a cloud admin without a team to Create Team instead of completing setup', async () => {
+        const history = createMemoryHistory();
+        renderWizard(noTeamsState({}, true), undefined, history);
+
+        // Cloud has no Organization step; the admin can only skip the invites.
+        await userEvent.click(await screen.findByRole('button', {name: 'Skip'}, {timeout: 5000}));
+
+        await waitFor(() => expect(history.location.pathname).toBe('/create_team'));
+        expect(completeSetup).not.toHaveBeenCalled();
+    });
+
+    test('renames an existing team by patching only its display name', async () => {
+        const patchTeam = jest.fn().mockResolvedValue({data: {id: 'team1'}});
+        renderWizard(makeState({SiteURL: 'https://chat.example.com'}), undefined, undefined, patchTeam);
+        await completeOrganization();
+
+        expect(patchTeam).toHaveBeenCalledWith({id: 'team1', display_name: 'Acme'});
+    });
+
+    test('locks the organization name while the team is being created', async () => {
+        let resolveCreateTeam: (result: unknown) => void = () => {};
+        const createTeam = jest.fn(() => new Promise((resolve) => {
+            resolveCreateTeam = resolve;
+        }));
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}), createTeam);
+
+        const input = await screen.findByPlaceholderText('Organization name');
+        await userEvent.type(input, 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(input).toBeDisabled();
+        await act(async () => resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}}));
     });
 
     test('shows the step when the Site URL is the default localhost URL', async () => {
@@ -248,5 +340,49 @@ describe('components/preparing_workspace/preparing_workspace', () => {
 
         expect(screen.queryByText(siteUrlTitle)).not.toBeInTheDocument();
         expect(screen.getByText(inviteTitle)).toBeInTheDocument();
+    });
+
+    test('shows the step when the configs load while the team is being created', async () => {
+        let resolveEnvConfig: (result: ConfigResult) => void = () => {};
+        mockConfigs(new Promise((resolve) => {
+            resolveEnvConfig = resolve;
+        }));
+        let resolveCreateTeam: (result: unknown) => void = () => {};
+        const createTeam = jest.fn(() => new Promise((resolve) => {
+            resolveCreateTeam = resolve;
+        }));
+        renderWizard(noTeamsState(), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+        expect(createTeam).toHaveBeenCalled();
+
+        await act(async () => resolveEnvConfig({data: {}}));
+        await act(async () => resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}}));
+
+        expect(await screen.findByText(siteUrlTitle)).toBeInTheDocument();
+    });
+    test('shows the step when the team is created before the configs render', async () => {
+        let resolveEnvConfig: (result: ConfigResult) => void = () => {};
+        mockConfigs(new Promise((resolve) => {
+            resolveEnvConfig = resolve;
+        }));
+        let resolveCreateTeam: (result: unknown) => void = () => {};
+        const createTeam = jest.fn(() => new Promise((resolve) => {
+            resolveCreateTeam = resolve;
+        }));
+        renderWizard(noTeamsState(), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+        expect(createTeam).toHaveBeenCalled();
+
+        // Both responses land before React renders the Site URL eligibility.
+        await act(async () => {
+            resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}});
+            resolveEnvConfig({data: {}});
+        });
+
+        expect(await screen.findByText(siteUrlTitle)).toBeInTheDocument();
     });
 });

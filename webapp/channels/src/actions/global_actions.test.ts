@@ -72,6 +72,51 @@ describe('actions/global_actions', () => {
             expect(getHistory().push).toHaveBeenCalledWith('/select_team');
         });
 
+        describe('first admin with no teams', () => {
+            const firstAdminStore = (firstAdminCompleteSetup: boolean) => mockStore({
+                entities: {
+                    general: {
+                        config: {
+                            DefaultClientLocale: 'en',
+                            EnableOnboardingFlow: 'true',
+                        },
+                        firstAdminCompleteSetup,
+                    },
+                    teams: {
+                        teams: {},
+                        myMembers: {},
+                    },
+                    channels: {
+                        myMembers: {},
+                        channels: {},
+                        channelsInTeam: {},
+                    },
+                    users: {
+                        currentUserId: 'admin',
+                        profiles: {
+                            admin: {id: 'admin', roles: 'system_admin system_user', create_at: 1},
+                        },
+                    },
+                },
+            });
+
+            it('should redirect to /preparing-workspace while setup is not complete', async () => {
+                getState.mockImplementation(firstAdminStore(false).getState);
+
+                await redirectUserToDefaultTeam();
+                expect(getHistory().push).toHaveBeenCalledWith('/preparing-workspace');
+            });
+
+            // /preparing-workspace sends an admin who finished setup back to /, which would loop.
+            it('should redirect to /create_team once setup is complete', async () => {
+                getState.mockImplementation(firstAdminStore(true).getState);
+
+                await redirectUserToDefaultTeam();
+                expect(getHistory().push).toHaveBeenCalledWith('/create_team');
+                expect(getHistory().push).not.toHaveBeenCalledWith('/preparing-workspace');
+            });
+        });
+
         it('should redirect to last viewed channel in the last viewed team when the user have access to that team', async () => {
             const userId = 'user1';
             LocalStorageStore.setPreviousTeamId(userId, 'team2');
