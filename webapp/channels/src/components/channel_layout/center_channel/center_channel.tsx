@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {lazy} from 'react';
+import React from 'react';
 import {Route, Switch, Redirect} from 'react-router-dom';
 
 import {makeAsyncComponent} from 'components/async_load';
@@ -14,53 +14,53 @@ import {IDENTIFIER_PATH_PATTERN, ID_PATH_PATTERN, TEAM_NAME_PATH_PATTERN} from '
 
 import type {OwnProps, PropsFromRedux} from './index';
 
-const MobileChannelHeader = makeAsyncComponent('MobileChannelHeader', lazy(() => import('components/mobile_channel_header')));
-const GlobalThreads = makeAsyncComponent('GlobalThreads', lazy(() => import('components/threading/global_threads')),
+const MobileChannelHeader = makeAsyncComponent('MobileChannelHeader', () => import('components/mobile_channel_header'));
+const GlobalThreads = makeAsyncComponent('GlobalThreads', () => import('components/threading/global_threads'),
     (
         <div className='app__content'>
             <LoadingScreen/>
         </div>
     ),
 );
-const Drafts = makeAsyncComponent('Drafts', lazy(() => import('components/drafts')),
+const Drafts = makeAsyncComponent('Drafts', () => import('components/drafts'),
     (
         <div className='app__content'>
             <LoadingScreen/>
         </div>
     ),
 );
-const Recaps = makeAsyncComponent('Recaps', lazy(() => import('components/recaps')),
+const Recaps = makeAsyncComponent('Recaps', () => import('components/recaps'),
     (
         <div className='app__content'>
             <LoadingScreen/>
         </div>
     ),
 );
-const BoardsEmptyState = makeAsyncComponent('BoardsEmptyState', lazy(() => import('components/boards_empty_state')));
-const PermalinkView = makeAsyncComponent('PermalinkView', lazy(() => import('components/permalink_view')));
-const PlaybookRunner = makeAsyncComponent('PlaybookRunner', lazy(() => import('components/channel_layout/playbook_runner')));
-const NewAgentThreadView = makeAsyncComponent('NewAgentThreadView', lazy(() => import('components/agent_harness/center_view/new_agent_thread_view')),
+const BoardsEmptyState = makeAsyncComponent('BoardsEmptyState', () => import('components/boards_empty_state'));
+const PermalinkView = makeAsyncComponent('PermalinkView', () => import('components/permalink_view'));
+const PlaybookRunner = makeAsyncComponent('PlaybookRunner', () => import('components/channel_layout/playbook_runner'));
+const NewAgentThreadView = makeAsyncComponent('NewAgentThreadView', () => import('components/agent_harness/center_view/new_agent_thread_view'),
     (
         <div className='app__content'>
             <LoadingScreen/>
         </div>
     ),
 );
-const AgentSchedulesView = makeAsyncComponent('AgentSchedulesView', lazy(() => import('components/agent_harness/center_view/agent_schedules_view')),
+const AgentSchedulesView = makeAsyncComponent('AgentSchedulesView', () => import('components/agent_harness/center_view/agent_schedules_view'),
     (
         <div className='app__content'>
             <LoadingScreen/>
         </div>
     ),
 );
-const AgentRunRedirect = makeAsyncComponent('AgentRunRedirect', lazy(() => import('components/agent_harness/center_view/agent_run_redirect')),
+const AgentRunRedirect = makeAsyncComponent('AgentRunRedirect', () => import('components/agent_harness/center_view/agent_run_redirect'),
     (
         <div className='app__content'>
             <LoadingScreen/>
         </div>
     ),
 );
-const AgentThreadView = makeAsyncComponent('AgentThreadView', lazy(() => import('components/agent_harness/center_view/agent_thread_view')),
+const AgentThreadView = makeAsyncComponent('AgentThreadView', () => import('components/agent_harness/center_view/agent_thread_view'),
     (
         <div className='app__content'>
             <LoadingScreen/>
