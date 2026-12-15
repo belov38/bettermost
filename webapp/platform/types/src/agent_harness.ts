@@ -55,6 +55,7 @@ export type AgentSchedule = {
     last_run_id?: string;
     last_error?: string;
     driver?: AgentDriverKind;
+    provider_instance_id?: string;
     model?: string;
     cwd?: string;
     runtime_mode?: AgentRuntimeMode;

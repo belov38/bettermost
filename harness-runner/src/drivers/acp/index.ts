@@ -39,6 +39,7 @@ export {
   type StreamRedactorState,
   type TrackedAcpToolCall,
 } from "./eventMapper.js";
+export { buildAcpPromptBlocks } from "./promptBlocks.js";
 export {
   findDefaultModeId,
   findPlanModeId,

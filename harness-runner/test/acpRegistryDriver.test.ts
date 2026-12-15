@@ -11,6 +11,7 @@ import {
   AcpRegistryProbeCache,
   acpRegistryProbeTtlMs,
   buildAcpRegistryChildEnv,
+  buildRegistryLaunchIdentity,
   normalizeRegistryCommandPath,
   parseAcpAgentsConfig,
   parseAcpRegistryManifest,
@@ -619,6 +620,153 @@ describe("AcpRegistryDriver end-to-end", () => {
       expect(binSnap.status).toBe("ready");
       expect(binSnap.version).toBe("1.2.3");
       expect(binSnap.authStatus).toBe("authenticated");
+    } finally {
+      await driver.shutdown();
+    }
+  });
+
+  it("rejects invalid launch-control config fields, keys probe cache on effective env, and guards stale probes", async () => {
+    expect(() =>
+      parseAcpAgentsConfig([
+        { id: "bad-enabled", source: "local", command: "/bin/echo", enabled: "false" },
+      ]),
+    ).toThrow(/enabled must be a boolean/i);
+    expect(() =>
+      parseAcpAgentsConfig([
+        { id: "bad-source", source: "remote", command: "/bin/echo" },
+      ]),
+    ).toThrow(/source must be "local" or "registry"/i);
+
+    // Probe cache rejects stale recordSuccess after invalidation
+    const cache = new AcpRegistryProbeCache();
+    const gen0 = cache.getGeneration("agent-a");
+    cache.invalidate("agent-a");
+    const staleWritten = cache.recordSuccess({
+      agentId: "agent-a",
+      launchIdentity: "id-1",
+      snapshot: {
+        driverKind: "acp",
+        instanceKey: "agent-a",
+        displayName: "Agent A",
+        enabled: true,
+        status: "ready",
+        authStatus: "authenticated",
+        capabilities: {
+          supportsMultipleProviderThreadsPerSession: true,
+          supportsSteer: true,
+          supportsInterrupt: true,
+          supportsPlanMode: false,
+          supportsApprovals: true,
+          supportsUserInput: false,
+          supportsReasoning: false,
+          supportsResume: false,
+          supportsAttachments: false,
+          runtimeModes: ["full-access"],
+          interactionModes: ["default"],
+        },
+        models: [],
+        updatedAt: 1000,
+      },
+      now: 1000,
+      expectedGeneration: gen0,
+    });
+    expect(staleWritten).toBeUndefined();
+    expect(cache.get("agent-a", "id-1", 1000)).toBeUndefined();
+
+    // Launch identity changes when effective child env changes (and does not leak secret plaintext)
+    const idWithSecret = buildRegistryLaunchIdentity({
+      distributionKind: "local",
+      command: "/bin/echo",
+      args: ["--acp"],
+      env: { API_TOKEN: "secret-abc-123" },
+    });
+    const idWithoutSecret = buildRegistryLaunchIdentity({
+      distributionKind: "local",
+      command: "/bin/echo",
+      args: ["--acp"],
+      env: {},
+    });
+    expect(idWithSecret).not.toBe(idWithoutSecret);
+    expect(idWithSecret).not.toContain("secret-abc-123");
+  });
+
+  it("forwards staged PNG images when registry agent advertises promptCapabilities.image", async () => {
+    const promptLog = path.join(tmpDir, "image-prompts.jsonl");
+    const agentBin = path.join(tmpDir, "image-agent");
+    await fs.writeFile(
+      agentBin,
+      [
+        `#!${process.execPath}`,
+        "import * as fs from 'node:fs';",
+        "import { createInterface } from 'node:readline';",
+        `const logPath = ${JSON.stringify(promptLog)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'ImgAgent', version: '1.0.0' }, agentCapabilities: { promptCapabilities: { image: true } } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'img-1' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    fs.appendFileSync(logPath, JSON.stringify(msg.params.prompt) + '\\n');",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const pngPath = path.join(tmpDir, "tiny.png");
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    await fs.writeFile(pngPath, tinyPng);
+
+    const driver = new AcpRegistryDriver({
+      stateDir,
+      workspaceRoot,
+      processLedger: ledger,
+      agents: [
+        {
+          id: "img-agent",
+          displayName: "Image Agent",
+          source: "local",
+          command: agentBin,
+          args: [],
+          env: {},
+          allowedEnv: [],
+          enabled: true,
+          supportsAttachments: true,
+        },
+      ],
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    try {
+      const snaps = await driver.probeAll();
+      expect(snaps[0]?.capabilities.supportsAttachments).toBe(true);
+
+      await driver.startTurn({
+        runId: "run-img-1",
+        threadId: "th-img-1",
+        instanceKey: "img-agent",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspaceRoot,
+        prompt: "describe image",
+        attachments: [{ id: "att-1", name: "tiny.png", mime_type: "image/png", path: pngPath }],
+      });
+      await waitForEvent(events, (e) => e.kind === "run.completed");
+
+      const sentBlocks = JSON.parse((await fs.readFile(promptLog, "utf8")).trim()) as Array<{
+        type: string;
+        mimeType?: string;
+        data?: string;
+      }>;
+      expect(sentBlocks.some((b) => b.type === "image" && b.mimeType === "image/png")).toBe(true);
     } finally {
       await driver.shutdown();
     }

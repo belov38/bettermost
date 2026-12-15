@@ -273,6 +273,7 @@ export type AgentSchedule = {
     last_run_id?: string;
     last_error?: string;
     driver?: AgentDriverKind;
+    provider_instance_id?: string;
     model?: string;
     cwd?: string;
     runtime_mode?: AgentRuntimeMode;
@@ -288,6 +289,7 @@ export type CreateAgentScheduleInput = {
     cron_expr?: string;
     interval_seconds?: number;
     driver?: AgentDriverKind;
+    provider_instance_id?: string;
     model?: string;
     cwd?: string;
     runtime_mode?: AgentRuntimeMode;
@@ -301,6 +303,7 @@ export type UpdateAgentScheduleInput = {
     cron_expr?: string;
     interval_seconds?: number;
     driver?: AgentDriverKind | '';
+    provider_instance_id?: string;
     model?: string;
     cwd?: string;
     runtime_mode?: AgentRuntimeMode;

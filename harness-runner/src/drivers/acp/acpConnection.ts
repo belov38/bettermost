@@ -1,6 +1,5 @@
 // Portions adapted from T3 Code (https://github.com/pingdotgg/t3code @ c267843e39, MIT License, Copyright (c) T3 Tools).
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
-import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 
 import {
@@ -10,11 +9,19 @@ import {
   type InitializeResponse,
 } from "@agentclientprotocol/sdk";
 
-import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
+import {
+  trackEphemeralProcessGroup,
+  type EphemeralProcessGroupHandle,
+  type ProcessLedger,
+  type TrackedProcessHandle,
+} from "../../core/processLedger.js";
 import { redactSecrets } from "../../core/redact.js";
 
 const KILL_GRACE_MS = 3_000;
 const ACP_STDERR_TAIL_MAX_CHARS = 4_096;
+const MAX_ACP_STDERR_LINE_BYTES = 16_384;
+const MAX_ACP_STDOUT_FRAME_BYTES = 16 * 1024 * 1024;
+const MAX_ACP_STDOUT_NON_JSON_BYTES = 65_536;
 
 export interface AcpProcessExitInfo {
   readonly code: number | null;
@@ -76,25 +83,73 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-function createJsonLineStream(stdout: NodeJS.ReadableStream): ReadableStream<Uint8Array> {
+/**
+ * Frames NDJSON lines from stdout on LF (with optional preceding CR) without splitting on
+ * Unicode line/paragraph separators (U+2028 / U+2029) and bounds partial-frame buffering.
+ */
+function createJsonLineStream(
+  stdout: NodeJS.ReadableStream,
+  label: string,
+): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
-  let rl: ReturnType<typeof createInterface> | undefined;
   let closed = false;
+  let chunks: Buffer[] = [];
+  let bufferedBytes = 0;
+  let discardingNonJson = false;
+  let firstNonWsByte: number | undefined;
+
+  let onData: ((chunk: Buffer | string) => void) | undefined;
+  let onEnd: (() => void) | undefined;
+  let onClose: (() => void) | undefined;
+  let onError: ((err: Error) => void) | undefined;
+
+  const detach = () => {
+    if (onData) stdout.off("data", onData);
+    if (onEnd) stdout.off("end", onEnd);
+    if (onClose) stdout.off("close", onClose);
+    if (onError) stdout.off("error", onError);
+    chunks = [];
+    bufferedBytes = 0;
+  };
+
+  const resetLine = () => {
+    chunks = [];
+    bufferedBytes = 0;
+    discardingNonJson = false;
+    firstNonWsByte = undefined;
+  };
+
   return new ReadableStream<Uint8Array>({
     start(controller) {
       const safeClose = () => {
         if (closed) return;
         closed = true;
+        detach();
         try {
           controller.close();
         } catch {
           // already closed or cancelled
         }
       };
-      rl = createInterface({ input: stdout, crlfDelay: Infinity });
-      rl.on("line", (line) => {
+
+      const safeError = (err: Error) => {
         if (closed) return;
-        const trimmed = line.trim();
+        closed = true;
+        detach();
+        try {
+          controller.error(err);
+        } catch {
+          // already closed or cancelled
+        }
+      };
+
+      const emitLine = (lineBuf: Buffer) => {
+        if (closed) return;
+        let end = lineBuf.length;
+        if (end > 0 && lineBuf[end - 1] === 0x0d) {
+          end -= 1;
+        }
+        const trimmed = lineBuf.subarray(0, end).toString("utf8").trim();
         if (!trimmed.startsWith("{")) {
           return;
         }
@@ -102,23 +157,91 @@ function createJsonLineStream(stdout: NodeJS.ReadableStream): ReadableStream<Uin
           controller.enqueue(encoder.encode(`${trimmed}\n`));
         } catch {
           closed = true;
-          rl?.close();
+          detach();
         }
-      });
-      rl.on("close", safeClose);
-      stdout.on("error", (err) => {
+      };
+
+      const inspectFirstNonWsByte = (segment: Buffer) => {
+        if (firstNonWsByte !== undefined) return;
+        for (let i = 0; i < segment.length; i += 1) {
+          const b = segment[i]!;
+          if (b !== 0x20 && b !== 0x09 && b !== 0x0d) {
+            firstNonWsByte = b;
+            return;
+          }
+        }
+      };
+
+      const appendSegment = (segment: Buffer): boolean => {
+        if (segment.length === 0 || discardingNonJson) {
+          return true;
+        }
+        inspectFirstNonWsByte(segment);
+        const isJsonFrame = firstNonWsByte === 0x7b; // '{'
+        const limit = isJsonFrame ? MAX_ACP_STDOUT_FRAME_BYTES : MAX_ACP_STDOUT_NON_JSON_BYTES;
+        if (bufferedBytes + segment.length > limit) {
+          if (isJsonFrame) {
+            safeError(
+              new Error(
+                `${label} stdout JSON-RPC frame exceeded maximum size (${MAX_ACP_STDOUT_FRAME_BYTES} bytes)`,
+              ),
+            );
+            return false;
+          }
+          // Non-JSON prelude/noise line: discard until the next LF without exhausting memory.
+          chunks = [];
+          bufferedBytes = 0;
+          discardingNonJson = true;
+          return true;
+        }
+        chunks.push(segment);
+        bufferedBytes += segment.length;
+        return true;
+      };
+
+      onData = (raw: Buffer | string) => {
         if (closed) return;
-        closed = true;
-        try {
-          controller.error(err);
-        } catch {
-          // already closed or cancelled
+        const buf = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
+        let start = 0;
+        while (start < buf.length && !closed) {
+          const nlIdx = buf.indexOf(0x0a, start);
+          if (nlIdx === -1) {
+            appendSegment(buf.subarray(start));
+            break;
+          }
+          const segment = buf.subarray(start, nlIdx);
+          start = nlIdx + 1;
+          if (discardingNonJson) {
+            resetLine();
+            continue;
+          }
+          if (!appendSegment(segment)) {
+            return;
+          }
+          if (!discardingNonJson && bufferedBytes > 0) {
+            const lineBuf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, bufferedBytes);
+            resetLine();
+            emitLine(lineBuf);
+          } else {
+            resetLine();
+          }
         }
-      });
+      };
+
+      onEnd = safeClose;
+      onClose = safeClose;
+      onError = (err) => {
+        safeError(err instanceof Error ? err : new Error(String(err)));
+      };
+
+      stdout.on("data", onData);
+      stdout.on("end", onEnd);
+      stdout.on("close", onClose);
+      stdout.on("error", onError);
     },
     cancel() {
       closed = true;
-      rl?.close();
+      detach();
     },
   });
 }
@@ -141,6 +264,7 @@ export async function openAcpConnection(
   };
 
   let tracked: TrackedProcessHandle | undefined;
+  let ephemeralGroup: EphemeralProcessGroupHandle | undefined;
   let child: ChildProcess;
   if (opts.processLedger) {
     tracked = await opts.processLedger.spawn(opts.executable, args, spawnOptions);
@@ -151,6 +275,7 @@ export async function openAcpConnection(
       child.once("spawn", () => resolve());
       child.once("error", reject);
     });
+    ephemeralGroup = trackEphemeralProcessGroup(child);
   }
 
   const exited = new Promise<AcpProcessExitInfo>((resolve) => {
@@ -162,18 +287,79 @@ export async function openAcpConnection(
   });
   // Pipe errors (EPIPE after the agent dies) surface through the connection closing.
   child.stdin?.on("error", () => {});
-  child.stdout?.on("error", () => {});
 
   let stderrTail = "";
   let stderrClosed: Promise<void> = Promise.resolve();
   if (child.stderr) {
-    const lines = createInterface({ input: child.stderr });
+    const stderr = child.stderr;
     stderrClosed = new Promise<void>((resolve) => {
-      lines.once("close", () => resolve());
-    });
-    lines.on("line", (line) => {
-      stderrTail = appendAcpStderrTail(stderrTail, line);
-      opts.onStderr?.(line);
+      let settled = false;
+      let chunks: Buffer[] = [];
+      let bufferedBytes = 0;
+      let oversized = false;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        chunks = [];
+        bufferedBytes = 0;
+        resolve();
+      };
+
+      const flushLine = () => {
+        if (oversized) {
+          // Omit oversized stderr lines that cannot be completely sanitized within the buffer limit.
+          chunks = [];
+          bufferedBytes = 0;
+          oversized = false;
+          return;
+        }
+        if (bufferedBytes === 0) return;
+        const lineBuf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, bufferedBytes);
+        chunks = [];
+        bufferedBytes = 0;
+        let end = lineBuf.length;
+        if (end > 0 && lineBuf[end - 1] === 0x0d) {
+          end -= 1;
+        }
+        const line = lineBuf.subarray(0, end).toString("utf8");
+        // Redact complete line BEFORE truncating into the bounded diagnostic tail so a cutoff
+        // can never split a secret and leave an unredacted fragment.
+        const sanitized = redactSecrets(line, opts.knownSecrets);
+        stderrTail = appendAcpStderrTail(stderrTail, sanitized);
+        opts.onStderr?.(sanitized);
+      };
+
+      stderr.on("data", (raw: Buffer | string) => {
+        const buf = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
+        let start = 0;
+        while (start < buf.length) {
+          const nlIdx = buf.indexOf(0x0a, start);
+          const segment = nlIdx === -1 ? buf.subarray(start) : buf.subarray(start, nlIdx);
+          if (!oversized && segment.length > 0) {
+            if (bufferedBytes + segment.length > MAX_ACP_STDERR_LINE_BYTES) {
+              chunks = [];
+              bufferedBytes = 0;
+              oversized = true;
+            } else {
+              chunks.push(segment);
+              bufferedBytes += segment.length;
+            }
+          }
+          if (nlIdx === -1) {
+            break;
+          }
+          flushLine();
+          start = nlIdx + 1;
+        }
+      });
+
+      stderr.on("end", () => {
+        flushLine();
+        finish();
+      });
+      stderr.on("close", finish);
+      stderr.on("error", finish);
     });
   }
 
@@ -181,19 +367,9 @@ export async function openAcpConnection(
   const connection = opts.client.connect(
     ndJsonStream(
       Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
-      createJsonLineStream(child.stdout!),
+      createJsonLineStream(child.stdout!, label),
     ),
   );
-
-  const isGroupAlive = (): boolean => {
-    if (!child.pid) return !hasExited(child);
-    try {
-      process.kill(-child.pid, 0);
-      return true;
-    } catch (err) {
-      return (err as NodeJS.ErrnoException | undefined)?.code !== "ESRCH";
-    }
-  };
 
   const close = (): Promise<void> => {
     closing ??= (async () => {
@@ -224,15 +400,9 @@ export async function openAcpConnection(
         await tracked.stop(KILL_GRACE_MS);
         return;
       }
-      if (isGroupAlive()) {
-        signalGroup(child, "SIGTERM");
-        const deadline = Date.now() + KILL_GRACE_MS;
-        while (isGroupAlive() && Date.now() < deadline) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 50));
-        }
-        if (isGroupAlive()) {
-          signalGroup(child, "SIGKILL");
-        }
+      if (ephemeralGroup) {
+        // Identity-verified cleanup for any surviving descendants without risking signaling a reused PGID.
+        await ephemeralGroup.stop(KILL_GRACE_MS);
       }
     })();
     return closing;

@@ -281,12 +281,17 @@ export function parseAcpAgentsConfig(
     seenIds.add(entry.id);
 
     const rawSource = entry.source;
-    const source: "local" | "registry" =
-      rawSource === "local" || rawSource === "registry"
-        ? rawSource
-        : typeof entry.command === "string" && entry.command.trim().length > 0
+    let source: "local" | "registry";
+    if (rawSource === undefined) {
+      source =
+        typeof entry.command === "string" && entry.command.trim().length > 0
           ? "local"
           : "registry";
+    } else if (rawSource === "local" || rawSource === "registry") {
+      source = rawSource;
+    } else {
+      throw new Error(`BM_ACP_AGENTS[${i}].source must be "local" or "registry"`);
+    }
 
     let command: string | undefined;
     if (source === "local") {
@@ -343,6 +348,18 @@ export function parseAcpAgentsConfig(
       quirks = rawQuirks;
     }
 
+    if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
+      throw new Error(`BM_ACP_AGENTS[${i}].enabled must be a boolean`);
+    }
+    const enabled = entry.enabled ?? true;
+
+    if (entry.supportsPlanMode !== undefined && typeof entry.supportsPlanMode !== "boolean") {
+      throw new Error(`BM_ACP_AGENTS[${i}].supportsPlanMode must be a boolean`);
+    }
+    if (entry.supportsAttachments !== undefined && typeof entry.supportsAttachments !== "boolean") {
+      throw new Error(`BM_ACP_AGENTS[${i}].supportsAttachments must be a boolean`);
+    }
+
     configs.push({
       id: entry.id,
       displayName: rawDisplayName,
@@ -354,11 +371,11 @@ export function parseAcpAgentsConfig(
       args: parseArgsField(entry.args, `BM_ACP_AGENTS[${i}].args`),
       env: parseEnvField(entry.env, `BM_ACP_AGENTS[${i}].env`),
       allowedEnv: parseAllowedEnvField(entry.allowedEnv, `BM_ACP_AGENTS[${i}].allowedEnv`),
-      enabled: typeof entry.enabled === "boolean" ? entry.enabled : true,
-      ...(typeof entry.supportsPlanMode === "boolean"
+      enabled,
+      ...(entry.supportsPlanMode !== undefined
         ? { supportsPlanMode: entry.supportsPlanMode }
         : {}),
-      ...(typeof entry.supportsAttachments === "boolean"
+      ...(entry.supportsAttachments !== undefined
         ? { supportsAttachments: entry.supportsAttachments }
         : {}),
       ...(quirks ? { quirks } : {}),

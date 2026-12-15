@@ -14,6 +14,7 @@ import {
   mapAcpSessionUpdate,
   openAcpConnection,
   parseAcpSessionConfig,
+  selectAcpPermissionOutcome,
   type AcpEventMapperContext,
 } from "../src/drivers/acp/index.js";
 import type { RunnerEventPayload } from "../src/protocol/types.js";
@@ -437,6 +438,281 @@ describe("openAcpConnection & AcpTurnRuntime", () => {
         .map((l) => JSON.parse(l) as { method?: string });
       expect(recorded.some((m) => m.method === "session/resume")).toBe(true);
       expect(recorded.some((m) => m.method === "session/new")).toBe(true);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it("preserves U+2028/U+2029 inside JSON stdout frames and redacts stderr before truncating", async () => {
+    const secret = "sk-super-secret-value-9876543210";
+    const agentScript = path.join(tmpDir, "unicode-stderr-agent.mjs");
+    await fs.writeFile(
+      agentScript,
+      [
+        "import { createInterface } from 'node:readline';",
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        `    process.stderr.write('x'.repeat(20) + ' ' + ${JSON.stringify(secret)} + ' ' + 'y'.repeat(4090) + '\\n');`,
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'unicode', version: '1.0.0' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'u-1' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    // Emit literal U+2028 and U+2029 inside JSON string payload (not escaped).",
+        "    const frame = '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"u-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hello\\u2028world\\u2029!\"}}}}';",
+        "    process.stdout.write(frame + '\\n');",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    let seenText = "";
+    const client = new ClientApp().onNotification("session/update", ({ params }) => {
+      if (
+        params.update.sessionUpdate === "agent_message_chunk" &&
+        params.update.content.type === "text"
+      ) {
+        seenText += params.update.content.text;
+      }
+    });
+
+    const handle = await openAcpConnection({
+      executable: process.execPath,
+      args: [agentScript],
+      cwd: workspaceRoot,
+      env: process.env,
+      client,
+      knownSecrets: [secret],
+      label: "unicode-agent",
+    });
+
+    try {
+      const sess = await handle.connection.agent.request("session/new", {
+        cwd: workspaceRoot,
+        mcpServers: [],
+      });
+      await handle.connection.agent.request("session/prompt", {
+        sessionId: sess.sessionId,
+        prompt: [{ type: "text", text: "hi" }],
+      });
+      expect(seenText).toBe("hello\u2028world\u2029!");
+      const tail = handle.getStderrTail();
+      expect(tail).not.toContain(secret);
+      expect(tail).not.toContain("secret-value");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("never escalates one-time accept to allow_always and preserves byte-for-byte option IDs", () => {
+    const onlyAlways = [{ optionId: "always_1", name: "Always", kind: "allow_always" as const }];
+    expect(selectAcpPermissionOutcome(onlyAlways, "accept")).toEqual({ outcome: "cancelled" });
+    expect(selectAcpPermissionOutcome(onlyAlways, "acceptForSession")).toEqual({
+      outcome: "selected",
+      optionId: "always_1",
+    });
+
+    const parsed = parseAcpSessionConfig({
+      sessionId: "s-ids",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "model-a ",
+          options: [
+            { value: "model-a", name: " Model A " },
+            { value: "model-a ", name: "Model A Padded" },
+          ],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: " high ",
+          options: [{ value: " high ", name: "High" }],
+        },
+      ],
+    });
+    expect(parsed.models.map((m) => m.id)).toEqual(["model-a", "model-a "]);
+    expect(parsed.models[0]?.display_name).toBe("Model A");
+    expect(parsed.supportedEfforts).toEqual([" high "]);
+  });
+
+  it("redacts secrets from command cwd, tool locations, and markdown plan paths", () => {
+    const secret = "tok_path_secret_1234";
+    const ctx: AcpEventMapperContext = {
+      threadId: "th-redact",
+      runId: "run-redact",
+      nativeThreadId: "sess-redact",
+      knownSecrets: [secret],
+      toolCalls: new Map(),
+    };
+    const cmdEvs = mapAcpSessionUpdate(
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "c1",
+        title: "run",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: "ls", cwd: `/tmp/${secret}/repo` },
+      },
+      ctx,
+    );
+    expect(JSON.stringify(cmdEvs)).not.toContain(secret);
+
+    const locEvs = mapAcpSessionUpdate(
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "read",
+        kind: "read",
+        status: "completed",
+        locations: [{ path: `/tmp/${secret}/file.ts`, line: 10 }],
+      },
+      ctx,
+    );
+    expect(JSON.stringify(locEvs)).not.toContain(secret);
+
+    const planEvs = mapAcpSessionUpdate(
+      {
+        sessionUpdate: "plan_update",
+        plan: {
+          type: "markdown",
+          planId: "p1",
+          content: "plan body",
+          path: `/tmp/${secret}/plan.md`,
+        },
+      } as unknown as Parameters<typeof mapAcpSessionUpdate>[0],
+      ctx,
+    );
+    expect(JSON.stringify(planEvs)).not.toContain(secret);
+  });
+
+  it("scopes explicit unloadThread to requested threadId and leaves Plan mode for id=planner/name=Plan", async () => {
+    const logPath = path.join(tmpDir, "mode-unload.jsonl");
+    const agentScript = path.join(tmpDir, "mode-unload-agent.mjs");
+    await fs.writeFile(
+      agentScript,
+      [
+        "import * as fs from 'node:fs';",
+        "import { createInterface } from 'node:readline';",
+        `const logPath = ${JSON.stringify(logPath)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "let promptId = null;",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  fs.appendFileSync(logPath, JSON.stringify(msg) + '\\n');",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'planner', version: '1.0.0' }, agentCapabilities: { loadSession: true } } });",
+        "  } else if (msg.method === 'session/load' || msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'shared-native-1', modes: { currentModeId: 'planner', availableModes: [{ id: 'planner', name: 'Plan' }, { id: 'code', name: 'Code' }] } } });",
+        "  } else if (msg.method === 'session/set_mode') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: {} });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    promptId = msg.id;",
+        "    if (process.env.HOLD_PROMPT !== '1') send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  } else if (msg.method === 'session/cancel' && promptId !== null) {",
+        "    send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'cancelled' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const runtime = new AcpTurnRuntime({
+      label: "ACP",
+      errorCodePrefix: "acp",
+      processLedger: ledger,
+      interruptGraceMs: 200,
+    });
+    const events: RunnerEventPayload[] = [];
+    runtime.setEventListener((ev) => events.push(ev));
+
+    try {
+      // Verify leaving Plan mode when mode ID is "planner" (display name "Plan")
+      await runtime.startTurn(
+        {
+          runId: "run-leave-plan",
+          threadId: "th-leave-plan",
+          nativeThreadId: "shared-native-1",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspaceRoot,
+          prompt: "back to code",
+        },
+        async () => ({
+          executable: process.execPath,
+          args: [agentScript],
+          cwd: workspaceRoot,
+          env: process.env,
+          label: "planner-agent",
+        }),
+      );
+      await waitForEvent(events, (e) => e.run_id === "run-leave-plan" && e.kind === "run.completed");
+      const msgs = (await fs.readFile(logPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { method?: string; params?: { modeId?: string } });
+      expect(msgs.some((m) => m.method === "session/set_mode" && m.params?.modeId === "code")).toBe(
+        true,
+      );
+
+      // Verify unloading thread A does NOT interrupt thread B sharing native session ID "shared-native-1"
+      await runtime.startTurn(
+        {
+          runId: "run-a",
+          threadId: "th-a",
+          instanceKey: "agent-a",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspaceRoot,
+          prompt: "hold a",
+        },
+        async () => ({
+          executable: process.execPath,
+          args: [agentScript],
+          cwd: workspaceRoot,
+          env: { ...process.env, HOLD_PROMPT: "1" },
+          label: "agent-a",
+        }),
+      );
+      await runtime.startTurn(
+        {
+          runId: "run-b",
+          threadId: "th-b",
+          instanceKey: "agent-b",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspaceRoot,
+          prompt: "hold b",
+        },
+        async () => ({
+          executable: process.execPath,
+          args: [agentScript],
+          cwd: workspaceRoot,
+          env: { ...process.env, HOLD_PROMPT: "1" },
+          label: "agent-b",
+        }),
+      );
+      await waitForEvent(events, (e) => e.run_id === "run-a" && e.kind === "run.started");
+      await waitForEvent(events, (e) => e.run_id === "run-b" && e.kind === "run.started");
+
+      await runtime.unloadThread({
+        threadId: "th-a",
+        instanceKey: "agent-a",
+        nativeThreadId: "shared-native-1",
+        reason: "explicit",
+      });
+      await waitForEvent(events, (e) => e.run_id === "run-a" && e.kind === "run.interrupted");
+      expect(events.some((e) => e.run_id === "run-b" && e.kind === "run.interrupted")).toBe(false);
     } finally {
       await runtime.shutdown();
     }

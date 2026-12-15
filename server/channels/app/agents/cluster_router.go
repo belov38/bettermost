@@ -148,6 +148,7 @@ type routedStartTurnWire struct {
 	Prompt                string                     `json:"prompt"`
 	FileIDs               []string                   `json:"file_ids,omitempty"`
 	DriverKind            model.AgentDriverKind      `json:"driver_kind,omitempty"`
+	ProviderInstanceID    string                     `json:"provider_instance_id,omitempty"`
 	Model                 string                     `json:"model,omitempty"`
 	ReasoningEffort       string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode           model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`

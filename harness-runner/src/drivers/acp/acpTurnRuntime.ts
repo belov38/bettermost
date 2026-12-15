@@ -170,6 +170,7 @@ interface PendingAcpRequest {
 interface ActiveAcpTurn {
   readonly runId: string;
   readonly threadId: string;
+  readonly instanceKey?: string;
   readonly cwd: string;
   readonly label: string;
   readonly permissionMode: AcpPermissionMode;
@@ -206,6 +207,7 @@ interface ActiveAcpTurn {
   previousNativeThreadId?: string;
   skippedHttpMcpServers?: ReadonlyArray<string>;
   pendingPrompts: number;
+  pendingSteerStarts: number;
   completedStopReason?: string;
   activeReasoning?: ActiveReasoningState;
   textStream?: StreamRedactorState;
@@ -273,7 +275,7 @@ export function selectAcpPermissionOutcome(
   }
   const preferredKinds: ReadonlyArray<PermissionOption["kind"]> =
     decision === "accept"
-      ? ["allow_once", "allow_always"]
+      ? ["allow_once"]
       : decision === "acceptForSession"
         ? ["allow_always", "allow_once"]
         : ["reject_once", "reject_always"];
@@ -510,6 +512,7 @@ export class AcpTurnRuntime {
     const ctx: ActiveAcpTurn = {
       runId: params.runId,
       threadId: params.threadId,
+      ...(params.instanceKey ? { instanceKey: params.instanceKey } : {}),
       cwd: params.cwd,
       label: this.label,
       permissionMode: mapAcpPermissionMode(params.runtimeMode),
@@ -524,6 +527,7 @@ export class AcpTurnRuntime {
       autoApproveRemaining: false,
       recoveredFromLostSession: false,
       pendingPrompts: 0,
+      pendingSteerStarts: 0,
       toolCalls: new Map(),
       promptPromises: new Set(),
     };
@@ -936,11 +940,15 @@ export class AcpTurnRuntime {
         sessionConfig &&
         sessionConfig.availableModes.length > 0
       ) {
+        const planModeId = findPlanModeId(sessionConfig);
+        const isCurrentlyInPlanMode =
+          sessionConfig.currentModeId !== undefined &&
+          (sessionConfig.currentModeId === planModeId ||
+            /\bplan\b/i.test(sessionConfig.currentModeId));
         const targetModeId =
           params.interactionMode === "plan"
-            ? findPlanModeId(sessionConfig)
-            : sessionConfig.currentModeId &&
-                /\bplan\b/i.test(sessionConfig.currentModeId)
+            ? planModeId
+            : isCurrentlyInPlanMode
               ? findDefaultModeId(sessionConfig)
               : undefined;
         if (targetModeId && targetModeId !== sessionConfig.currentModeId) {
@@ -1069,15 +1077,20 @@ export class AcpTurnRuntime {
         ctx.unrequestedCancelTimer = undefined;
       }
     }
-    const outcomeWatcher = ctx.createTurnOutcomeWatcher
-      ? await ctx
-          .createTurnOutcomeWatcher(ctx.nativeThreadId, ctx.turnStartWatcher)
-          .catch(() => undefined)
-      : undefined;
-    if (ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
-      return;
+    ctx.pendingSteerStarts += 1;
+    try {
+      const outcomeWatcher = ctx.createTurnOutcomeWatcher
+        ? await ctx
+            .createTurnOutcomeWatcher(ctx.nativeThreadId, ctx.turnStartWatcher)
+            .catch(() => undefined)
+        : undefined;
+      if (ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
+        return;
+      }
+      this.dispatchPrompt(ctx, params.message, true, outcomeWatcher);
+    } finally {
+      ctx.pendingSteerStarts = Math.max(0, ctx.pendingSteerStarts - 1);
     }
-    this.dispatchPrompt(ctx, params.message, true, outcomeWatcher);
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -1106,16 +1119,8 @@ export class AcpTurnRuntime {
     }
 
     if (ctx.handle && ctx.nativeThreadId && ctx.startedEmitted) {
-      try {
-        await ctx.handle.connection.agent.notify("session/cancel", {
-          sessionId: ctx.nativeThreadId,
-        });
-      } catch (err) {
-        this.log?.("debug", `${ctx.label} session/cancel notify failed`, {
-          runId: ctx.runId,
-          error: redactSecrets(err instanceof Error ? err.message : String(err)),
-        });
-      }
+      // Arm the interrupt grace deadline BEFORE sending `session/cancel` so a stalled stdin
+      // pipe cannot block settlement or explicit unload indefinitely.
       if (!ctx.settled && !ctx.interruptTimer) {
         ctx.interruptTimer = setTimeout(() => {
           if (ctx.settled) return;
@@ -1127,6 +1132,26 @@ export class AcpTurnRuntime {
             data: { ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}) },
           });
         }, this.interruptGraceMs);
+      }
+      const cancelPromise = ctx.handle.connection.agent
+        .notify("session/cancel", {
+          sessionId: ctx.nativeThreadId,
+        })
+        .catch((err) => {
+          this.log?.("debug", `${ctx.label} session/cancel notify failed`, {
+            runId: ctx.runId,
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+        });
+      let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        cancelPromise,
+        new Promise<void>((resolve) => {
+          notifyTimer = setTimeout(resolve, this.interruptGraceMs);
+        }),
+      ]);
+      if (notifyTimer) {
+        clearTimeout(notifyTimer);
       }
     } else {
       // Cancel in-flight initialize, session/new, session/load, or session/set_config_option immediately.
@@ -1182,11 +1207,16 @@ export class AcpTurnRuntime {
       }
       return;
     }
-    const matchingTurns = [...this.activeTurnsByRunId.values()].filter(
-      (ctx) =>
-        ctx.threadId === params.threadId ||
-        (params.nativeThreadId !== undefined && ctx.nativeThreadId === params.nativeThreadId),
-    );
+    const matchingTurns = [...this.activeTurnsByRunId.values()].filter((ctx) => {
+      if (params.threadId) {
+        return ctx.threadId === params.threadId;
+      }
+      return (
+        params.nativeThreadId !== undefined &&
+        ctx.nativeThreadId === params.nativeThreadId &&
+        (params.instanceKey === undefined || ctx.instanceKey === params.instanceKey)
+      );
+    });
     for (const ctx of matchingTurns) {
       await this.interruptTurn({
         runId: ctx.runId,
@@ -1369,7 +1399,7 @@ export class AcpTurnRuntime {
           ctx.pendingPrompts = Math.max(0, ctx.pendingPrompts - 1);
           if (ctx.settled) return;
           if (res.stopReason === "cancelled") {
-            if (!ctx.interruptRequested && ctx.pendingPrompts > 0) {
+            if (!ctx.interruptRequested && (ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0)) {
               // Superseded by an in-flight steer prompt; let the steer prompt complete the turn.
               return;
             }
@@ -1413,11 +1443,15 @@ export class AcpTurnRuntime {
             });
             return;
           }
-          if (ctx.pendingPrompts === 0) {
+          if (ctx.pendingPrompts === 0 && ctx.pendingSteerStarts === 0) {
             const trajectoryFailure = await outcomeWatcher
               ?.inspect(res.stopReason)
               .catch(() => undefined);
             if (ctx.settled) return;
+            if (ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0) {
+              ctx.completedStopReason = res.stopReason;
+              return;
+            }
             if (trajectoryFailure) {
               this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
               return;
@@ -1459,7 +1493,7 @@ export class AcpTurnRuntime {
             return;
           }
           if (code === -32800) {
-            if (ctx.pendingPrompts > 0) {
+            if (ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0) {
               // Superseded by an in-flight steer prompt; do not tear down the live turn.
               return;
             }
@@ -1480,7 +1514,7 @@ export class AcpTurnRuntime {
           }
           const rawMessage = err instanceof Error ? err.message : String(err);
           const message = redactSecrets(rawMessage, ctx.knownSecrets);
-          if (isSteer && ctx.pendingPrompts > 0) {
+          if (isSteer && (ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0)) {
             this.log?.("warn", `${ctx.label} steer session/prompt rejected; keeping live turn`, {
               runId: ctx.runId,
               error: message,
@@ -1507,7 +1541,7 @@ export class AcpTurnRuntime {
             });
             return;
           }
-          if (ctx.pendingPrompts > 0) {
+          if (ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0) {
             // Another prompt (e.g., steer) is still in flight; let it finish the turn.
             return;
           }
@@ -1525,7 +1559,7 @@ export class AcpTurnRuntime {
             return;
           }
           const trajectoryFailure = await outcomeWatcher?.inspect(undefined).catch(() => undefined);
-          if (ctx.settled) return;
+          if (ctx.settled || ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0) return;
           if (trajectoryFailure) {
             this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
             return;
@@ -1616,7 +1650,7 @@ export class AcpTurnRuntime {
       ctx.awaitingUnrequestedCancelExit = false;
       void (async () => {
         const trajectoryFailure = await outcomeWatcher?.inspect("cancelled").catch(() => undefined);
-        if (ctx.settled) return;
+        if (ctx.settled || ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0) return;
         if (trajectoryFailure) {
           this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
           return;
@@ -1675,13 +1709,14 @@ export class AcpTurnRuntime {
       ? ctx.filterPermissionOptions(req)
       : req.options;
 
-    if (
-      ctx.permissionMode === "auto-approve" ||
-      ctx.autoApproveRemaining ||
-      (ctx.permissionMode === "auto-approve-edits" && req.toolCall.kind === "edit")
-    ) {
+    if (ctx.permissionMode === "auto-approve" || ctx.autoApproveRemaining) {
       return {
         outcome: selectAcpPermissionOutcome(answerableOptions, "acceptForSession"),
+      };
+    }
+    if (ctx.permissionMode === "auto-approve-edits" && req.toolCall.kind === "edit") {
+      return {
+        outcome: selectAcpPermissionOutcome(answerableOptions, "accept"),
       };
     }
 
@@ -1757,7 +1792,7 @@ export class AcpTurnRuntime {
               ? { arguments: redactObject(req.toolCall.rawInput, ctx.knownSecrets) }
               : {}),
             ...(command ? { command: redactSecrets(command, ctx.knownSecrets) } : {}),
-            ...(cwd ? { cwd } : {}),
+            ...(cwd ? { cwd: redactSecrets(cwd, ctx.knownSecrets) } : {}),
             options: answerableOptions.map((o) => ({
               option_id: o.optionId,
               name: o.name,

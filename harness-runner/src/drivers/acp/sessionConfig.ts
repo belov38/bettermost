@@ -43,8 +43,7 @@ function asString(value: unknown): string | undefined {
 }
 
 function boundedOpaqueId(value: string): string | undefined {
-  const trimmed = value.trim();
-  return trimmed.length > 0 && trimmed.length <= MAX_ID_LENGTH ? trimmed : undefined;
+  return value.trim().length > 0 && value.length <= MAX_ID_LENGTH ? value : undefined;
 }
 
 function boundedName(value: string | null | undefined, fallback: string): string {
@@ -136,8 +135,8 @@ export function parseAcpSessionConfig(
     ? Array.from(
         new Set(
           flattenSelectOptions(thoughtOpt.options)
-            .map((o) => o.value.trim())
-            .filter((v) => v.length > 0),
+            .map((o) => boundedOpaqueId(o.value))
+            .filter((v): v is string => v !== undefined),
         ),
       )
     : [];

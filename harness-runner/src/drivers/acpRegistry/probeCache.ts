@@ -35,6 +35,13 @@ export interface AcpRegistryProbeCacheEntry {
 
 export class AcpRegistryProbeCache {
   private readonly entries = new Map<string, AcpRegistryProbeCacheEntry>();
+  private readonly agentGenerations = new Map<string, number>();
+  private nextGeneration = 1;
+  private globalMinGeneration = 0;
+
+  getGeneration(agentId: string): number {
+    return Math.max(this.globalMinGeneration, this.agentGenerations.get(agentId) ?? 0);
+  }
 
   get(
     agentId: string,
@@ -61,9 +68,16 @@ export class AcpRegistryProbeCache {
     readonly launchIdentity: string;
     readonly snapshot: ProviderSnapshot;
     readonly now?: number;
+    readonly expectedGeneration?: number;
   }): AcpRegistryProbeCacheEntry | undefined {
+    if (
+      input.expectedGeneration !== undefined &&
+      this.getGeneration(input.agentId) !== input.expectedGeneration
+    ) {
+      return undefined;
+    }
     if (input.snapshot.status !== "ready" || input.snapshot.authStatus !== "authenticated") {
-      this.entries.delete(input.agentId);
+      this.invalidate(input.agentId);
       return undefined;
     }
     const now = input.now ?? Date.now();
@@ -87,10 +101,13 @@ export class AcpRegistryProbeCache {
   }
 
   invalidate(agentId?: string): void {
+    const gen = this.nextGeneration++;
     if (agentId !== undefined) {
       this.entries.delete(agentId);
+      this.agentGenerations.set(agentId, gen);
     } else {
       this.entries.clear();
+      this.globalMinGeneration = gen;
     }
   }
 }

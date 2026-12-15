@@ -387,4 +387,60 @@ describe('agents/screens/agent_schedules/AgentSchedulesScreen', () => {
         expect(getByTestId('agent_schedules.form.driver.codex')).toBeTruthy();
         expect(queryByTestId('agent_schedules.form.driver.antigravity')).toBeNull();
     });
+
+    test('preserves selected ACP provider_instance_id when multiple ACP instances are configured', async () => {
+        const acpCopilot: AgentProviderInstance = {
+            ...eligibleClaude,
+            id: 'prov_acp_copilot',
+            driver_kind: 'acp',
+            instance_key: 'github-copilot-cli',
+            display_name: 'GitHub Copilot',
+            models: [{id: 'gpt-5', display_name: 'GPT-5', is_default: true}],
+        };
+        const acpKimi: AgentProviderInstance = {
+            ...eligibleClaude,
+            id: 'prov_acp_kimi',
+            driver_kind: 'acp',
+            instance_key: 'kimi-cli',
+            display_name: 'Kimi Code',
+            models: [{id: 'kimi-k2', display_name: 'Kimi K2', is_default: true}],
+        };
+        jest.spyOn(harnessActions, 'fetchHarnessSchedules').mockImplementation(async () => {
+            harnessStore.setSchedules(SERVER_URL, [], 1, 0);
+            return {data: []};
+        });
+        jest.spyOn(harnessActions, 'fetchHarnessProviders').mockImplementation(async () => {
+            harnessStore.setProviders(SERVER_URL, [acpCopilot, acpKimi]);
+            return {data: [acpCopilot, acpKimi]};
+        });
+        const createSpy = jest.spyOn(harnessActions, 'createHarnessSchedule').mockResolvedValue({
+            data: makeSchedule({
+                id: 'sched_acp_1',
+                driver: 'acp',
+                provider_instance_id: 'prov_acp_kimi',
+                model: 'kimi-k2',
+            }),
+        });
+
+        const {getByTestId} = renderWithIntlAndTheme(
+            <AgentSchedulesScreen isHarnessEnabled={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agent_schedules.create_button')).toBeTruthy();
+        });
+
+        fireEvent.press(getByTestId('agent_schedules.create_button'));
+        fireEvent.changeText(getByTestId('agent_schedules.form.prompt'), 'Check status with Kimi');
+        fireEvent.press(getByTestId('agent_schedules.form.driver.acp.kimi-cli'));
+        fireEvent.press(getByTestId('agent_schedules.form.submit'));
+
+        await waitFor(() => {
+            expect(createSpy).toHaveBeenCalledWith(SERVER_URL, expect.objectContaining({
+                driver: 'acp',
+                provider_instance_id: 'prov_acp_kimi',
+                model: 'kimi-k2',
+            }));
+        });
+    });
 });

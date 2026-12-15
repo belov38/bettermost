@@ -82,6 +82,7 @@ type FormState = {
     preset: SchedulePresetValue;
     timeInput: string;
     driver: AgentDriverKind | '';
+    providerInstanceId: string;
     model: string;
     runtimeMode: FriendlyMode | null;
     runtimeModeModified: boolean;
@@ -173,6 +174,7 @@ function createEmptyForm(defaultProvider?: AgentProviderInstance): FormState {
         preset,
         timeInput: formatTimeHHMM(preset.hour, preset.minute),
         driver: defaultProvider?.driver_kind || '',
+        providerInstanceId: defaultProvider?.id || '',
         model: defaultProvider ? defaultModel : '',
         runtimeMode: 'full-access',
         runtimeModeModified: false,
@@ -197,6 +199,7 @@ function createEditForm(schedule: AgentSchedule): FormState {
         preset,
         timeInput: formatTimeHHMM(preset.hour, preset.minute),
         driver: schedule.driver || '',
+        providerInstanceId: schedule.provider_instance_id || '',
         model: schedule.model || '',
         runtimeMode,
         runtimeModeModified: false,
@@ -672,6 +675,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
             const patch: UpdateAgentScheduleInput = {};
             const nextTitle = formState.title.trim();
             const nextDriver = formState.driver || '';
+            const nextProviderInstanceId = formState.driver ? (formState.providerInstanceId || '') : '';
             const nextModel = formState.model.trim();
             const nextCron = (timing.cron_expr || '').trim();
             const nextInterval = timing.interval_seconds || 0;
@@ -694,11 +698,15 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                 }
             }
             const origDriver = orig?.driver || '';
+            const origProviderInstanceId = orig?.provider_instance_id || '';
             const origModel = orig?.model || '';
             if (!orig || nextDriver !== origDriver) {
                 patch.driver = nextDriver;
             }
-            if (!orig || nextModel !== origModel || nextDriver !== origDriver) {
+            if (!orig || nextProviderInstanceId !== origProviderInstanceId || nextDriver !== origDriver) {
+                patch.provider_instance_id = nextProviderInstanceId;
+            }
+            if (!orig || nextModel !== origModel || nextDriver !== origDriver || nextProviderInstanceId !== origProviderInstanceId) {
                 patch.model = nextModel;
             }
             if (formState.runtimeModeModified && formState.runtimeMode !== null && formState.runtimeMode !== (orig?.runtime_mode || '')) {
@@ -729,6 +737,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                 cron_expr: timing.cron_expr,
                 interval_seconds: timing.interval_seconds,
                 driver: formState.driver || undefined,
+                provider_instance_id: formState.driver && formState.providerInstanceId ? formState.providerInstanceId : undefined,
                 model: formState.driver ? formState.model.trim() : '',
                 cwd: '',
                 runtime_mode: formState.runtimeMode || 'full-access',
@@ -832,8 +841,14 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         if (!formState?.driver) {
             return undefined;
         }
+        if (formState.providerInstanceId) {
+            const byId = eligibleProviders.find((p) => p.id === formState.providerInstanceId);
+            if (byId) {
+                return byId;
+            }
+        }
         return eligibleProviders.find((p) => p.driver_kind === formState.driver);
-    }, [eligibleProviders, formState?.driver]);
+    }, [eligibleProviders, formState?.driver, formState?.providerInstanceId]);
 
     const timeValidation = useMemo(() => {
         if (!formState || (formState.editingId && !formState.timingModified)) {
@@ -1200,7 +1215,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                             <Text style={styles.fieldLabel}>{'Provider'}</Text>
                             <View style={styles.chipRow}>
                                 <Pressable
-                                    onPress={() => setFormState((prev) => (prev ? {...prev, driver: '', model: ''} : prev))}
+                                    onPress={() => setFormState((prev) => (prev ? {...prev, driver: '', providerInstanceId: '', model: ''} : prev))}
                                     style={[styles.chip, formState.driver === '' && styles.chipActive]}
                                 >
                                     <Text style={[styles.chipText, formState.driver === '' && styles.chipTextActive]}>
@@ -1208,7 +1223,13 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                     </Text>
                                 </Pressable>
                                 {eligibleProviders.map((prov) => {
-                                    const active = formState.driver === prov.driver_kind;
+                                    const active = formState.providerInstanceId ?
+                                        formState.providerInstanceId === prov.id :
+                                        formState.driver === prov.driver_kind;
+                                    const hasMultipleForDriver = eligibleProviders.filter((p) => p.driver_kind === prov.driver_kind).length > 1;
+                                    const chipTestID = hasMultipleForDriver ?
+                                        `agent_schedules.form.driver.${prov.driver_kind}.${prov.instance_key || prov.id}` :
+                                        `agent_schedules.form.driver.${prov.driver_kind}`;
                                     return (
                                         <Pressable
                                             key={prov.id}
@@ -1217,11 +1238,12 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                 setFormState((prev) => (prev ? {
                                                     ...prev,
                                                     driver: prov.driver_kind,
+                                                    providerInstanceId: prov.id,
                                                     model: defaultModel,
                                                 } : prev));
                                             }}
                                             style={[styles.chip, active && styles.chipActive]}
-                                            testID={`agent_schedules.form.driver.${prov.driver_kind}`}
+                                            testID={chipTestID}
                                         >
                                             <Text style={[styles.chipText, active && styles.chipTextActive]}>
                                                 {prov.display_name || getDriverLabel(prov.driver_kind)}
@@ -1392,6 +1414,10 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                 const isBusy = Boolean(busyIds[schedule.id]);
                                 const nextRunLabel = schedule.enabled && schedule.next_run_at > 0 ?formatScheduleTimestamp(schedule.next_run_at, {locale: intl.locale}) :'Paused';
                                 const lastRunText = schedule.last_run_at > 0 ?formatScheduleTimestamp(schedule.last_run_at, {locale: intl.locale}) :'Open latest run';
+                                const scheduleProvider = schedule.provider_instance_id ?
+                                    providers.find((p) => p.id === schedule.provider_instance_id) :
+                                    undefined;
+                                const providerDisplayLabel = scheduleProvider?.display_name || getDriverLabel(schedule.driver);
 
                                 return (
                                     <View
@@ -1424,7 +1450,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
 
                                         <Text style={styles.metaLine}>
                                             <Text style={styles.cadenceBold}>{formatScheduleHuman(schedule)}</Text>
-                                            {schedule.driver ? ` · ${getDriverLabel(schedule.driver)}${schedule.model ? ` / ${schedule.model}` : ''}` : ''}
+                                            {schedule.driver ? ` · ${providerDisplayLabel}${schedule.model ? ` / ${schedule.model}` : ''}` : ''}
                                             {` · ${getFriendlyModeLabel(schedule.runtime_mode)}`}
                                         </Text>
 

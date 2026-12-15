@@ -1,4 +1,5 @@
 // Portions adapted from T3 Code (https://github.com/pingdotgg/t3code @ c267843e39, MIT License, Copyright (c) T3 Tools).
+import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -470,16 +471,33 @@ export function buildRegistryLaunchIdentity(input: {
   readonly distributionKind: AcpRegistryDistributionKind | "local";
   readonly command: string;
   readonly args: ReadonlyArray<string>;
-  readonly env?: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly displayName?: string;
+  readonly supportsPlanMode?: boolean;
+  readonly supportsAttachments?: boolean;
   readonly packageName?: string;
   readonly binaryTarget?: AcpRegistryBinaryTarget;
 }): string {
-  const envEntries = Object.entries(input.env ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const envHash = crypto.createHash("sha256");
+  const envEntries = Object.entries(input.env ?? {})
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [k, v] of envEntries) {
+    envHash.update(k);
+    envHash.update("\0");
+    envHash.update(v);
+    envHash.update("\0");
+  }
   return JSON.stringify({
     version: input.version ?? null,
     kind: input.distributionKind,
     command: input.command,
     args: input.args,
+    ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+    ...(input.supportsPlanMode !== undefined ? { supportsPlanMode: input.supportsPlanMode } : {}),
+    ...(input.supportsAttachments !== undefined
+      ? { supportsAttachments: input.supportsAttachments }
+      : {}),
     ...(input.packageName ? { packageName: input.packageName } : {}),
     ...(input.binaryTarget
       ? {
@@ -488,6 +506,6 @@ export function buildRegistryLaunchIdentity(input: {
           sha256: input.binaryTarget.sha256 ?? null,
         }
       : {}),
-    env: envEntries,
+    envSha256: envHash.digest("hex"),
   });
 }

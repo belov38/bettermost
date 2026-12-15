@@ -4303,6 +4303,122 @@ func TestOrchestrator_ACPRegistryInstanceKeyRoutingAndInstanceSwitch(t *testing.
 	assert.Equal(t, "kimi-cli", unloadPayload.InstanceKey)
 }
 
+func TestOrchestrator_QueuedACPTurnPreservesOriginalInstanceKeyAndSchedulePreservesInstance(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	ws, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "github-copilot-cli",
+			DisplayName: "GitHub Copilot",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "gpt-5", DisplayName: "GPT-5", IsDefault: true}},
+		},
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "kimi-cli",
+			DisplayName: "Kimi Code",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "kimi-k2", DisplayName: "Kimi K2", IsDefault: true}},
+		},
+	})
+	defer ws.Close()
+
+	providers, err := st.ListProviderInstancesByEnv(rctx, env.Id)
+	require.NoError(t, err)
+	var copilotProv, kimiProv *model.AgentProviderInstance
+	for _, p := range providers {
+		if p.InstanceKey == "github-copilot-cli" {
+			copilotProv = p
+		} else if p.InstanceKey == "kimi-cli" {
+			kimiProv = p
+		}
+	}
+	require.NotNil(t, copilotProv)
+	require.NotNil(t, kimiProv)
+
+	// 1. Start active run1 on copilot, queue run2 on copilot, then switch thread to kimi before run1 completes.
+	th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverACP,
+		ProviderInstanceID: copilotProv.Id,
+		Model:              "gpt-5",
+		InitialPrompt:      "Run 1 on Copilot",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, run1)
+	_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+	run2, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Run 2 queued on Copilot"})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, run2.Status)
+
+	// Switch thread to kimi-cli while run2 is still queued.
+	_, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{
+		ProviderInstanceID: &kimiProv.Id,
+		Model:              new("kimi-k2"),
+	})
+	require.NoError(t, err)
+
+	// Complete run1 -> queue drains run2, which MUST still run on github-copilot-cli with gpt-5.
+	doneRaw, err := json.Marshal(RunnerEventPayload{
+		Kind:           EventRunCompleted,
+		ThreadID:       th.Id,
+		RunID:          run1.Id,
+		NativeThreadID: "copilot-sess-1",
+		Data:           json.RawMessage(`{"final_text":"Done 1"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(Envelope{
+		ID:      model.NewId(),
+		Type:    MsgRunnerEvent,
+		TS:      model.GetMillis(),
+		Seq:     1,
+		Payload: doneRaw,
+	}))
+
+	cmd2 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var start2 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd2.Payload, &start2))
+	assert.Equal(t, run2.Id, start2.RunID)
+	assert.Equal(t, copilotProv.Id, start2.ProviderInstanceID)
+	assert.Equal(t, "github-copilot-cli", start2.InstanceKey)
+	assert.Equal(t, "gpt-5", start2.Model)
+
+	// 2. Schedule created with ProviderInstanceID routes execution to the selected ACP instance.
+	sched, err := orch.CreateSchedule(rctx, ownerID, CreateScheduleRequest{
+		Title:              "Kimi Digest",
+		Prompt:             "Summarize daily notes",
+		CronExpr:           "0 9 * * *",
+		Driver:             model.AgentDriverACP,
+		ProviderInstanceID: kimiProv.Id,
+		Model:              "kimi-k2",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, kimiProv.Id, sched.ProviderInstanceId)
+
+	_, err = orch.ExecuteSchedule(rctx, sched)
+	require.NoError(t, err)
+	schedCmd := waitForCmd(t, cmds, MsgServerStartTurn)
+	var schedStart ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(schedCmd.Payload, &schedStart))
+	assert.Equal(t, model.AgentDriverACP, schedStart.DriverKind)
+	assert.Equal(t, kimiProv.Id, schedStart.ProviderInstanceID)
+	assert.Equal(t, "kimi-cli", schedStart.InstanceKey)
+	assert.Equal(t, "kimi-k2", schedStart.Model)
+}
+
 func TestBackgroundCompactionHandoffAndSettingPropagation(t *testing.T) {
 	st := newMemHarnessStore()
 	host := newFakeAppHost()

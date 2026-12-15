@@ -138,20 +138,55 @@ func envMetadataHasProvidersProbed(raw json.RawMessage) bool {
 	return ok && v
 }
 
-func (o *Orchestrator) resolveInstanceKeyForThread(rctx request.CTX, thread *model.AgentThread) string {
-	if thread == nil || thread.ProviderInstanceId == "" || thread.EnvironmentId == "" {
+func (o *Orchestrator) resolveInstanceKey(rctx request.CTX, envID string, providerInstanceID string) string {
+	if envID == "" || providerInstanceID == "" {
 		return ""
 	}
-	providers, err := o.store.ListProviderInstancesByEnv(store.RequestContextWithMaster(rctx), thread.EnvironmentId)
+	providers, err := o.store.ListProviderInstancesByEnv(store.RequestContextWithMaster(rctx), envID)
 	if err != nil {
 		return ""
 	}
 	for _, p := range providers {
-		if p.Id == thread.ProviderInstanceId {
+		if p.Id == providerInstanceID {
 			return p.InstanceKey
 		}
 	}
 	return ""
+}
+
+func (o *Orchestrator) resolveInstanceKeyForThread(rctx request.CTX, thread *model.AgentThread) string {
+	if thread == nil {
+		return ""
+	}
+	return o.resolveInstanceKey(rctx, thread.EnvironmentId, thread.ProviderInstanceId)
+}
+
+func (o *Orchestrator) resolveRunProviderInstanceID(rctx request.CTX, run *model.AgentRun) (string, bool, error) {
+	if run == nil {
+		return "", false, nil
+	}
+	o.mu.Lock()
+	queuedReq, hasQueued := o.queuedRunPrompt[run.Id]
+	o.mu.Unlock()
+	if hasQueued {
+		return queuedReq.ProviderInstanceID, true, nil
+	}
+	if run.ResponsePostId != "" && o.host != nil {
+		respPost, postErr := o.host.GetPost(rctx, run.ResponsePostId)
+		if postErr != nil {
+			var notFound *store.ErrNotFound
+			if !errors.As(postErr, &notFound) {
+				return "", false, postErr
+			}
+			return "", false, nil
+		}
+		if respPost != nil {
+			if rawProvID, ok := respPost.Props["harness_provider_instance_id"].(string); ok {
+				return rawProvID, true, nil
+			}
+		}
+	}
+	return "", false, nil
 }
 
 func (o *Orchestrator) validateProviderForSelection(
@@ -343,6 +378,7 @@ type StartTurnRequest struct {
 	Prompt                string                     `json:"prompt"`
 	FileIDs               []string                   `json:"file_ids,omitempty"`
 	DriverKind            model.AgentDriverKind      `json:"driver_kind,omitempty"`
+	ProviderInstanceID    string                     `json:"provider_instance_id,omitempty"`
 	Model                 string                     `json:"model,omitempty"`
 	ReasoningEffort       string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode           model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
@@ -2935,17 +2971,24 @@ func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req Sta
 	threadDirty := false
 	driverSwitched := false
 	modelChanged := false
-	if req.DriverKind != "" && req.DriverKind != candidate.DriverKind {
-		resolvedProv, provErr := o.validateProviderForSelection(masterCtx, candidate.EnvironmentId, "", req.DriverKind, false)
+	if (req.DriverKind != "" && req.DriverKind != candidate.DriverKind) ||
+		(req.ProviderInstanceID != "" && req.ProviderInstanceID != candidate.ProviderInstanceId) {
+		targetDriver := candidate.DriverKind
+		if req.DriverKind != "" {
+			targetDriver = req.DriverKind
+		}
+		targetInstanceID := req.ProviderInstanceID
+		resolvedProv, provErr := o.validateProviderForSelection(masterCtx, candidate.EnvironmentId, targetInstanceID, targetDriver, false)
 		if provErr != nil {
 			return nil, provErr
 		}
-		candidate.DriverKind = req.DriverKind
+		candidate.DriverKind = targetDriver
 		candidate.NativeThreadId = ""
 		if resolvedProv != nil {
 			candidate.ProviderInstanceId = resolvedProv.Id
+			candidate.DriverKind = resolvedProv.DriverKind
 		} else {
-			candidate.ProviderInstanceId = ""
+			candidate.ProviderInstanceId = targetInstanceID
 		}
 		driverSwitched = true
 		threadDirty = true
@@ -3034,6 +3077,7 @@ func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req Sta
 			"harness_thread_id":               thread.Id,
 			"harness_run_id":                  runID,
 			"harness_driver":                  string(thread.DriverKind),
+			"harness_provider_instance_id":    thread.ProviderInstanceId,
 			"harness_model":                   thread.Model,
 			"harness_reasoning_effort":        thread.ReasoningEffort,
 			"harness_status":                  string(model.AgentRunStatusQueued),
@@ -3077,13 +3121,15 @@ func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req Sta
 	_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 	unlockEnv()
 
-	// Retain prompt & effort until EventRunStarted or untrackRun so a queued/dropped server.start_turn
-	// preserves its own reasoning effort even if later turns update the thread.
+	// Retain prompt, effort, and provider instance until EventRunStarted or untrackRun so a
+	// queued/dropped server.start_turn stays bound to its original provider instance and effort
+	// even if later updates switch the thread to another ACP agent or reasoning effort.
 	o.mu.Lock()
 	o.queuedRunPrompt[run.Id] = StartTurnRequest{
-		Prompt:          req.Prompt,
-		TriggerPostID:   triggerPostID,
-		ReasoningEffort: thread.ReasoningEffort,
+		Prompt:             req.Prompt,
+		TriggerPostID:      triggerPostID,
+		ProviderInstanceID: thread.ProviderInstanceId,
+		ReasoningEffort:    thread.ReasoningEffort,
 	}
 	o.mu.Unlock()
 
@@ -3152,9 +3198,39 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
+	effectiveEffort := thread.ReasoningEffort
+	effectiveProviderInstanceID := thread.ProviderInstanceId
+	o.mu.Lock()
+	queuedReq, hasQueued := o.queuedRunPrompt[run.Id]
+	o.mu.Unlock()
+	if hasQueued {
+		effectiveEffort = queuedReq.ReasoningEffort
+		if queuedReq.ProviderInstanceID != "" {
+			effectiveProviderInstanceID = queuedReq.ProviderInstanceID
+		}
+	} else if run.ResponsePostId != "" && o.host != nil {
+		respPost, postErr := o.host.GetPost(rctx, run.ResponsePostId)
+		if postErr != nil {
+			var notFound *store.ErrNotFound
+			if !errors.As(postErr, &notFound) {
+				// Transient lookup failure during restart recovery: fail dispatch so drainQueuedRuns
+				// retries instead of falling back to the thread's newer reasoning_effort or provider instance.
+				return 0, postErr
+			}
+		} else if respPost != nil {
+			if rawEffort, ok := respPost.Props["harness_reasoning_effort"].(string); ok {
+				effectiveEffort = rawEffort
+			}
+			if rawProvID, ok := respPost.Props["harness_provider_instance_id"].(string); ok && rawProvID != "" {
+				effectiveProviderInstanceID = rawProvID
+			}
+		}
+	}
+
 	sameDriver := run.DriverKind == thread.DriverKind
+	sameProvider := sameDriver && (effectiveProviderInstanceID == "" || effectiveProviderInstanceID == thread.ProviderInstanceId)
 	nativeThreadID := ""
-	if sameDriver {
+	if sameProvider {
 		nativeThreadID = thread.NativeThreadId
 	}
 
@@ -3232,28 +3308,6 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
-	effectiveEffort := thread.ReasoningEffort
-	o.mu.Lock()
-	queuedReq, hasQueued := o.queuedRunPrompt[run.Id]
-	o.mu.Unlock()
-	if hasQueued {
-		effectiveEffort = queuedReq.ReasoningEffort
-	} else if run.ResponsePostId != "" && o.host != nil {
-		respPost, postErr := o.host.GetPost(rctx, run.ResponsePostId)
-		if postErr != nil {
-			var notFound *store.ErrNotFound
-			if !errors.As(postErr, &notFound) {
-				// Transient lookup failure during restart recovery: fail dispatch so drainQueuedRuns
-				// retries instead of falling back to the thread's newer reasoning_effort.
-				return 0, postErr
-			}
-		} else if respPost != nil {
-			if rawEffort, ok := respPost.Props["harness_reasoning_effort"].(string); ok {
-				effectiveEffort = rawEffort
-			}
-		}
-	}
-
 	bgCompactionEnabled := false
 	if o.host != nil && o.host.Config() != nil {
 		bgCompactionEnabled = model.SafeDereference(o.host.Config().HarnessSettings.EnableBackgroundCompaction)
@@ -3263,8 +3317,8 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		RunID:                       run.Id,
 		ThreadID:                    thread.Id,
 		DriverKind:                  run.DriverKind,
-		ProviderInstanceID:          thread.ProviderInstanceId,
-		InstanceKey:                 o.resolveInstanceKeyForThread(rctx, thread),
+		ProviderInstanceID:          effectiveProviderInstanceID,
+		InstanceKey:                 o.resolveInstanceKey(rctx, thread.EnvironmentId, effectiveProviderInstanceID),
 		NativeThreadID:              nativeThreadID,
 		Model:                       run.Model,
 		ReasoningEffort:             effectiveEffort,
@@ -4564,8 +4618,10 @@ func (o *Orchestrator) onRunnerEventInternal(_ context.Context, envID string, ev
 			unlockThread()
 			return fErr
 		}
-		// Never let an older driver's run overwrite NativeThreadId after a thread switched drivers.
-		if freshThread.DriverKind == run.DriverKind && freshThread.NativeThreadId != evt.NativeThreadID {
+		// Never let an older driver or provider instance's run overwrite NativeThreadId after a thread switch.
+		runProvID, hasRunProvID, _ := o.resolveRunProviderInstanceID(rctx, run)
+		sameProviderInstance := !hasRunProvID || runProvID == "" || freshThread.ProviderInstanceId == "" || freshThread.ProviderInstanceId == runProvID
+		if freshThread.DriverKind == run.DriverKind && sameProviderInstance && freshThread.NativeThreadId != evt.NativeThreadID {
 			freshThread.NativeThreadId = evt.NativeThreadID
 			updated, updErr := o.store.UpdateThread(rctx, freshThread)
 			if updErr != nil {

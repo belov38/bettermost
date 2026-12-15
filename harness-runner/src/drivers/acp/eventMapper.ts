@@ -595,7 +595,7 @@ function buildToolCallUpsert(
         title,
         payload: {
           command: safeCommand,
-          ...(cwd ? { cwd } : {}),
+          ...(cwd ? { cwd: redactSecrets(cwd, knownSecrets) } : {}),
           ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
           ...(output !== undefined ? { output } : {}),
         },
@@ -658,7 +658,7 @@ function buildToolCallUpsert(
           : {}),
         ...(result !== undefined ? { result } : {}),
         ...(tracked.locations && tracked.locations.length > 0
-          ? { locations: tracked.locations }
+          ? { locations: redactObject(tracked.locations, knownSecrets) }
           : {}),
       },
     },
@@ -893,7 +893,9 @@ export function mapAcpSessionUpdate(
             title: "Plan",
             payload: {
               markdown: redactSecrets(update.plan.content, ctx.knownSecrets),
-              ...(update.plan.path ? { path: update.plan.path } : {}),
+              ...(update.plan.path
+                ? { path: redactSecrets(update.plan.path, ctx.knownSecrets) }
+                : {}),
             },
           },
         });

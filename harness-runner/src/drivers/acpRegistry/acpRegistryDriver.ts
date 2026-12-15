@@ -21,6 +21,7 @@ import { redactSecrets } from "../../core/redact.js";
 import type { AgentInteractionMode } from "../../protocol/types.js";
 import {
   AcpTurnRuntime,
+  buildAcpPromptBlocks,
   findPlanModeId,
   isEnoentError,
   isUnauthenticatedAcpError,
@@ -309,6 +310,16 @@ export class AcpRegistryDriver implements HarnessDriver {
       ...(launch.knownSecrets.length > 0 ? { knownSecrets: launch.knownSecrets } : {}),
       reopenOnUnsupportedResume: true,
       defaultSupportsReasoning: false,
+      ...(agent.supportsAttachments !== false
+        ? {
+            buildPromptBlocks: ({ text, attachments, initialize }) =>
+              buildAcpPromptBlocks(
+                text,
+                attachments,
+                initialize.agentCapabilities?.promptCapabilities,
+              ),
+          }
+        : {}),
       ...(quirk === "devin"
         ? {
             normalizeNotification: normalizeDevinSessionUpdate,
@@ -442,7 +453,12 @@ export class AcpRegistryDriver implements HarnessDriver {
         distributionKind: "local",
         command: executable,
         args: agent.args,
-        env: agent.env,
+        env,
+        displayName: agent.displayName,
+        ...(agent.supportsPlanMode !== undefined ? { supportsPlanMode: agent.supportsPlanMode } : {}),
+        ...(agent.supportsAttachments !== undefined
+          ? { supportsAttachments: agent.supportsAttachments }
+          : {}),
       });
       return {
         ok: true,
@@ -568,7 +584,12 @@ export class AcpRegistryDriver implements HarnessDriver {
       distributionKind: dist.kind,
       command: executable,
       args: launchArgs,
-      env: { ...dist.env, ...agent.env },
+      env,
+      displayName,
+      ...(agent.supportsPlanMode !== undefined ? { supportsPlanMode: agent.supportsPlanMode } : {}),
+      ...(agent.supportsAttachments !== undefined
+        ? { supportsAttachments: agent.supportsAttachments }
+        : {}),
       ...(dist.packageName ? { packageName: dist.packageName } : {}),
       ...(dist.binaryTarget ? { binaryTarget: dist.binaryTarget } : {}),
     });
@@ -629,6 +650,8 @@ export class AcpRegistryDriver implements HarnessDriver {
         return cached.snapshot;
       }
     }
+
+    const probeGeneration = this.probeCache.getGeneration(agent.id);
 
     await this.ensureSession().catch(() => {});
     const probeAbort = new AbortController();
@@ -694,13 +717,18 @@ export class AcpRegistryDriver implements HarnessDriver {
         const interactionModes: AgentInteractionMode[] = hasPlanMode
           ? ["default", "plan"]
           : ["default"];
+        const promptCaps = handle.initialize.agentCapabilities?.promptCapabilities;
+        const agentAcceptsAttachments =
+          promptCaps?.image === true ||
+          promptCaps?.audio === true ||
+          promptCaps?.embeddedContext === true;
+        const supportsAttachments =
+          agent.supportsAttachments === false ? false : agentAcceptsAttachments;
         const capabilities: DriverCapabilities = {
           ...this.capabilities,
           supportsPlanMode: hasPlanMode,
           supportsResume,
-          ...(agent.supportsAttachments !== undefined
-            ? { supportsAttachments: agent.supportsAttachments }
-            : {}),
+          supportsAttachments,
           interactionModes,
         };
         const snapshot: ProviderSnapshot = {
@@ -720,6 +748,7 @@ export class AcpRegistryDriver implements HarnessDriver {
           launchIdentity: launch.launchIdentity,
           snapshot,
           now: snapshot.updatedAt,
+          expectedGeneration: probeGeneration,
         });
         return snapshot;
       } catch (err) {

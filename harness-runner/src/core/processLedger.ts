@@ -539,3 +539,102 @@ export class ProcessLedger {
     return members.length > 0;
   }
 }
+
+export interface EphemeralProcessGroupHandle {
+  readonly stop: (timeoutMs?: number) => Promise<void>;
+}
+
+/**
+ * Tracks a detached child process group without writing to disk and verifies
+ * recorded member identity (pid, startTime, command) before signaling the group
+ * after the leader exits, preventing accidental kills after PID/PGID reuse.
+ */
+export function trackEphemeralProcessGroup(child: ChildProcess): EphemeralProcessGroupHandle {
+  const pgid = child.pid;
+  const recordable =
+    pgid !== undefined && (process.platform === "linux" || process.platform === "darwin");
+
+  const recordedMembers = new Map<number, ProcessMemberIdentity>();
+  const recordObserved = (list: ReadonlyArray<ObservedProcess>) => {
+    for (const m of list) {
+      if (m.zombie || m.pgid !== pgid) continue;
+      recordedMembers.set(m.pid, {
+        pid: m.pid,
+        startTime: m.startTime,
+        command: m.command,
+      });
+    }
+  };
+
+  let initPromise: Promise<void> = Promise.resolve();
+  let exitRefreshPromise: Promise<void> | undefined;
+
+  if (recordable && pgid !== undefined) {
+    initPromise = (async () => {
+      const leader = await observeProcess(pgid);
+      if (leader && !leader.zombie && leader.pgid === pgid) {
+        recordObserved([leader]);
+      }
+      const members = await observeGroup(pgid);
+      recordObserved(members);
+    })().catch(() => {});
+
+    const refreshOnExit = () => {
+      exitRefreshPromise ??= (async () => {
+        if (!groupExists(pgid)) return;
+        const surviving = await observeGroup(pgid);
+        recordObserved(surviving);
+      })().catch(() => {});
+    };
+
+    if (child.exitCode !== null || child.signalCode !== null) {
+      refreshOnExit();
+    } else {
+      child.once("exit", refreshOnExit);
+    }
+  }
+
+  let stopPromise: Promise<void> | undefined;
+  const stop = (timeoutMs = DEFAULT_STOP_TIMEOUT_MS): Promise<void> => {
+    stopPromise ??= (async () => {
+      if (!recordable || pgid === undefined) {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      await initPromise;
+      if (child.exitCode === null && child.signalCode === null) {
+        // Leader has not been reaped, so its PID/PGID cannot be recycled yet.
+        await stopGroupGracefully(pgid, timeoutMs);
+        return;
+      }
+      if (exitRefreshPromise) {
+        await exitRefreshPromise;
+      }
+      if (!groupExists(pgid) || recordedMembers.size === 0) {
+        return;
+      }
+      const current = await observeGroup(pgid);
+      const verified = current.some((m) => {
+        const rec = recordedMembers.get(m.pid);
+        return (
+          rec !== undefined &&
+          m.pgid === pgid &&
+          m.startTime === rec.startTime &&
+          m.command === rec.command
+        );
+      });
+      if (verified) {
+        await stopGroupGracefully(pgid, timeoutMs);
+      }
+    })();
+    return stopPromise;
+  };
+
+  return { stop };
+}
