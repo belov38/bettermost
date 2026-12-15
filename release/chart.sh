@@ -16,11 +16,21 @@ case ${1:-} in
     log "chart: package ${VERSION#v} (appVersion $VERSION)"
     tmp=$(mktemp -d)
     helm package "$ROOT/deploy/charts/bettermost" --version "${VERSION#v}" --app-version "$VERSION" -d "$tmp"
+    # A chart from before the runner followed the server tag (an older commit released with
+    # current scripts) would ship mismatched images under a release version: skip it.
+    images=$(helm template rel "$tmp"/bettermost-*.tgz --set database.existingSecret=db \
+      --set siteUrl=https://chat.example.com --set agents.enabled=true 2>/dev/null |
+      grep -E 'image: |RUNNERIMAGE' -A1 | grep -oE 'ghcr\.io/[^" ]*bettermost(-runner)?:[^" ]*' | sort -u || true)
+    if ! grep -q "/bettermost:$VERSION\$" <<< "$images" || ! grep -q "/bettermost-runner:$VERSION\$" <<< "$images"; then
+      echo "::warning::The chart at $VERSION does not default to the $VERSION server and runner images; not publishing it. Rendered: ${images//$'\n'/ }" >&2
+      rm -rf "$tmp"
+      exit 0
+    fi
     mv "$tmp"/bettermost-*.tgz "$asset"
     rm -rf "$tmp"
     ;;
   push)
-    [[ -f $asset ]] || { echo "$asset is missing; run release/chart.sh package first" >&2; exit 1; }
+    [[ -f $asset ]] || { echo "::warning::no chart packaged for $VERSION; nothing to push" >&2; exit 0; }
     log "chart: push $CHART_REGISTRY/bettermost:${VERSION#v}"
     helm push "$asset" "$CHART_REGISTRY"
     ;;
