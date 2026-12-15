@@ -46,6 +46,8 @@ const (
 	dockerRunnerTokenEnvKey  = "BETTERMOST_RUNNER_TOKEN"
 	dockerRequestTimeout     = 30 * time.Second
 	dockerDialTimeout        = 10 * time.Second
+	// A runner image is about 1 GB; pulls get their own deadline instead of dockerRequestTimeout.
+	dockerPullTimeout = 15 * time.Minute
 )
 
 var (
@@ -232,6 +234,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 	}
 
 	httpClient := cfg.HTTPClient
+	pullClient := cfg.HTTPClient
 	if httpClient == nil {
 		dialer := &net.Dialer{Timeout: dockerDialTimeout}
 		socketPath := cfg.SocketPath
@@ -246,6 +249,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 			Transport: transport,
 			Timeout:   dockerRequestTimeout,
 		}
+		pullClient = &http.Client{Transport: transport}
 	}
 
 	return &DockerProvisioner{
@@ -257,6 +261,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 			baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
 			apiVersion: strings.Trim(cfg.APIVersion, "/"),
 			httpClient: httpClient,
+			pullClient: pullClient,
 		},
 	}, nil
 }
@@ -646,7 +651,32 @@ func (p *DockerProvisioner) inspectContainer(ctx context.Context, name string) (
 	return &resp, nil
 }
 
+// ensureRunnerImage pulls the runner image when the Docker host does not have it. The default
+// image follows the server release, so an upgraded server asks for a tag the host never pulled.
+func (p *DockerProvisioner) ensureRunnerImage(ctx context.Context) error {
+	image := p.cfg.RunnerImage
+	err := p.client.doJSON(ctx, http.MethodGet, "/images/"+image+"/json", nil, nil)
+	if err == nil {
+		return nil
+	}
+	if !isDockerNotFound(err) {
+		return fmt.Errorf("inspect runner image %s: %w", image, err)
+	}
+	if p.cfg.Logger != nil {
+		p.cfg.Logger.Info("Pulling agent runner image", mlog.String("image", image))
+	}
+	pullCtx, cancel := context.WithTimeout(ctx, dockerPullTimeout)
+	defer cancel()
+	if err := p.client.pullImage(pullCtx, image); err != nil {
+		return fmt.Errorf("pull runner image %s: %w", image, err)
+	}
+	return nil
+}
+
 func (p *DockerProvisioner) createContainer(ctx context.Context, env *model.AgentEnvironment, names dockerResourceNames, rawToken string, userSecrets map[string]string) error {
+	if err := p.ensureRunnerImage(ctx); err != nil {
+		return err
+	}
 	envVars, secretsHash := p.buildContainerEnv(env, rawToken, userSecrets)
 	labels := buildDockerLabels(env, secretsHash)
 	labels[dockerSecretKeysLabel] = strings.Join(sortedUserSecretKeys(userSecrets), ",")
@@ -722,6 +752,10 @@ func (p *DockerProvisioner) recreateContainer(
 	userSecrets map[string]string,
 	startAfter bool,
 ) error {
+	// Pull before stopping the old container, so a missing image leaves it untouched.
+	if err := p.ensureRunnerImage(ctx); err != nil {
+		return err
+	}
 	if err := p.stopContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
 		return err
 	}
@@ -917,6 +951,53 @@ type dockerHTTPClient struct {
 	baseURL    string
 	apiVersion string
 	httpClient *http.Client
+	// pullClient has no overall timeout; pullImage bounds it with its context.
+	pullClient *http.Client
+}
+
+// pullImage runs POST /images/create and reads its progress stream to the end: Docker reports a
+// failed pull (unknown tag, auth, network) as an {"error": ...} message in a 200 response.
+func (c *dockerHTTPClient) pullImage(ctx context.Context, image string) error {
+	client := c.pullClient
+	if client == nil {
+		client = c.httpClient
+	}
+	fullURL := c.baseURL + "/" + c.apiVersion + "/images/create?fromImage=" + url.QueryEscape(image)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, nil)
+	if err != nil {
+		return fmt.Errorf("build docker request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, dockerMaxErrorBodyBytes))
+		msg := strings.TrimSpace(string(rawErr))
+		var errPayload struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(rawErr, &errPayload) == nil && errPayload.Message != "" {
+			msg = errPayload.Message
+		}
+		return &dockerAPIError{StatusCode: resp.StatusCode, Message: msg}
+	}
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var msg struct {
+			Error string `json:"error"`
+		}
+		if err := dec.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("read docker pull progress: %w", err)
+		}
+		if msg.Error != "" {
+			return errors.New(msg.Error)
+		}
+	}
 }
 
 func (c *dockerHTTPClient) doJSON(ctx context.Context, method, reqPath string, reqBody any, respOut any) error {

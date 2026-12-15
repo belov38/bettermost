@@ -37,6 +37,9 @@ type fakeDockerDaemon struct {
 	calls       []string
 	failOnMatch string
 	failStatus  int
+	// Images the host does not have (every other image is present); pullError fails their pull.
+	missingImages map[string]bool
+	pullError     string
 }
 
 func newFakeDockerDaemon() *fakeDockerDaemon {
@@ -201,6 +204,28 @@ func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(d.containers, name)
 		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
+		image := strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json")
+		if d.missingImages[image] {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "No such image: " + image})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "sha256:" + image})
+
+	case r.Method == http.MethodPost && p == "/images/create":
+		image := r.URL.Query().Get("fromImage")
+		w.WriteHeader(http.StatusOK)
+		enc := json.NewEncoder(w)
+		_ = enc.Encode(map[string]string{"status": "Pulling from " + image})
+		if d.pullError != "" {
+			_ = enc.Encode(map[string]string{"error": d.pullError})
+			return
+		}
+		delete(d.missingImages, image)
+		_ = enc.Encode(map[string]string{"status": "Downloaded newer image for " + image})
 
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -844,4 +869,79 @@ func TestDockerProvisioner_Wake_HardRecreateRecreatesRunningContainer(t *testing
 	assert.True(t, c.running)
 	_, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
 	assert.Equal(t, "bar", secrets["FOO"])
+}
+
+func TestDockerProvisioner_PullsMissingRunnerImageBeforeRecreate(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.mu.Unlock()
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	pull, stop := -1, -1
+	for i, c := range daemon.calls {
+		if pull < 0 && strings.Contains(c, "/images/create?fromImage=new") {
+			pull = i
+		}
+		if stop < 0 && strings.HasSuffix(c, "/containers/"+name+"/stop") {
+			stop = i
+		}
+	}
+	require.GreaterOrEqual(t, pull, 0, "calls: %v", daemon.calls)
+	if stop >= 0 {
+		require.Less(t, pull, stop, "the image must be pulled before the old container is stopped; calls: %v", daemon.calls)
+	}
+	assert.Equal(t, "new", daemon.containers[name].req.Image)
+	assert.True(t, daemon.containers[name].running)
+}
+
+func TestDockerProvisioner_FailedPullKeepsOldContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.pullError = "manifest unknown"
+	daemon.mu.Unlock()
+
+	err := prov.EnsureRunning(context.Background(), env)
+	require.ErrorContains(t, err, "pull runner image new: manifest unknown")
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	ctr := daemon.containers[name]
+	require.NotNil(t, ctr, "the old container keeps its name")
+	assert.Equal(t, "old", ctr.req.Image)
+	for _, c := range daemon.calls {
+		assert.NotContains(t, c, "/containers/"+name+"/rename", "a failed pull must not touch the old container")
+		assert.NotContains(t, c, "/containers/create")
+	}
+}
+
+func TestDockerProvisioner_CreatePullsMissingImage(t *testing.T) {
+	daemon := newFakeDockerDaemon()
+	daemon.missingImages = map[string]bool{"ghcr.io/belov38/bettermost-runner:v0.3.2": true}
+	srv := httptest.NewServer(daemon)
+	defer srv.Close()
+	prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+		BaseURL:         srv.URL,
+		HTTPClient:      srv.Client(),
+		RunnerImage:     "ghcr.io/belov38/bettermost-runner:v0.3.2",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerDocker,
+		WorkspaceRoot:   "/workspace",
+	}
+
+	require.NoError(t, prov.EnsureEnvironment(context.Background(), env, "tok-initial-123"))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	assert.Empty(t, daemon.missingImages, "the runner image must have been pulled")
+	assert.Contains(t, daemon.calls, "GET /v1.43/images/ghcr.io/belov38/bettermost-runner:v0.3.2/json")
 }

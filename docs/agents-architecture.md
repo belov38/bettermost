@@ -602,7 +602,7 @@ All Stage 4B capabilities stay disabled/no-op when `HarnessSettings.Enable` is `
 
 ### 6.2 Docker Provisioner (`ProvisionerMode: "docker"`)
 
-- Configured via `HarnessSettings.ProvisionerMode = "docker"` alongside `DockerSocketPath` (default `/var/run/docker.sock`), `DockerNetwork`, `RunnerImage`, `DockerCPULimit` (default `2000m`), and `DockerMemoryLimit` (default `4Gi`).
+- Configured via `HarnessSettings.ProvisionerMode = "docker"` alongside `DockerSocketPath` (default `/var/run/docker.sock`), `DockerNetwork`, `RunnerImage`, `DockerCPULimit` (default `2000m`), and `DockerMemoryLimit` (default `4Gi`). An empty `RunnerImage` means the runner released with this server; the provisioner pulls a missing image before it replaces a runner, so a failed pull leaves the old container in place.
 - Implemented in `server/channels/app/agents/provisioner_docker.go` using Go stdlib `net/http` over Unix domain socket (zero external dependencies).
 - Resource naming & security hardening matching the K8s provisioner:
   - Deterministic per-user container & persistent workspace volume: `bettermost-agent-<userID>` mounted at `/workspace`.
