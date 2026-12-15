@@ -71,10 +71,10 @@ describe('components/preparing_workspace/preparing_workspace', () => {
         },
     });
 
-    const renderWizard = (state = makeState(), createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}}), history = createMemoryHistory()) => {
+    const renderWizard = (state = makeState(), createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}}), history = createMemoryHistory(), patchTeam = jest.fn().mockResolvedValue({data: {id: 'team1'}})) => {
         const actions = {
             createTeam,
-            updateTeam: jest.fn().mockResolvedValue({data: {id: 'team1'}}),
+            patchTeam,
             checkIfTeamExists: jest.fn().mockResolvedValue({data: false}),
             getProfiles: jest.fn().mockResolvedValue({data: []}),
         };
@@ -229,6 +229,14 @@ describe('components/preparing_workspace/preparing_workspace', () => {
 
         await waitFor(() => expect(history.location.pathname).toBe('/create_team'));
         expect(completeSetup).not.toHaveBeenCalled();
+    });
+
+    test('renames an existing team by patching only its display name', async () => {
+        const patchTeam = jest.fn().mockResolvedValue({data: {id: 'team1'}});
+        renderWizard(makeState({SiteURL: 'https://chat.example.com'}), undefined, undefined, patchTeam);
+        await completeOrganization();
+
+        expect(patchTeam).toHaveBeenCalledWith({id: 'team1', display_name: 'Acme'});
     });
 
     test('locks the organization name while the team is being created', async () => {

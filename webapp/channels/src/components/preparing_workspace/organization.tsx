@@ -34,7 +34,7 @@ type Props = PreparingWorkspacePageProps & {
     setOrganization: (organization: Form['organization']) => void;
     className?: string;
     createTeam: (OrganizationName: string) => Promise<{error: string | null; newTeam: Team | null | undefined}>;
-    updateTeam: (teamToUpdate: Team) => Promise<{error: string | null; updatedTeam: Team | null}>;
+    updateTeam: (teamToUpdate: Partial<Team> & {id: string}) => Promise<{error: string | null; updatedTeam: Team | null}>;
     setInviteId: (inviteId: string) => void;
 };
 
@@ -62,7 +62,7 @@ const Organization = (props: Props) => {
         if (!currentTeam || name === currentTeam.display_name) {
             return true;
         }
-        const {error} = await props.updateTeam({...currentTeam, display_name: name});
+        const {error} = await props.updateTeam({id: currentTeam.id, display_name: name});
         return error === null;
     };
 

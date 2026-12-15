@@ -64,7 +64,7 @@ const WAIT_FOR_REDIRECT_TIME = 2000 - START_TRANSITIONING_OUT;
 
 export type Actions = {
     createTeam: (team: Team) => Promise<ActionResult>;
-    updateTeam: (team: Team) => Promise<ActionResult>;
+    patchTeam: (team: Partial<Team> & {id: string}) => Promise<ActionResult>;
     checkIfTeamExists: (teamName: string) => Promise<ActionResult<boolean>>;
     getProfiles: (page: number, perPage: number, options: Record<string, any>) => Promise<ActionResult>;
 };
@@ -227,8 +227,9 @@ const PreparingWorkspace = ({
         return {error: null, newTeam: data.data};
     };
 
-    const updateTeam = async (teamToUpdate: Team): Promise<{error: string | null; updatedTeam: Team | null}> => {
-        const data = await actions.updateTeam(teamToUpdate);
+    // Patch only the given fields so a rename never replays cached invitation or privacy settings.
+    const updateTeam = async (teamToUpdate: Partial<Team> & {id: string}): Promise<{error: string | null; updatedTeam: Team | null}> => {
+        const data = await actions.patchTeam(teamToUpdate);
         if (data.error) {
             return {error: genericSubmitError, updatedTeam: null};
         }

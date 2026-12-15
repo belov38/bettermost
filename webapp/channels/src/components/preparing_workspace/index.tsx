@@ -5,7 +5,7 @@ import {connect} from 'react-redux';
 import {bindActionCreators} from 'redux';
 import type {Dispatch} from 'redux';
 
-import {checkIfTeamExists, createTeam, updateTeam} from 'mattermost-redux/actions/teams';
+import {checkIfTeamExists, createTeam, patchTeam} from 'mattermost-redux/actions/teams';
 import {getProfiles} from 'mattermost-redux/actions/users';
 
 import PreparingWorkspace from './preparing_workspace';
@@ -13,7 +13,7 @@ import PreparingWorkspace from './preparing_workspace';
 function mapDispatchToProps(dispatch: Dispatch) {
     return {
         actions: bindActionCreators({
-            updateTeam,
+            patchTeam,
             createTeam,
             getProfiles,
             checkIfTeamExists,
