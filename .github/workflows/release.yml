@@ -165,10 +165,11 @@ jobs:
             gh release create "$VERSION" --draft --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
           fi
           release/publish.sh
-      - name: Push image
-        run: release/docker.sh
+      # Runner first: a server image defaults to the runner tagged with its own version.
       - name: Tag component images
         run: release/images.sh tag
+      - name: Push image
+        run: release/docker.sh
       - name: Push Helm chart
         env:
           REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || github.token }}

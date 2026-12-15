@@ -176,10 +176,11 @@ jobs:
           } >> "$RUNNER_TEMP/notes.md"
           gh release create "$VERSION" --draft --prerelease --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
           release/publish.sh
-      - name: Push image
-        run: ALIAS=nightly release/docker.sh
+      # Runner first: a server image defaults to the runner tagged with its own version.
       - name: Tag component images
         run: ALIAS=nightly release/images.sh tag
+      - name: Push image
+        run: ALIAS=nightly release/docker.sh
       - name: Push Helm chart
         env:
           REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || github.token }}
