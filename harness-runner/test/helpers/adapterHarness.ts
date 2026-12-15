@@ -61,6 +61,38 @@ function extractNativeRequestId(event: RunnerEventPayload): string | undefined {
   return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
+function collectStrings(
+  value: unknown,
+  out: string[],
+  seen: WeakSet<object> = new WeakSet(),
+): void {
+  if (typeof value === "string") {
+    out.push(value);
+    return;
+  }
+  if (value === null || value === undefined || typeof value !== "object") {
+    return;
+  }
+  if (value instanceof Error) {
+    out.push(value.name, value.message);
+    return;
+  }
+  if (seen.has(value)) {
+    return;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectStrings(item, out, seen);
+    }
+    return;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    out.push(k);
+    collectStrings(v, out, seen);
+  }
+}
+
 function previewText(value: unknown, maxLen = 60): string {
   if (typeof value !== "string") return "";
   const clipped = value.length > maxLen ? `${value.slice(0, maxLen)}…` : value;
@@ -249,6 +281,7 @@ export class AdapterHarness {
 
   private readonly defaultTimeoutMs: number;
   private readonly autoAssertOnTerminal: boolean;
+  private readonly configuredSessionCwd: string | undefined;
   private readonly recorded: RunnerEventPayload[] = [];
   private readonly recordedRunless: RunnerEventPayload[] = [];
   private readonly waiters = new Set<PendingWaiter>();
@@ -256,6 +289,7 @@ export class AdapterHarness {
   private readonly rejectedStartRunIds = new Set<string>();
   private readonly openedRequestKinds = new Map<string, string>();
   private readonly resolvedRequestKeys = new Set<string>();
+  private readonly resolvedAtTerminalByRun = new Map<string, ReadonlySet<string>>();
   private readonly expiredRequestKeys = new Set<string>();
   private readonly trackedSecrets = new Set<string>();
   private runSeq = 0;
@@ -267,6 +301,7 @@ export class AdapterHarness {
     readonly driver: HarnessDriver;
     readonly sessionManager?: SessionManager;
     readonly defaultCwd: string;
+    readonly configuredSessionCwd?: string;
     readonly defaultTimeoutMs: number;
     readonly autoAssertOnTerminal: boolean;
     readonly knownSecrets?: ReadonlyArray<string>;
@@ -276,6 +311,7 @@ export class AdapterHarness {
     this.capabilities = params.driver.capabilities;
     this.sessionManager = params.sessionManager;
     this.defaultCwd = params.defaultCwd;
+    this.configuredSessionCwd = params.configuredSessionCwd;
     this.defaultTimeoutMs = params.defaultTimeoutMs;
     this.autoAssertOnTerminal = params.autoAssertOnTerminal;
 
@@ -325,6 +361,7 @@ export class AdapterHarness {
       driver: options.driver,
       sessionManager,
       defaultCwd: options.defaultCwd ?? options.workspaceRoot,
+      ...(options.defaultCwd !== undefined ? { configuredSessionCwd: options.defaultCwd } : {}),
       defaultTimeoutMs: options.defaultTimeoutMs ?? 8_000,
       autoAssertOnTerminal: options.autoAssertOnTerminal ?? true,
       ...(options.knownSecrets ? { knownSecrets: options.knownSecrets } : {}),
@@ -375,6 +412,7 @@ export class AdapterHarness {
     }
 
     if (this.sessionManager) {
+      const sessionCwd = input.cwd ?? this.configuredSessionCwd;
       this.startedRunIds.add(runId);
       await this.sessionManager.handleServerFrame({
         id: `frame_${++this.frameSeq}`,
@@ -389,7 +427,7 @@ export class AdapterHarness {
           ...(input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : {}),
           runtime_mode: runtimeMode,
           interaction_mode: interactionMode,
-          ...(input.cwd ? { cwd: input.cwd } : {}),
+          ...(sessionCwd ? { cwd: sessionCwd } : {}),
           prompt: input.prompt,
           ...(input.attachments ? { attachments: input.attachments } : {}),
           ...(input.handoff ? { handoff: input.handoff } : {}),
@@ -782,13 +820,14 @@ export class AdapterHarness {
       }
 
       if (firstTerminalIdx !== -1) {
+        const resolvedBeforeTerminal = this.resolvedAtTerminalByRun.get(runId);
         for (const reqId of openedIds) {
           const key = requestKey(runId, reqId);
-          const resolved = this.resolvedRequestKeys.has(key);
+          const resolved = resolvedBeforeTerminal?.has(key) ?? false;
           const expired = expiredBeforeTerminalIds.has(reqId);
           if (!resolved && !expired) {
             violations.push(
-              `run "${runId}" settled with "${runEvents[firstTerminalIdx]!.kind}" while opened request "${reqId}" was neither resolved nor expired`,
+              `run "${runId}" settled with "${runEvents[firstTerminalIdx]!.kind}" while opened request "${reqId}" was neither resolved nor expired before terminal settlement`,
             );
           }
         }
@@ -833,9 +872,10 @@ export class AdapterHarness {
           : [...this.recorded, ...this.recordedRunless];
       for (let i = 0; i < eventsToInspect.length; i += 1) {
         const ev = eventsToInspect[i]!;
-        const serialized = JSON.stringify(ev);
+        const strings: string[] = [];
+        collectStrings(ev, strings);
         for (const secret of secrets) {
-          if (serialized.includes(secret)) {
+          if (strings.some((str) => str.includes(secret))) {
             const preview = `${secret.slice(0, 3)}…(len=${secret.length})`;
             violations.push(
               `secret ${preview} leaked unredacted in event[${i}] (${ev.kind}${ev.run_id ? `, run=${ev.run_id}` : ""})`,
@@ -884,10 +924,13 @@ export class AdapterHarness {
     const key = requestKey(params.runId, params.nativeRequestId);
     this.resolvedRequestKeys.add(key);
 
-    // Respect acceptForSession auto-approval of already-pending sibling approval requests on the same run
+    // Respect acceptForSession / acceptAlways auto-approval of already-pending sibling approval requests on the same run
     const decision =
       typeof params.response.decision === "string" ? params.response.decision : undefined;
-    if (params.status === "approved" && decision === "acceptForSession") {
+    if (
+      params.status === "approved" &&
+      (decision === "acceptForSession" || decision === "acceptAlways")
+    ) {
       const prefix = `${params.runId}\u0000`;
       for (const [openKey, kind] of this.openedRequestKinds.entries()) {
         if (openKey.startsWith(prefix) && kind === "approval" && !this.expiredRequestKeys.has(openKey)) {
@@ -914,6 +957,18 @@ export class AdapterHarness {
         this.openedRequestKinds.set(requestKey(event.run_id, nativeReqId), kind);
       } else if (event.kind === "request.expired" && nativeReqId) {
         this.expiredRequestKeys.add(requestKey(event.run_id, nativeReqId));
+      } else if (
+        isTerminalRunnerEvent(event) &&
+        !this.resolvedAtTerminalByRun.has(event.run_id)
+      ) {
+        const prefix = `${event.run_id}\u0000`;
+        const snapshot = new Set<string>();
+        for (const key of this.resolvedRequestKeys) {
+          if (key.startsWith(prefix)) {
+            snapshot.add(key);
+          }
+        }
+        this.resolvedAtTerminalByRun.set(event.run_id, snapshot);
       }
     }
 

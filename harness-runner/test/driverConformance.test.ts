@@ -43,26 +43,39 @@ const MOCK_OPENCODE_SCRIPT = path.join(HERE, "fixtures", "mockOpenCodeServer.mjs
 const FAKE_AGY_SCRIPT = path.join(HERE, "helpers", "fakeAgy.mjs");
 const AGY_FIXTURES_DIR = path.join(HERE, "fixtures", "antigravity");
 
+function isEnoent(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}
+
 async function readLedgerEntries(stateDir: string): Promise<Array<{ pid: number; pgid: number }>> {
   const procDir = path.join(stateDir, "processes");
   let files: string[];
   try {
     files = await fs.readdir(procDir);
-  } catch {
-    return [];
+  } catch (err) {
+    if (isEnoent(err)) {
+      return [];
+    }
+    throw err;
   }
   const out: Array<{ pid: number; pgid: number }> = [];
   for (const file of files) {
     if (!file.endsWith(".json")) continue;
+    let raw: string;
     try {
-      const raw = await fs.readFile(path.join(procDir, file), "utf8");
-      const parsed = JSON.parse(raw) as { pid?: number; pgid?: number };
-      if (typeof parsed.pid === "number") {
-        out.push({ pid: parsed.pid, pgid: parsed.pgid ?? parsed.pid });
+      raw = await fs.readFile(path.join(procDir, file), "utf8");
+    } catch (err) {
+      if (isEnoent(err)) {
+        // Entry was untracked and deleted concurrently during scan.
+        continue;
       }
-    } catch {
-      // entry may have been removed concurrently
+      throw err;
     }
+    const parsed = JSON.parse(raw) as { pid?: number; pgid?: number };
+    if (typeof parsed.pid !== "number") {
+      throw new Error(`Corrupt ProcessLedger entry "${file}": missing numeric pid`);
+    }
+    out.push({ pid: parsed.pid, pgid: parsed.pgid ?? parsed.pid });
   }
   return out;
 }
@@ -122,6 +135,9 @@ class ScriptedInvariantTestDriver implements HarnessDriver {
   };
 
   private listener: DriverEventListener | undefined;
+  public lastStartTurn: StartTurnParams | undefined;
+  public onStartTurn?: (params: StartTurnParams) => Promise<void> | void;
+  public onRespondRequest?: (params: RespondRequestParams) => Promise<void> | void;
 
   setEventListener(listener: DriverEventListener): void {
     this.listener = listener;
@@ -147,13 +163,21 @@ class ScriptedInvariantTestDriver implements HarnessDriver {
 
   async ensureSession(): Promise<void> {}
 
-  async startTurn(_params: StartTurnParams) {
+  async startTurn(params: StartTurnParams) {
+    this.lastStartTurn = params;
+    if (this.onStartTurn) {
+      await this.onStartTurn(params);
+    }
     return { nativeThreadId: "native_1", nativeTurnId: "turn_1" };
   }
 
   async steerTurn(_params: SteerTurnParams): Promise<void> {}
   async interruptTurn(_params: InterruptTurnParams): Promise<void> {}
-  async respondRequest(_params: RespondRequestParams): Promise<void> {}
+  async respondRequest(params: RespondRequestParams): Promise<void> {
+    if (this.onRespondRequest) {
+      await this.onRespondRequest(params);
+    }
+  }
   async unloadThread(_params: UnloadThreadParams): Promise<void> {}
   async generateTitle(_params: GenerateTitleParams): Promise<string> {
     return "Title";
@@ -256,9 +280,11 @@ describe("AdapterHarness canonical invariants", () => {
     await harness.shutdown();
   });
 
-  it("rejects unredacted knownSecrets or scopedRunToken in emitted events", async () => {
+  it("rejects unredacted knownSecrets or scopedRunToken including JSON-escaped characters", async () => {
     const secret = "bmrt_super_secret_token_987654";
+    const escapedSecret = "dummy\\secret_key_999";
     registerKnownSecret(secret);
+    registerKnownSecret(escapedSecret);
 
     const driver = new ScriptedInvariantTestDriver();
     const harness = AdapterHarness.forDriver(driver, { autoAssertOnTerminal: false });
@@ -280,7 +306,245 @@ describe("AdapterHarness canonical invariants", () => {
 
     expect(() => turn.assertInvariants()).toThrow(AdapterHarnessInvariantError);
     expect(() => turn.assertInvariants()).toThrow(/leaked unredacted/);
+
+    // Verify backslashes/quotes in secrets are detected before JSON escaping
+    const driver2 = new ScriptedInvariantTestDriver();
+    const harness2 = AdapterHarness.forDriver(driver2, {
+      autoAssertOnTerminal: false,
+      knownSecrets: [escapedSecret],
+    });
+    const turn2 = await harness2.startTurn({
+      prompt: "hi",
+      runId: "run_escaped_secret",
+      threadId: "th_2",
+    });
+    driver2.emit({ kind: "run.started", thread_id: "th_2", run_id: "run_escaped_secret", data: {} });
+    driver2.emit({
+      kind: "item.upsert",
+      thread_id: "th_2",
+      run_id: "run_escaped_secret",
+      data: { nested: { note: `token=${escapedSecret}` } },
+    });
+    driver2.emit({ kind: "run.completed", thread_id: "th_2", run_id: "run_escaped_secret", data: {} });
+
+    expect(() => turn2.assertInvariants()).toThrow(AdapterHarnessInvariantError);
+    expect(() => turn2.assertInvariants()).toThrow(/leaked unredacted/);
+
     await harness.shutdown();
+    await harness2.shutdown();
+  });
+
+  it("rejects late or in-flight request responses when terminal settles first, while accepting pre-terminal responses", async () => {
+    // 1. Passing control: respondRequest resolves before terminal event
+    const okDriver = new ScriptedInvariantTestDriver();
+    const okHarness = AdapterHarness.forDriver(okDriver, { autoAssertOnTerminal: false });
+    const okTurn = await okHarness.startTurn({ prompt: "hi", runId: "run_ok_resp", threadId: "th_1" });
+    okDriver.emit({ kind: "run.started", thread_id: "th_1", run_id: "run_ok_resp", data: {} });
+    okDriver.emit({
+      kind: "request.opened",
+      thread_id: "th_1",
+      run_id: "run_ok_resp",
+      data: { native_request_id: "req_ok", kind: "approval", payload: {} },
+    });
+    await okTurn.respondRequest({
+      nativeRequestId: "req_ok",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    okDriver.emit({ kind: "run.completed", thread_id: "th_1", run_id: "run_ok_resp", data: {} });
+    expect(() => okTurn.assertInvariants()).not.toThrow();
+
+    // 2. Violation: terminal fires while respondRequest is still in flight
+    let releaseRespond!: () => void;
+    const inflightDriver = new ScriptedInvariantTestDriver();
+    inflightDriver.onRespondRequest = () =>
+      new Promise<void>((resolve) => {
+        releaseRespond = resolve;
+      });
+    const inflightHarness = AdapterHarness.forDriver(inflightDriver, {
+      autoAssertOnTerminal: false,
+    });
+    const inflightTurn = await inflightHarness.startTurn({
+      prompt: "hi",
+      runId: "run_inflight_resp",
+      threadId: "th_1",
+    });
+    inflightDriver.emit({ kind: "run.started", thread_id: "th_1", run_id: "run_inflight_resp", data: {} });
+    inflightDriver.emit({
+      kind: "request.opened",
+      thread_id: "th_1",
+      run_id: "run_inflight_resp",
+      data: { native_request_id: "req_inflight", kind: "approval", payload: {} },
+    });
+    const pendingRespond = inflightTurn.respondRequest({
+      nativeRequestId: "req_inflight",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    inflightDriver.emit({
+      kind: "run.completed",
+      thread_id: "th_1",
+      run_id: "run_inflight_resp",
+      data: {},
+    });
+    releaseRespond();
+    await pendingRespond;
+    expect(() => inflightTurn.assertInvariants()).toThrow(AdapterHarnessInvariantError);
+    expect(() => inflightTurn.assertInvariants()).toThrow(
+      /req_inflight.*neither resolved nor expired before terminal settlement/,
+    );
+
+    // 3. Violation: respondRequest called after terminal already settled
+    const lateDriver = new ScriptedInvariantTestDriver();
+    const lateHarness = AdapterHarness.forDriver(lateDriver, { autoAssertOnTerminal: false });
+    const lateTurn = await lateHarness.startTurn({ prompt: "hi", runId: "run_late_resp", threadId: "th_1" });
+    lateDriver.emit({ kind: "run.started", thread_id: "th_1", run_id: "run_late_resp", data: {} });
+    lateDriver.emit({
+      kind: "request.opened",
+      thread_id: "th_1",
+      run_id: "run_late_resp",
+      data: { native_request_id: "req_late", kind: "approval", payload: {} },
+    });
+    lateDriver.emit({ kind: "run.completed", thread_id: "th_1", run_id: "run_late_resp", data: {} });
+    await lateTurn.respondRequest({
+      nativeRequestId: "req_late",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    expect(() => lateTurn.assertInvariants()).toThrow(AdapterHarnessInvariantError);
+
+    await okHarness.shutdown();
+    await inflightHarness.shutdown();
+    await lateHarness.shutdown();
+  });
+
+  it("settles sibling approvals on acceptAlways just like acceptForSession while ordinary accept leaves siblings pending", async () => {
+    const driver = new ScriptedInvariantTestDriver();
+    const harness = AdapterHarness.forDriver(driver, { autoAssertOnTerminal: false });
+    const turn = await harness.startTurn({ prompt: "hi", runId: "run_always", threadId: "th_1" });
+    driver.emit({ kind: "run.started", thread_id: "th_1", run_id: "run_always", data: {} });
+    driver.emit({
+      kind: "request.opened",
+      thread_id: "th_1",
+      run_id: "run_always",
+      data: { native_request_id: "req_a", kind: "approval", payload: {} },
+    });
+    driver.emit({
+      kind: "request.opened",
+      thread_id: "th_1",
+      run_id: "run_always",
+      data: { native_request_id: "req_b", kind: "approval", payload: {} },
+    });
+
+    await turn.respondRequest({
+      nativeRequestId: "req_a",
+      status: "approved",
+      response: { decision: "acceptAlways" },
+    });
+    driver.emit({ kind: "run.completed", thread_id: "th_1", run_id: "run_always", data: {} });
+    expect(() => turn.assertInvariants()).not.toThrow();
+
+    // Ordinary accept must NOT settle sibling req_d
+    const driver2 = new ScriptedInvariantTestDriver();
+    const harness2 = AdapterHarness.forDriver(driver2, { autoAssertOnTerminal: false });
+    const turn2 = await harness2.startTurn({ prompt: "hi", runId: "run_once", threadId: "th_2" });
+    driver2.emit({ kind: "run.started", thread_id: "th_2", run_id: "run_once", data: {} });
+    driver2.emit({
+      kind: "request.opened",
+      thread_id: "th_2",
+      run_id: "run_once",
+      data: { native_request_id: "req_c", kind: "approval", payload: {} },
+    });
+    driver2.emit({
+      kind: "request.opened",
+      thread_id: "th_2",
+      run_id: "run_once",
+      data: { native_request_id: "req_d", kind: "approval", payload: {} },
+    });
+    await turn2.respondRequest({
+      nativeRequestId: "req_c",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    driver2.emit({ kind: "run.completed", thread_id: "th_2", run_id: "run_once", data: {} });
+    expect(() => turn2.assertInvariants()).toThrow(/req_d.*neither resolved nor expired/);
+
+    await harness.shutdown();
+    await harness2.shutdown();
+  });
+
+  it("honors defaultCwd, coalesces deltas, and redacts scopedRunToken in SessionManager mode", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-harness-sm-"));
+    try {
+      const workspaceRoot = path.join(tmpDir, "workspace");
+      const customDefault = path.join(workspaceRoot, "custom-default");
+      const explicitDir = path.join(workspaceRoot, "explicit-dir");
+      await fs.mkdir(customDefault, { recursive: true });
+      await fs.mkdir(explicitDir, { recursive: true });
+
+      const driver = new ScriptedInvariantTestDriver();
+      const harness = AdapterHarness.forSessionManager({
+        driver,
+        workspaceRoot,
+        defaultCwd: customDefault,
+        deltaFlushMs: 500,
+      });
+
+      // 1. Coalescing + defaultCwd when input.cwd is omitted
+      const turn1 = await harness.startTurn({
+        prompt: "coalesce me",
+        runId: "run_sm_1",
+        threadId: "th_sm_1",
+      });
+      expect(driver.lastStartTurn?.cwd).toBe(await fs.realpath(customDefault));
+
+      driver.emit({ kind: "run.started", thread_id: "th_sm_1", run_id: "run_sm_1", data: {} });
+      driver.emit({
+        kind: "text.delta",
+        thread_id: "th_sm_1",
+        run_id: "run_sm_1",
+        data: { delta: "Hel", native_item_id: "m1" },
+      });
+      driver.emit({
+        kind: "text.delta",
+        thread_id: "th_sm_1",
+        run_id: "run_sm_1",
+        data: { delta: "lo!", native_item_id: "m1" },
+      });
+      driver.emit({ kind: "run.completed", thread_id: "th_sm_1", run_id: "run_sm_1", data: {} });
+
+      const term1 = await turn1.waitForTerminal();
+      expect(term1.kind).toBe("run.completed");
+      const coalescedDeltas = turn1.eventsOf("text.delta");
+      expect(coalescedDeltas).toHaveLength(1);
+      expect(coalescedDeltas[0]?.data.delta).toBe("Hello!");
+
+      // 2. Explicit input.cwd takes precedence over defaultCwd + scopedRunToken redaction preserves surrounding text
+      const syntheticToken = "tok-sm-unit-secret-778899";
+      driver.onStartTurn = () => {
+        throw new Error(`Upstream failed with token ${syntheticToken} while starting turn`);
+      };
+      const turn2 = await harness.startTurn({
+        prompt: "fail with secret",
+        runId: "run_sm_2",
+        threadId: "th_sm_2",
+        cwd: explicitDir,
+        scopedRunToken: syntheticToken,
+      });
+      expect(driver.lastStartTurn?.cwd).toBe(await fs.realpath(explicitDir));
+      const term2 = await turn2.waitForTerminal();
+      expect(term2.kind).toBe("run.failed");
+      const errMsg = String(term2.data.error_message ?? "");
+      expect(errMsg).toContain("Upstream failed with token ");
+      expect(errMsg).toContain(" while starting turn");
+      expect(errMsg).toContain("[REDACTED]");
+      expect(errMsg).not.toContain(syntheticToken);
+
+      harness.assertCanonicalInvariants();
+      await harness.shutdown();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("clears pending waiters cleanly on shutdown with AdapterHarnessWaitError", async () => {
@@ -311,6 +575,8 @@ interface DriverScenarioSetup {
   readonly defaultCwd?: string;
   readonly prompt?: string;
   readonly knownSecrets?: ReadonlyArray<string>;
+  readonly expectedCoalescedDeltaCount?: number;
+  readonly expectedCoalescedChunks?: ReadonlyArray<string>;
   readonly expectedProcessPids?: () => Promise<ReadonlyArray<number>>;
   readonly verify?: (harness: AdapterHarness) => Promise<void> | void;
 }
@@ -423,13 +689,13 @@ function defineDriverConformanceSuite(spec: DriverConformanceSpec): void {
 
     it("runs cleanly through SessionManager with delta coalescing and secret redaction", async () => {
       const setup = await spec.basicTurn({ tmpDir, workspaceRoot, ledger });
-      const scopedToken = `bmrt_conformance_${spec.driverKind}_secret_token_42`;
+      const scopedToken = `tok-conf-${spec.driverKind}-secret-4242`;
       registerKnownSecret(scopedToken);
 
       const harness = AdapterHarness.forSessionManager({
         driver: setup.driver,
         workspaceRoot,
-        deltaFlushMs: 15,
+        deltaFlushMs: 500,
         knownSecrets: [scopedToken, ...(setup.knownSecrets ?? [])],
       });
       activeHarness = harness;
@@ -444,8 +710,38 @@ function defineDriverConformanceSuite(spec: DriverConformanceSpec): void {
 
       expect(terminal.kind).toBe("run.completed");
       expect(turn.nativeThreadId()).toBeTruthy();
-      expect(turn.assistantText().trim().length).toBeGreaterThan(0);
+
+      const coalescedDeltas = turn.eventsOf("text.delta");
+      expect(coalescedDeltas.length).toBeGreaterThan(0);
+      if (setup.expectedCoalescedDeltaCount !== undefined) {
+        expect(coalescedDeltas).toHaveLength(setup.expectedCoalescedDeltaCount);
+      }
+      if (setup.expectedCoalescedChunks) {
+        for (let i = 0; i < setup.expectedCoalescedChunks.length; i += 1) {
+          expect(String(coalescedDeltas[i]?.data.delta ?? "")).toContain(
+            setup.expectedCoalescedChunks[i]!,
+          );
+        }
+      }
       expect(harness.sessionManager!.getHeartbeatState().activeRunIds).toEqual([]);
+
+      // Also drive the synthetic scopedToken through a SessionManager error path and confirm
+      // surrounding context is preserved while the token itself is redacted.
+      const { terminal: redactedTerminal } = await harness.runTurn({
+        prompt: "Trigger MCP config validation with embedded token",
+        ...(setup.model ? { model: setup.model } : {}),
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        scopedRunToken: scopedToken,
+        mcpUrl: `http://${scopedToken}.example.com/mcp`,
+      });
+      expect(redactedTerminal.kind).toBe("run.failed");
+      const redactedMsg = String(redactedTerminal.data.error_message ?? "");
+      expect(redactedMsg).toContain("Refusing plaintext http:// mcp_url for non-loopback host");
+      expect(redactedMsg).toContain(".example.com");
+      expect(redactedMsg).toContain("[REDACTED]");
+      expect(redactedMsg).not.toContain(scopedToken);
+
       harness.assertCanonicalInvariants();
     });
 
@@ -864,14 +1160,23 @@ function makeFakeClaudeSdk(opts: FakeClaudeSdkOptions): {
         return;
       }
 
-      // basic or session_lost retry
+      // basic or session_lost retry (emit two consecutive text chunks so SessionManager coalescing is exercised)
       yield {
         type: "stream_event",
         session_id: sessionId,
         event: {
           type: "content_block_delta",
           index: 0,
-          delta: { type: "text_delta", text: `ECHO:${first.text}` },
+          delta: { type: "text_delta", text: "ECHO:" },
+        },
+      };
+      yield {
+        type: "stream_event",
+        session_id: sessionId,
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: first.text },
         },
       };
       yield {
@@ -919,6 +1224,8 @@ defineDriverConformanceSuite({
       driver,
       model: "gpt-5-codex",
       prompt: "[SCENARIO:STREAM_AND_TOOLS]",
+      expectedCoalescedDeltaCount: 1,
+      expectedCoalescedChunks: ["Hello mode="],
     };
   },
 
@@ -1084,6 +1391,8 @@ defineDriverConformanceSuite({
       driver,
       model: "sonnet",
       prompt: "Hello Claude conformance",
+      expectedCoalescedDeltaCount: 1,
+      expectedCoalescedChunks: ["ECHO:Hello Claude conformance"],
     };
   },
 
@@ -1261,6 +1570,8 @@ defineDriverConformanceSuite({
       driver,
       model: "openai/gpt-5",
       prompt: "[SCENARIO:STREAM_DELTA_AND_SNAPSHOT]",
+      expectedCoalescedDeltaCount: 1,
+      expectedCoalescedChunks: ["Hello world!"],
     };
   },
 
@@ -1476,6 +1787,11 @@ defineDriverConformanceSuite({
     return {
       driver,
       prompt: "create hello.txt with hi",
+      expectedCoalescedDeltaCount: 2,
+      expectedCoalescedChunks: [
+        "I'll create hello.txt now.",
+        "Created hello.txt and appended a second line.",
+      ],
     };
   },
 
@@ -1796,6 +2112,11 @@ defineDriverConformanceSuite({
     return {
       driver,
       prompt: "create hello.txt with hi",
+      expectedCoalescedDeltaCount: 2,
+      expectedCoalescedChunks: [
+        "I'll create hello.txt now.",
+        "Created hello.txt and appended a second line.",
+      ],
     };
   },
 });
