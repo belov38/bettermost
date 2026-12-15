@@ -22,6 +22,7 @@ import {parseArgs} from 'node:util';
 // GitHub runners do not trust; public-api.rustore.ru serves the same API with a public CA.
 const API = process.env.RUSTORE_API || 'https://public-api.rustore.ru';
 const PACKAGE = process.env.RUSTORE_PACKAGE || 'org.bettermost.mobile';
+const NO_ACTIVE_VERSION = 3; // exit code of `upload` when RuStore has no published release
 
 function die(msg) {
     console.error(msg);
@@ -108,7 +109,14 @@ async function upload(token, apk, opts) {
     // RuStore keeps one draft per app and replaces it when a new one is created. Refuse to
     // overwrite an alpha or beta draft; delete a stale release draft explicitly so the log
     // says what was dropped.
-    const drafts = (await versions(token)).filter((v) => v.versionStatus === 'DRAFT');
+    const list = await versions(token);
+    if (!list.some((v) => !v.testingType && ['ACTIVE', 'PARTIAL_ACTIVE'].includes(v.versionStatus))) {
+        // RuStore answers "Not found active version" to a draft request until a release
+        // version has been published once in RuStore Console.
+        console.error(`${PACKAGE} has no published release version in RuStore yet; publish the first one in RuStore Console`);
+        process.exit(NO_ACTIVE_VERSION);
+    }
+    const drafts = list.filter((v) => v.versionStatus === 'DRAFT');
     const testing = drafts.find((v) => v.testingType);
     if (testing) {
         throw new Error(`A ${testing.testingType} draft ${testing.versionId} exists in RuStore Console; finish or delete it first`);
