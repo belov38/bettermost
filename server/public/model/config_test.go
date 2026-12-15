@@ -5531,7 +5531,7 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 	require.False(t, *c.HarnessSettings.EnableChannelMentions)
 	require.False(t, *c.HarnessSettings.EnableBackgroundCompaction)
 	require.Equal(t, "", *c.HarnessSettings.ProvisionerMode)
-	require.Equal(t, "ghcr.io/bettermost/bettermost-runner:latest", *c.HarnessSettings.RunnerImage)
+	require.Equal(t, "", *c.HarnessSettings.RunnerImage)
 	require.Equal(t, "/var/run/docker.sock", *c.HarnessSettings.DockerSocketPath)
 	require.Equal(t, "", *c.HarnessSettings.DockerNetwork)
 	require.Equal(t, "2000m", *c.HarnessSettings.DockerCPULimit)
@@ -5640,14 +5640,14 @@ func TestHarnessSettingsIsValid(t *testing.T) {
 			errorId:     "model.config.is_valid.harness.k8s.namespace.app_error",
 		},
 		{
+			// Empty uses the runner image released with the server.
 			name: "k8s enabled without runner image",
 			mutate: func(s *HarnessSettings) {
 				s.Enable = new(true)
 				s.K8s.Enable = new(true)
 				s.K8s.RunnerImage = new("")
 			},
-			expectError: true,
-			errorId:     "model.config.is_valid.harness.k8s.runner_image.app_error",
+			expectError: false,
 		},
 		{
 			name: "k8s enabled with non-positive workspace size",
@@ -5738,8 +5738,7 @@ func TestHarnessSettingsIsValid(t *testing.T) {
 				s.RunnerImage = new("")
 				s.K8s.RunnerImage = new("")
 			},
-			expectError: true,
-			errorId:     "model.config.is_valid.harness.docker.runner_image.app_error",
+			expectError: false,
 		},
 		{
 			name: "tailscale enabled with invalid control url",

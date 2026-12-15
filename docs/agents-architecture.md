@@ -435,7 +435,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: runner
-          image: ghcr.io/bettermost/bettermost-runner:latest
+          image: ghcr.io/belov38/bettermost-runner:v0.3.2
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

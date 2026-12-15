@@ -30,7 +30,6 @@ const (
 	defaultDockerSocketPath  = "/var/run/docker.sock"
 	defaultDockerAPIVersion  = "v1.43"
 	defaultDockerBaseURL     = "http://docker"
-	defaultDockerRunnerImage = defaultK8sRunnerImage
 	defaultDockerCPULimit    = defaultK8sCPULimit
 	defaultDockerMemoryLimit = defaultK8sMemoryLimit
 	defaultDockerPidsLimit   = int64(512)
@@ -133,7 +132,7 @@ func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL str
 	cfg := DockerProvisionerConfig{
 		SocketPath:                  defaultDockerSocketPath,
 		APIVersion:                  defaultDockerAPIVersion,
-		RunnerImage:                 defaultDockerRunnerImage,
+		RunnerImage:                 DefaultRunnerImage(),
 		CPULimit:                    defaultDockerCPULimit,
 		MemoryLimit:                 defaultDockerMemoryLimit,
 		PidsLimit:                   defaultDockerPidsLimit,
@@ -150,10 +149,10 @@ func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL str
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerNetwork)); v != "" {
 		cfg.Network = v
 	}
-	if v := strings.TrimSpace(model.SafeDereference(harness.RunnerImage)); v != "" {
+	if v := configuredRunnerImage(harness.RunnerImage); v != "" {
 		cfg.RunnerImage = v
 	} else if harness.K8s != nil {
-		if kv := strings.TrimSpace(model.SafeDereference(harness.K8s.RunnerImage)); kv != "" {
+		if kv := configuredRunnerImage(harness.K8s.RunnerImage); kv != "" {
 			cfg.RunnerImage = kv
 		}
 	}
@@ -206,7 +205,7 @@ func NewDockerProvisioner(cfg DockerProvisionerConfig) (*DockerProvisioner, erro
 		cfg.BaseURL = defaultDockerBaseURL
 	}
 	if strings.TrimSpace(cfg.RunnerImage) == "" {
-		cfg.RunnerImage = defaultDockerRunnerImage
+		cfg.RunnerImage = DefaultRunnerImage()
 	}
 	if strings.TrimSpace(cfg.CPULimit) == "" {
 		cfg.CPULimit = defaultDockerCPULimit

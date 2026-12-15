@@ -18880,11 +18880,6 @@
     "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultRuntimeMode with an unrecognized approval mode."
   },
   {
-    "id": "model.config.is_valid.harness.docker.runner_image.app_error",
-    "translation": "Runner container image must be set when Docker runner provisioning is enabled.",
-    "description": "Config validation error shown to system admins enabling Docker mode in HarnessSettings without a runner container image."
-  },
-  {
     "id": "model.config.is_valid.harness.docker.socket_path.app_error",
     "translation": "Docker socket path must be set when Docker runner provisioning is enabled.",
     "description": "Config validation error shown to system admins enabling Docker mode in HarnessSettings without a Docker socket path."
@@ -18913,11 +18908,6 @@
     "id": "model.config.is_valid.harness.k8s.namespace.app_error",
     "translation": "Kubernetes namespace must be set when Kubernetes runner provisioning is enabled.",
     "description": "Config validation error shown to system admins enabling HarnessSettings.K8s without a namespace."
-  },
-  {
-    "id": "model.config.is_valid.harness.k8s.runner_image.app_error",
-    "translation": "Runner container image must be set when Kubernetes runner provisioning is enabled.",
-    "description": "Config validation error shown to system admins enabling HarnessSettings.K8s without a runner container image."
   },
   {
     "id": "model.config.is_valid.harness.k8s.workspace_size_gi.app_error",
