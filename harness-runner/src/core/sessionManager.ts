@@ -213,7 +213,7 @@ export class SessionManager {
   }
 
   private async probeSingleDriver(driver: HarnessDriver): Promise<ProviderSnapshot> {
-    let releasePermit: (() => void) | undefined;
+    let releasePermit: (() => Promise<void>) | undefined;
     if (this.installationGate) {
       releasePermit = await this.installationGate.tryAcquireExecutionPermit(driver.driverKind);
       if (!releasePermit) {
@@ -246,7 +246,7 @@ export class SessionManager {
       this.cachedSnapshots.set(driver.driverKind, fallback);
       return fallback;
     } finally {
-      releasePermit?.();
+      await releasePermit?.();
     }
   }
 
@@ -480,7 +480,7 @@ export class SessionManager {
                 { signal: gateSignal },
               );
               if (this.settledRunIds.has(p.run_id)) {
-                releasePermit();
+                await releasePermit();
                 return;
               }
               runEntry.releaseGatePermit = releasePermit;
@@ -804,14 +804,20 @@ export class SessionManager {
         }
       }),
     );
+    const permitReleases: Array<Promise<void>> = [];
     for (const active of this.activeRuns.values()) {
       const release = active.releaseGatePermit;
       active.releaseGatePermit = undefined;
-      release?.();
+      if (release) {
+        permitReleases.push(Promise.resolve(release()));
+      }
     }
     this.activeRuns.clear();
     this.notifyWorkState();
     this.loadedThreads.clear();
+    if (permitReleases.length > 0) {
+      await Promise.allSettled(permitReleases);
+    }
     await this.mcpProxy.close();
     await this.cleanupAllAttachments();
   }

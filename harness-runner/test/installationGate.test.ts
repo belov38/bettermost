@@ -148,7 +148,7 @@ describe("ProviderInstallationGate", () => {
     expect(updateRan).toBe(false);
 
     // Releasing the turn permit lets the update proceed to session drain.
-    releasePermit();
+    await releasePermit();
     await new Promise((r) => setTimeout(r, 10));
     expect(releaseRequested).toBe(true);
     expect(updateRan).toBe(false);
@@ -339,7 +339,7 @@ describe("ProviderInstallationGate", () => {
     expect(secondTurnRan).toBe(false);
 
     // Releasing B's first turn lets A install, after which B's second turn runs.
-    releaseB();
+    await releaseB();
     await updatePromise;
     expect(updateRan).toBe(true);
     await secondTurn;

@@ -269,7 +269,10 @@ export class ProviderInstallationGate {
    * Acquires a shared execution permit for `key`. Suitable for long-lived turns whose lifecycle
    * spans multiple async callbacks (call the returned release function when the turn settles).
    */
-  async acquireExecutionPermit(key: string, opts?: ExecutePermitOptions): Promise<() => void> {
+  async acquireExecutionPermit(
+    key: string,
+    opts?: ExecutePermitOptions,
+  ): Promise<() => Promise<void>> {
     const signal = opts?.signal;
     const gate = this.gateFor(key);
 
@@ -330,15 +333,17 @@ export class ProviderInstallationGate {
       }
 
       let released = false;
+      let releasePromise: Promise<void> | undefined;
       return () => {
         if (released) {
-          return;
+          return releasePromise ?? Promise.resolve();
         }
         released = true;
         releaseRoom();
-        if (releaseExecLease) {
-          void releaseExecLease().catch(() => undefined);
-        }
+        releasePromise = releaseExecLease
+          ? releaseExecLease().catch(() => undefined)
+          : Promise.resolve();
+        return releasePromise;
       };
     }
   }
@@ -348,7 +353,7 @@ export class ProviderInstallationGate {
    * or cross-process update currently owns admission, otherwise returns a release callback that
    * holds a shared room permit (and cross-process execution lease) until the probe finishes.
    */
-  async tryAcquireExecutionPermit(key: string): Promise<(() => void) | undefined> {
+  async tryAcquireExecutionPermit(key: string): Promise<(() => Promise<void>) | undefined> {
     const gate = this.gateFor(key);
     if (gate.updatingCount > 0 || gate.turnstile.availablePermits() === 0) {
       return undefined;
@@ -395,15 +400,17 @@ export class ProviderInstallationGate {
     }
 
     let released = false;
+    let releasePromise: Promise<void> | undefined;
     return () => {
       if (released) {
-        return;
+        return releasePromise ?? Promise.resolve();
       }
       released = true;
       releaseRoom();
-      if (releaseExecLease) {
-        void releaseExecLease().catch(() => undefined);
-      }
+      releasePromise = releaseExecLease
+        ? releaseExecLease().catch(() => undefined)
+        : Promise.resolve();
+      return releasePromise;
     };
   }
 
@@ -419,7 +426,7 @@ export class ProviderInstallationGate {
     try {
       return await fn();
     } finally {
-      release();
+      await release();
     }
   }
 

@@ -608,7 +608,7 @@ describe("ProviderAutoUpdateCoordinator", () => {
       expect(s1.updated).toEqual([]);
       expect(installed).toBe(false);
     } finally {
-      releaseSiblingTurn();
+      await releaseSiblingTurn();
     }
 
     const s2 = await coordinator.sweep();
