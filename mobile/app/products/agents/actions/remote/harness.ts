@@ -236,9 +236,10 @@ export async function fetchHarnessThread(
 ): Promise<{data?: AgentThreadDetail; error?: string}> {
     try {
         const client = NetworkManager.getClient(serverUrl);
+        const beforeRefresh = harnessStore.getState(serverUrl).threadsById;
         const detail = await client.getHarnessThread(threadId);
         if (detail?.thread) {
-            harnessStore.upsertThread(serverUrl, detail.thread);
+            harnessStore.setThreads(serverUrl, [detail.thread], beforeRefresh);
         }
         for (const req of detail?.pending_requests ?? []) {
             harnessStore.upsertRuntimeRequest(serverUrl, req);
@@ -266,6 +267,16 @@ export async function updateHarnessThread(
     }
 }
 
+// The archive flag can commit before run cleanup fails, with no thread event.
+// Read back the state without replaying the mutation or hiding the original error.
+async function reconcileThreadArchive(serverUrl: string, threadId: string, archived: boolean) {
+    const {data} = await fetchHarnessThread(serverUrl, threadId);
+    if (!data?.thread) {
+        // Unlike thread detail, the destination list does not require loading runs.
+        await fetchHarnessThreads(serverUrl, archived);
+    }
+}
+
 export async function archiveHarnessThread(
     serverUrl: string,
     threadId: string,
@@ -277,6 +288,7 @@ export async function archiveHarnessThread(
         return {data: updated};
     } catch (error) {
         logError('[archiveHarnessThread]', error);
+        await reconcileThreadArchive(serverUrl, threadId, true);
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -292,6 +304,7 @@ export async function unarchiveHarnessThread(
         return {data: updated};
     } catch (error) {
         logError('[unarchiveHarnessThread]', error);
+        await reconcileThreadArchive(serverUrl, threadId, false);
         return {error: getFullErrorMessage(error)};
     }
 }
