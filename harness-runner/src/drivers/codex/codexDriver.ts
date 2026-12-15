@@ -8,6 +8,7 @@ import { isCodexAuthOwnedByBettermost } from "../../core/authOwnership.js";
 import type {
   DriverAuthRuntimeConfig,
   DriverCapabilities,
+  DriverCompactionObserver,
   DriverEventListener,
   GenerateTitleParams,
   HarnessDriver,
@@ -47,6 +48,17 @@ const CONTROL_RPC_TIMEOUT_MS = 15_000;
 const TITLE_EXEC_TIMEOUT_MS = 10_000;
 const MAX_TITLE_STDOUT_BYTES = 64 * 1024;
 
+export const CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT = 65;
+
+// Codex compacts beside the turn and swaps the result in at a step boundary, keeping what came
+// after its cut. It decides when to start at model_async_compact_threshold_percent (65%) and
+// drops a result the thread has moved past.
+export const CODEX_BACKGROUND_COMPACTION_CONFIG = {
+  "features.async_compaction": true,
+  model_async_compact_threshold_percent: CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT,
+  suppress_unstable_features_warning: true,
+} as const;
+
 export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
   supportsSteer: true,
@@ -57,6 +69,7 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsReasoning: true,
   supportsResume: true,
   supportsAttachments: false,
+  supportsBackgroundCompaction: true,
   runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   interactionModes: ["default", "plan"],
 };
@@ -71,6 +84,7 @@ export interface CodexDriverOptions {
   readonly runnerVersion?: string;
   readonly defaultModel?: string;
   readonly rpcTimeoutMs?: number;
+  readonly backgroundCompactionEnabled?: boolean;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly log?: (
@@ -338,6 +352,21 @@ function buildCodexMcpConfigOverride(
   return undefined;
 }
 
+function buildCodexThreadConfig(options: {
+  readonly mcp?: TurnMcpConfig;
+  readonly clearServerName?: string;
+  readonly backgroundCompactionEnabled: boolean;
+}): Record<string, unknown> | undefined {
+  const mcpOverride = buildCodexMcpConfigOverride(options.mcp, options.clearServerName);
+  if (!options.backgroundCompactionEnabled && !mcpOverride) {
+    return undefined;
+  }
+  return {
+    ...(options.backgroundCompactionEnabled ? CODEX_BACKGROUND_COMPACTION_CONFIG : {}),
+    ...(mcpOverride ?? {}),
+  };
+}
+
 function fallbackTitleFromPrompt(promptExcerpt: string): string {
   const firstLine = promptExcerpt
     .split(/\r?\n/)
@@ -367,6 +396,8 @@ export class CodexDriver implements HarnessDriver {
   private readonly log?: CodexDriverOptions["log"];
 
   private listener: DriverEventListener | undefined;
+  private compactionObserver: DriverCompactionObserver | undefined;
+  private backgroundCompactionEnabled: boolean;
   private processHandle: TrackedProcessHandle | undefined;
   private rpc: JsonRpcClient | undefined;
   private initializeResult: Record<string, unknown> | undefined;
@@ -380,6 +411,7 @@ export class CodexDriver implements HarnessDriver {
   private readonly pendingRequests = new Map<string, PendingServerRequest>();
   private readonly activeTitleHandles = new Set<TrackedProcessHandle>();
   private readonly threadsWithMcp = new Map<string, string>();
+  private readonly loadedThreadBackgroundCompaction = new Map<string, boolean>();
 
   constructor(options: CodexDriverOptions) {
     this.binaryPath = options.binaryPath || "codex";
@@ -391,6 +423,7 @@ export class CodexDriver implements HarnessDriver {
     this.runnerVersion = options.runnerVersion ?? "0.1.0";
     this.cachedDefaultModel = options.defaultModel?.trim() || undefined;
     this.rpcTimeoutMs = Math.max(1_000, options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
+    this.backgroundCompactionEnabled = options.backgroundCompactionEnabled ?? false;
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
     this.log = options.log;
@@ -398,6 +431,14 @@ export class CodexDriver implements HarnessDriver {
 
   setEventListener(listener: DriverEventListener): void {
     this.listener = listener;
+  }
+
+  setCompactionObserver(observer: DriverCompactionObserver): void {
+    this.compactionObserver = observer;
+  }
+
+  setBackgroundCompactionEnabled(enabled: boolean): void {
+    this.backgroundCompactionEnabled = enabled;
   }
 
   async ensureSession(): Promise<void> {
@@ -556,11 +597,30 @@ export class CodexDriver implements HarnessDriver {
       let createdFreshThread = false;
 
       if (params.nativeThreadId) {
+        const previousBg = this.loadedThreadBackgroundCompaction.get(params.nativeThreadId);
+        // An in-place Codex thread/resume cannot change async compaction on an already-loaded thread;
+        // unsubscribe first so the fresh thread/resume picks up the toggled setting.
+        if (previousBg !== undefined && previousBg !== this.backgroundCompactionEnabled) {
+          this.loadedThreadBackgroundCompaction.delete(params.nativeThreadId);
+          try {
+            await rpc.request(
+              "thread/unsubscribe",
+              { threadId: params.nativeThreadId },
+              CONTROL_RPC_TIMEOUT_MS,
+            );
+          } catch (err) {
+            this.log?.("debug", "Codex thread/unsubscribe before async compaction toggle ignored", {
+              nativeThreadId: params.nativeThreadId,
+              error: redactSecrets(err instanceof Error ? err.message : String(err)),
+            });
+          }
+        }
         const previousMcpServerName = this.threadsWithMcp.get(params.nativeThreadId);
-        const resumeConfig = buildCodexMcpConfigOverride(
-          params.mcp,
-          !params.mcp ? previousMcpServerName : undefined,
-        );
+        const resumeConfig = buildCodexThreadConfig({
+          ...(params.mcp ? { mcp: params.mcp } : {}),
+          ...(!params.mcp && previousMcpServerName ? { clearServerName: previousMcpServerName } : {}),
+          backgroundCompactionEnabled: this.backgroundCompactionEnabled,
+        });
         try {
           nativeThreadId = await this.resumeThread(
             rpc,
@@ -568,6 +628,10 @@ export class CodexDriver implements HarnessDriver {
             params.cwd,
             params.model,
             resumeConfig,
+          );
+          this.loadedThreadBackgroundCompaction.set(
+            nativeThreadId,
+            this.backgroundCompactionEnabled,
           );
           if (params.mcp) {
             this.threadsWithMcp.set(
@@ -586,6 +650,7 @@ export class CodexDriver implements HarnessDriver {
             throw err;
           }
           this.threadsWithMcp.delete(params.nativeThreadId);
+          this.loadedThreadBackgroundCompaction.delete(params.nativeThreadId);
           this.log?.("info", "Codex thread/resume missing session; starting fresh thread", {
             threadId: params.threadId,
             nativeThreadId: params.nativeThreadId,
@@ -609,7 +674,10 @@ export class CodexDriver implements HarnessDriver {
       }
 
       if (!nativeThreadId) {
-        const startConfig = buildCodexMcpConfigOverride(params.mcp);
+        const startConfig = buildCodexThreadConfig({
+          ...(params.mcp ? { mcp: params.mcp } : {}),
+          backgroundCompactionEnabled: this.backgroundCompactionEnabled,
+        });
         const startRes = (await rpc.request(
           "thread/start",
           {
@@ -624,6 +692,10 @@ export class CodexDriver implements HarnessDriver {
         if (!nativeThreadId) {
           throw new Error("Codex thread/start response did not include thread.id");
         }
+        this.loadedThreadBackgroundCompaction.set(
+          nativeThreadId,
+          this.backgroundCompactionEnabled,
+        );
         if (params.mcp) {
           this.threadsWithMcp.set(
             nativeThreadId,
@@ -699,9 +771,28 @@ export class CodexDriver implements HarnessDriver {
 
       this.pendingTurnByNativeThread.set(nativeThreadId, turnCtx);
 
-      const turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
-        turn?: { id?: string };
-      };
+      let turnRes: { turn?: { id?: string } } | undefined;
+      if (!createdFreshThread && effectivePrompt.trim() === "/compact") {
+        try {
+          turnRes = (await rpc.request(
+            "thread/compact/start",
+            { threadId: nativeThreadId },
+            this.rpcTimeoutMs,
+          )) as { turn?: { id?: string } } | undefined;
+        } catch (err) {
+          if (err instanceof JsonRpcError && err.code === -32601) {
+            turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
+              turn?: { id?: string };
+            };
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
+          turn?: { id?: string };
+        };
+      }
       const nativeTurnId = turnRes?.turn?.id;
 
       if (this.pendingTurnByNativeThread.get(nativeThreadId) === turnCtx) {
@@ -857,6 +948,7 @@ export class CodexDriver implements HarnessDriver {
   async unloadThread(params: UnloadThreadParams): Promise<void> {
     if (params.nativeThreadId) {
       this.threadsWithMcp.delete(params.nativeThreadId);
+      this.loadedThreadBackgroundCompaction.delete(params.nativeThreadId);
     }
     if (!this.rpc || this.rpc.isTerminated() || !params.nativeThreadId) {
       return;
@@ -1001,6 +1093,7 @@ export class CodexDriver implements HarnessDriver {
 
   private async recycleAppServerForAuth(): Promise<void> {
     this.pendingAuthRefresh = false;
+    this.loadedThreadBackgroundCompaction.clear();
     const handle = this.processHandle;
     this.processHandle = undefined;
     this.rpc = undefined;
@@ -1031,6 +1124,7 @@ export class CodexDriver implements HarnessDriver {
     this.activeTurnsByNativeTurnId.clear();
     this.pendingTurnByNativeThread.clear();
     this.threadsWithMcp.clear();
+    this.loadedThreadBackgroundCompaction.clear();
 
     const titleHandles = [...this.activeTitleHandles];
     this.activeTitleHandles.clear();
@@ -1136,6 +1230,8 @@ export class CodexDriver implements HarnessDriver {
     this.processHandle = undefined;
     this.initializeResult = undefined;
     this.threadsWithMcp.clear();
+    this.loadedThreadBackgroundCompaction.clear();
+    this.compactionObserver?.onSessionReset?.({ driverKind: "codex" });
     void exitedHandle.stop(500).catch(() => {});
 
     for (const pending of this.pendingRequests.values()) {
@@ -1506,6 +1602,44 @@ export class CodexDriver implements HarnessDriver {
             : {}),
           total_tokens: Math.max(0, totalTokens),
         };
+        return;
+      }
+
+      case "thread/closed": {
+        const nativeThreadId = asString(params.threadId);
+        if (nativeThreadId) {
+          this.loadedThreadBackgroundCompaction.delete(nativeThreadId);
+          this.threadsWithMcp.delete(nativeThreadId);
+        }
+        return;
+      }
+
+      case "thread/compacted": {
+        const nativeThreadId = asString(params.threadId);
+        const nativeTurnId = asString(params.turnId);
+        const ctx = this.resolveTurnContext(nativeTurnId, nativeThreadId);
+        if (ctx && !ctx.settled) {
+          this.compactionObserver?.onNativeCompaction({
+            threadId: ctx.threadId,
+            runId: ctx.runId,
+            driverKind: "codex",
+            nativeThreadId: ctx.nativeThreadId,
+          });
+          this.emit({
+            kind: "item.upsert",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: ctx.nativeThreadId,
+            ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+            data: {
+              native_item_id: `compaction_${ctx.nativeTurnId ?? ctx.runId}`,
+              kind: "annotation" satisfies AgentTurnItemKind,
+              status: "completed" satisfies AgentTurnItemStatus,
+              title: "Context compacted",
+              payload: { kind: "compaction" },
+            },
+          });
+        }
         return;
       }
 

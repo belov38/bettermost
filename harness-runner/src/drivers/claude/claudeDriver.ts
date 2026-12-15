@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 
 import {
+  forkSession as sdkForkSession,
   query as sdkQuery,
   type CanUseTool,
   type Options as ClaudeSdkOptions,
@@ -15,8 +16,13 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 
 import type {
+  BackgroundCompactionUsage,
+  PreparedCompaction,
+} from "../../core/backgroundCompaction.js";
+import type {
   DriverAuthRuntimeConfig,
   DriverCapabilities,
+  DriverCompactionObserver,
   DriverEventListener,
   GenerateTitleParams,
   HarnessDriver,
@@ -42,6 +48,14 @@ import type {
   RunnerEventPayload,
 } from "../../protocol/types.js";
 import {
+  CLAUDE_COMPACTION_TITLE,
+  claudeCompactionCutPoint,
+  claudePreparedCompactionTail,
+  detachClaudeCompactionTasks,
+  isUnusedClaudeCompaction,
+  locateClaudeTranscript,
+} from "./claudePreparedCompaction.js";
+import {
   buildClaudeChildEnv,
   readManagedClaudeApiKey,
   resolveClaudeConfigDir,
@@ -50,6 +64,8 @@ import {
 const execFileAsync = promisify(execFile);
 
 const CLI_VERSION_TIMEOUT_MS = 5_000;
+const CLAUDE_AUTO_COMPACT_RESERVE_TOKENS = 33_000;
+const DEFAULT_CLAUDE_COMPACTION_TIMEOUT_MS = 20 * 60_000;
 
 export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
@@ -61,6 +77,7 @@ export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsReasoning: true,
   supportsResume: true,
   supportsAttachments: false,
+  supportsBackgroundCompaction: true,
   runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   interactionModes: ["default", "plan"],
 };
@@ -78,18 +95,27 @@ export type ClaudeQueryHandle = Pick<
 > & {
   interrupt(): Promise<unknown>;
   readonly initializationResult?: () => Promise<unknown>;
+  readonly getContextUsage?: (opts?: { readonly detail?: "summary" | "full" }) => Promise<unknown>;
 };
 
 export type ClaudeQueryFn = (params: ClaudeQueryInvocation) => ClaudeQueryHandle;
+
+export type ClaudeForkSessionFn = (
+  sessionId: string,
+  options?: { readonly upToMessageId?: string; readonly title?: string; readonly dir?: string },
+) => Promise<{ readonly sessionId: string }>;
 
 export interface ClaudeDriverOptions {
   readonly binaryPath?: string;
   readonly claudeConfigDir?: string;
   readonly stateDir?: string;
   readonly workspaceRoot: string;
+  readonly backgroundCompactionEnabled?: boolean;
+  readonly compactionTimeoutMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly queryFn?: ClaudeQueryFn;
+  readonly forkSessionFn?: ClaudeForkSessionFn;
   readonly probeCliVersionFn?: (
     binaryPath: string,
     env: NodeJS.ProcessEnv,
@@ -216,6 +242,8 @@ interface ActiveClaudeTurn {
   readonly runId: string;
   readonly threadId: string;
   readonly cwd: string;
+  readonly model?: string;
+  readonly reasoningEffort?: string;
   nativeThreadId?: string;
   settled: boolean;
   startedEmitted: boolean;
@@ -226,6 +254,10 @@ interface ActiveClaudeTurn {
   autoApproveRemainingTools: boolean;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
+  nativeCompactionObserved: boolean;
+  thresholdReadTriggered: boolean;
+  settledCursor?: string;
+  latestStepUsage?: BackgroundCompactionUsage;
   assistantMessageSeq: number;
   currentMessageId?: string;
   readonly pendingUserMessageUuids: string[];
@@ -405,6 +437,79 @@ function extractTokenUsage(rawUsage: unknown): AgentTokenUsage | undefined {
     ...(cacheRead !== undefined ? { cached_input_tokens: Math.max(0, cacheRead) } : {}),
     total_tokens: Math.max(0, totalTokens),
   };
+}
+
+function extractStepContextUsage(
+  rawUsage: unknown,
+  threshold?: number,
+  maxTokens?: number,
+): BackgroundCompactionUsage | undefined {
+  if (!isRecord(rawUsage)) {
+    return undefined;
+  }
+  const input = typeof rawUsage.input_tokens === "number" ? rawUsage.input_tokens : 0;
+  const output = typeof rawUsage.output_tokens === "number" ? rawUsage.output_tokens : 0;
+  const cacheRead =
+    typeof rawUsage.cache_read_input_tokens === "number" ? rawUsage.cache_read_input_tokens : 0;
+  const cacheCreate =
+    typeof rawUsage.cache_creation_input_tokens === "number"
+      ? rawUsage.cache_creation_input_tokens
+      : 0;
+  const inputTokens = Math.max(0, input + cacheRead + cacheCreate);
+  const outputTokens = Math.max(0, output);
+  const usedTokens = inputTokens + outputTokens;
+  if (usedTokens <= 0) {
+    return undefined;
+  }
+  return {
+    usedTokens,
+    inputTokens,
+    outputTokens,
+    ...(maxTokens !== undefined && maxTokens > 0 ? { maxTokens } : {}),
+    ...(threshold !== undefined && threshold > 0 ? { autoCompactThreshold: threshold } : {}),
+  };
+}
+
+function extractContextWindowFromModelUsage(rawModelUsage: unknown): number | undefined {
+  if (!isRecord(rawModelUsage)) {
+    return undefined;
+  }
+  for (const entry of Object.values(rawModelUsage)) {
+    if (!isRecord(entry)) continue;
+    const cw = entry.contextWindow;
+    if (typeof cw === "number" && Number.isFinite(cw) && cw > 0) {
+      return Math.round(cw);
+    }
+  }
+  return undefined;
+}
+
+function deriveFallbackAutoCompactThreshold(contextWindow: number | undefined): number | undefined {
+  if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) {
+    return undefined;
+  }
+  if (contextWindow > CLAUDE_AUTO_COMPACT_RESERVE_TOKENS) {
+    return Math.floor(contextWindow - CLAUDE_AUTO_COMPACT_RESERVE_TOKENS);
+  }
+  return Math.floor(contextWindow * 0.8);
+}
+
+function parseEffortOption(
+  reasoningEffort: string | undefined,
+): ClaudeSdkOptions["effort"] | undefined {
+  if (
+    reasoningEffort === "low" ||
+    reasoningEffort === "medium" ||
+    reasoningEffort === "high" ||
+    reasoningEffort === "xhigh" ||
+    reasoningEffort === "max"
+  ) {
+    return reasoningEffort;
+  }
+  if (reasoningEffort === "minimal") {
+    return "low";
+  }
+  return undefined;
 }
 
 function mergeTokenUsage(
@@ -598,15 +703,22 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly binaryPath: string;
   private readonly claudeConfigDir: string;
   private readonly workspaceRoot: string;
+  private readonly compactionTimeoutMs: number;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly queryFn: ClaudeQueryFn;
+  private readonly forkSessionFn?: ClaudeForkSessionFn;
   private readonly probeCliVersionFn?: ClaudeDriverOptions["probeCliVersionFn"];
   private readonly log?: ClaudeDriverOptions["log"];
 
   private listener: DriverEventListener | undefined;
+  private compactionObserver: DriverCompactionObserver | undefined;
+  private backgroundCompactionEnabled: boolean;
   private readonly activeTurnsByRunId = new Map<string, ActiveClaudeTurn>();
   private readonly pendingRequests = new Map<string, PendingClaudeRequest>();
+  private readonly autoCompactThresholds = new Map<string, number>();
+  private readonly settledCursorByNativeThread = new Map<string, string>();
+  private readonly activeCompactionHandles = new Set<ClaudeQueryHandle>();
 
   constructor(options: ClaudeDriverOptions) {
     this.binaryPath = options.binaryPath?.trim() || "claude";
@@ -616,6 +728,11 @@ export class ClaudeDriver implements HarnessDriver {
       ...(options.baseEnv ? { sourceEnv: options.baseEnv } : {}),
     });
     this.workspaceRoot = options.workspaceRoot;
+    this.backgroundCompactionEnabled = options.backgroundCompactionEnabled ?? false;
+    this.compactionTimeoutMs = Math.max(
+      500,
+      options.compactionTimeoutMs ?? DEFAULT_CLAUDE_COMPACTION_TIMEOUT_MS,
+    );
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
     this.queryFn =
@@ -625,12 +742,32 @@ export class ClaudeDriver implements HarnessDriver {
           prompt: params.prompt,
           ...(params.options ? { options: params.options } : {}),
         }));
+    this.forkSessionFn = options.forkSessionFn;
     this.probeCliVersionFn = options.probeCliVersionFn;
     this.log = options.log;
   }
 
   setEventListener(listener: DriverEventListener): void {
     this.listener = listener;
+  }
+
+  setCompactionObserver(observer: DriverCompactionObserver): void {
+    this.compactionObserver = observer;
+  }
+
+  setBackgroundCompactionEnabled(enabled: boolean): void {
+    this.backgroundCompactionEnabled = enabled;
+  }
+
+  async getCompactionThreshold(params: {
+    readonly threadId: string;
+    readonly nativeThreadId: string;
+    readonly model?: string;
+  }): Promise<number | undefined> {
+    if (!this.backgroundCompactionEnabled) {
+      return undefined;
+    }
+    return this.autoCompactThresholds.get(params.nativeThreadId);
   }
 
   async ensureSession(): Promise<void> {
@@ -795,6 +932,8 @@ export class ClaudeDriver implements HarnessDriver {
       runId: params.runId,
       threadId: params.threadId,
       cwd: params.cwd,
+      ...(params.model ? { model: params.model } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(params.nativeThreadId ? { nativeThreadId: params.nativeThreadId } : {}),
       settled: false,
       startedEmitted: false,
@@ -803,6 +942,8 @@ export class ClaudeDriver implements HarnessDriver {
       interruptRequested: false,
       autoApproveRemainingTools: false,
       recoveredFromLostSession: false,
+      nativeCompactionObserved: false,
+      thresholdReadTriggered: false,
       assistantMessageSeq: 0,
       pendingUserMessageUuids: [],
       lastQueuedTurnCount: 0,
@@ -953,8 +1094,442 @@ export class ClaudeDriver implements HarnessDriver {
       }
     }
     await Promise.allSettled(activeTurns.map((ctx) => ctx.loopPromise));
+    for (const handle of this.activeCompactionHandles) {
+      try {
+        handle.close();
+      } catch {
+        // best effort
+      }
+    }
+    this.activeCompactionHandles.clear();
     this.activeTurnsByRunId.clear();
     this.pendingRequests.clear();
+    this.autoCompactThresholds.clear();
+    this.settledCursorByNativeThread.clear();
+  }
+
+  /**
+   * Forks the native Claude session at the newest completed cut point and runs `/compact`
+   * on the fork in an isolated SDK query without disturbing any active turn.
+   */
+  async prepareBackgroundCompaction(params: {
+    readonly threadId: string;
+    readonly sourceNativeThreadId: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+    readonly signal?: AbortSignal;
+  }): Promise<PreparedCompaction | null> {
+    if (!this.backgroundCompactionEnabled || params.signal?.aborted) {
+      return null;
+    }
+
+    const source = await this.readTranscript(params.sourceNativeThreadId);
+    if (!source) {
+      return null;
+    }
+    const cutPoint = claudeCompactionCutPoint(source.text);
+    if (!cutPoint) {
+      return null;
+    }
+
+    const forked = await this.invokeForkSession(params.sourceNativeThreadId, {
+      upToMessageId: cutPoint,
+      title: CLAUDE_COMPACTION_TITLE,
+      dir: params.cwd,
+    });
+    if (!forked?.sessionId || forked.sessionId === params.sourceNativeThreadId) {
+      return null;
+    }
+
+    const copyPrepared: PreparedCompaction = {
+      nativeThreadId: forked.sessionId,
+      sourceNativeThreadId: params.sourceNativeThreadId,
+      cutPoint,
+    };
+
+    try {
+      if (params.signal?.aborted) {
+        await this.discardPreparedCompaction(copyPrepared);
+        return null;
+      }
+
+      if (source.text.includes('"backgroundTaskId"')) {
+        const copyTranscript = await this.readTranscript(copyPrepared.nativeThreadId);
+        const detached =
+          copyTranscript &&
+          detachClaudeCompactionTasks(copyTranscript.text, params.sourceNativeThreadId);
+        if (!copyTranscript || detached === undefined) {
+          throw new Error("Claude could not detach inherited background tasks from compaction copy");
+        }
+        if (detached !== copyTranscript.text) {
+          await fs.writeFile(copyTranscript.path, detached, "utf8");
+        }
+      }
+
+      const result = await this.compactForkedSession({
+        copyNativeThreadId: copyPrepared.nativeThreadId,
+        cwd: params.cwd,
+        ...(params.model ? { model: params.model } : {}),
+        ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+
+      if (!result.compacted || result.afterTokenCount === undefined || result.tokensAtCut === undefined) {
+        throw new Error(
+          !result.compacted
+            ? "Claude did not compact the forked copy"
+            : "Claude did not report token counts on compact_boundary",
+        );
+      }
+
+      return {
+        ...copyPrepared,
+        afterTokenCount: result.afterTokenCount,
+        tokensAtCut: result.tokensAtCut,
+      };
+    } catch (err) {
+      await this.discardPreparedCompaction(copyPrepared);
+      throw err;
+    }
+  }
+
+  /**
+   * Appends any turns/tool calls added to the source session after `cutPoint` onto the
+   * compacted fork transcript and returns the fork's session ID to adopt between turns.
+   */
+  async applyPreparedCompaction(params: {
+    readonly threadId: string;
+    readonly sourceNativeThreadId: string;
+    readonly prepared: PreparedCompaction;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+  }): Promise<{ readonly nativeThreadId: string } | null> {
+    const { sourceNativeThreadId, prepared } = params;
+    if (
+      !sourceNativeThreadId ||
+      sourceNativeThreadId !== prepared.sourceNativeThreadId ||
+      prepared.nativeThreadId === sourceNativeThreadId
+    ) {
+      return null;
+    }
+    if (this.hasActiveTurnForNativeThread(sourceNativeThreadId)) {
+      return null;
+    }
+
+    const copyTranscript = await this.readTranscript(prepared.nativeThreadId);
+    if (!copyTranscript || !isUnusedClaudeCompaction(copyTranscript.text)) {
+      return null;
+    }
+    const sourceTranscript = await this.readTranscript(sourceNativeThreadId);
+    if (!sourceTranscript) {
+      return null;
+    }
+
+    const settledCursor = this.settledCursorByNativeThread.get(sourceNativeThreadId);
+    const tail = claudePreparedCompactionTail({
+      source: sourceTranscript.text,
+      settledCursor,
+      copy: copyTranscript.text,
+      sourceSessionId: sourceNativeThreadId,
+      copySessionId: prepared.nativeThreadId,
+      cutPoint: prepared.cutPoint,
+      newUuid: () => crypto.randomUUID(),
+    });
+    if (!tail) {
+      return null;
+    }
+
+    // Re-verify the copy has not been touched externally before appending.
+    const latestCopy = await fs.readFile(copyTranscript.path, "utf8");
+    if (latestCopy !== copyTranscript.text) {
+      return null;
+    }
+
+    if (tail.lines.length > 0) {
+      const prefix = copyTranscript.text.endsWith("\n") ? "" : "\n";
+      await fs.appendFile(copyTranscript.path, `${prefix}${tail.lines.join("\n")}\n`, "utf8");
+    }
+
+    // Carry forward known compaction threshold to the newly adopted fork ID.
+    const prevThreshold = this.autoCompactThresholds.get(sourceNativeThreadId);
+    if (prevThreshold !== undefined) {
+      this.autoCompactThresholds.set(prepared.nativeThreadId, prevThreshold);
+    }
+    this.settledCursorByNativeThread.delete(sourceNativeThreadId);
+
+    return { nativeThreadId: prepared.nativeThreadId };
+  }
+
+  /**
+   * Safely deletes an unused compacted fork transcript and its companion directory.
+   * Refuses to touch any session that contains user/assistant work beyond `/compact`.
+   */
+  async discardPreparedCompaction(prepared: PreparedCompaction): Promise<void> {
+    if (!prepared.nativeThreadId || prepared.nativeThreadId === prepared.sourceNativeThreadId) {
+      return;
+    }
+    try {
+      const copy = await this.readTranscript(prepared.nativeThreadId);
+      if (!copy || !isUnusedClaudeCompaction(copy.text, prepared.cutPoint)) {
+        return;
+      }
+      await fs.rm(copy.path, { force: true });
+      await fs.rm(copy.path.replace(/\.jsonl$/, ""), { recursive: true, force: true });
+    } catch (err) {
+      this.log?.("warn", "Failed to discard unused Claude compaction copy", {
+        nativeThreadId: prepared.nativeThreadId,
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+    }
+  }
+
+  private hasActiveTurnForNativeThread(nativeThreadId: string): boolean {
+    for (const ctx of this.activeTurnsByRunId.values()) {
+      if (!ctx.settled && ctx.nativeThreadId === nativeThreadId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async readTranscript(
+    nativeThreadId: string,
+  ): Promise<{ readonly path: string; readonly text: string } | undefined> {
+    const transcriptPath = await locateClaudeTranscript(this.claudeConfigDir, nativeThreadId);
+    if (!transcriptPath) {
+      return undefined;
+    }
+    try {
+      const text = await fs.readFile(transcriptPath, "utf8");
+      return { path: transcriptPath, text };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async invokeForkSession(
+    sessionId: string,
+    options: { readonly upToMessageId?: string; readonly title?: string; readonly dir?: string },
+  ): Promise<{ readonly sessionId: string }> {
+    if (this.forkSessionFn) {
+      return this.forkSessionFn(sessionId, options);
+    }
+    if (process.env.CLAUDE_CONFIG_DIR === this.claudeConfigDir) {
+      return sdkForkSession(sessionId, options);
+    }
+    // Run sdk.forkSession in a short-lived Node subprocess with CLAUDE_CONFIG_DIR isolated
+    // so we never mutate the host runner's process.env.
+    const childEnv = buildClaudeChildEnv({
+      ...(this.baseEnv ? { sourceEnv: this.baseEnv } : {}),
+      claudeConfigDir: this.claudeConfigDir,
+      ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
+    });
+    const script =
+      'import { forkSession } from "@anthropic-ai/claude-agent-sdk";' +
+      "const res = await forkSession(process.env.BM_FORK_SESSION_ID, JSON.parse(process.env.BM_FORK_OPTIONS));" +
+      "process.stdout.write(JSON.stringify(res));";
+    const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: this.workspaceRoot,
+      env: {
+        ...childEnv,
+        BM_FORK_SESSION_ID: sessionId,
+        BM_FORK_OPTIONS: JSON.stringify(options),
+      },
+      timeout: 30_000,
+    });
+    const parsed = JSON.parse(stdout.trim()) as { sessionId?: string };
+    if (!parsed?.sessionId) {
+      throw new Error("Claude forkSession did not return a sessionId");
+    }
+    return { sessionId: parsed.sessionId };
+  }
+
+  private async compactForkedSession(input: {
+    readonly copyNativeThreadId: string;
+    readonly cwd: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly compacted: boolean;
+    readonly afterTokenCount?: number;
+    readonly tokensAtCut?: number;
+  }> {
+    const childEnv = buildClaudeChildEnv({
+      ...(this.baseEnv ? { sourceEnv: this.baseEnv } : {}),
+      claudeConfigDir: this.claudeConfigDir,
+      ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
+    });
+
+    const abortController = new AbortController();
+    const onExternalAbort = () =>
+      abortController.abort(input.signal?.reason ?? new Error("compaction aborted"));
+    if (input.signal) {
+      if (input.signal.aborted) {
+        onExternalAbort();
+      } else {
+        input.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => {
+      abortController.abort(new Error("Claude background compaction timed out"));
+    }, this.compactionTimeoutMs);
+
+    const inputQueue = new AsyncPushQueue<SDKUserMessage>();
+    inputQueue.push(makeUserMessage("/compact", input.copyNativeThreadId));
+    const effort = parseEffortOption(input.reasoningEffort);
+
+    let handle: ClaudeQueryHandle | undefined;
+    try {
+      handle = this.queryFn({
+        prompt: inputQueue,
+        options: {
+          cwd: input.cwd,
+          pathToClaudeCodeExecutable: this.binaryPath,
+          env: childEnv,
+          abortController,
+          permissionMode: "default",
+          resume: input.copyNativeThreadId,
+          ...(input.model ? { model: input.model } : {}),
+          ...(effort ? { effort } : {}),
+          canUseTool: async (_toolName, _toolInput, opts): Promise<PermissionResult> => ({
+            behavior: "deny",
+            message: "Tools are disabled during background compaction",
+            interrupt: true,
+            ...(opts.toolUseID ? { toolUseID: opts.toolUseID } : {}),
+          }),
+        },
+      });
+      this.activeCompactionHandles.add(handle);
+
+      let compacted = false;
+      let afterTokenCount: number | undefined;
+      let tokensAtCut: number | undefined;
+      let boundary = false;
+      let notified = false;
+
+      for await (const raw of handle) {
+        const rawMessage: unknown = raw;
+        if (!isRecord(rawMessage)) continue;
+        const msgType = asString(rawMessage.type);
+        const subtype = asString(rawMessage.subtype);
+        if (msgType === "system" && subtype === "task_notification") {
+          notified = true;
+          continue;
+        }
+        if (msgType === "system" && subtype === "compact_boundary") {
+          const meta = isRecord(rawMessage.compact_metadata)
+            ? rawMessage.compact_metadata
+            : undefined;
+          const postTokens = meta?.post_tokens;
+          const preTokens = meta?.pre_tokens;
+          compacted = false;
+          boundary = true;
+          afterTokenCount =
+            typeof postTokens === "number" && Number.isFinite(postTokens) && postTokens > 0
+              ? Math.round(postTokens)
+              : undefined;
+          tokensAtCut =
+            typeof preTokens === "number" && Number.isFinite(preTokens) && preTokens > 0
+              ? Math.round(preTokens)
+              : undefined;
+          continue;
+        }
+        if (msgType === "result") {
+          const ok = subtype === "success" && rawMessage.is_error !== true;
+          // A copy that inherited a background job answers its task notification in a turn
+          // of its own; /compact runs only after that notification turn settles (#55955).
+          const notificationTurn = notified && !boundary && ok;
+          compacted = ok;
+          notified = false;
+          if (!notificationTurn) {
+            break;
+          }
+        }
+      }
+
+      return {
+        compacted: compacted && boundary,
+        ...(afterTokenCount !== undefined ? { afterTokenCount } : {}),
+        ...(tokensAtCut !== undefined ? { tokensAtCut } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+      input.signal?.removeEventListener("abort", onExternalAbort);
+      inputQueue.close();
+      if (handle) {
+        this.activeCompactionHandles.delete(handle);
+        try {
+          handle.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+    }
+  }
+
+  private maybeRefreshAutoCompactThreshold(ctx: ActiveClaudeTurn): void {
+    if (
+      !this.backgroundCompactionEnabled ||
+      ctx.thresholdReadTriggered ||
+      !ctx.nativeThreadId ||
+      !ctx.queryHandle?.getContextUsage
+    ) {
+      return;
+    }
+    const nativeThreadId = ctx.nativeThreadId;
+    ctx.thresholdReadTriggered = true;
+    void ctx.queryHandle
+      .getContextUsage({ detail: "summary" })
+      .then((raw) => {
+        if (!isRecord(raw) || ctx.settled) {
+          return;
+        }
+        if (raw.isAutoCompactEnabled === false) {
+          this.autoCompactThresholds.delete(nativeThreadId);
+          return;
+        }
+        const explicit = raw.autoCompactThreshold;
+        const rawMax = raw.rawMaxTokens ?? raw.maxTokens;
+        const threshold =
+          typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0
+            ? Math.round(explicit)
+            : typeof rawMax === "number" && Number.isFinite(rawMax) && rawMax > 0
+              ? deriveFallbackAutoCompactThreshold(rawMax)
+              : undefined;
+        if (threshold !== undefined) {
+          this.autoCompactThresholds.set(nativeThreadId, threshold);
+          if (ctx.latestStepUsage && !ctx.nativeCompactionObserved) {
+            this.reportStepUsage(ctx, {
+              ...ctx.latestStepUsage,
+              autoCompactThreshold: threshold,
+            });
+          }
+        }
+      })
+      .catch(() => {
+        // Allow retry on the next usage report if transient.
+        ctx.thresholdReadTriggered = false;
+      });
+  }
+
+  private reportStepUsage(ctx: ActiveClaudeTurn, usage: BackgroundCompactionUsage): void {
+    ctx.latestStepUsage = usage;
+    if (!ctx.nativeThreadId || ctx.nativeCompactionObserved) {
+      return;
+    }
+    this.compactionObserver?.onTokenUsage({
+      threadId: ctx.threadId,
+      runId: ctx.runId,
+      driverKind: "claude",
+      nativeThreadId: ctx.nativeThreadId,
+      ...(ctx.model ? { model: ctx.model } : {}),
+      ...(ctx.reasoningEffort ? { reasoningEffort: ctx.reasoningEffort } : {}),
+      cwd: ctx.cwd,
+      usage,
+    });
   }
 
   private async runTurnLoop(ctx: ActiveClaudeTurn, params: StartTurnParams): Promise<void> {
@@ -1256,6 +1831,35 @@ export class ClaudeDriver implements HarnessDriver {
       if (!ctx.startedEmitted) {
         this.emitRunStarted(ctx);
       }
+      const subtype = asString(rawMessage.subtype);
+      if (
+        subtype === "compact_boundary" ||
+        (subtype === "status" && asString(rawMessage.status) === "compacting")
+      ) {
+        ctx.nativeCompactionObserved = true;
+        this.compactionObserver?.onNativeCompaction({
+          threadId: ctx.threadId,
+          runId: ctx.runId,
+          driverKind: "claude",
+          ...(ctx.nativeThreadId ? { nativeThreadId: ctx.nativeThreadId } : {}),
+        });
+        const itemId = asString(rawMessage.uuid) ?? `compaction_${ctx.runId}`;
+        this.emit({
+          kind: "item.upsert",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+          data: {
+            native_item_id: itemId,
+            kind: "annotation" satisfies AgentTurnItemKind,
+            status: (subtype === "compact_boundary"
+              ? "completed"
+              : "running") satisfies AgentTurnItemStatus,
+            title: subtype === "compact_boundary" ? "Context compacted" : "Compacting context",
+            payload: { kind: "compaction" },
+          },
+        });
+      }
       return "continue";
     }
 
@@ -1310,6 +1914,28 @@ export class ClaudeDriver implements HarnessDriver {
       const usage = extractTokenUsage(rawMessage.usage);
       ctx.accumulatedUsage = mergeTokenUsage(ctx.accumulatedUsage, usage);
       const totalUsage = ctx.accumulatedUsage;
+
+      const contextWindow = extractContextWindowFromModelUsage(rawMessage.modelUsage);
+      let threshold = ctx.nativeThreadId
+        ? this.autoCompactThresholds.get(ctx.nativeThreadId)
+        : undefined;
+      if (threshold === undefined && contextWindow !== undefined && ctx.nativeThreadId) {
+        threshold = deriveFallbackAutoCompactThreshold(contextWindow);
+        if (threshold !== undefined) {
+          this.autoCompactThresholds.set(ctx.nativeThreadId, threshold);
+        }
+      }
+      const resultStepUsage =
+        ctx.latestStepUsage !== undefined
+          ? {
+              ...ctx.latestStepUsage,
+              ...(contextWindow !== undefined ? { maxTokens: contextWindow } : {}),
+              ...(threshold !== undefined ? { autoCompactThreshold: threshold } : {}),
+            }
+          : extractStepContextUsage(rawMessage.usage, threshold, contextWindow);
+      if (resultStepUsage) {
+        this.reportStepUsage(ctx, resultStepUsage);
+      }
 
       if (ctx.interruptRequested || isAbortedTerminalReason(terminalReason)) {
         ctx.inputQueue.close();
@@ -1381,6 +2007,9 @@ export class ClaudeDriver implements HarnessDriver {
       }
 
       ctx.inputQueue.close();
+      if (ctx.nativeThreadId && ctx.settledCursor) {
+        this.settledCursorByNativeThread.set(ctx.nativeThreadId, ctx.settledCursor);
+      }
       this.finalizeTurn(ctx, {
         kind: "run.completed",
         thread_id: ctx.threadId,
@@ -1410,6 +2039,14 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.assistantMessageSeq += 1;
         const msgObj = isRecord(rawEvent.message) ? rawEvent.message : undefined;
         ctx.currentMessageId = asString(msgObj?.id);
+        this.maybeRefreshAutoCompactThreshold(ctx);
+        const threshold = ctx.nativeThreadId
+          ? this.autoCompactThresholds.get(ctx.nativeThreadId)
+          : undefined;
+        const stepUsage = extractStepContextUsage(msgObj?.usage, threshold);
+        if (stepUsage) {
+          this.reportStepUsage(ctx, stepUsage);
+        }
         return;
       }
 
@@ -1597,11 +2234,23 @@ export class ClaudeDriver implements HarnessDriver {
   }
 
   private handleAssistantMessage(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    const rawUuid = asString(rawMessage.uuid);
+    if (rawUuid) {
+      ctx.settledCursor = rawUuid;
+    }
     const message = isRecord(rawMessage.message) ? rawMessage.message : undefined;
     if (!message || !Array.isArray(message.content)) {
       return;
     }
-    const messageId = asString(message.id) ?? asString(rawMessage.uuid);
+    this.maybeRefreshAutoCompactThreshold(ctx);
+    const threshold = ctx.nativeThreadId
+      ? this.autoCompactThresholds.get(ctx.nativeThreadId)
+      : undefined;
+    const stepUsage = extractStepContextUsage(message.usage, threshold);
+    if (stepUsage) {
+      this.reportStepUsage(ctx, stepUsage);
+    }
+    const messageId = asString(message.id) ?? rawUuid;
 
     for (let blockIdx = 0; blockIdx < message.content.length; blockIdx++) {
       const block = message.content[blockIdx];

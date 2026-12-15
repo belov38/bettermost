@@ -34,6 +34,7 @@ describe("loadConfig", () => {
     expect(config.opencodeStartTimeoutMs).toBe(15_000);
     expect(config.antigravityCliChannel).toBe("pinned");
     expect(config.antigravityBin).toBeUndefined();
+    expect(config.backgroundCompactionEnabled).toBe(false);
   });
 
   it("supports K8s StatefulSet alias env vars and prioritizes primary env vars", () => {
@@ -256,5 +257,17 @@ describe("loadConfig", () => {
         CLAUDE_BIN: "/opt/claude",
       }).claudeBin,
     ).toBe("/opt/claude");
+  });
+
+  it("parses BM_BACKGROUND_COMPACTION_ENABLED with safe false default", () => {
+    const base = {
+      BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+      BETTERMOST_RUNNER_TOKEN: "t",
+      BM_ENV_ID: "e",
+    };
+    expect(loadConfig(base).backgroundCompactionEnabled).toBe(false);
+    expect(loadConfig({ ...base, BM_BACKGROUND_COMPACTION_ENABLED: "false" }).backgroundCompactionEnabled).toBe(false);
+    expect(loadConfig({ ...base, BM_BACKGROUND_COMPACTION_ENABLED: "true" }).backgroundCompactionEnabled).toBe(true);
+    expect(loadConfig({ ...base, BM_BACKGROUND_COMPACTION_ENABLED: "1" }).backgroundCompactionEnabled).toBe(true);
   });
 });

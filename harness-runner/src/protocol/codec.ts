@@ -67,6 +67,17 @@ function optionalString(obj: Record<string, unknown>, field: string): string | u
   return val;
 }
 
+function optionalBoolean(obj: Record<string, unknown>, field: string): boolean | undefined {
+  const val = obj[field];
+  if (val === undefined || val === null) {
+    return undefined;
+  }
+  if (typeof val !== "boolean") {
+    throw new Error(`Protocol validation error: field "${field}" must be a boolean`);
+  }
+  return val;
+}
+
 function requireDriverKind(obj: Record<string, unknown>, field = "driver_kind"): AgentDriverKind {
   const val = requireString(obj, field);
   if (!VALID_DRIVERS.has(val)) {
@@ -279,6 +290,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
           : {}),
         ...(optionalString(payload, "mcp_url")
           ? { mcp_url: optionalString(payload, "mcp_url") }
+          : {}),
+        ...(optionalBoolean(payload, "background_compaction_enabled") !== undefined
+          ? { background_compaction_enabled: optionalBoolean(payload, "background_compaction_enabled") }
           : {}),
       };
       return { ...base, type: "server.start_turn", payload: startPayload };

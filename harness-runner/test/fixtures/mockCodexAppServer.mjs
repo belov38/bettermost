@@ -49,7 +49,9 @@ let turnSeq = 0;
 let serverReqSeq = 0;
 
 const knownThreads = new Set();
+const persistedThreads = new Set();
 const threadConfigs = new Map();
+const unsubscribeCounts = new Map();
 const pendingServerRequests = new Map();
 const activeTurns = new Map();
 
@@ -163,6 +165,7 @@ rl.on("line", (line) => {
     case "thread/start": {
       const threadId = `codex_th_${++threadSeq}`;
       knownThreads.add(threadId);
+      persistedThreads.add(threadId);
       if (params.config) {
         threadConfigs.set(threadId, params.config);
       } else {
@@ -192,15 +195,18 @@ rl.on("line", (line) => {
         });
         return;
       }
-      if (!knownThreads.has(params.threadId)) {
+      if (!knownThreads.has(params.threadId) && !persistedThreads.has(params.threadId)) {
         send({
           id,
           error: { code: -32004, message: `Thread ${params.threadId} not found` },
         });
         return;
       }
+      knownThreads.add(params.threadId);
       if (params.config) {
         threadConfigs.set(params.threadId, params.config);
+      } else {
+        threadConfigs.delete(params.threadId);
       }
       send({
         id,
@@ -225,7 +231,27 @@ rl.on("line", (line) => {
 
     case "thread/unsubscribe": {
       knownThreads.delete(params.threadId);
+      unsubscribeCounts.set(params.threadId, (unsubscribeCounts.get(params.threadId) ?? 0) + 1);
       send({ id, result: { unsubscribed: true } });
+      return;
+    }
+
+    case "thread/compact/start": {
+      if (process.env.MOCK_CODEX_NO_COMPACT_START === "1") {
+        send({
+          id,
+          error: { code: -32601, message: "Method not found: thread/compact/start" },
+        });
+        return;
+      }
+      const turnId = `codex_compact_${++turnSeq}`;
+      const threadId = params.threadId;
+      send({ id, result: { turn: { id: turnId } } });
+      setImmediate(() => {
+        send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        send({ method: "thread/compacted", params: { threadId, turnId } });
+        send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+      });
       return;
     }
 
@@ -300,6 +326,28 @@ rl.on("line", (line) => {
       // Emit turn/started + scenario based on prompt tag
       setImmediate(async () => {
         send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+
+        if (promptText.includes("[SCENARIO:ECHO_THREAD_CONFIG]")) {
+          const cfg = threadConfigs.get(threadId) || null;
+          send({
+            method: "item/agentMessage/delta",
+            params: {
+              threadId,
+              turnId,
+              itemId: "msg_cfg",
+              delta: JSON.stringify({
+                config: cfg,
+                unsubscribes: unsubscribeCounts.get(threadId) ?? 0,
+              }),
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
 
         if (promptText.includes("[SCENARIO:ECHO_MCP_CONFIG]")) {
           const cfg = threadConfigs.get(threadId) || null;

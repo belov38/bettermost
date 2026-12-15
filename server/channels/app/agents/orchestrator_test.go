@@ -4086,3 +4086,174 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	assert.Equal(t, ToolCallStatusSuccess, foundPreTool.Status, "historical approved request must not overwrite completed tool status")
 	assert.Equal(t, "file-a.txt", foundPreTool.Result, "historical approved request must not wipe completed tool result")
 }
+
+func TestBackgroundCompactionHandoffAndSettingPropagation(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	host.cfg.HarnessSettings.EnableBackgroundCompaction = new(true)
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 15 * time.Second,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userID := model.NewId()
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-bg-compact",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	th, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:    userID,
+		BotUserId:      model.NewId(),
+		EnvironmentId:  env.Id,
+		ChannelId:      model.NewId(),
+		RootPostId:     model.NewId(),
+		DriverKind:     model.AgentDriverClaude,
+		NativeThreadId: "claude-native-src",
+		Title:          "compaction-thread",
+	})
+	require.NoError(t, err)
+
+	// 1. thread.compacted swaps NativeThreadId cleanly in agentthreads when CAS matches,
+	// without setting a session_lost handoff.
+	compactedData, err := json.Marshal(ThreadCompactedData{
+		DriverKind:             model.AgentDriverClaude,
+		PreviousNativeThreadID: "claude-native-src",
+		AfterTokenCount:        11500,
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "claude-native-fork-1",
+		Data:           compactedData,
+	}, 0))
+
+	updated, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-native-fork-1", updated.NativeThreadId)
+
+	orch.mu.Lock()
+	_, hasPendingHandoff := orch.handoffReason[th.Id]
+	orch.mu.Unlock()
+	assert.False(t, hasPendingHandoff, "compacted fork swap must never trigger a false session_lost handoff")
+
+	// 2. Stale CAS (mismatched PreviousNativeThreadID) and wrong driver are safely ignored.
+	staleCASData, err := json.Marshal(ThreadCompactedData{
+		DriverKind:             model.AgentDriverClaude,
+		PreviousNativeThreadID: "claude-native-src", // already moved to claude-native-fork-1!
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "claude-native-stale-fork",
+		Data:           staleCASData,
+	}, 0))
+
+	wrongDriverData, err := json.Marshal(ThreadCompactedData{
+		DriverKind:             model.AgentDriverCodex,
+		PreviousNativeThreadID: "claude-native-fork-1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "codex-should-not-overwrite",
+		Data:           wrongDriverData,
+	}, 0))
+
+	stillCurrent, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-native-fork-1", stillCurrent.NativeThreadId)
+
+	// 3. Unauthorized environment is rejected.
+	require.Error(t, orch.onRunnerEvent(context.Background(), model.NewId(), &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "claude-native-hijack",
+		Data:           compactedData,
+	}, 0))
+
+	// 4. Connected runner receives background_compaction_enabled=true on server.start_turn,
+	// and run.started with compacted=true updates NativeThreadId cleanly without session_lost.
+	ts := httptest.NewServer(http.HandlerFunc(orch.Gateway().ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-bg",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPayload,
+	}))
+	var helloAck Envelope
+	require.NoError(t, conn.ReadJSON(&helloAck))
+
+	startDone := make(chan *model.AgentRun, 1)
+	go func() {
+		r, sErr := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Continue after compaction"})
+		require.NoError(t, sErr)
+		startDone <- r
+	}()
+
+	var startCmd Envelope
+	for {
+		require.NoError(t, conn.ReadJSON(&startCmd))
+		if startCmd.Type == MsgServerStartTurn {
+			break
+		}
+	}
+	var startPayload ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(startCmd.Payload, &startPayload))
+	require.NotNil(t, startPayload.BackgroundCompactionEnabled)
+	assert.True(t, *startPayload.BackgroundCompactionEnabled)
+	assert.Equal(t, "claude-native-fork-1", startPayload.NativeThreadID)
+
+	startedRun := <-startDone
+	runStartData, err := json.Marshal(RunStartedData{
+		Compacted:                   true,
+		CompactedFromNativeThreadID: "claude-native-fork-1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventRunStarted,
+		ThreadID:       th.Id,
+		RunID:          startedRun.Id,
+		NativeThreadID: "claude-native-fork-2",
+		Data:           runStartData,
+	}, 1))
+
+	afterRunStart, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-native-fork-2", afterRunStart.NativeThreadId)
+
+	orch.mu.Lock()
+	_, hasHandoffAfterStart := orch.handoffReason[th.Id]
+	orch.mu.Unlock()
+	assert.False(t, hasHandoffAfterStart, "run.started with Compacted=true must not trigger session_lost")
+}

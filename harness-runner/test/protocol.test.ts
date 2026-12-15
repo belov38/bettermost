@@ -297,6 +297,43 @@ describe("protocol codec", () => {
     if (decoded.type === "server.start_turn") {
       expect(decoded.payload.runtime_mode).toBe("full-access");
       expect(decoded.payload.interaction_mode).toBe("default");
+      expect(decoded.payload.background_compaction_enabled).toBeUndefined();
     }
+
+    const withBg = decodeServerFrame(
+      JSON.stringify({
+        id: "srv_bg_flag",
+        type: "server.start_turn",
+        ts: 1733270000401,
+        payload: {
+          run_id: "run_bg",
+          thread_id: "th_bg",
+          driver_kind: "claude",
+          prompt: "Hi",
+          background_compaction_enabled: true,
+        },
+      }),
+    );
+    expect(withBg.type).toBe("server.start_turn");
+    if (withBg.type === "server.start_turn") {
+      expect(withBg.payload.background_compaction_enabled).toBe(true);
+    }
+
+    expect(() =>
+      decodeServerFrame(
+        JSON.stringify({
+          id: "srv_bg_bad",
+          type: "server.start_turn",
+          ts: 1733270000402,
+          payload: {
+            run_id: "run_bg",
+            thread_id: "th_bg",
+            driver_kind: "claude",
+            prompt: "Hi",
+            background_compaction_enabled: "yes",
+          },
+        }),
+      ),
+    ).toThrow(/background_compaction_enabled/);
   });
 });

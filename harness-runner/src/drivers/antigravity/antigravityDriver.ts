@@ -86,6 +86,8 @@ export const ANTIGRAVITY_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsReasoning: true,
   supportsResume: true,
   supportsAttachments: false,
+  // Antigravity ACP does not expose native async compaction config or session fork/summarize APIs.
+  supportsBackgroundCompaction: false,
   authMethods: ["browser_callback", "upstream_api_key", "sign_out"],
   authUpstreams: ANTIGRAVITY_SUPPORTED_UPSTREAMS,
   runtimeModes: ["approval-required", "full-access"],

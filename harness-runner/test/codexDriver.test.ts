@@ -727,4 +727,87 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     );
     expect(echo3.mcp_servers?.bettermost).toEqual({ enabled: false });
   });
+
+  it("wires native async compaction config, unsubscribes on toggle, and dispatches thread/compact/start with -32601 fallback", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      backgroundCompactionEnabled: false,
+    });
+
+    const events: RunnerEventPayload[] = [];
+    const nativeCompactions: string[] = [];
+    driver.setEventListener((e) => events.push(e));
+    driver.setCompactionObserver({
+      onTokenUsage: () => {},
+      onNativeCompaction: (e) => nativeCompactions.push(e.threadId),
+    });
+
+    // 1. Disabled by default: config omits features.async_compaction and threshold percent.
+    const started1 = await driver.startTurn({
+      runId: "run_bg_1",
+      threadId: "th_bg",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_THREAD_CONFIG]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_bg_1" && e.kind === "run.completed");
+    const echo1 = JSON.parse(
+      events
+        .filter((e) => e.run_id === "run_bg_1" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join(""),
+    );
+    expect(echo1.config).toBeNull();
+    expect(echo1.unsubscribes).toBe(0);
+
+    // 2. Enable background compaction: driver unsubscribes loaded thread before resuming with async compaction config!
+    driver.setBackgroundCompactionEnabled(true);
+    await driver.startTurn({
+      runId: "run_bg_2",
+      threadId: "th_bg",
+      nativeThreadId: started1.nativeThreadId,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_THREAD_CONFIG]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_bg_2" && e.kind === "run.completed");
+    const echo2 = JSON.parse(
+      events
+        .filter((e) => e.run_id === "run_bg_2" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join(""),
+    );
+    expect(echo2.unsubscribes).toBe(1);
+    expect(echo2.config).toEqual({
+      "features.async_compaction": true,
+      model_async_compact_threshold_percent: 65,
+      suppress_unstable_features_warning: true,
+    });
+
+    // 3. Bare /compact uses thread/compact/start and handles thread/compacted notification.
+    await driver.startTurn({
+      runId: "run_bg_compact",
+      threadId: "th_bg",
+      nativeThreadId: started1.nativeThreadId,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "/compact",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_bg_compact" && e.kind === "run.completed");
+    expect(nativeCompactions).toContain("th_bg");
+    expect(
+      events.some(
+        (e) =>
+          e.run_id === "run_bg_compact" &&
+          e.kind === "item.upsert" &&
+          e.data.title === "Context compacted",
+      ),
+    ).toBe(true);
+  });
 });

@@ -3202,23 +3202,29 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
+	bgCompactionEnabled := false
+	if o.host != nil && o.host.Config() != nil {
+		bgCompactionEnabled = model.SafeDereference(o.host.Config().HarnessSettings.EnableBackgroundCompaction)
+	}
+
 	payload := ServerStartTurnPayload{
-		RunID:              run.Id,
-		ThreadID:           thread.Id,
-		DriverKind:         run.DriverKind,
-		ProviderInstanceID: thread.ProviderInstanceId,
-		NativeThreadID:     nativeThreadID,
-		Model:              run.Model,
-		ReasoningEffort:    effectiveEffort,
-		RuntimeMode:        thread.RuntimeMode,
-		InteractionMode:    thread.InteractionMode,
-		Cwd:                effectiveCwd,
-		Prompt:             prompt,
-		Attachments:        attachments,
-		Handoff:            handoff,
-		ScopedRunToken:     scopedToken,
-		APIBaseURL:         apiBaseURL,
-		MCPURL:             mcpURL,
+		RunID:                       run.Id,
+		ThreadID:                    thread.Id,
+		DriverKind:                  run.DriverKind,
+		ProviderInstanceID:          thread.ProviderInstanceId,
+		NativeThreadID:              nativeThreadID,
+		Model:                       run.Model,
+		ReasoningEffort:             effectiveEffort,
+		RuntimeMode:                 thread.RuntimeMode,
+		InteractionMode:             thread.InteractionMode,
+		Cwd:                         effectiveCwd,
+		Prompt:                      prompt,
+		Attachments:                 attachments,
+		Handoff:                     handoff,
+		ScopedRunToken:              scopedToken,
+		APIBaseURL:                  apiBaseURL,
+		MCPURL:                      mcpURL,
+		BackgroundCompactionEnabled: new(bgCompactionEnabled),
 	}
 
 	gen, err := o.gateway.SendCommandSyncWithGen(rctx.Context(), thread.EnvironmentId, MsgServerStartTurn, payload)
@@ -4416,6 +4422,61 @@ func (o *Orchestrator) onRunnerEventInternal(_ context.Context, envID string, ev
 		}
 		o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
 		return nil
+
+	case EventThreadCompacted:
+		var data ThreadCompactedData
+		if len(evt.Data) > 0 {
+			if err := json.Unmarshal(evt.Data, &data); err != nil {
+				return err
+			}
+		}
+		nextNativeID := strings.TrimSpace(evt.NativeThreadID)
+		if evt.ThreadID == "" || nextNativeID == "" {
+			return nil
+		}
+		if utf8.RuneCountInString(nextNativeID) > model.AgentNativeIdMaxRunes {
+			return errors.New("invalid compacted native_thread_id length")
+		}
+		unlockThread := o.lockThread(evt.ThreadID)
+		defer unlockThread()
+
+		thread, err := o.store.GetThread(rctx, evt.ThreadID)
+		if err != nil {
+			return err
+		}
+		if thread.EnvironmentId != envID {
+			return errors.New("unauthorized thread environment")
+		}
+		// Never let an older driver overwrite NativeThreadId after a driver switch.
+		if data.DriverKind != "" && thread.DriverKind != data.DriverKind {
+			return nil
+		}
+		// CAS guard: if previous_native_thread_id is supplied, only swap when the thread still
+		// points to that source session (or already points to nextNativeID). Never trigger session_lost.
+		if data.PreviousNativeThreadID != "" &&
+			thread.NativeThreadId != "" &&
+			thread.NativeThreadId != data.PreviousNativeThreadID &&
+			thread.NativeThreadId != nextNativeID {
+			return nil
+		}
+		if thread.NativeThreadId == nextNativeID {
+			return nil
+		}
+		thread.NativeThreadId = nextNativeID
+		updated, err := o.store.UpdateThread(rctx, thread)
+		if err != nil {
+			return err
+		}
+		o.host.Logger().Info("Agent thread adopted compacted native session",
+			mlog.String("env_id", envID),
+			mlog.String("thread_id", updated.Id),
+			mlog.String("driver_kind", string(updated.DriverKind)),
+			mlog.String("previous_native_thread_id", data.PreviousNativeThreadID),
+			mlog.String("native_thread_id", nextNativeID),
+			mlog.Int("after_token_count", int(data.AfterTokenCount)),
+		)
+		o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
+		return nil
 	}
 
 	// Run-scoped events
@@ -4490,6 +4551,14 @@ func (o *Orchestrator) onRunnerEventInternal(_ context.Context, envID string, ev
 				mlog.String("env_id", envID),
 				mlog.String("thread_id", thread.Id),
 				mlog.String("run_id", run.Id),
+				mlog.String("native_thread_id", evt.NativeThreadID),
+			)
+		} else if startData.Compacted {
+			o.host.Logger().Info("Agent runner started turn on compacted native session",
+				mlog.String("env_id", envID),
+				mlog.String("thread_id", thread.Id),
+				mlog.String("run_id", run.Id),
+				mlog.String("compacted_from_native_thread_id", startData.CompactedFromNativeThreadID),
 				mlog.String("native_thread_id", evt.NativeThreadID),
 			)
 		}

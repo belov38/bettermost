@@ -1875,13 +1875,30 @@ func TestK8sProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 	p := &K8sProvisioner{cfg: cfg, wsEndpoint: "wss://chat.example.com/api/v4/harness/runner/ws"}
 	env := &model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}
 	sts := p.buildStatefulSet(env, k8sEnvResourceNames{}, map[string]string{}, "")
-	var got string
+	var got, gotBg string
 	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
 		if e.Name == "BM_ANTIGRAVITY_CLI_CHANNEL" {
 			got = e.Value
 		}
+		if e.Name == "BM_BACKGROUND_COMPACTION_ENABLED" {
+			gotBg = e.Value
+		}
 	}
 	assert.Equal(t, "latest", got)
+	assert.Equal(t, "false", gotBg)
+
+	hs.EnableBackgroundCompaction = new(true)
+	cfgEnabled := K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.True(t, cfgEnabled.BackgroundCompactionEnabled)
+	pEnabled := &K8sProvisioner{cfg: cfgEnabled, wsEndpoint: "wss://chat.example.com/api/v4/harness/runner/ws"}
+	stsEnabled := pEnabled.buildStatefulSet(env, k8sEnvResourceNames{}, map[string]string{}, "")
+	var gotBgEnabled string
+	for _, e := range stsEnabled.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "BM_BACKGROUND_COMPACTION_ENABLED" {
+			gotBgEnabled = e.Value
+		}
+	}
+	assert.Equal(t, "true", gotBgEnabled)
 }
 
 func newImageSwapK8sProvisioner(t *testing.T, image string, mock *mockK8sServer, caPEM []byte) *K8sProvisioner {

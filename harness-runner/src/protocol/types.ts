@@ -83,6 +83,7 @@ export interface ProviderCapabilities {
   readonly supports_reasoning: boolean;
   readonly supports_resume: boolean;
   readonly supports_attachments: boolean;
+  readonly supports_background_compaction?: boolean;
   readonly auth_required?: boolean;
   readonly auth_env?: Readonly<Record<string, string>>;
   readonly auth_methods?: ReadonlyArray<ProviderAuthMethod>;
@@ -177,7 +178,8 @@ export type RunnerEventKind =
   | "run.interrupted"
   | "run.failed"
   | "title.generated"
-  | "providers.probed";
+  | "providers.probed"
+  | "thread.compacted";
 
 export interface RunnerEventPayload {
   readonly kind: RunnerEventKind;
@@ -259,6 +261,7 @@ export interface ServerStartTurnPayload {
   readonly scoped_run_token?: string;
   readonly api_base_url?: string;
   readonly mcp_url?: string;
+  readonly background_compaction_enabled?: boolean;
 }
 
 export interface ServerSteerTurnPayload {

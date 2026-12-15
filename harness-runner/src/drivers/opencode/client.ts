@@ -6,6 +6,11 @@ import type {
   AgentRuntimeMode,
 } from "../../protocol/types.js";
 
+import type {
+  OpenCodeCompactionConfig,
+  OpenCodeModelLimit,
+} from "./opencodePreparedCompaction.js";
+
 export type OpenCodeApiVersion = "v1" | "v2";
 
 export class OpenCodeHttpError extends Error {
@@ -285,6 +290,36 @@ function parseV1ProviderModels(raw: unknown): AgentProviderModel[] {
   return models;
 }
 
+function parseV1ProviderModelLimits(raw: unknown): Map<string, OpenCodeModelLimit> {
+  const limits = new Map<string, OpenCodeModelLimit>();
+  if (!isRecord(raw)) {
+    return limits;
+  }
+  const allProviders = Array.isArray(raw.all)
+    ? raw.all
+    : Array.isArray(raw.providers)
+      ? raw.providers
+      : [];
+  for (const prov of allProviders) {
+    if (!isRecord(prov)) continue;
+    const providerId = asString(prov.id);
+    if (!providerId) continue;
+    const rawModels = isRecord(prov.models) ? prov.models : {};
+    for (const [modelKey, modelVal] of Object.entries(rawModels)) {
+      if (!isRecord(modelVal)) continue;
+      const modelId = asString(modelVal.id) ?? modelKey;
+      const limit = isRecord(modelVal.limit) ? modelVal.limit : undefined;
+      if (!limit || typeof limit.context !== "number" || limit.context <= 0) continue;
+      limits.set(`${providerId}/${modelId}`, {
+        context: limit.context,
+        ...(typeof limit.input === "number" && limit.input > 0 ? { input: limit.input } : {}),
+        ...(typeof limit.output === "number" && limit.output > 0 ? { output: limit.output } : {}),
+      });
+    }
+  }
+  return limits;
+}
+
 function parseV2Models(raw: unknown): AgentProviderModel[] {
   if (!isRecord(raw) || !Array.isArray(raw.data)) {
     return [];
@@ -435,6 +470,192 @@ export class OpenCodeClient {
       }
       throw err;
     }
+  }
+
+  async listModelLimits(cwd?: string, signal?: AbortSignal): Promise<Map<string, OpenCodeModelLimit>> {
+    if (this.apiVersion === "v2") {
+      return new Map();
+    }
+    try {
+      const data = await this.requestJson("listProviders", "GET", "/provider", {
+        ...(cwd ? { cwd } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      return parseV1ProviderModelLimits(data);
+    } catch (err) {
+      if (err instanceof OpenCodeHttpError && err.status === 404) {
+        const data = await this.requestJson("listConfigProviders", "GET", "/config/providers", {
+          ...(cwd ? { cwd } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        return parseV1ProviderModelLimits(data);
+      }
+      throw err;
+    }
+  }
+
+  async getCompactionConfig(
+    cwd?: string,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeCompactionConfig | undefined> {
+    if (this.apiVersion === "v2") {
+      return undefined;
+    }
+    const raw = await this.requestJson("getConfig", "GET", "/config", {
+      ...(cwd ? { cwd } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    if (!isRecord(raw) || !isRecord(raw.compaction)) {
+      return undefined;
+    }
+    return {
+      ...(typeof raw.compaction.auto === "boolean" ? { auto: raw.compaction.auto } : {}),
+      ...(typeof raw.compaction.reserved === "number" && Number.isFinite(raw.compaction.reserved)
+        ? { reserved: raw.compaction.reserved }
+        : {}),
+    };
+  }
+
+  async getSessionFull(
+    sessionId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const route =
+      this.apiVersion === "v2"
+        ? `/api/session/${encodeURIComponent(sessionId)}`
+        : `/session/${encodeURIComponent(sessionId)}`;
+    try {
+      const raw = await this.requestJson(
+        `getSessionFull(${sessionId})`,
+        "GET",
+        route,
+        this.apiVersion === "v2"
+          ? { ...(signal ? { signal } : {}) }
+          : { cwd, ...(signal ? { signal } : {}) },
+      );
+      const data = isRecord(raw) && isRecord(raw.data) ? raw.data : raw;
+      if (!isRecord(data) || !asString(data.id)) {
+        throw new Error(`OpenCode getSessionFull(${sessionId}) response missing id`);
+      }
+      return data;
+    } catch (err) {
+      if (err instanceof OpenCodeHttpError && err.status === 404) {
+        throw new OpenCodeSessionNotFoundError(sessionId, err.body);
+      }
+      throw err;
+    }
+  }
+
+  async listSessionChildren(
+    sessionId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    if (this.apiVersion === "v2") {
+      return [];
+    }
+    const raw = await this.requestJson(
+      `listSessionChildren(${sessionId})`,
+      "GET",
+      `/session/${encodeURIComponent(sessionId)}/children`,
+      { cwd, ...(signal ? { signal } : {}) },
+    );
+    return Array.isArray(raw) ? raw.filter(isRecord) : [];
+  }
+
+  async forkSession(
+    sessionId: string,
+    cwd: string,
+    options?: { readonly messageID?: string; readonly signal?: AbortSignal },
+  ): Promise<OpenCodeSession> {
+    if (this.apiVersion === "v2") {
+      throw new Error("OpenCode v2 does not support v1 session.fork");
+    }
+    const body: Record<string, unknown> = {};
+    if (options?.messageID) {
+      body.messageID = options.messageID;
+    }
+    const data = await this.requestJson(
+      `forkSession(${sessionId})`,
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/fork`,
+      {
+        cwd,
+        body,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      },
+    );
+    if (!isRecord(data) || !asString(data.id)) {
+      throw new Error(`OpenCode forkSession(${sessionId}) response missing id`);
+    }
+    return {
+      id: asString(data.id)!,
+      ...(asString(data.directory) ? { directory: asString(data.directory) } : {}),
+    };
+  }
+
+  async summarizeSession(
+    sessionId: string,
+    cwd: string,
+    body: {
+      readonly providerID: string;
+      readonly modelID: string;
+      readonly auto?: boolean;
+    },
+    options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
+  ): Promise<void> {
+    if (this.apiVersion === "v2") {
+      throw new Error("OpenCode v2 does not support v1 session.summarize");
+    }
+    await this.requestText(
+      `summarizeSession(${sessionId})`,
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/summarize`,
+      {
+        cwd,
+        body,
+        ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      },
+    );
+  }
+
+  async promptSync(
+    sessionId: string,
+    cwd: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    if (this.apiVersion === "v2") {
+      throw new Error("OpenCode v2 does not support v1 promptSync noReply");
+    }
+    const raw = await this.requestJson(
+      `promptSync(${sessionId})`,
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/message`,
+      {
+        cwd,
+        body,
+        ...(signal ? { signal } : {}),
+      },
+    );
+    return isRecord(raw) ? raw : {};
+  }
+
+  async deleteSession(sessionId: string, cwd: string, signal?: AbortSignal): Promise<void> {
+    const route =
+      this.apiVersion === "v2"
+        ? `/api/session/${encodeURIComponent(sessionId)}`
+        : `/session/${encodeURIComponent(sessionId)}`;
+    await this.requestText(
+      `deleteSession(${sessionId})`,
+      "DELETE",
+      route,
+      this.apiVersion === "v2"
+        ? { ...(signal ? { signal } : {}) }
+        : { cwd, ...(signal ? { signal } : {}) },
+    );
   }
 
   async createSession(
@@ -1240,6 +1461,7 @@ export class OpenCodeClient {
       readonly cwd?: string;
       readonly body?: unknown;
       readonly signal?: AbortSignal;
+      readonly timeoutMs?: number;
     } = {},
   ): Promise<{
     readonly ok: boolean;
@@ -1260,12 +1482,13 @@ export class OpenCodeClient {
       bodyStr = JSON.stringify(options.body);
     }
 
+    const effectiveTimeoutMs = Math.max(100, options.timeoutMs ?? this.requestTimeoutMs);
     const timeoutController = new AbortController();
     const timer = setTimeout(() => {
       timeoutController.abort(
-        new Error(`OpenCode ${operation} timed out after ${this.requestTimeoutMs}ms`),
+        new Error(`OpenCode ${operation} timed out after ${effectiveTimeoutMs}ms`),
       );
-    }, this.requestTimeoutMs);
+    }, effectiveTimeoutMs);
 
     const onExternalAbort = () => timeoutController.abort(options.signal?.reason);
     if (options.signal) {
@@ -1305,6 +1528,7 @@ export class OpenCodeClient {
       readonly cwd?: string;
       readonly body?: unknown;
       readonly signal?: AbortSignal;
+      readonly timeoutMs?: number;
     } = {},
   ): Promise<string> {
     const res = await this.fetchWithTimeout(operation, method, routePath, options);
