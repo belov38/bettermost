@@ -574,7 +574,16 @@ func TestDockerProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 	require.NoError(t, err)
 	envList, _ := prov.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
 	assert.Contains(t, envList, "BM_ANTIGRAVITY_CLI_CHANNEL=latest")
+	assert.Contains(t, envList, "BM_BACKGROUND_COMPACTION_ENABLED=false")
 	assert.Contains(t, envList, "BM_AUTO_UPDATE_PROVIDERS=false")
+
+	hs.EnableBackgroundCompaction = new(true)
+	cfgEnabled := DockerProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.True(t, cfgEnabled.BackgroundCompactionEnabled)
+	provEnabled, err := NewDockerProvisioner(cfgEnabled)
+	require.NoError(t, err)
+	envListEnabled, _ := provEnabled.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
+	assert.Contains(t, envListEnabled, "BM_BACKGROUND_COMPACTION_ENABLED=true")
 }
 
 func TestDockerProvisioner_AutoUpdateProvidersEnv(t *testing.T) {

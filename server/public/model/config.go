@@ -3223,6 +3223,7 @@ type HarnessSettings struct {
 	Enable                        *bool                     `access:"manage_system_write,cloud_restrictable"`
 	AccessMode                    *string                   `access:"manage_system_write,cloud_restrictable"`
 	EnableChannelMentions         *bool                     `access:"manage_system_write,cloud_restrictable"`
+	EnableBackgroundCompaction    *bool                     `access:"manage_system_write,cloud_restrictable"`
 	ProvisionerMode               *string                   `access:"manage_system_write,cloud_restrictable"`
 	RunnerImage                   *string                   `access:"manage_system_write,cloud_restrictable"`
 	DockerSocketPath              *string                   `access:"manage_system_write,cloud_restrictable"`
@@ -3284,6 +3285,9 @@ func (s *HarnessSettings) SetDefaults() {
 	}
 	if s.EnableChannelMentions == nil {
 		s.EnableChannelMentions = new(false)
+	}
+	if s.EnableBackgroundCompaction == nil {
+		s.EnableBackgroundCompaction = new(false)
 	}
 	if s.ProvisionerMode == nil {
 		s.ProvisionerMode = new("")

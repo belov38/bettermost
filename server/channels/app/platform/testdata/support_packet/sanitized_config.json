@@ -731,6 +731,7 @@
         "Enable": null,
         "AccessMode": null,
         "EnableChannelMentions": null,
+        "EnableBackgroundCompaction": null,
         "ProvisionerMode": null,
         "RunnerImage": null,
         "DockerSocketPath": null,

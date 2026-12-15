@@ -32,6 +32,7 @@ export interface RunnerConfig {
   readonly deltaFlushMs: number;
   readonly heartbeatMs: number;
   readonly allowInsecureWs: boolean;
+  readonly backgroundCompactionEnabled: boolean;
 }
 
 export function expandHomePath(rawPath: string): string {
@@ -207,6 +208,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
         : 0;
   const deltaFlushMs = parsePositiveInt(env, "HARNESS_DELTA_FLUSH_MS", 60)!;
   const heartbeatMs = parsePositiveInt(env, "HARNESS_HEARTBEAT_MS", 25_000)!;
+  const backgroundCompactionEnabled = parseBool(env, "BM_BACKGROUND_COMPACTION_ENABLED");
 
   return {
     bettermostUrl,
@@ -233,5 +235,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     deltaFlushMs,
     heartbeatMs,
     allowInsecureWs,
+    backgroundCompactionEnabled,
   };
 }

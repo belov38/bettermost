@@ -9,9 +9,14 @@ import { promisify } from "node:util";
 import { readManagedOpenCodeUpstreamIdsSync } from "../../core/authOwnership.js";
 import { hasListeningDescendantServer } from "../../core/backgroundServers.js";
 import type {
+  BackgroundCompactionUsage,
+  PreparedCompaction,
+} from "../../core/backgroundCompaction.js";
+import type {
   BackgroundWorkCheckParams,
   DriverAuthRuntimeConfig,
   DriverCapabilities,
+  DriverCompactionObserver,
   DriverEventListener,
   GenerateTitleParams,
   HarnessDriver,
@@ -56,12 +61,32 @@ import {
   type OpenCodeSseSubscription,
 } from "./client.js";
 import { buildOpenCodeChildEnv, resolveOpenCodeXdgDirs } from "./env.js";
+import {
+  encodeOpenCodeMessages,
+  hasOpenCodeAttachment,
+  isOpenCodeCompaction,
+  OPENCODE_COMPACTED_FROM,
+  OPENCODE_OUTPUT_TOKEN_MAX,
+  openCodeAutoCompactThreshold,
+  openCodeCompactionCutIndex,
+  openCodeCopySummary,
+  openCodeForkContent,
+  openCodeMessageComplete,
+  openCodeSnapshot,
+  openCodeTokenEstimate,
+  parseOpenCodeMessagesWithParts,
+  renderOpenCodeCompactionTail,
+  type OpenCodeCompactionConfig,
+  type OpenCodeMessageWithParts,
+  type OpenCodeModelLimit,
+} from "./opencodePreparedCompaction.js";
 import { OpenCodeServerOwner } from "./serverOwner.js";
 
 const execFileAsync = promisify(execFile);
 
 const CLI_VERSION_TIMEOUT_MS = 5_000;
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = 2_000;
+const DEFAULT_OPENCODE_COMPACTION_TIMEOUT_MS = 20 * 60_000;
 const MODEL_REFRESH_TIMEOUT_MS = 5_000;
 const DEFAULT_MODEL_SETTLE_TIMEOUT_MS = 2_000;
 const DEFAULT_SHELL_POLL_INTERVAL_MS = 1_500;
@@ -144,6 +169,7 @@ export const OPENCODE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsReasoning: true,
   supportsResume: true,
   supportsAttachments: true,
+  supportsBackgroundCompaction: true,
   runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   interactionModes: ["default", "plan"],
 };
@@ -156,6 +182,8 @@ export interface OpenCodeDriverOptions {
   readonly serverUrl?: string;
   readonly opencodeHome?: string;
   readonly startTimeoutMs?: number;
+  readonly backgroundCompactionEnabled?: boolean;
+  readonly compactionTimeoutMs?: number;
   readonly modelSettleTimeoutMs?: number;
   readonly shellPollIntervalMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -245,6 +273,7 @@ interface ActiveOpenCodeTurn {
   readonly threadId: string;
   readonly cwd: string;
   model?: string;
+  readonly reasoningEffort?: string;
   nativeThreadId?: string;
   settled: boolean;
   settlingCompletion: boolean;
@@ -258,6 +287,7 @@ interface ActiveOpenCodeTurn {
   autoApproveReply?: "once" | "always";
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
+  nativeCompactionObserved: boolean;
   stepUsageCounter: number;
   lastStepTokens?: RawStepTokens;
   latestContextUsage?: OpenCodeContextUsage;
@@ -292,6 +322,21 @@ interface SseChannelState {
   isGlobal: boolean;
   readonly abortController: AbortController;
   readonly subscription: OpenCodeSseSubscription;
+}
+
+interface DirectoryCompactionMetadata {
+  configLoaded: boolean;
+  compaction: OpenCodeCompactionConfig | undefined;
+  autoShareEnabled: boolean;
+  modelLimitsLoaded: boolean;
+  readonly modelLimits: Map<string, OpenCodeModelLimit>;
+}
+
+interface OwnedOpenCodeCopy {
+  readonly cwd: string;
+  state: "ready" | "discard" | "abort";
+  snapshot: string;
+  summaryId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1139,6 +1184,7 @@ export class OpenCodeDriver implements HarnessDriver {
   private readonly workspaceRoot: string;
   private readonly externalServerUrl?: string;
   private readonly opencodeHome?: string;
+  private readonly compactionTimeoutMs: number;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly hasListeningDescendantServerImpl: typeof hasListeningDescendantServer;
@@ -1148,6 +1194,13 @@ export class OpenCodeDriver implements HarnessDriver {
   private readonly serverOwner: OpenCodeServerOwner;
 
   private listener: DriverEventListener | undefined;
+  private compactionObserver: DriverCompactionObserver | undefined;
+  private backgroundCompactionEnabled: boolean;
+  private compactionMetadataByClient = new WeakMap<
+    OpenCodeClient,
+    Map<string, DirectoryCompactionMetadata>
+  >();
+  private readonly ownedCopies = new Map<string, OwnedOpenCodeCopy>();
   private contextUsageListener: ((update: OpenCodeContextUsageUpdate) => void) | undefined;
   private useGlobalSse = false;
   private activeProbes = 0;
@@ -1176,6 +1229,11 @@ export class OpenCodeDriver implements HarnessDriver {
     this.workspaceRoot = options.workspaceRoot;
     this.externalServerUrl = options.serverUrl?.trim().replace(/\/+$/, "") || undefined;
     this.opencodeHome = options.opencodeHome;
+    this.backgroundCompactionEnabled = options.backgroundCompactionEnabled ?? false;
+    this.compactionTimeoutMs = Math.max(
+      500,
+      options.compactionTimeoutMs ?? DEFAULT_OPENCODE_COMPACTION_TIMEOUT_MS,
+    );
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
     this.hasListeningDescendantServerImpl =
@@ -1209,6 +1267,629 @@ export class OpenCodeDriver implements HarnessDriver {
 
   setEventListener(listener: DriverEventListener): void {
     this.listener = listener;
+  }
+
+  setCompactionObserver(observer: DriverCompactionObserver): void {
+    this.compactionObserver = observer;
+  }
+
+  setBackgroundCompactionEnabled(enabled: boolean): void {
+    this.backgroundCompactionEnabled = enabled;
+  }
+
+  async getCompactionThreshold(params: {
+    readonly threadId: string;
+    readonly nativeThreadId: string;
+    readonly model?: string;
+    readonly cwd?: string;
+  }): Promise<number | undefined> {
+    if (!this.backgroundCompactionEnabled || !params.model) {
+      return undefined;
+    }
+    const conn = this.serverOwner.getRunningConnection();
+    if (!conn || conn.apiVersion !== "v1") {
+      return undefined;
+    }
+    const cwd = params.cwd ?? this.workspaceRoot;
+    await this.ensureCompactionMetadata(conn.client, cwd);
+    return this.computeAutoCompactThreshold(conn.client, cwd, params.model);
+  }
+
+  /**
+   * Forks an OpenCode 1.x session at its latest completed step and summarizes the fork
+   * in the background without disturbing the active turn. OpenCode 2.x returns null.
+   */
+  async prepareBackgroundCompaction(params: {
+    readonly threadId: string;
+    readonly sourceNativeThreadId: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+    readonly signal?: AbortSignal;
+  }): Promise<PreparedCompaction | null> {
+    if (!this.backgroundCompactionEnabled || params.signal?.aborted) {
+      return null;
+    }
+    const conn = this.serverOwner.getRunningConnection();
+    if (!conn || conn.apiVersion !== "v1") {
+      return null;
+    }
+    const parsedModel = parseModelSlug(params.model);
+    if (!parsedModel) {
+      return null;
+    }
+    const client = conn.client;
+    const sourceId = params.sourceNativeThreadId;
+
+    // Never fork a background compaction session if OpenCode auto-share is enabled (or cannot be
+    // verified disabled) — `forkSession` creates a root session that OpenCode would auto-publish.
+    const serverConfig = await this.refreshServerConfigForDirectory(
+      client,
+      params.cwd,
+      params.signal,
+    );
+    if (!serverConfig || serverConfig.autoShareEnabled) {
+      return null;
+    }
+
+    const session = await client.getSessionFull(sourceId, params.cwd, params.signal);
+    if (session.revert !== undefined) {
+      return null;
+    }
+
+    const rawMessages = await client.getSessionMessages(sourceId, params.cwd, params.signal);
+    const messages = parseOpenCodeMessagesWithParts(rawMessages);
+    if (!messages) {
+      return null;
+    }
+    const cutIndex = openCodeCompactionCutIndex(messages);
+    if (cutIndex < 0) {
+      return null;
+    }
+    const before = messages[cutIndex + 1]?.info.id;
+    const prefix = messages.slice(0, cutIndex + 1);
+    const cutPoint = openCodeSnapshot(prefix);
+    const matchesCut = (fork: ReadonlyArray<OpenCodeMessageWithParts>) =>
+      fork.length === prefix.length && openCodeForkContent(fork) === openCodeForkContent(prefix);
+
+    const forked = await client.forkSession(sourceId, params.cwd, {
+      ...(before ? { messageID: before } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    if (!forked.id || forked.id === sourceId) {
+      return null;
+    }
+
+    const preparedBase: PreparedCompaction = {
+      nativeThreadId: forked.id,
+      sourceNativeThreadId: sourceId,
+      cutPoint,
+    };
+
+    let forkSnapshot: string | undefined;
+    try {
+      const forkRaw = await client.getSessionMessages(forked.id, params.cwd, params.signal);
+      const forkMessages = parseOpenCodeMessagesWithParts(forkRaw);
+      if (!forkMessages || !matchesCut(forkMessages)) {
+        throw new Error("OpenCode forked copy does not match cut point");
+      }
+      forkSnapshot = openCodeSnapshot(forkMessages);
+
+      await client.summarizeSession(
+        forked.id,
+        params.cwd,
+        { ...parsedModel, auto: false },
+        {
+          ...(params.signal ? { signal: params.signal } : {}),
+          timeoutMs: this.compactionTimeoutMs,
+        },
+      );
+
+      const compactedRaw = await client.getSessionMessages(forked.id, params.cwd, params.signal);
+      const compacted = parseOpenCodeMessagesWithParts(compactedRaw);
+      const summary = compacted ? openCodeCopySummary(compacted, cutIndex) : undefined;
+      if (
+        !compacted ||
+        !summary ||
+        encodeOpenCodeMessages(compacted.slice(0, forkMessages.length)) !==
+          encodeOpenCodeMessages(forkMessages)
+      ) {
+        throw new Error("OpenCode did not produce a valid summary on the compaction fork");
+      }
+
+      this.ownedCopies.set(forked.id, {
+        cwd: params.cwd,
+        state: "ready",
+        snapshot: openCodeSnapshot(compacted),
+      });
+
+      const afterTokenCount =
+        typeof summary.tokens?.output === "number" && summary.tokens.output > 0
+          ? Math.round(summary.tokens.output)
+          : undefined;
+      return {
+        ...preparedBase,
+        ...(afterTokenCount !== undefined ? { afterTokenCount } : {}),
+      };
+    } catch (err) {
+      await this.cleanupAbandonedCopy(client, preparedBase, params.cwd, prefix, forkSnapshot, matchesCut);
+      throw err;
+    }
+  }
+
+  /**
+   * Appends any completed source turns after `cutPoint` as a synthetic `noReply: true`
+   * user message onto the compacted OpenCode 1.x fork and adopts the fork session ID.
+   */
+  async applyPreparedCompaction(params: {
+    readonly threadId: string;
+    readonly sourceNativeThreadId: string;
+    readonly prepared: PreparedCompaction;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+  }): Promise<{ readonly nativeThreadId: string } | null> {
+    const conn = this.serverOwner.getRunningConnection();
+    if (!conn || conn.apiVersion !== "v1") {
+      return null;
+    }
+    const { sourceNativeThreadId: sourceId, prepared, cwd } = params;
+    const owned = this.ownedCopies.get(prepared.nativeThreadId);
+    if (!owned || owned.state !== "ready") {
+      return null;
+    }
+    const parsedModel = parseModelSlug(params.model);
+    if (!parsedModel || !sourceId || sourceId !== prepared.sourceNativeThreadId) {
+      return null;
+    }
+    if (this.activeTurnsBySessionId.has(sourceId)) {
+      return null;
+    }
+
+    const client = conn.client;
+    const sourceSession = await client.getSessionFull(sourceId, cwd);
+    if (sourceSession.revert !== undefined) {
+      return null;
+    }
+
+    const sourceRaw = await client.getSessionMessages(sourceId, cwd);
+    const sourceMessages = parseOpenCodeMessagesWithParts(sourceRaw);
+    const original = await this.readOwnedCopy(client, prepared, owned);
+    if (!sourceMessages || !original) {
+      return null;
+    }
+
+    const copyMessages = original.messages;
+    const cutIndex = copyMessages.length - 3;
+    if (cutIndex < 0 || openCodeSnapshot(sourceMessages.slice(0, cutIndex + 1)) !== prepared.cutPoint) {
+      return null;
+    }
+    const summary = openCodeCopySummary(copyMessages, cutIndex);
+    if (!summary) {
+      return null;
+    }
+
+    const tail = sourceMessages.slice(cutIndex + 1);
+    if (
+      tail.some(
+        (message) =>
+          !openCodeMessageComplete(message) ||
+          isOpenCodeCompaction(message) ||
+          hasOpenCodeAttachment(message) ||
+          (message.info.role === "user" &&
+            message.info.model !== undefined &&
+            (message.info.model.providerID !== parsedModel.providerID ||
+              message.info.model.modelID !== parsedModel.modelID)),
+      )
+    ) {
+      return null;
+    }
+
+    const keptFrom = copyMessages[cutIndex + 1]?.parts.find(
+      (part) => part.type === "compaction" && typeof part.tail_start_id === "string",
+    )?.tail_start_id;
+    const keptIndex =
+      keptFrom !== undefined
+        ? copyMessages.findIndex((message) => message.info.id === keptFrom)
+        : -1;
+    if (keptFrom !== undefined && (keptIndex < 0 || keptIndex > cutIndex)) {
+      return null;
+    }
+    const kept = keptIndex < 0 ? [] : copyMessages.slice(keptIndex, cutIndex + 1);
+    if (kept.some(hasOpenCodeAttachment)) {
+      return null;
+    }
+
+    const tailText = renderOpenCodeCompactionTail(tail);
+    const text =
+      tailText.length === 0
+        ? "The conversation continued after the summary above with nothing new."
+        : `The conversation continued after the summary above. What happened since, in order:\n\n${tailText}`;
+
+    await this.ensureCompactionMetadata(client, cwd);
+    const threshold = params.model
+      ? this.computeAutoCompactThreshold(client, cwd, params.model)
+      : undefined;
+    const summaryOut = summary.tokens?.output ?? 0;
+    if (
+      threshold === undefined ||
+      summaryOut +
+        openCodeTokenEstimate(renderOpenCodeCompactionTail(kept)) +
+        openCodeTokenEstimate(text) >=
+        threshold
+    ) {
+      return null;
+    }
+
+    const sourceMeta = {
+      id: sourceId,
+      count: sourceMessages.length,
+      snapshot: openCodeSnapshot(sourceMessages),
+    };
+    const tailLink = encodeOpenCodeMessages(sourceMeta);
+    const lastUserAgent = [...sourceMessages]
+      .reverse()
+      .find((m) => m.info.role === "user")?.info.agent;
+
+    // Omit `messageID` so OpenCode assigns a native ascending ID (preventing lexicographical
+    // inversion against later `msg_0...` IDs when a subsequent compaction forks this session).
+    const promptRes = await client.promptSync(prepared.nativeThreadId, cwd, {
+      model: parsedModel,
+      ...(lastUserAgent ? { agent: lastUserAgent } : {}),
+      noReply: true,
+      parts: [
+        {
+          type: "text",
+          synthetic: true,
+          text,
+          metadata: { [OPENCODE_COMPACTED_FROM]: sourceMeta },
+        },
+      ],
+    });
+    const tailMessageId =
+      asString(isRecord(promptRes.info) ? promptRes.info.id : undefined) ??
+      asString(promptRes.id);
+    if (!tailMessageId) {
+      return null;
+    }
+
+    const verifiedCopy = await this.readOwnedCopy(client, prepared, owned, {
+      id: tailMessageId,
+      text,
+      source: tailLink,
+    });
+    if (!verifiedCopy) {
+      return null;
+    }
+
+    // Re-check source session was not modified or reverted while appending tail.
+    const [sourceSessionNow, sourceNowRaw] = await Promise.all([
+      client.getSessionFull(sourceId, cwd),
+      client.getSessionMessages(sourceId, cwd),
+    ]);
+    const sourceNow = parseOpenCodeMessagesWithParts(sourceNowRaw);
+    if (
+      sourceSessionNow.revert !== undefined ||
+      !sourceNow ||
+      openCodeSnapshot(sourceNow) !== sourceMeta.snapshot ||
+      this.activeTurnsBySessionId.has(sourceId)
+    ) {
+      return null;
+    }
+
+    // Committed fork is now live conversation history; never auto-delete it.
+    this.ownedCopies.delete(prepared.nativeThreadId);
+    return { nativeThreadId: prepared.nativeThreadId };
+  }
+
+  /**
+   * Safely deletes an unused OpenCode 1.x compaction fork after verifying ownership and zero children.
+   */
+  async discardPreparedCompaction(
+    prepared: PreparedCompaction,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!prepared.nativeThreadId || prepared.nativeThreadId === prepared.sourceNativeThreadId) {
+      return;
+    }
+    const owned = this.ownedCopies.get(prepared.nativeThreadId);
+    if (!owned) {
+      return;
+    }
+    if (owned.state === "ready") {
+      owned.state = "discard";
+    }
+    const conn = this.serverOwner.getRunningConnection();
+    if (!conn || conn.apiVersion !== "v1") {
+      this.ownedCopies.delete(prepared.nativeThreadId);
+      return;
+    }
+    const client = conn.client;
+    try {
+      const verified = await this.readOwnedCopy(client, prepared, owned, undefined, signal);
+      if (!verified) {
+        this.ownedCopies.delete(prepared.nativeThreadId);
+        return;
+      }
+      if (owned.state === "abort") {
+        await client.abortSession(prepared.nativeThreadId, owned.cwd, signal).catch(() => {});
+        const stopped = await this.readOwnedCopy(client, prepared, owned, undefined, signal);
+        if (!stopped) {
+          this.ownedCopies.delete(prepared.nativeThreadId);
+          return;
+        }
+        owned.state = "discard";
+        owned.snapshot = openCodeSnapshot(stopped.messages);
+      }
+      await client.deleteSession(prepared.nativeThreadId, owned.cwd, signal);
+      this.ownedCopies.delete(prepared.nativeThreadId);
+    } catch (err) {
+      this.log?.("warn", "Failed to delete unused OpenCode compaction fork", {
+        nativeThreadId: prepared.nativeThreadId,
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+    }
+  }
+
+  private clearCompactionMetadataCache(): void {
+    this.compactionMetadataByClient = new WeakMap();
+  }
+
+  private getOrCreateCompactionMetadata(
+    client: OpenCodeClient,
+    cwd: string,
+  ): DirectoryCompactionMetadata {
+    let byDir = this.compactionMetadataByClient.get(client);
+    if (!byDir) {
+      byDir = new Map();
+      this.compactionMetadataByClient.set(client, byDir);
+    }
+    const key = normalizeDirectoryKey(cwd);
+    let entry = byDir.get(key);
+    if (!entry) {
+      entry = {
+        configLoaded: false,
+        compaction: undefined,
+        autoShareEnabled: false,
+        modelLimitsLoaded: false,
+        modelLimits: new Map(),
+      };
+      byDir.set(key, entry);
+    }
+    return entry;
+  }
+
+  private async refreshServerConfigForDirectory(
+    client: OpenCodeClient,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly compaction?: OpenCodeCompactionConfig; readonly autoShareEnabled: boolean } | undefined> {
+    const entry = this.getOrCreateCompactionMetadata(client, cwd);
+    try {
+      const cfg = await client.getServerConfig(cwd, signal);
+      entry.compaction = cfg.compaction;
+      entry.autoShareEnabled = cfg.autoShareEnabled;
+      entry.configLoaded = true;
+      return cfg;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async ensureCompactionMetadata(client: OpenCodeClient, cwd: string): Promise<void> {
+    const entry = this.getOrCreateCompactionMetadata(client, cwd);
+    if (!entry.configLoaded) {
+      await this.refreshServerConfigForDirectory(client, cwd);
+    }
+    if (!entry.modelLimitsLoaded) {
+      try {
+        const limits = await client.listModelLimits(cwd);
+        entry.modelLimits.clear();
+        for (const [key, limit] of limits.entries()) {
+          entry.modelLimits.set(key, limit);
+        }
+        entry.modelLimitsLoaded = true;
+      } catch {
+        // Retry on next lookup
+      }
+    }
+  }
+
+  private computeAutoCompactThreshold(
+    client: OpenCodeClient,
+    cwd: string,
+    model: string,
+  ): number | undefined {
+    const entry = this.compactionMetadataByClient.get(client)?.get(normalizeDirectoryKey(cwd));
+    const limit = entry?.modelLimits.get(model.trim());
+    if (!limit) {
+      return undefined;
+    }
+    const envCap = this.externalServerUrl
+      ? undefined
+      : Number.parseInt(
+          (this.baseEnv ?? process.env).OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX ?? "",
+          10,
+        );
+    return openCodeAutoCompactThreshold({
+      limit,
+      compaction: entry?.compaction,
+      outputTokenMax: envCap && Number.isFinite(envCap) && envCap > 0 ? envCap : OPENCODE_OUTPUT_TOKEN_MAX,
+    });
+  }
+
+  private async readOwnedCopy(
+    client: OpenCodeClient,
+    prepared: PreparedCompaction,
+    owned: OwnedOpenCodeCopy,
+    tail?: { readonly id: string; readonly text: string; readonly source: string },
+    signal?: AbortSignal,
+  ): Promise<{ readonly session: Record<string, unknown>; readonly messages: OpenCodeMessageWithParts[] } | undefined> {
+    const id = prepared.nativeThreadId;
+    const [session, rawMessages, children] = await Promise.all([
+      client.getSessionFull(id, owned.cwd, signal),
+      client.getSessionMessages(id, owned.cwd, signal),
+      client.listSessionChildren(id, owned.cwd, signal),
+    ]);
+    const messages = parseOpenCodeMessagesWithParts(rawMessages);
+    if (!messages || session.revert !== undefined || children.length !== 0) {
+      return undefined;
+    }
+    if (tail !== undefined) {
+      const last = messages.at(-1);
+      const part = last?.parts[0];
+      if (
+        last?.info.id !== tail.id ||
+        last.info.role !== "user" ||
+        last.parts.length !== 1 ||
+        part?.type !== "text" ||
+        !part.synthetic ||
+        part.ignored ||
+        part.text !== tail.text ||
+        encodeOpenCodeMessages(part.metadata?.[OPENCODE_COMPACTED_FROM] ?? null) !== tail.source
+      ) {
+        return undefined;
+      }
+    }
+    let before = tail === undefined ? messages : messages.slice(0, -1);
+    if (owned.state === "abort") {
+      const last = messages.at(-1)?.info;
+      if (last?.role === "assistant") {
+        if (
+          !last.summary ||
+          last.parentID !== messages.at(-2)?.info.id ||
+          (owned.summaryId !== undefined && last.id !== owned.summaryId)
+        ) {
+          return undefined;
+        }
+        owned.summaryId ??= last.id;
+        before = messages.slice(0, -1);
+      } else if (owned.summaryId !== undefined) {
+        return undefined;
+      }
+    }
+    if (openCodeSnapshot(before) !== owned.snapshot) {
+      const summary = messages.at(-1)?.info;
+      const request = before.at(-1);
+      const part = request?.parts[0];
+      const prefix = before.slice(0, -1);
+      if (
+        owned.state !== "abort" ||
+        summary?.role !== "assistant" ||
+        summary.time?.completed === undefined ||
+        request?.parts.length !== 1 ||
+        part?.type !== "compaction" ||
+        !prefix.some(({ info }) => info.id === part.tail_start_id)
+      ) {
+        return undefined;
+      }
+      const originalPart = { ...part };
+      delete (originalPart as { tail_start_id?: string }).tail_start_id;
+      if (openCodeSnapshot([...prefix, { ...request, parts: [originalPart] }]) !== owned.snapshot) {
+        return undefined;
+      }
+    }
+    if (tail !== undefined) {
+      owned.snapshot = openCodeSnapshot(messages);
+    }
+    return { session, messages };
+  }
+
+  private async cleanupAbandonedCopy(
+    client: OpenCodeClient,
+    prepared: PreparedCompaction,
+    cwd: string,
+    prefix: ReadonlyArray<OpenCodeMessageWithParts>,
+    forkSnapshot: string | undefined,
+    matchesCut: (fork: ReadonlyArray<OpenCodeMessageWithParts>) => boolean,
+  ): Promise<void> {
+    try {
+      const raw = await client.getSessionMessages(prepared.nativeThreadId, cwd);
+      const messages = parseOpenCodeMessagesWithParts(raw);
+      if (!messages) {
+        return;
+      }
+      if (forkSnapshot === undefined) {
+        if (!matchesCut(messages)) return;
+      } else {
+        if (openCodeSnapshot(messages.slice(0, prefix.length)) !== forkSnapshot) return;
+        const extra = messages.slice(prefix.length);
+        if (extra.length > 0) {
+          const [request, summary] = extra;
+          if (
+            extra.length > 2 ||
+            request?.info.role !== "user" ||
+            request.parts.length !== 1 ||
+            request.parts[0]?.type !== "compaction" ||
+            request.parts[0].auto ||
+            (summary &&
+              (summary.info.role !== "assistant" ||
+                !summary.info.summary ||
+                summary.info.parentID !== request.info.id))
+          ) {
+            return;
+          }
+        }
+      }
+      const summary = messages[prefix.length + 1];
+      if (messages.length > prefix.length && (!summary || !openCodeMessageComplete(summary))) {
+        this.ownedCopies.set(prepared.nativeThreadId, {
+          cwd,
+          state: "abort",
+          snapshot: openCodeSnapshot(messages.slice(0, prefix.length + 1)),
+          ...(summary?.info.id ? { summaryId: summary.info.id } : {}),
+        });
+      } else {
+        this.ownedCopies.set(prepared.nativeThreadId, {
+          cwd,
+          state: "discard",
+          snapshot: openCodeSnapshot(messages),
+        });
+      }
+      await this.discardPreparedCompaction(prepared);
+    } catch {
+      // Best-effort cleanup of abandoned fork
+    }
+  }
+
+  private reportV1StepUsage(ctx: ActiveOpenCodeTurn, rawTokens: unknown): void {
+    if (!this.backgroundCompactionEnabled || ctx.nativeCompactionObserved || !ctx.nativeThreadId) {
+      return;
+    }
+    const conn = this.serverOwner.getRunningConnection();
+    if (!conn || conn.apiVersion !== "v1" || !isRecord(rawTokens)) {
+      return;
+    }
+    const input = typeof rawTokens.input === "number" ? rawTokens.input : 0;
+    const output = typeof rawTokens.output === "number" ? rawTokens.output : 0;
+    const cache = isRecord(rawTokens.cache) ? rawTokens.cache : undefined;
+    const cacheRead = typeof cache?.read === "number" ? cache.read : 0;
+    const cacheWrite = typeof cache?.write === "number" ? cache.write : 0;
+    const inputTokens = Math.max(0, input + cacheRead + cacheWrite);
+    const outputTokens = Math.max(0, output);
+    const usedTokens = inputTokens + outputTokens;
+    if (usedTokens <= 0) {
+      return;
+    }
+    const threshold = ctx.model
+      ? this.computeAutoCompactThreshold(conn.client, ctx.cwd, ctx.model)
+      : undefined;
+    const usage: BackgroundCompactionUsage = {
+      usedTokens,
+      inputTokens,
+      outputTokens,
+      ...(threshold !== undefined ? { autoCompactThreshold: threshold } : {}),
+    };
+    this.compactionObserver?.onTokenUsage({
+      threadId: ctx.threadId,
+      runId: ctx.runId,
+      driverKind: "opencode",
+      nativeThreadId: ctx.nativeThreadId,
+      ...(ctx.model ? { model: ctx.model } : {}),
+      ...(ctx.reasoningEffort ? { reasoningEffort: ctx.reasoningEffort } : {}),
+      cwd: ctx.cwd,
+      usage,
+    });
   }
 
   setContextUsageListener(
@@ -1607,6 +2288,9 @@ export class OpenCodeDriver implements HarnessDriver {
       this.stopAllBackgroundShells();
       this.clearModelCatalogCache();
       this.useGlobalSse = false;
+      this.clearCompactionMetadataCache();
+      this.ownedCopies.clear();
+      this.compactionObserver?.onSessionReset?.({ driverKind: "opencode" });
       return this.serverOwner.stopIdle(handle);
     })().finally(() => {
       if (this.idleReleasePromise === task) {
@@ -1668,6 +2352,9 @@ export class OpenCodeDriver implements HarnessDriver {
     if (this.externalServerUrl) {
       return;
     }
+    this.clearCompactionMetadataCache();
+    this.ownedCopies.clear();
+    this.compactionObserver?.onSessionReset?.({ driverKind: "opencode" });
     for (const channel of this.sseChannelsByKey.values()) {
       channel.abortController.abort();
       channel.subscription.close();
@@ -1751,6 +2438,7 @@ export class OpenCodeDriver implements HarnessDriver {
       threadId: params.threadId,
       cwd: params.cwd,
       ...(params.model ? { model: params.model } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       settled: false,
       settlingCompletion: false,
       startedEmitted: false,
@@ -1759,6 +2447,7 @@ export class OpenCodeDriver implements HarnessDriver {
       activitySeq: 0,
       interruptRequested: false,
       recoveredFromLostSession: false,
+      nativeCompactionObserved: false,
       stepUsageCounter: 0,
       usageByKey: new Map(),
       messageRoles: new Map(),
@@ -2302,74 +2991,106 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     // Reject pending requests & abort active sessions on the server (critical for external servers!) BEFORE clearing state (#7)
     const conn = this.serverOwner.getRunningConnection();
+    const remainingCopies = [...this.ownedCopies.keys()];
     const activeTurns = [...this.activeTurnsByRunId.values()];
 
-    if (activeTurns.length > 0) {
-      // Run pending-request expiry and session abort CONCURRENTLY with independent timeouts
-      // so a slow/stalled reject endpoint never starves abortSession (#6)
-      await Promise.allSettled(
-        activeTurns.map(async (ctx) => {
-          ctx.interruptRequested = true;
-          ctx.interruptReason = "driver_shutdown";
-          if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
-            ctx.promptAbortController.abort(new Error("driver_shutdown"));
-          }
-
-          const expireTask = (async () => {
+    // Run bounded fork cleanup concurrently with active-turn cleanup so a stalled fork
+    // history/delete request never delays pending-request rejection or active-session abort,
+    // while keeping the OpenCode server available until both paths settle or hit their deadlines.
+    const forkCleanupTask =
+      remainingCopies.length > 0
+        ? (async () => {
             const ac = new AbortController();
             const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
             try {
-              await this.expirePendingRequestsForRun(
-                ctx.runId,
-                "driver_shutdown",
-                conn?.client,
-                ac.signal,
+              await Promise.allSettled(
+                remainingCopies.map((copyId) =>
+                  this.discardPreparedCompaction(
+                    {
+                      nativeThreadId: copyId,
+                      sourceNativeThreadId: "",
+                      cutPoint: "",
+                    },
+                    ac.signal,
+                  ),
+                ),
               );
             } finally {
               clearTimeout(timer);
             }
-          })();
+          })()
+        : Promise.resolve();
 
-          const abortTask =
-            conn && ctx.nativeThreadId
-              ? (async () => {
-                  const ac = new AbortController();
-                  const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
-                  try {
-                    await conn.client
-                      .abortSession(ctx.nativeThreadId!, ctx.cwd, ac.signal)
-                      .catch(() => {});
-                  } finally {
-                    clearTimeout(timer);
-                  }
-                })()
-              : Promise.resolve();
+    const activeTurnsCleanupTask =
+      activeTurns.length > 0
+        ? Promise.allSettled(
+            activeTurns.map(async (ctx) => {
+              ctx.interruptRequested = true;
+              ctx.interruptReason = "driver_shutdown";
+              if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
+                ctx.promptAbortController.abort(new Error("driver_shutdown"));
+              }
 
-          const mcpCleanupTask =
-            conn && ctx.mcpRegistration
-              ? (async () => {
-                  const reg = ctx.mcpRegistration!;
-                  ctx.mcpRegistration = undefined;
-                  if (this.mcpGenerationByKey.get(reg.key) !== reg.generation) {
-                    return;
-                  }
-                  this.mcpGenerationByKey.delete(reg.key);
-                  const ac = new AbortController();
-                  const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
-                  try {
-                    await conn.client
-                      .disconnectMcpServer(reg.cwd, reg.serverName, ac.signal)
-                      .catch(() => {});
-                  } finally {
-                    clearTimeout(timer);
-                  }
-                })()
-              : Promise.resolve();
+              const expireTask = (async () => {
+                const ac = new AbortController();
+                const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                try {
+                  await this.expirePendingRequestsForRun(
+                    ctx.runId,
+                    "driver_shutdown",
+                    conn?.client,
+                    ac.signal,
+                  );
+                } finally {
+                  clearTimeout(timer);
+                }
+              })();
 
-          await Promise.allSettled([expireTask, abortTask, mcpCleanupTask]);
-        }),
-      );
-    }
+              const abortTask =
+                conn && ctx.nativeThreadId
+                  ? (async () => {
+                      const ac = new AbortController();
+                      const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                      try {
+                        await conn.client
+                          .abortSession(ctx.nativeThreadId!, ctx.cwd, ac.signal)
+                          .catch(() => {});
+                      } finally {
+                        clearTimeout(timer);
+                      }
+                    })()
+                  : Promise.resolve();
+
+              const mcpCleanupTask =
+                conn && ctx.mcpRegistration
+                  ? (async () => {
+                      const reg = ctx.mcpRegistration!;
+                      ctx.mcpRegistration = undefined;
+                      if (this.mcpGenerationByKey.get(reg.key) !== reg.generation) {
+                        return;
+                      }
+                      this.mcpGenerationByKey.delete(reg.key);
+                      const ac = new AbortController();
+                      const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                      try {
+                        await conn.client
+                          .disconnectMcpServer(reg.cwd, reg.serverName, ac.signal)
+                          .catch(() => {});
+                      } finally {
+                        clearTimeout(timer);
+                      }
+                    })()
+                  : Promise.resolve();
+
+              await Promise.allSettled([expireTask, abortTask, mcpCleanupTask]);
+            }),
+          )
+        : Promise.resolve();
+
+    await Promise.allSettled([forkCleanupTask, activeTurnsCleanupTask]);
+
+    this.ownedCopies.clear();
+    this.clearCompactionMetadataCache();
 
     this.closeAllSseChannels();
     this.stopAllBackgroundShells();
@@ -3001,6 +3722,9 @@ export class OpenCodeDriver implements HarnessDriver {
     this.closeAllSseChannels();
     this.clearModelCatalogCache();
     this.useGlobalSse = false;
+    this.clearCompactionMetadataCache();
+    this.ownedCopies.clear();
+    this.compactionObserver?.onSessionReset?.({ driverKind: "opencode" });
 
     const orphaned = [...this.activeTurnsByRunId.values()];
     for (const ctx of orphaned) {
@@ -3237,12 +3961,24 @@ export class OpenCodeDriver implements HarnessDriver {
           if (!ctx.model && providerId && modelId) {
             ctx.model = `${providerId}/${modelId}`;
           }
+          if (info.summary === true) {
+            ctx.nativeCompactionObserved = true;
+            this.compactionObserver?.onNativeCompaction({
+              threadId: ctx.threadId,
+              runId: ctx.runId,
+              driverKind: "opencode",
+              nativeThreadId: sessionId,
+            });
+          }
           this.recordStepUsage(
             ctx,
             sessionId,
             msgId ?? `msg_${++ctx.stepUsageCounter}`,
             info.tokens,
           );
+          if (info.tokens !== undefined) {
+            this.reportV1StepUsage(ctx, info.tokens);
+          }
         }
         return;
       }
@@ -3345,6 +4081,37 @@ export class OpenCodeDriver implements HarnessDriver {
                 summary: fullText,
               },
             });
+          }
+          return;
+        }
+
+        if (partType === "compaction") {
+          ctx.nativeCompactionObserved = true;
+          this.compactionObserver?.onNativeCompaction({
+            threadId: ctx.threadId,
+            runId: ctx.runId,
+            driverKind: "opencode",
+            nativeThreadId: sessionId,
+          });
+          this.emit({
+            kind: "item.upsert",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: sessionId,
+            data: {
+              native_item_id: partId,
+              kind: "annotation" satisfies AgentTurnItemKind,
+              status: "running" satisfies AgentTurnItemStatus,
+              title: "Compacting context",
+              payload: { kind: "compaction" },
+            },
+          });
+          return;
+        }
+
+        if (partType === "step-finish") {
+          if (part.tokens !== undefined) {
+            this.reportV1StepUsage(ctx, part.tokens);
           }
           return;
         }

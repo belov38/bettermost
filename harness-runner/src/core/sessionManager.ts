@@ -5,6 +5,7 @@ import {
   formatAttachedFilesPromptBlock,
   materializeTurnAttachments,
 } from "./attachments.js";
+import { BackgroundCompactionCoordinator } from "./backgroundCompaction.js";
 import { DeltaCoalescer } from "./deltaCoalescer.js";
 import {
   toWireProviderInstance,
@@ -40,6 +41,7 @@ export interface SessionManagerOptions {
   readonly workspaceRoot: string;
   readonly stateDir?: string;
   readonly allowInsecureHttp?: boolean;
+  readonly backgroundCompactionEnabled?: boolean;
   readonly fetchImpl?: typeof fetch;
   readonly deltaFlushMs: number;
   readonly idleSessionTtlMs?: number;
@@ -65,6 +67,8 @@ interface ActiveRunEntry {
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: string[];
   accumulatedText: string;
+  compactedFromNativeThreadId?: string;
+  compactionAfterTokenCount?: number;
   releaseGatePermit?: () => void;
 }
 
@@ -119,6 +123,7 @@ export class SessionManager {
   private readonly sink: RunnerEventSink;
   private readonly coalescer: DeltaCoalescer;
   private readonly providerAuthManager: ProviderAuthManager;
+  private readonly backgroundCompaction: BackgroundCompactionCoordinator;
   private readonly mcpProxy: LocalMcpProxy;
   private readonly installationGate?: ProviderInstallationGate;
   private readonly onActiveWorkChange?: (active: boolean) => void;
@@ -143,6 +148,12 @@ export class SessionManager {
     this.installationGate = options.installationGate;
     this.onActiveWorkChange = options.onActiveWorkChange;
     this.log = options.log;
+
+    this.backgroundCompaction = new BackgroundCompactionCoordinator({
+      enabled: options.backgroundCompactionEnabled ?? false,
+      getDriver: (kind) => this.drivers.get(kind),
+      ...(options.log ? { log: options.log } : {}),
+    });
 
     this.mcpProxy = new LocalMcpProxy({
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
@@ -186,6 +197,48 @@ export class SessionManager {
   registerDriver(driver: HarnessDriver): void {
     this.drivers.set(driver.driverKind, driver);
     driver.setEventListener((event) => this.handleDriverEvent(event));
+    driver.setBackgroundCompactionEnabled?.(this.backgroundCompaction.isEnabled());
+    driver.setCompactionObserver?.({
+      onTokenUsage: (evt) => {
+        if (this.settledRunIds.has(evt.runId)) {
+          // Still observe terminal run usage right before settle, or post-turn observation.
+        }
+        this.backgroundCompaction.observeUsage({
+          threadId: evt.threadId,
+          runId: evt.runId,
+          driverKind: evt.driverKind,
+          nativeThreadId: evt.nativeThreadId,
+          ...(evt.model ? { model: evt.model } : {}),
+          ...(evt.reasoningEffort ? { reasoningEffort: evt.reasoningEffort } : {}),
+          cwd: evt.cwd,
+          usage: evt.usage,
+        });
+      },
+      onNativeCompaction: (evt) => {
+        this.backgroundCompaction.invalidate({
+          type: "thread.compacted",
+          threadId: evt.threadId,
+          ...(evt.runId ? { runId: evt.runId } : {}),
+        });
+      },
+      onSessionReset: (evt) => {
+        this.backgroundCompaction.invalidate({
+          type: "driver.session_reset",
+          driverKind: evt.driverKind,
+        });
+      },
+    });
+  }
+
+  getBackgroundCompactionCoordinator(): BackgroundCompactionCoordinator {
+    return this.backgroundCompaction;
+  }
+
+  setBackgroundCompactionEnabled(enabled: boolean): void {
+    this.backgroundCompaction.setEnabled(enabled);
+    for (const driver of this.drivers.values()) {
+      driver.setBackgroundCompactionEnabled?.(enabled);
+    }
   }
 
   getHeartbeatState(): HeartbeatState {
@@ -327,6 +380,9 @@ export class SessionManager {
 
       case "server.start_turn": {
         const p = frame.payload;
+        if (p.background_compaction_enabled !== undefined) {
+          this.setBackgroundCompactionEnabled(p.background_compaction_enabled);
+        }
         const driver = this.drivers.get(p.driver_kind);
         if (!driver) {
           this.emitTerminalOnce({
@@ -340,6 +396,23 @@ export class SessionManager {
           });
           return;
         }
+
+        const prevLoaded = this.loadedThreads.get(p.thread_id);
+        if (prevLoaded && prevLoaded.driverKind !== p.driver_kind) {
+          this.backgroundCompaction.invalidate({
+            type: "thread.driver_changed",
+            threadId: p.thread_id,
+            driverKind: p.driver_kind,
+          });
+        }
+        this.backgroundCompaction.invalidate({
+          type: "run.started",
+          threadId: p.thread_id,
+          driverKind: p.driver_kind,
+          ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
+          ...(p.model ? { model: p.model } : {}),
+          ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
+        });
 
         // Register run synchronously BEFORE any await so concurrent interrupt/steer/idle-release are captured
         const runEntry: ActiveRunEntry = {
@@ -355,7 +428,6 @@ export class SessionManager {
         this.notifyWorkState();
         this.bumpDriverActivity(p.driver_kind);
 
-        const prevLoaded = this.loadedThreads.get(p.thread_id);
         const prevDriverKind = prevLoaded?.driverKind;
         if (prevLoaded?.idleTimer) {
           clearTimeout(prevLoaded.idleTimer);
@@ -580,9 +652,116 @@ export class SessionManager {
             return;
           }
 
+          let effectiveNativeThreadId = p.native_thread_id;
+          // Note: Control Plane attaches a compact fallback handoff (reason="session_lost") on every
+          // resumed turn; only an explicit driver_switch or missing native_thread_id is a real pending handoff.
+          const hasPendingHandoff =
+            !effectiveNativeThreadId || p.handoff?.reason === "driver_switch";
+          if (effectiveNativeThreadId) {
+            const applied = await this.backgroundCompaction.tryApplyBeforeTurn({
+              threadId: p.thread_id,
+              runId: p.run_id,
+              driverKind: p.driver_kind,
+              nativeThreadId: effectiveNativeThreadId,
+              ...(p.model ? { model: p.model } : {}),
+              ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
+              cwd: resolvedCwd,
+              prompt: p.prompt,
+              hasPendingHandoff,
+            });
+            const compactionInterrupt = this.consumePendingInterrupt(runEntry);
+            if (compactionInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(compactionInterrupt.reason ? { reason: compactionInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
+            if (applied.status === "settled_command" || applied.status === "switched") {
+              effectiveNativeThreadId = applied.nativeThreadId;
+              runEntry.compactedFromNativeThreadId = applied.previousNativeThreadId;
+              if (applied.afterTokenCount !== undefined) {
+                runEntry.compactionAfterTokenCount = applied.afterTokenCount;
+              }
+              const loaded = this.loadedThreads.get(p.thread_id);
+              if (loaded) {
+                loaded.nativeThreadId = effectiveNativeThreadId;
+              }
+              this.sink.sendRunlessEvent({
+                kind: "thread.compacted",
+                thread_id: p.thread_id,
+                native_thread_id: effectiveNativeThreadId,
+                data: {
+                  driver_kind: p.driver_kind,
+                  previous_native_thread_id: applied.previousNativeThreadId,
+                  ...(applied.afterTokenCount !== undefined
+                    ? { after_token_count: applied.afterTokenCount }
+                    : {}),
+                },
+              });
+              if (applied.status === "settled_command") {
+                this.sink.sendRunEvent({
+                  kind: "run.started",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  native_thread_id: effectiveNativeThreadId,
+                  data: {
+                    compacted: true,
+                    compacted_from_native_thread_id: applied.previousNativeThreadId,
+                  },
+                });
+                this.sink.sendRunEvent({
+                  kind: "item.upsert",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  native_thread_id: effectiveNativeThreadId,
+                  data: {
+                    native_item_id: `compaction_${p.run_id}`,
+                    kind: "annotation",
+                    status: "completed",
+                    title: "Context compacted",
+                    payload: {
+                      kind: "compaction",
+                      previous_native_thread_id: applied.previousNativeThreadId,
+                      ...(applied.afterTokenCount !== undefined
+                        ? { after_token_count: applied.afterTokenCount }
+                        : {}),
+                    },
+                  },
+                });
+                this.emitTerminalOnce({
+                  kind: "run.completed",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  native_thread_id: effectiveNativeThreadId,
+                  data: {
+                    final_text: "Context compacted.",
+                  },
+                });
+                return;
+              }
+            }
+          }
+
           let driverMcp: TurnMcpConfig | undefined;
           if (turnMcp) {
             driverMcp = await this.mcpProxy.activateTurn(p.thread_id, p.run_id, turnMcp);
+            const mcpInterrupt = this.consumePendingInterrupt(runEntry);
+            if (mcpInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(mcpInterrupt.reason ? { reason: mcpInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
           } else {
             this.mcpProxy.clearThreadActiveTurn(p.thread_id);
           }
@@ -591,7 +770,7 @@ export class SessionManager {
           const started = await driver.startTurn({
             runId: p.run_id,
             threadId: p.thread_id,
-            ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
+            ...(effectiveNativeThreadId ? { nativeThreadId: effectiveNativeThreadId } : {}),
             ...(p.model ? { model: p.model } : {}),
             ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
             runtimeMode: p.runtime_mode,
@@ -694,6 +873,11 @@ export class SessionManager {
 
       case "server.interrupt_turn": {
         const p = frame.payload;
+        this.backgroundCompaction.invalidate({
+          type: "run.interrupted",
+          threadId: p.thread_id,
+          runId: p.run_id,
+        });
         const active = this.activeRuns.get(p.run_id);
         if (!active) {
           this.log?.("warn", "Cannot interrupt unknown or inactive run", { runId: p.run_id });
@@ -744,6 +928,10 @@ export class SessionManager {
 
       case "server.unload_thread": {
         const p = frame.payload;
+        this.backgroundCompaction.invalidate({
+          type: "thread.unloaded",
+          threadId: p.thread_id,
+        });
         const driver = this.drivers.get(p.driver_kind);
         const loaded = this.loadedThreads.get(p.thread_id);
         const nativeThreadId = p.native_thread_id ?? loaded?.nativeThreadId;
@@ -890,6 +1078,8 @@ export class SessionManager {
     if (this.pendingMaterializations.size > 0) {
       await Promise.allSettled([...this.pendingMaterializations]);
     }
+    // Discard prepared compactions while drivers (e.g. OpenCode server) are still reachable.
+    await this.backgroundCompaction.shutdown();
     if (this.inFlightThreadUnloads.size > 0 || this.inFlightDriverReleases.size > 0) {
       await Promise.allSettled([
         ...[...this.inFlightThreadUnloads.values()].map((u) => u.promise),
@@ -1059,6 +1249,18 @@ export class SessionManager {
       this.clearPendingRequestsForRun(threadId, runId);
     }
     this.cleanupRunAttachmentsByRunId(runId);
+    if (event.kind === "run.completed") {
+      this.backgroundCompaction.recordRunCompleted({ threadId, runId });
+    } else if (event.kind === "run.interrupted") {
+      this.backgroundCompaction.invalidate({
+        type: "run.interrupted",
+        threadId,
+        runId,
+      });
+      this.backgroundCompaction.recordRunEndedWithoutSuccess(runId);
+    } else {
+      this.backgroundCompaction.recordRunEndedWithoutSuccess(runId);
+    }
     this.sink.sendRunEvent(outEvent);
 
     if (threadId) {
@@ -1144,7 +1346,51 @@ export class SessionManager {
     if (event.native_thread_id && event.thread_id) {
       const loaded = this.loadedThreads.get(event.thread_id);
       if (loaded) {
+        if (loaded.nativeThreadId && loaded.nativeThreadId !== event.native_thread_id) {
+          this.backgroundCompaction.invalidate({
+            type: "thread.native_session_changed",
+            threadId: event.thread_id,
+            nativeThreadId: event.native_thread_id,
+          });
+        }
         loaded.nativeThreadId = event.native_thread_id;
+      }
+    }
+
+    let outgoingEvent = event;
+    let compactedAnnotation: RunnerEventPayload | undefined;
+    if (event.kind === "run.started" && runId) {
+      const active = this.activeRuns.get(runId);
+      if (active?.compactedFromNativeThreadId && event.data.session_lost !== true) {
+        const previousId = active.compactedFromNativeThreadId;
+        const afterTokens = active.compactionAfterTokenCount;
+        active.compactedFromNativeThreadId = undefined;
+        active.compactionAfterTokenCount = undefined;
+        outgoingEvent = {
+          ...event,
+          data: {
+            ...event.data,
+            compacted: true,
+            compacted_from_native_thread_id: previousId,
+          },
+        };
+        compactedAnnotation = {
+          kind: "item.upsert",
+          thread_id: event.thread_id,
+          run_id: runId,
+          ...(event.native_thread_id ? { native_thread_id: event.native_thread_id } : {}),
+          data: {
+            native_item_id: `compaction_${runId}`,
+            kind: "annotation",
+            status: "completed",
+            title: "Context compacted",
+            payload: {
+              kind: "compaction",
+              previous_native_thread_id: previousId,
+              ...(afterTokens !== undefined ? { after_token_count: afterTokens } : {}),
+            },
+          },
+        };
       }
     }
 
@@ -1168,9 +1414,12 @@ export class SessionManager {
     }
 
     if (runId) {
-      this.sink.sendRunEvent(event);
+      this.sink.sendRunEvent(outgoingEvent);
+      if (compactedAnnotation) {
+        this.sink.sendRunEvent(compactedAnnotation);
+      }
     } else {
-      this.sink.sendRunlessEvent(event);
+      this.sink.sendRunlessEvent(outgoingEvent);
     }
   }
 

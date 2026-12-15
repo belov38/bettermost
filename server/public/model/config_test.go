@@ -5529,6 +5529,7 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 
 	require.False(t, *c.HarnessSettings.Enable)
 	require.False(t, *c.HarnessSettings.EnableChannelMentions)
+	require.False(t, *c.HarnessSettings.EnableBackgroundCompaction)
 	require.Equal(t, "", *c.HarnessSettings.ProvisionerMode)
 	require.Equal(t, "ghcr.io/bettermost/bettermost-runner:latest", *c.HarnessSettings.RunnerImage)
 	require.Equal(t, "/var/run/docker.sock", *c.HarnessSettings.DockerSocketPath)

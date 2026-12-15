@@ -1,3 +1,8 @@
+import type {
+  BackgroundCompactionUsage,
+  CompactionDriverAdapter,
+  PreparedCompaction,
+} from "./backgroundCompaction.js";
 import type { TurnMcpConfig } from "./mcp.js";
 import type {
   AgentDriverKind,
@@ -27,6 +32,7 @@ export interface DriverCapabilities {
   readonly supportsReasoning: boolean;
   readonly supportsResume: boolean;
   readonly supportsAttachments: boolean;
+  readonly supportsBackgroundCompaction?: boolean;
   readonly authRequired?: boolean;
   readonly authEnv?: Readonly<Record<string, string>>;
   readonly authMethods?: ReadonlyArray<ProviderAuthMethod>;
@@ -106,6 +112,26 @@ export interface GenerateTitleParams {
 
 export type DriverEventListener = (event: RunnerEventPayload) => void;
 
+export interface DriverCompactionObserver {
+  onTokenUsage(event: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly driverKind: AgentDriverKind;
+    readonly nativeThreadId: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+    readonly usage: BackgroundCompactionUsage;
+  }): void;
+  onNativeCompaction(event: {
+    readonly threadId: string;
+    readonly runId?: string;
+    readonly driverKind: AgentDriverKind;
+    readonly nativeThreadId?: string;
+  }): void;
+  onSessionReset?(event: { readonly driverKind: AgentDriverKind }): void;
+}
+
 export interface DriverAuthRuntimeConfig {
   readonly driverKind: AgentDriverKind;
   readonly binaryPath: string;
@@ -118,10 +144,12 @@ export interface DriverAuthRuntimeConfig {
   readonly externalServerUrl?: string;
 }
 
-export interface HarnessDriver {
+export interface HarnessDriver extends CompactionDriverAdapter {
   readonly driverKind: AgentDriverKind;
   readonly capabilities: DriverCapabilities;
   setEventListener(listener: DriverEventListener): void;
+  setCompactionObserver?(observer: DriverCompactionObserver): void;
+  setBackgroundCompactionEnabled?(enabled: boolean): void;
   probe(): Promise<ProviderSnapshot>;
   ensureSession(): Promise<void>;
   startTurn(params: StartTurnParams): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }>;
@@ -151,6 +179,8 @@ export interface HarnessDriver {
   shutdown(): Promise<void>;
 }
 
+export type { PreparedCompaction };
+
 export function toWireCapabilities(cap: DriverCapabilities): ProviderCapabilities {
   return {
     supports_steer: cap.supportsSteer,
@@ -161,6 +191,9 @@ export function toWireCapabilities(cap: DriverCapabilities): ProviderCapabilitie
     supports_reasoning: cap.supportsReasoning,
     supports_resume: cap.supportsResume,
     supports_attachments: cap.supportsAttachments,
+    ...(cap.supportsBackgroundCompaction !== undefined
+      ? { supports_background_compaction: cap.supportsBackgroundCompaction }
+      : {}),
     ...(cap.authRequired !== undefined ? { auth_required: cap.authRequired } : {}),
     ...(cap.authEnv && Object.keys(cap.authEnv).length > 0 ? { auth_env: { ...cap.authEnv } } : {}),
     ...(cap.authMethods ? { auth_methods: [...cap.authMethods] } : {}),

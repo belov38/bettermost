@@ -213,6 +213,8 @@ type K8sProvisionerConfig struct {
 
 	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
 	AntigravityCliChannel string
+	// BackgroundCompactionEnabled is exported to the runner as BM_BACKGROUND_COMPACTION_ENABLED.
+	BackgroundCompactionEnabled bool
 	// AutoUpdateProviders enables opt-in 24h-soaked automatic CLI updates inside runners as BM_AUTO_UPDATE_PROVIDERS.
 	AutoUpdateProviders bool
 
@@ -228,19 +230,20 @@ type K8sProvisionerConfig struct {
 // K8sProvisionerConfigFromModel builds a K8sProvisionerConfig from model.HarnessSettings and SiteURL.
 func K8sProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string, logger mlog.LoggerIFace) K8sProvisionerConfig {
 	cfg := K8sProvisionerConfig{
-		Namespace:             defaultK8sNamespace,
-		RunnerImage:           defaultK8sRunnerImage,
-		ImagePullPolicy:       defaultK8sImagePullPolicy,
-		WorkspaceSizeGi:       defaultK8sWorkspaceSizeGi,
-		CPURequest:            defaultK8sCPURequest,
-		CPULimit:              defaultK8sCPULimit,
-		MemoryRequest:         defaultK8sMemoryRequest,
-		MemoryLimit:           defaultK8sMemoryLimit,
-		RunnerServerURL:       strings.TrimSpace(siteURL),
-		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
-		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
-		AutoUpdateProviders:   model.SafeDereference(harness.AutoUpdateProviders),
-		Logger:                logger,
+		Namespace:                   defaultK8sNamespace,
+		RunnerImage:                 defaultK8sRunnerImage,
+		ImagePullPolicy:             defaultK8sImagePullPolicy,
+		WorkspaceSizeGi:             defaultK8sWorkspaceSizeGi,
+		CPURequest:                  defaultK8sCPURequest,
+		CPULimit:                    defaultK8sCPULimit,
+		MemoryRequest:               defaultK8sMemoryRequest,
+		MemoryLimit:                 defaultK8sMemoryLimit,
+		RunnerServerURL:             strings.TrimSpace(siteURL),
+		RunnerWSEndpointURL:         strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
+		AntigravityCliChannel:       effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		BackgroundCompactionEnabled: model.SafeDereference(harness.EnableBackgroundCompaction),
+		AutoUpdateProviders:         model.SafeDereference(harness.AutoUpdateProviders),
+		Logger:                      logger,
 	}
 	if harness.K8s != nil {
 		if v := strings.TrimSpace(model.SafeDereference(harness.K8s.Namespace)); v != "" {
@@ -1100,6 +1103,7 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 		{Name: "BETTERMOST_WORKSPACE_ROOT", Value: k8sWorkspaceMountPath},
 		{Name: "HARNESS_STATE_DIR", Value: stateDir},
 		{Name: antigravityCliChannelEnvKey, Value: effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel)},
+		{Name: backgroundCompactionEnabledEnvKey, Value: effectiveBackgroundCompactionEnvValue(p.cfg.BackgroundCompactionEnabled)},
 		{Name: autoUpdateProvidersEnvKey, Value: strconv.FormatBool(p.cfg.AutoUpdateProviders)},
 		{Name: "CODEX_HOME", Value: codexHome},
 		{Name: "CLAUDE_CONFIG_DIR", Value: claudeConfigDir},

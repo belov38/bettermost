@@ -121,6 +121,8 @@ type DockerProvisionerConfig struct {
 	RunnerWSEndpointURL string
 	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
 	AntigravityCliChannel string
+	// BackgroundCompactionEnabled is exported to the runner as BM_BACKGROUND_COMPACTION_ENABLED.
+	BackgroundCompactionEnabled bool
 	// AutoUpdateProviders enables opt-in 24h-soaked automatic CLI updates inside runners as BM_AUTO_UPDATE_PROVIDERS.
 	AutoUpdateProviders bool
 	Logger              mlog.LoggerIFace
@@ -129,17 +131,18 @@ type DockerProvisionerConfig struct {
 // DockerProvisionerConfigFromModel builds a DockerProvisionerConfig from model.HarnessSettings and SiteURL.
 func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string, logger mlog.LoggerIFace) DockerProvisionerConfig {
 	cfg := DockerProvisionerConfig{
-		SocketPath:            defaultDockerSocketPath,
-		APIVersion:            defaultDockerAPIVersion,
-		RunnerImage:           defaultDockerRunnerImage,
-		CPULimit:              defaultDockerCPULimit,
-		MemoryLimit:           defaultDockerMemoryLimit,
-		PidsLimit:             defaultDockerPidsLimit,
-		RunnerServerURL:       strings.TrimSpace(siteURL),
-		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
-		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
-		AutoUpdateProviders:   model.SafeDereference(harness.AutoUpdateProviders),
-		Logger:                logger,
+		SocketPath:                  defaultDockerSocketPath,
+		APIVersion:                  defaultDockerAPIVersion,
+		RunnerImage:                 defaultDockerRunnerImage,
+		CPULimit:                    defaultDockerCPULimit,
+		MemoryLimit:                 defaultDockerMemoryLimit,
+		PidsLimit:                   defaultDockerPidsLimit,
+		RunnerServerURL:             strings.TrimSpace(siteURL),
+		RunnerWSEndpointURL:         strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
+		AntigravityCliChannel:       effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		BackgroundCompactionEnabled: model.SafeDereference(harness.EnableBackgroundCompaction),
+		AutoUpdateProviders:         model.SafeDereference(harness.AutoUpdateProviders),
+		Logger:                      logger,
 	}
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerSocketPath)); v != "" {
 		cfg.SocketPath = v
@@ -561,6 +564,7 @@ func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawTo
 		"BETTERMOST_WORKSPACE_ROOT=" + k8sWorkspaceMountPath,
 		"HARNESS_STATE_DIR=" + stateDir,
 		antigravityCliChannelEnvKey + "=" + effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel),
+		backgroundCompactionEnabledEnvKey + "=" + effectiveBackgroundCompactionEnvValue(p.cfg.BackgroundCompactionEnabled),
 		autoUpdateProvidersEnvKey + "=" + strconv.FormatBool(p.cfg.AutoUpdateProviders),
 		"CODEX_HOME=" + codexHome,
 		"CLAUDE_CONFIG_DIR=" + claudeConfigDir,
@@ -969,8 +973,18 @@ func (c *dockerHTTPClient) doJSON(ctx context.Context, method, reqPath string, r
 	return nil
 }
 
-const antigravityCliChannelEnvKey = "BM_ANTIGRAVITY_CLI_CHANNEL"
-const autoUpdateProvidersEnvKey = "BM_AUTO_UPDATE_PROVIDERS"
+const (
+	antigravityCliChannelEnvKey       = "BM_ANTIGRAVITY_CLI_CHANNEL"
+	backgroundCompactionEnabledEnvKey = "BM_BACKGROUND_COMPACTION_ENABLED"
+	autoUpdateProvidersEnvKey         = "BM_AUTO_UPDATE_PROVIDERS"
+)
+
+func effectiveBackgroundCompactionEnvValue(enabled bool) string {
+	if enabled {
+		return "true"
+	}
+	return "false"
+}
 
 // effectiveAntigravityCliChannel normalizes the configured channel: anything other than "latest" is "pinned".
 func effectiveAntigravityCliChannel(v string) string {

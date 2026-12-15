@@ -141,6 +141,7 @@ export async function startRunner(
     workspaceRoot: config.workspaceRoot,
     processLedger,
     runnerVersion: RUNNER_VERSION,
+    backgroundCompactionEnabled: config.backgroundCompactionEnabled,
     log: logJson,
   });
 
@@ -149,6 +150,7 @@ export async function startRunner(
     claudeConfigDir: config.claudeConfigDir,
     stateDir: config.stateDir,
     workspaceRoot: config.workspaceRoot,
+    backgroundCompactionEnabled: config.backgroundCompactionEnabled,
     log: logJson,
   });
 
@@ -159,6 +161,7 @@ export async function startRunner(
     startTimeoutMs: config.opencodeStartTimeoutMs,
     workspaceRoot: config.workspaceRoot,
     processLedger,
+    backgroundCompactionEnabled: config.backgroundCompactionEnabled,
     log: logJson,
   });
 
@@ -228,6 +231,7 @@ export async function startRunner(
     workspaceRoot: config.workspaceRoot,
     stateDir: config.stateDir,
     allowInsecureHttp: config.allowInsecureWs,
+    backgroundCompactionEnabled: config.backgroundCompactionEnabled,
     deltaFlushMs: config.deltaFlushMs,
     idleSessionTtlMs: config.idleSessionTtlMs,
     warmThreadTtlMs: config.warmThreadTtlMs,
