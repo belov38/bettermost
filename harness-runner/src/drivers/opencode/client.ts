@@ -43,6 +43,23 @@ export interface OpenCodeSession {
   readonly directory?: string;
 }
 
+export interface OpenCodePromptReceipt {
+  readonly inboxId?: string;
+}
+
+export interface OpenCodeShellOutput {
+  readonly output: string;
+  readonly cursor: number;
+  readonly size: number;
+}
+
+export interface OpenCodeShellInfo {
+  readonly id: string;
+  readonly status: "running" | "exited" | "killed" | string;
+  readonly exit?: number;
+  readonly command?: string;
+}
+
 export interface OpenCodePromptBody {
   readonly parts: ReadonlyArray<Record<string, unknown>>;
   readonly model?: {
@@ -195,12 +212,31 @@ function matchesV2PermissionRules(
   });
 }
 
+function extractSseDirectory(raw: Record<string, unknown>, inner?: Record<string, unknown>): string | undefined {
+  const direct = asString(raw.directory);
+  if (direct) return direct;
+  if (isRecord(raw.location)) {
+    const locDir = asString(raw.location.directory);
+    if (locDir) return locDir;
+  }
+  if (inner) {
+    const innerDir = asString(inner.directory);
+    if (innerDir) return innerDir;
+    if (isRecord(inner.location)) {
+      const innerLocDir = asString(inner.location.directory);
+      if (innerLocDir) return innerLocDir;
+    }
+  }
+  return undefined;
+}
+
 function normalizeSsePayload(raw: unknown): OpenCodeSseEvent | undefined {
   if (!isRecord(raw)) {
     return undefined;
   }
   // /global/event wraps events in { directory, payload: { type, properties } }
   if (isRecord(raw.payload) && typeof raw.payload.type === "string") {
+    const directory = extractSseDirectory(raw, raw.payload);
     return {
       type: raw.payload.type,
       properties: isRecord(raw.payload.properties)
@@ -208,10 +244,11 @@ function normalizeSsePayload(raw: unknown): OpenCodeSseEvent | undefined {
         : isRecord(raw.payload.data)
           ? raw.payload.data
           : {},
-      ...(asString(raw.directory) ? { directory: asString(raw.directory) } : {}),
+      ...(directory ? { directory } : {}),
     };
   }
   if (typeof raw.type === "string") {
+    const directory = extractSseDirectory(raw);
     return {
       type: raw.type,
       properties: isRecord(raw.properties)
@@ -219,7 +256,7 @@ function normalizeSsePayload(raw: unknown): OpenCodeSseEvent | undefined {
         : isRecord(raw.data)
           ? raw.data
           : {},
-      ...(asString(raw.directory) ? { directory: asString(raw.directory) } : {}),
+      ...(directory ? { directory } : {}),
     };
   }
   return undefined;
@@ -265,7 +302,12 @@ function parseV1ProviderModels(raw: unknown): AgentProviderModel[] {
       const fullId = `${providerId}/${modelId}`;
       const modelName = asString(modelVal.name) ?? modelId;
       const limit = isRecord(modelVal.limit) ? modelVal.limit : undefined;
-      const contextWindow = typeof limit?.context === "number" ? limit.context : undefined;
+      const contextWindow =
+        typeof limit?.input === "number" && Number.isFinite(limit.input) && limit.input > 0
+          ? limit.input
+          : typeof limit?.context === "number" && Number.isFinite(limit.context) && limit.context > 0
+            ? limit.context
+            : undefined;
       const supportsReasoning = modelVal.reasoning === true;
       const isDefault = !assignedDefault && defaultModelForProvider === modelId;
       if (isDefault) {
@@ -306,15 +348,25 @@ function parseV2Models(raw: unknown): AgentProviderModel[] {
     if (!fullId) continue;
     const displayName = asString(item.name) ?? fullId;
     const limit = isRecord(item.limit) ? item.limit : undefined;
-    const contextWindow = typeof limit?.context === "number" ? limit.context : undefined;
+    const contextWindow =
+      typeof limit?.input === "number" && Number.isFinite(limit.input) && limit.input > 0
+        ? limit.input
+        : typeof limit?.context === "number" && Number.isFinite(limit.context) && limit.context > 0
+          ? limit.context
+          : undefined;
     const caps = isRecord(item.capabilities) ? item.capabilities : undefined;
     const supportsReasoning = caps?.reasoning === true;
+    const rawVariants = Array.isArray(item.variants) ? item.variants : [];
+    const supportedEfforts = rawVariants
+      .map((variant) => (isRecord(variant) ? asString(variant.id) : asString(variant)))
+      .filter((id): id is string => id !== undefined);
 
     models.push({
       id: fullId,
       display_name: displayName,
       ...(contextWindow !== undefined ? { context_window: contextWindow } : {}),
       ...(supportsReasoning ? { supports_reasoning: true } : {}),
+      ...(supportedEfforts.length > 0 ? { supported_efforts: supportedEfforts } : {}),
     });
   }
   return models;
@@ -412,8 +464,10 @@ export class OpenCodeClient {
 
   async listModels(cwd?: string, signal?: AbortSignal): Promise<AgentProviderModel[]> {
     if (this.apiVersion === "v2") {
-      const data = await this.requestJson("listModels(/api/model)", "GET", "/api/model", {
-        ...(cwd ? { cwd } : {}),
+      const route = cwd
+        ? `/api/model?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`
+        : "/api/model";
+      const data = await this.requestJson("listModels(/api/model)", "GET", route, {
         ...(signal ? { signal } : {}),
       });
       return parseV2Models(data);
@@ -616,13 +670,13 @@ export class OpenCodeClient {
     cwd: string,
     body: OpenCodePromptBody,
     options?: { readonly signal?: AbortSignal; readonly delivery?: "steer" | "queue" },
-  ): Promise<void> {
+  ): Promise<OpenCodePromptReceipt> {
     if (this.apiVersion === "v2") {
       const text = body.parts
         .filter((p) => p.type === "text" && typeof p.text === "string")
         .map((p) => String(p.text))
         .join("\n");
-      await this.requestText(
+      const rawText = await this.requestText(
         `prompt(${sessionId})`,
         "POST",
         `/api/session/${encodeURIComponent(sessionId)}/prompt`,
@@ -634,7 +688,19 @@ export class OpenCodeClient {
           ...(options?.signal ? { signal: options.signal } : {}),
         },
       );
-      return;
+      if (rawText.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(rawText);
+          const data = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : parsed;
+          const inboxId = isRecord(data) ? asString(data.id) : undefined;
+          if (inboxId) {
+            return { inboxId };
+          }
+        } catch {
+          // Non-JSON or empty body; ignore
+        }
+      }
+      return {};
     }
 
     await this.requestText(
@@ -647,6 +713,63 @@ export class OpenCodeClient {
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
+    return {};
+  }
+
+  async getShell(
+    shellId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeShellInfo | undefined> {
+    if (this.apiVersion !== "v2") {
+      return undefined;
+    }
+    const route = `/api/shell/${encodeURIComponent(shellId)}?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`;
+    const raw = await this.requestJson(`getShell(${shellId})`, "GET", route, {
+      ...(signal ? { signal } : {}),
+    });
+    const data = isRecord(raw) && isRecord(raw.data) ? raw.data : raw;
+    if (!isRecord(data)) {
+      return undefined;
+    }
+    const id = asString(data.id) ?? shellId;
+    const status = asString(data.status) ?? "running";
+    const exit = typeof data.exit === "number" ? data.exit : undefined;
+    const command = asString(data.command);
+    return {
+      id,
+      status,
+      ...(exit !== undefined ? { exit } : {}),
+      ...(command ? { command } : {}),
+    };
+  }
+
+  async getShellOutput(
+    shellId: string,
+    cwd: string,
+    cursor = 0,
+    limit = 65_536,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeShellOutput | undefined> {
+    if (this.apiVersion !== "v2") {
+      return undefined;
+    }
+    const params = new URLSearchParams();
+    params.set("location[directory]", cwd);
+    params.set("cursor", String(Math.max(0, Math.floor(cursor))));
+    params.set("limit", String(Math.max(1, Math.floor(limit))));
+    const route = `/api/shell/${encodeURIComponent(shellId)}/output?${params.toString()}`;
+    const raw = await this.requestJson(`getShellOutput(${shellId})`, "GET", route, {
+      ...(signal ? { signal } : {}),
+    });
+    const data = isRecord(raw) && isRecord(raw.data) ? raw.data : raw;
+    if (!isRecord(data)) {
+      return undefined;
+    }
+    const output = typeof data.output === "string" ? data.output : "";
+    const nextCursor = typeof data.cursor === "number" && Number.isFinite(data.cursor) ? data.cursor : cursor;
+    const size = typeof data.size === "number" && Number.isFinite(data.size) ? data.size : nextCursor;
+    return { output, cursor: nextCursor, size };
   }
 
   async registerMcpServer(
