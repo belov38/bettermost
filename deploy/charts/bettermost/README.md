@@ -17,10 +17,12 @@ kubectl create namespace chat
 kubectl -n chat create secret generic bettermost-db \
   --from-literal=uri='postgres://mmuser:PASSWORD@postgres.example.internal:5432/bettermost?sslmode=require'
 
-helm install chat deploy/charts/bettermost -n chat \
+helm install chat oci://ghcr.io/belov38/charts/bettermost -n chat \
   --set database.existingSecret=bettermost-db \
   --set siteUrl=https://chat.example.com
 ```
+
+Every release publishes the chart with the same version (chart `X.Y.Z` is release `vX.Y.Z`; nightlies are prereleases such as `0.3.3-nightly.20261216.11`, picked only with `--version`). Its server and runner images default to that release, so `helm upgrade --version <next>` moves both: the server pods roll at once, and each agent runner switches to the new image the next time it starts (a wake after idle suspend). Upgrade with `--reset-then-reuse-values` (Helm 3.14+), not `--reuse-values`: the latter keeps the previous chart's defaults, so an install from an older chart would keep its old runner image. Installs that followed the earlier quickstart set `image.tag=latest`; add `--set image.tag=` once so the server and runner follow the chart version. The chart is also attached to each GitHub release. Installing from a git checkout (`deploy/charts/bettermost`) uses the `:latest` images instead.
 
 The DSN in the Secret is used for both the data (`MM_SQLSETTINGS_DATASOURCE`) and the configuration (`MM_CONFIG`), so settings saved in the System Console are stored in PostgreSQL. A CloudNativePG `<cluster>-app` Secret works as-is (`database.key: uri`).
 
@@ -29,7 +31,10 @@ The first account created becomes the system admin. Without an Ingress, reach th
 ## Several replicas on the built-in S3
 
 ```sh
-helm upgrade chat deploy/charts/bettermost -n chat --reuse-values --set server.replicas=3
+# Stay on the installed chart version; without --version Helm takes the newest release.
+version=$(helm get metadata chat -n chat -o json | jq -r .version)
+helm upgrade chat oci://ghcr.io/belov38/charts/bettermost -n chat --version "$version" \
+  --reset-then-reuse-values --set server.replicas=3
 ```
 
 With more than one replica (or with the HPA on) the chart:

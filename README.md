@@ -58,15 +58,12 @@ Calls require a LiveKit server. AI agents require a [runner and provisioner](doc
 Use an existing PostgreSQL 18+ database and a cluster with a default StorageClass. Replace the example connection string with a direct or session-pooled connection to the primary.
 
 ```sh
-git clone --depth 1 https://github.com/belov38/bettermost.git
-cd bettermost
 kubectl create namespace chat
 kubectl -n chat create secret generic bettermost-db \
   --from-literal=uri='postgres://mmuser:PASSWORD@postgres.example.internal:5432/bettermost?sslmode=require'
 
-helm install chat deploy/charts/bettermost -n chat --wait \
+helm install chat oci://ghcr.io/belov38/charts/bettermost -n chat --wait \
   --set database.existingSecret=bettermost-db \
-  --set image.tag=latest \
   --set siteUrl=http://localhost:8065
 kubectl -n chat port-forward svc/chat-bettermost-server 8065:8065
 ```

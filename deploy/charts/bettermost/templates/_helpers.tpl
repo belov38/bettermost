@@ -76,14 +76,23 @@ app.kubernetes.io/component: livekit-redis
 {{- end }}
 {{- end }}
 
+{{- define "bettermost.imageTag" -}}
+{{- default .Chart.AppVersion .Values.image.tag }}
+{{- end }}
+
 {{- define "bettermost.image" -}}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
+{{- printf "%s:%s" .Values.image.repository (include "bettermost.imageTag" .) }}
+{{- end }}
+
+{{/* The runner image of the same release: <agents.runnerRepository>:<server tag>. */}}
+{{- define "bettermost.runnerImage" -}}
+{{- default (printf "%s:%s" .Values.agents.runnerRepository (include "bettermost.imageTag" .)) .Values.agents.runnerImage }}
 {{- end }}
 
 {{- define "bettermost.imagePullPolicy" -}}
 {{- if .Values.image.pullPolicy }}
 {{- .Values.image.pullPolicy }}
-{{- else if has (default .Chart.AppVersion .Values.image.tag) (list "nightly" "latest") }}
+{{- else if has (include "bettermost.imageTag" .) (list "nightly" "latest") }}
 {{- "Always" }}
 {{- else }}
 {{- "IfNotPresent" }}

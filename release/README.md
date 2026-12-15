@@ -59,7 +59,7 @@ from the workflow's commit, then builds in parallel:
 
 Only when every build succeeds, `publish` drafts the GitHub release with notes and all assets
 plus `SHA256SUMS`, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:latest`, points the
-component images at the same tags, publishes the
+component images at the same tags, pushes the Helm chart, publishes the
 release as latest, and starts the RuStore workflow for the tag (a release created with
 `GITHUB_TOKEN` does not trigger it by itself).
 
@@ -102,6 +102,7 @@ the tag (`lib.sh` refuses a tree that differs from the tag outside `release/`).
 | `calls.sh` | `com.mattermost.calls-<upstream>+bettermost.<v>.tar.gz` (`CALLS_BASE` = upstream version) | — |
 | `push-proxy.sh` | `bettermost-push-proxy-<v>-linux-{amd64,arm64}.tar.gz` | — |
 | `images.sh` | `ghcr.io/<owner>/bettermost-{runner,push-proxy,website}:<v>` + `:latest` (`ALIAS=nightly` in CI), amd64 + arm64 | — |
+| `chart.sh` | `bettermost-helm-chart-<v>.tgz` (chart `X.Y.Z`, appVersion `vX.Y.Z`), pushed to `oci://ghcr.io/<owner>/charts/bettermost` | — |
 | `docker.sh` | `ghcr.io/<owner>/bettermost:<v>` + `:latest` (`ALIAS=nightly` in CI), amd64 + arm64 (needs `server.sh` output) | — |
 | `desktop-mac.sh` | `.dmg` + `.zip`, x64 / arm64 / universal | Developer ID + notarization |
 | `desktop-win.sh` | `.msi` + `.zip`, x64 / arm64, built on a Windows host over ssh | Azure Trusted Signing |
