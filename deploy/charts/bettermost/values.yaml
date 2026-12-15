@@ -196,8 +196,10 @@ agents:
   # Must already exist (see deploy/k8s/agents/00-namespace.yaml) unless createNamespace.
   runnersNamespace: bettermost-runners
   createNamespace: false
-  # Defaults to <image.repository>-runner with the server image tag, so the runner
-  # always comes from the same release as the server.
+  # Runner image; defaults to runnerRepository with the server image tag, so the runner
+  # comes from the same release as the server. A mirror of image.repository does not
+  # move the runner: set runnerRepository (or a full runnerImage) for that too.
+  runnerRepository: ghcr.io/belov38/bettermost-runner
   runnerImage: ""
   # Empty uses the cluster's default StorageClass for runner workspaces.
   storageClassName: ""

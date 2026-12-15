@@ -142,6 +142,8 @@ server_wss="$(only agents-values.yaml server-deployment.yaml --set agents.runner
 [[ "$(env_value "$server_wss" MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL)" == 'value: "wss://runners.example.com/api/v4/harness/runner/ws"' ]] && ok "explicit wss runner URL" || bad "explicit wss runner URL"
 [[ "$(env_value "$server" MM_HARNESSSETTINGS_K8S_NAMESPACE)" == 'value: "bettermost-runners"' ]] && ok "runners namespace" || bad "runners namespace"
 [[ "$(env_value "$server" MM_HARNESSSETTINGS_K8S_RUNNERIMAGE)" == 'value: "ghcr.io/belov38/bettermost-runner:latest"' ]] && ok "runner image follows server image" || bad "runner image follows server image"
+server_mirror="$(only agents-values.yaml server-deployment.yaml --set image.repository=mirror.example.com/bettermost)"
+[[ "$(env_value "$server_mirror" MM_HARNESSSETTINGS_RUNNERIMAGE)" == 'value: "ghcr.io/belov38/bettermost-runner:latest"' ]] && ok "server mirror does not move the runner" || bad "server mirror does not move the runner"
 server_tag="$(only agents-values.yaml server-deployment.yaml --set image.tag=v9.9.9)"
 [[ "$(env_value "$server_tag" MM_HARNESSSETTINGS_RUNNERIMAGE)" == 'value: "ghcr.io/belov38/bettermost-runner:v9.9.9"' ]] && ok "runner image uses server tag" || bad "runner image uses server tag"
 server_ri="$(only agents-values.yaml server-deployment.yaml --set agents.runnerImage=registry.example.com/runner:1)"

@@ -84,9 +84,9 @@ app.kubernetes.io/component: livekit-redis
 {{- printf "%s:%s" .Values.image.repository (include "bettermost.imageTag" .) }}
 {{- end }}
 
-{{/* The runner image of the same release: <image.repository>-runner:<server tag>. */}}
+{{/* The runner image of the same release: <agents.runnerRepository>:<server tag>. */}}
 {{- define "bettermost.runnerImage" -}}
-{{- default (printf "%s-runner:%s" .Values.image.repository (include "bettermost.imageTag" .)) .Values.agents.runnerImage }}
+{{- default (printf "%s:%s" .Values.agents.runnerRepository (include "bettermost.imageTag" .)) .Values.agents.runnerImage }}
 {{- end }}
 
 {{- define "bettermost.imagePullPolicy" -}}
