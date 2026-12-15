@@ -1937,13 +1937,19 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		}
 
 		emit(conn1, run1.Id, "codex-native-1", 1, EventRunStarted, RunStartedData{})
+		longPsqlOut := "LEADING_PSQL_NOISE\n" + strings.Repeat(" public | extra_row | table | postgres\n", 120) + "FINAL_SCHEMA_VERDICT: 6 harness tables"
+		psqlPayload, _ := json.Marshal(map[string]any{
+			"command":   `psql -c '\dt'`,
+			"exit_code": 0,
+			"output":    longPsqlOut,
+		})
 		emit(conn1, run1.Id, "codex-native-1", 2, EventItemUpsert, ItemUpsertData{
 			NativeItemID: "cmd_schema",
 			Ordinal:      1,
 			Kind:         model.AgentTurnItemKindCommand,
 			Status:       model.AgentTurnItemStatusCompleted,
 			Title:        "psql -c '\\dt'",
-			Payload:      json.RawMessage(`{"command":"psql -c '\\dt'","exit_code":0,"output":"huge stdout dump"}`),
+			Payload:      psqlPayload,
 		})
 		emit(conn1, run1.Id, "codex-native-1", 3, EventTextDelta, TextDeltaData{Delta: "Found 6 harness tables in schema."})
 		emit(conn1, run1.Id, "codex-native-1", 4, EventRunCompleted, RunCompletedData{})
@@ -1980,7 +1986,9 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		assert.Equal(t, "Analyze database schema", secondPayload.Handoff.RecentTurns[0].Content)
 		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "Found 6 harness tables in schema.")
 		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "psql")
-		assert.NotContains(t, secondPayload.Handoff.RecentTurns[1].Content, "huge stdout dump")
+		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "[truncated]\n")
+		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "FINAL_SCHEMA_VERDICT: 6 harness tables")
+		assert.NotContains(t, secondPayload.Handoff.RecentTurns[1].Content, "LEADING_PSQL_NOISE")
 
 		// Complete turn 2 on Claude with new native thread ID.
 		emit(conn2, run2.Id, "claude-native-2", 1, EventRunStarted, RunStartedData{HandoffUsed: true, HandoffReason: HandoffReasonDriverSwitch})
@@ -2750,6 +2758,109 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		orch.mu.Unlock()
 		assert.Equal(t, uint64(0), syncedGen, "old codex run.started after driver switch must not advance threadResetGen")
 		assert.Equal(t, HandoffTriggerDriverSwitch, pendingReason, "old codex run.started must not consume claude driver_switch")
+	})
+
+	t.Run("dispatchRunToRunner applies target model context_window and attachment allowance to handoff budget", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		// Seed probed providers: codex (200k) and opencode local small model (8,192 tokens).
+		err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{
+			{
+				Id:            model.NewId(),
+				EnvironmentId: env.Id,
+				DriverKind:    model.AgentDriverCodex,
+				InstanceKey:   "codex",
+				DisplayName:   "Codex",
+				Enabled:       true,
+				Status:        "ready",
+				AuthStatus:    model.AgentAuthStatusAuthenticated,
+				Models: []model.AgentProviderModel{
+					{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", ContextWindow: 200000, IsDefault: true},
+				},
+			},
+			{
+				Id:            model.NewId(),
+				EnvironmentId: env.Id,
+				DriverKind:    model.AgentDriverOpenCode,
+				InstanceKey:   "opencode",
+				DisplayName:   "OpenCode",
+				Enabled:       true,
+				Status:        "ready",
+				AuthStatus:    model.AgentAuthStatusAuthenticated,
+				Models: []model.AgentProviderModel{
+					{ID: "local-8k", DisplayName: "Local 8K", ContextWindow: 8192, IsDefault: true},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			Model:         "gpt-5-codex",
+			InitialPrompt: "First turn: " + strings.Repeat("context ", 150),
+		})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+		// Complete run1 on codex with verbose output.
+		for seq, pair := range []struct {
+			kind RunnerEventKind
+			data any
+		}{
+			{EventRunStarted, RunStartedData{}},
+			{EventTextDelta, TextDeltaData{Delta: "Long codex response: " + strings.Repeat("analysis ", 250)}},
+			{EventRunCompleted, RunCompletedData{}},
+		} {
+			rawData, _ := json.Marshal(pair.data)
+			evtRaw, _ := json.Marshal(RunnerEventPayload{
+				Kind:           pair.kind,
+				ThreadID:       th.Id,
+				RunID:          run1.Id,
+				NativeThreadID: "codex-native-win",
+				Data:           rawData,
+			})
+			require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: int64(seq + 1), Payload: evtRaw}))
+		}
+		require.Eventually(t, func() bool {
+			r, rErr := st.GetRun(rctx, run1.Id)
+			return rErr == nil && r.Status == model.AgentRunStatusCompleted
+		}, 2*time.Second, 15*time.Millisecond)
+
+		// Switch to opencode local-8k model WITH an image attachment (8,192 tokens):
+		// window (8,192) - workReserve (4,096) - image (8,192) <= 0, so handoff must be suppressed cleanly (nil)!
+		imgID := model.NewId()
+		host.files[imgID] = &model.FileInfo{
+			Id:        imgID,
+			CreatorId: ownerID,
+			ChannelId: th.ChannelId,
+			Name:      "screenshot.png",
+			MimeType:  "image/png",
+			Size:      12345,
+		}
+		_, err = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+			Prompt:     "Inspect this screenshot",
+			DriverKind: model.AgentDriverOpenCode,
+			Model:      "local-8k",
+			FileIDs:    []string{imgID},
+		})
+		require.NoError(t, err)
+
+		cmd2 := waitForCmd(t, cmds, MsgServerStartTurn)
+		var p2 ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(cmd2.Payload, &p2))
+		assert.Equal(t, model.AgentDriverOpenCode, p2.DriverKind)
+		assert.Equal(t, "local-8k", p2.Model)
+		assert.Nil(t, p2.Handoff, "image attachment (8192) + workReserve (4096) exhausts 8192 model window so handoff must be omitted")
 	})
 }
 

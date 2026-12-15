@@ -26,7 +26,18 @@ const (
 	HandoffTriggerPodRecreated     = "pod_recreated"
 	HandoffTriggerEnvironmentReset = "environment_reset"
 
+	// Model-window-aware budget defaults (aligned with pingdotgg/t3code handoffBudget.ts).
+	DefaultHandoffTokenCap           = 16000
+	MaxHandoffByteCap                = 64000
+	DefaultHandoffWindowTokens       = 128000
+	HandoffImageAttachmentTokens     = 8192
+	HandoffFileAttachmentTokens      = 4096
+	HandoffMinWorkReserveTokens      = 16000
+	DefaultHandoffCommandOutputRunes = 2000
+
 	// DefaultHandoffMaxRuneBudget approximates ~6,000 tokens (~4 runes/token).
+	// DefaultHandoffOptions now computes a window-aware budget up to MaxHandoffByteCap (64,000),
+	// while preserving this constant for callers that configure an explicit rune cap.
 	DefaultHandoffMaxRuneBudget       = 24000
 	DefaultHandoffMaxRecentTurns      = 12
 	DefaultHandoffMaxTurnContentRunes = 3000
@@ -34,6 +45,7 @@ const (
 	// Compact fallback defaults used on resumed turns (NativeThreadId != "") so unexpected
 	// session_lost misses recover cleanly without bloating normal traffic.
 	CompactHandoffMaxRuneBudget       = 12000
+	CompactHandoffTokenCap            = CompactHandoffMaxRuneBudget / 4
 	CompactHandoffMaxRecentTurns      = 8
 	CompactHandoffMaxTurnContentRunes = 2000
 
@@ -43,20 +55,47 @@ const (
 	handoffHeaderOverheadRunes = 110
 	handoffTurnOverheadRunes   = 14
 
-	handoffTruncationMarker  = "[...truncated]"
-	defaultMinInspectRuns    = 40
-	maxToolSummariesPerRun   = 8
-	maxToolSummaryItemRunes  = 180
-	maxSummaryTopics         = 6
-	maxSummaryTopicRunes     = 100
-	maxSummaryToolHighlights = 8
-	maxFilePathsInSummary    = 4
+	handoffTruncationMarker        = "[...truncated]"
+	handoffCommandTruncationPrefix = "[truncated]\n"
+	minCommandOutputTailRunes      = 64
+	commandRedactLookbehindRunes   = 4096
+	defaultMinInspectRuns          = 40
+	maxToolSummariesPerRun         = 8
+	maxToolSummaryItemRunes        = 180
+	maxSummaryTopics               = 6
+	maxSummaryTopicRunes           = 100
+	maxSummaryToolHighlights       = 8
+	maxFilePathsInSummary          = 4
 )
 
 // HandoffPostReader is the minimal post lookup interface needed by BuildContextHandoff.
 // AppHost satisfies this interface.
 type HandoffPostReader interface {
 	GetPost(rctx request.CTX, postID string) (*model.Post, error)
+}
+
+// HandoffBudgetInput specifies the inputs for model-window-aware handoff budget calculation.
+type HandoffBudgetInput struct {
+	// TokenCap is the maximum handoff token cap (4 bytes/token, clamped to MaxHandoffByteCap).
+	// Defaults to DefaultHandoffTokenCap (16,000 -> 64,000) when <= 0 and ByteCap <= 0.
+	TokenCap int
+	// ByteCap optionally caps the handoff budget directly. When both ByteCap and TokenCap are > 0,
+	// the smaller of ByteCap and HandoffByteCap(TokenCap) applies.
+	ByteCap int
+	// ModelContextWindow is the target model's context window in tokens (from AgentProviderInstance.Models).
+	// Defaults to DefaultHandoffWindowTokens (128,000) when <= 0.
+	ModelContextWindow int
+	// AutoCompactThreshold optionally caps the effective context window when > 0.
+	AutoCompactThreshold int
+	// NativeContextTokens is already-occupied tokens in the target native session (0 for fresh sessions).
+	NativeContextTokens int
+	// HasMeasuredNativeUsage indicates NativeContextTokens came from measured provider telemetry;
+	// a measured session reserves room for one turn (16k) rather than a quarter of its window.
+	HasMeasuredNativeUsage bool
+	// CurrentPrompt is the current user prompt dispatched alongside the handoff.
+	CurrentPrompt string
+	// Attachments are the image/file attachments sent on the current turn.
+	Attachments []TurnAttachment
 }
 
 // HandoffOptions configures portable context handoff generation and budget packing.
@@ -69,15 +108,30 @@ type HandoffOptions struct {
 	// MaxInspectRuns caps the number of most recent terminal runs queried for posts/turn items.
 	// Defaults to max(MaxRecentTurns*3, 40) to bound DB work on long threads.
 	MaxInspectRuns int
+
+	// Window-aware budget inputs (all optional; zero values fall back to safe defaults).
+	TokenCap               int
+	ModelContextWindow     int
+	AutoCompactThreshold   int
+	NativeContextTokens    int
+	HasMeasuredNativeUsage bool
+	CurrentPrompt          string
+	Attachments            []TurnAttachment
+
+	// MaxCommandOutputRunes caps handed-off command item output (tail-preserved, prefixed with "[truncated]\n").
+	// Defaults to DefaultHandoffCommandOutputRunes (2,000).
+	MaxCommandOutputRunes int
 }
 
 // DefaultHandoffOptions returns production defaults for portable context handoff.
 func DefaultHandoffOptions() HandoffOptions {
 	return HandoffOptions{
-		MaxRuneBudget:        DefaultHandoffMaxRuneBudget,
-		MaxRecentTurns:       DefaultHandoffMaxRecentTurns,
-		MaxTurnContentRunes:  DefaultHandoffMaxTurnContentRunes,
-		IncludeToolSummaries: true,
+		MaxRuneBudget:         MaxHandoffByteCap,
+		TokenCap:              DefaultHandoffTokenCap,
+		MaxRecentTurns:        DefaultHandoffMaxRecentTurns,
+		MaxTurnContentRunes:   DefaultHandoffMaxTurnContentRunes,
+		MaxCommandOutputRunes: DefaultHandoffCommandOutputRunes,
+		IncludeToolSummaries:  true,
 	}
 }
 
@@ -86,16 +140,21 @@ func DefaultHandoffOptions() HandoffOptions {
 // recover immediately in the same startTurn call.
 func CompactFallbackHandoffOptions() HandoffOptions {
 	return HandoffOptions{
-		MaxRuneBudget:        CompactHandoffMaxRuneBudget,
-		MaxRecentTurns:       CompactHandoffMaxRecentTurns,
-		MaxTurnContentRunes:  CompactHandoffMaxTurnContentRunes,
-		IncludeToolSummaries: true,
+		MaxRuneBudget:         CompactHandoffMaxRuneBudget,
+		TokenCap:              CompactHandoffTokenCap,
+		MaxRecentTurns:        CompactHandoffMaxRecentTurns,
+		MaxTurnContentRunes:   CompactHandoffMaxTurnContentRunes,
+		MaxCommandOutputRunes: DefaultHandoffCommandOutputRunes,
+		IncludeToolSummaries:  true,
 	}
 }
 
 func normalizeHandoffOptions(opts HandoffOptions) HandoffOptions {
-	if opts.MaxRuneBudget <= 0 {
-		opts.MaxRuneBudget = DefaultHandoffMaxRuneBudget
+	if opts.MaxRuneBudget < 0 {
+		opts.MaxRuneBudget = 0
+	}
+	if opts.TokenCap < 0 {
+		opts.TokenCap = 0
 	}
 	if opts.MaxRecentTurns <= 0 {
 		opts.MaxRecentTurns = DefaultHandoffMaxRecentTurns
@@ -103,10 +162,184 @@ func normalizeHandoffOptions(opts HandoffOptions) HandoffOptions {
 	if opts.MaxTurnContentRunes <= 0 {
 		opts.MaxTurnContentRunes = DefaultHandoffMaxTurnContentRunes
 	}
+	if opts.MaxCommandOutputRunes <= 0 {
+		opts.MaxCommandOutputRunes = DefaultHandoffCommandOutputRunes
+	}
 	if opts.MaxInspectRuns <= 0 {
 		opts.MaxInspectRuns = max(opts.MaxRecentTurns*3, defaultMinInspectRuns)
 	}
 	return opts
+}
+
+// HandoffByteCap converts a token cap to a byte/rune cap at ~4 bytes/token, clamped to MaxHandoffByteCap.
+func HandoffByteCap(tokenCap int) int {
+	if tokenCap <= 0 {
+		tokenCap = DefaultHandoffTokenCap
+	}
+	return min(MaxHandoffByteCap, tokenCap*4)
+}
+
+func isImageAttachment(att TurnAttachment) bool {
+	mime := strings.ToLower(strings.TrimSpace(att.MimeType))
+	if strings.HasPrefix(mime, "image/") {
+		return true
+	}
+	if mime != "" {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(att.Name))
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".heic", ".heif", ".avif"} {
+		if strings.HasSuffix(name, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// AttachmentTokenAllowance estimates the prompt token allowance consumed by current-turn attachments
+// (8,192 tokens per image, 4,096 tokens per non-image file).
+func AttachmentTokenAllowance(attachments []TurnAttachment) int {
+	total := 0
+	for _, att := range attachments {
+		if isImageAttachment(att) {
+			total += HandoffImageAttachmentTokens
+		} else {
+			total += HandoffFileAttachmentTokens
+		}
+	}
+	return total
+}
+
+// jsonStringByteLen returns the UTF-8 byte length of s when encoded as a JSON string
+// (matching JavaScript Buffer.byteLength(JSON.stringify(s))).
+func jsonStringByteLen(s string) int {
+	n := 2 // surrounding quotes
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		switch b {
+		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+			n += 2
+		default:
+			if b < 0x20 {
+				n += 6 // \u00XX
+			} else {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// ComputeHandoffBudget computes the available handoff budget using the target model's context window,
+// subtracting native occupancy, current prompt JSON bytes, attachment token allowance, and a work
+// reserve (max(16_000, ceil(window/4)) capped at ceil(window/2)), clamped to the configured cap.
+// One UTF-8 byte/rune per remaining token keeps the context window reservation pessimistic.
+func ComputeHandoffBudget(input HandoffBudgetInput) int {
+	var capLimit int
+	switch {
+	case input.ByteCap > 0 && input.TokenCap > 0:
+		capLimit = min(input.ByteCap, HandoffByteCap(input.TokenCap))
+	case input.ByteCap > 0:
+		capLimit = input.ByteCap
+	default:
+		capLimit = HandoffByteCap(input.TokenCap)
+	}
+
+	window := input.ModelContextWindow
+	if window <= 0 {
+		window = DefaultHandoffWindowTokens
+	}
+	if input.AutoCompactThreshold > 0 && input.AutoCompactThreshold < window {
+		window = input.AutoCompactThreshold
+	}
+
+	native := max(0, input.NativeContextTokens)
+	current := jsonStringByteLen(input.CurrentPrompt) + AttachmentTokenAllowance(input.Attachments)
+
+	// A measured native session keeps compacting on its own, so it needs room for one turn, not a
+	// quarter of its window. Small windows would otherwise reserve all of themselves for work.
+	quarterWindow := 0
+	if !input.HasMeasuredNativeUsage {
+		quarterWindow = (window + 3) / 4
+	}
+	workReserve := min(max(HandoffMinWorkReserveTokens, quarterWindow), (window+1)/2)
+
+	available := window - native - current - workReserve
+	if available <= 0 {
+		return 0
+	}
+	return min(capLimit, available)
+}
+
+// ResolveModelContextWindow resolves the target model's context_window (in tokens) from probed
+// AgentProviderInstance models. Returns 0 when unavailable so callers fall back to DefaultHandoffWindowTokens.
+func ResolveModelContextWindow(
+	providers []*model.AgentProviderInstance,
+	providerInstanceID string,
+	driverKind model.AgentDriverKind,
+	modelID string,
+) int {
+	if len(providers) == 0 {
+		return 0
+	}
+	lookupInProvider := func(p *model.AgentProviderInstance) int {
+		if p == nil || len(p.Models) == 0 {
+			return 0
+		}
+		target := strings.TrimSpace(modelID)
+		if target != "" {
+			for _, m := range p.Models {
+				if m.ID == target && m.ContextWindow > 0 {
+					return m.ContextWindow
+				}
+			}
+			for _, m := range p.Models {
+				if strings.EqualFold(m.ID, target) && m.ContextWindow > 0 {
+					return m.ContextWindow
+				}
+			}
+			return 0
+		}
+		for _, m := range p.Models {
+			if m.IsDefault && m.ContextWindow > 0 {
+				return m.ContextWindow
+			}
+		}
+		if len(p.Models) == 1 && p.Models[0].ContextWindow > 0 {
+			return p.Models[0].ContextWindow
+		}
+		return 0
+	}
+
+	if providerInstanceID != "" {
+		for _, p := range providers {
+			if p != nil && p.Id == providerInstanceID && (driverKind == "" || p.DriverKind == driverKind) {
+				if w := lookupInProvider(p); w > 0 {
+					return w
+				}
+				break
+			}
+		}
+	}
+
+	if driverKind != "" {
+		for _, p := range providers {
+			if p != nil && p.DriverKind == driverKind && p.Enabled {
+				if w := lookupInProvider(p); w > 0 {
+					return w
+				}
+			}
+		}
+		for _, p := range providers {
+			if p != nil && p.DriverKind == driverKind {
+				if w := lookupInProvider(p); w > 0 {
+					return w
+				}
+			}
+		}
+	}
+
+	return 0
 }
 
 // normalizeHandoffWireReason maps internal trigger causes to wire-valid ContextHandoff.Reason values.
@@ -228,6 +461,72 @@ func truncateHandoffRunes(s string, maxRunes int) (string, bool) {
 	return prefix + handoffTruncationMarker, true
 }
 
+// TruncateCommandOutputTail keeps the tail of command output (where test verdicts, exit
+// summaries, and stack traces live) within maxRunes UTF-8 runes, prefixing truncated output
+// with "[truncated]\n" and preserving valid UTF-8 boundaries.
+func TruncateCommandOutputTail(output string, maxRunes int) (string, bool) {
+	if output == "" {
+		return "", false
+	}
+	if !utf8.ValidString(output) {
+		output = strings.ToValidUTF8(output, "")
+	}
+	if maxRunes <= 0 {
+		return "", output != ""
+	}
+	if utf8.RuneCountInString(output) <= maxRunes {
+		return output, false
+	}
+	byteStart := len(output)
+	for kept := 0; kept < maxRunes && byteStart > 0; kept++ {
+		_, size := utf8.DecodeLastRuneInString(output[:byteStart])
+		byteStart -= size
+	}
+	return handoffCommandTruncationPrefix + output[byteStart:], true
+}
+
+// redactAndTruncateCommandOutput redacts secrets in command output and keeps at most the last
+// maxRunes UTF-8 runes (prefixed with "[truncated]\n" when trimmed). For very large outputs,
+// it bounds redaction to a generous lookbehind window before the kept tail (expanding backward
+// to capture any PEM private key header whose closing marker falls inside the tail) so
+// megabyte-scale command logs stay fast without leaking secrets across the cut boundary.
+func redactAndTruncateCommandOutput(rawOut string, maxRunes int) (string, bool) {
+	if rawOut == "" {
+		return "", false
+	}
+	if !utf8.ValidString(rawOut) {
+		rawOut = strings.ToValidUTF8(rawOut, "")
+	}
+	if maxRunes <= 0 {
+		return "", rawOut != ""
+	}
+	preTruncated := false
+	window := rawOut
+	lookbehindLimit := maxRunes + commandRedactLookbehindRunes
+	if utf8.RuneCountInString(rawOut) > lookbehindLimit {
+		byteStart := len(rawOut)
+		for kept := 0; kept < lookbehindLimit && byteStart > 0; kept++ {
+			_, size := utf8.DecodeLastRuneInString(rawOut[:byteStart])
+			byteStart -= size
+		}
+		if strings.Contains(rawOut[byteStart:], "PRIVATE KEY-----") &&
+			!strings.Contains(rawOut[byteStart:], "-----BEGIN ") {
+			if beginIdx := strings.LastIndex(rawOut[:byteStart], "-----BEGIN "); beginIdx >= 0 {
+				byteStart = beginIdx
+			}
+		}
+		window = rawOut[byteStart:]
+		preTruncated = true
+	}
+
+	redacted := RedactSecrets(window)
+	capped, wasTrunc := TruncateCommandOutputTail(redacted, maxRunes)
+	if !wasTrunc && preTruncated && capped != "" {
+		return handoffCommandTruncationPrefix + capped, true
+	}
+	return capped, wasTrunc || preTruncated
+}
+
 func isStoreNotFound(err error) bool {
 	if err == nil {
 		return false
@@ -236,10 +535,45 @@ func isStoreNotFound(err error) bool {
 	return errors.As(err, &nf)
 }
 
+type extractedCommandOutput struct {
+	summaryIdx   int // index in toolSummaries if present, or -1 if beyond maxToolSummariesPerRun
+	header       string
+	output       string // redacted and tail-truncated to MaxCommandOutputRunes
+	wasTruncated bool
+}
+
+type extractedRunTools struct {
+	summaries      []string
+	lastFileChange string
+	commandOutputs []extractedCommandOutput
+}
+
 type extractedHandoffTurn struct {
-	turn          HandoffTurn
-	topicExcerpt  string
-	toolSummaries []string
+	role            string
+	runID           string
+	status          string
+	baseText        string
+	topicExcerpt    string
+	toolSummaries   []string
+	lastFileChange  string
+	commandOutputs  []extractedCommandOutput
+	hasConversation bool
+}
+
+// deduplicateHandoffTurnRunIDs clears repeated consecutive RunIDs across adjacent turns from
+// the same run so serialized handoffs avoid repeating redundant run IDs.
+func deduplicateHandoffTurnRunIDs(turns []HandoffTurn) {
+	prevRunID := ""
+	for i := range turns {
+		if turns[i].RunID == "" {
+			continue
+		}
+		if turns[i].RunID == prevRunID {
+			turns[i].RunID = ""
+		} else {
+			prevRunID = turns[i].RunID
+		}
+	}
 }
 
 // BuildContextHandoff reconstructs portable conversation context from PostgreSQL (runs, posts,
@@ -247,7 +581,7 @@ type extractedHandoffTurn struct {
 // or handling pod recreation / environment resets.
 //
 // Returns (nil, nil) if the thread has no completed/terminal turns with recoverable content
-// or if MaxRuneBudget cannot even accommodate the runner framing overhead.
+// or if the effective handoff budget cannot even accommodate the runner framing overhead.
 // Propagates operational database/post-store errors (ignoring store.ErrNotFound for deleted posts).
 func BuildContextHandoff(
 	rctx request.CTX,
@@ -284,9 +618,20 @@ func BuildContextHandoffWithRuns(
 	}
 	opts = normalizeHandoffOptions(opts)
 
-	// If MaxRuneBudget cannot even fit the runner prompt framing overhead, return (nil, nil)
-	// so the rendered prompt invariant `renderedRuneCount(handoff) <= MaxRuneBudget` holds strictly.
-	contentBudget := opts.MaxRuneBudget - handoffHeaderOverheadRunes
+	effectiveBudget := ComputeHandoffBudget(HandoffBudgetInput{
+		TokenCap:               opts.TokenCap,
+		ByteCap:                opts.MaxRuneBudget,
+		ModelContextWindow:     opts.ModelContextWindow,
+		AutoCompactThreshold:   opts.AutoCompactThreshold,
+		NativeContextTokens:    opts.NativeContextTokens,
+		HasMeasuredNativeUsage: opts.HasMeasuredNativeUsage,
+		CurrentPrompt:          opts.CurrentPrompt,
+		Attachments:            opts.Attachments,
+	})
+
+	// If the effective budget cannot even fit the runner prompt framing overhead, return (nil, nil)
+	// so the rendered prompt invariant `renderedRuneCount(handoff) <= effectiveBudget` holds strictly.
+	contentBudget := effectiveBudget - handoffHeaderOverheadRunes
 	if contentBudget <= 0 {
 		return nil, nil
 	}
@@ -364,9 +709,9 @@ func BuildContextHandoffWithRuns(
 			assistantMsg = extractFallbackAssistantText(items)
 		}
 
-		var toolSummaries []string
+		var runTools extractedRunTools
 		if opts.IncludeToolSummaries && len(items) > 0 {
-			toolSummaries = extractCompactToolSummaries(items)
+			runTools = extractRunTools(items, opts.MaxCommandOutputRunes)
 		}
 
 		if userMsg != "" {
@@ -374,28 +719,27 @@ func BuildContextHandoffWithRuns(
 			sanitizedUser := RedactSecrets(userMsg)
 			topic, _ := truncateHandoffRunes(collapseWhitespace(sanitizedUser), maxSummaryTopicRunes)
 			extracted = append(extracted, extractedHandoffTurn{
-				turn: HandoffTurn{
-					Role:    "user",
-					Content: sanitizedUser,
-					RunID:   r.Id,
-					Status:  string(r.Status),
-				},
-				topicExcerpt: topic,
+				role:            "user",
+				runID:           r.Id,
+				status:          string(r.Status),
+				baseText:        sanitizedUser,
+				topicExcerpt:    topic,
+				hasConversation: true,
 			})
 		}
 
-		if assistantMsg != "" || len(toolSummaries) > 0 {
+		if assistantMsg != "" || len(runTools.summaries) > 0 {
 			// Always redact BEFORE combining/truncating.
 			sanitizedAssistant := RedactSecrets(assistantMsg)
-			combined := formatAssistantHandoffContent(sanitizedAssistant, toolSummaries)
 			extracted = append(extracted, extractedHandoffTurn{
-				turn: HandoffTurn{
-					Role:    "assistant",
-					Content: combined,
-					RunID:   r.Id,
-					Status:  string(r.Status),
-				},
-				toolSummaries: toolSummaries,
+				role:            "assistant",
+				runID:           r.Id,
+				status:          string(r.Status),
+				baseText:        sanitizedAssistant,
+				toolSummaries:   runTools.summaries,
+				lastFileChange:  runTools.lastFileChange,
+				commandOutputs:  runTools.commandOutputs,
+				hasConversation: sanitizedAssistant != "",
 			})
 		}
 	}
@@ -404,13 +748,15 @@ func BuildContextHandoffWithRuns(
 		return nil, nil
 	}
 
-	// Clamp each individual turn content to MaxTurnContentRunes (after redaction).
-	anyTruncated := skippedOldRuns > 0
-	for i := range extracted {
-		clamped, wasTruncated := truncateHandoffRunes(extracted[i].turn.Content, opts.MaxTurnContentRunes)
-		extracted[i].turn.Content = clamped
-		if wasTruncated {
-			anyTruncated = true
+	// Track the most recent file_change across all inspected runs so it is never lost
+	// in a crowded handoff even when followed by many conversation turns or commands.
+	latestFileChangeIdx := -1
+	latestFileChangeSummary := ""
+	for i := len(extracted) - 1; i >= 0; i-- {
+		if extracted[i].lastFileChange != "" {
+			latestFileChangeIdx = i
+			latestFileChangeSummary = extracted[i].lastFileChange
+			break
 		}
 	}
 
@@ -423,26 +769,97 @@ func BuildContextHandoffWithRuns(
 	skippedOldMessages := skippedOldRuns * 2
 	totalMessages := len(extracted) + skippedOldMessages
 
-	// Pass 1: Candidate window of up to MaxRecentTurns newest entries.
+	// Candidate window of up to MaxRecentTurns newest entries.
 	startIdx := 0
 	if len(extracted) > opts.MaxRecentTurns {
 		startIdx = len(extracted) - opts.MaxRecentTurns
 	}
-	omitted := extracted[:startIdx]
-	kept := extracted[startIdx:]
+	olderOmitted := extracted[:startIdx]
+	window := extracted[startIdx:]
 
-	summary := buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, omitted, skippedOldRuns)
-	keptRunesWithOverhead := sumExtractedTurnRunesWithOverhead(kept)
+	anyTruncated := skippedOldRuns > 0 || len(olderOmitted) > 0
 
-	if utf8.RuneCountInString(summary)+keptRunesWithOverhead <= contentBudget {
-		recent := make([]HandoffTurn, 0, len(kept))
-		for _, item := range kept {
-			recent = append(recent, item.turn)
+	// Build base content (conversation + compact tool summaries, without verbose command outputs)
+	// clamped cleanly to MaxTurnContentRunes. Protect the latest file_change summary from truncation.
+	baseContents := make([]string, len(window))
+	baseTruncated := make([]bool, len(window))
+	for i, item := range window {
+		if item.role == "user" {
+			clamped, trunc := truncateHandoffRunes(item.baseText, opts.MaxTurnContentRunes)
+			baseContents[i] = clamped
+			baseTruncated[i] = trunc
+		} else {
+			mustKeep := ""
+			if startIdx+i == latestFileChangeIdx {
+				mustKeep = latestFileChangeSummary
+			}
+			clamped, trunc := clampAssistantBaseContent(item.baseText, item.toolSummaries, mustKeep, opts.MaxTurnContentRunes)
+			baseContents[i] = clamped
+			baseTruncated[i] = trunc
 		}
-		totalOmitted := len(omitted) + skippedOldMessages
-		if totalOmitted > 0 {
+		if baseTruncated[i] {
 			anyTruncated = true
 		}
+	}
+
+	// If the latest file_change occurred before the MaxRecentTurns window, preserve it explicitly in Summary.
+	windowSummaryFileChange := ""
+	if latestFileChangeSummary != "" && latestFileChangeIdx < startIdx {
+		windowSummaryFileChange = latestFileChangeSummary
+	}
+	summary := buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, olderOmitted, skippedOldRuns, windowSummaryFileChange)
+	summaryRunes := utf8.RuneCountInString(summary)
+
+	baseWindowCost := 0
+	for i := range window {
+		baseWindowCost += utf8.RuneCountInString(baseContents[i]) + handoffTurnOverheadRunes
+	}
+
+	// Pass 1: All conversation turns in the candidate window fit within contentBudget!
+	// Prioritize conversation turns first, then attach tail-truncated command outputs newest-first
+	// into the remaining budget so verbose command output can never crowd out conversation turns.
+	if summaryRunes+baseWindowCost <= contentBudget {
+		finalContents := make([]string, len(window))
+		copy(finalContents, baseContents)
+
+		remaining := contentBudget - summaryRunes - baseWindowCost
+		attachedByTurn := make([]map[int]string, len(window))
+		turnRunes := make([]int, len(window))
+		for i := range window {
+			turnRunes[i] = utf8.RuneCountInString(baseContents[i])
+		}
+
+		cmdTruncated := attachCommandOutputsNewestFirst(
+			window,
+			baseTruncated,
+			nil, // all window turns are selected
+			turnRunes,
+			attachedByTurn,
+			opts.MaxTurnContentRunes,
+			&remaining,
+		)
+		if cmdTruncated {
+			anyTruncated = true
+		}
+
+		for i, item := range window {
+			if len(attachedByTurn[i]) > 0 {
+				finalContents[i] = renderAssistantWithCommandOutputs(item.baseText, item.toolSummaries, item.commandOutputs, attachedByTurn[i])
+			}
+		}
+
+		recent := make([]HandoffTurn, 0, len(window))
+		for i, item := range window {
+			recent = append(recent, HandoffTurn{
+				Role:    item.role,
+				Content: finalContents[i],
+				RunID:   item.runID,
+				Status:  item.status,
+			})
+		}
+		deduplicateHandoffTurnRunIDs(recent)
+
+		totalOmitted := len(olderOmitted) + skippedOldMessages
 		return &ContextHandoff{
 			Reason:       wireReason,
 			Summary:      summary,
@@ -452,7 +869,15 @@ func BuildContextHandoffWithRuns(
 		}, nil
 	}
 
-	// Pass 2: Over contentBudget — reserve space for structured Summary and pack newest turns first.
+	// Pass 2: Over contentBudget even without verbose command outputs — reserve space for structured
+	// Summary and pack turns by priority:
+	//   1. Latest turn (anchor at tail, truncated only if needed to fit)
+	//   2. Latest user turn and latest assistant conversation turn
+	//   3. Latest file_change in window (full turn if fits, else compact [file_change] summary)
+	//   4. First user turn in window (original task constraints)
+	//   5. Remaining conversation turns (user/assistant prose), newest-first
+	//   6. Remaining tool-only turns, newest-first
+	//   7. Tail-truncated command outputs on already-selected turns, newest-first
 	anyTruncated = true
 	summaryReserve := min(contentBudget/3, 4000)
 	if contentBudget >= 600 && summaryReserve < 200 {
@@ -463,39 +888,147 @@ func BuildContextHandoffWithRuns(
 	}
 	turnsBudget := contentBudget - summaryReserve
 
-	packedRev := make([]HandoffTurn, 0, len(kept))
+	selected := make([]bool, len(window))
+	selectedContents := make([]string, len(window))
+	selectedTurnRunes := make([]int, len(window))
+	selectedCanAttachCmd := make([]bool, len(window))
 	usedTurnBudget := 0
-	packedCount := 0
+	selectedCount := 0
 
-	for i := len(kept) - 1; i >= 0; i-- {
-		t := kept[i].turn
-		cost := utf8.RuneCountInString(t.Content) + handoffTurnOverheadRunes
-		if usedTurnBudget+cost <= turnsBudget {
-			packedRev = append(packedRev, t)
-			usedTurnBudget += cost
-			packedCount++
-			continue
+	trySelect := func(idx int, content string, canAttachCmd bool) bool {
+		if idx < 0 || idx >= len(window) || selected[idx] {
+			return false
 		}
-		if packedCount == 0 && turnsBudget > handoffTurnOverheadRunes {
-			trimmed, _ := truncateHandoffRunes(t.Content, turnsBudget-handoffTurnOverheadRunes)
-			t.Content = trimmed
-			packedRev = append(packedRev, t)
-			usedTurnBudget += utf8.RuneCountInString(t.Content) + handoffTurnOverheadRunes
-			packedCount++
+		r := utf8.RuneCountInString(content)
+		cost := r + handoffTurnOverheadRunes
+		if usedTurnBudget+cost > turnsBudget {
+			return false
 		}
-		break
+		selected[idx] = true
+		selectedContents[idx] = content
+		selectedTurnRunes[idx] = r
+		selectedCanAttachCmd[idx] = canAttachCmd
+		usedTurnBudget += cost
+		selectedCount++
+		return true
 	}
 
-	// Reverse packedRev back into chronological order.
-	recent := make([]HandoffTurn, len(packedRev))
-	for i := range packedRev {
-		recent[len(packedRev)-1-i] = packedRev[i]
+	trySelectBase := func(idx int) bool {
+		if idx < 0 || idx >= len(window) {
+			return false
+		}
+		return trySelect(idx, baseContents[idx], !baseTruncated[idx])
 	}
 
-	omittedInWindowCount := len(extracted) - len(recent)
-	omittedInWindow := extracted[:omittedInWindowCount]
-	totalOmitted := omittedInWindowCount + skippedOldMessages
-	summary = buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, omittedInWindow, skippedOldRuns)
+	// Priority 1: Latest turn (with fallback truncation so the newest turn survives tiny budgets).
+	lastIdx := len(window) - 1
+	if !trySelectBase(lastIdx) && turnsBudget > handoffTurnOverheadRunes {
+		trimmed, _ := truncateHandoffRunes(baseContents[lastIdx], turnsBudget-handoffTurnOverheadRunes)
+		trySelect(lastIdx, trimmed, false)
+	}
+
+	// Priority 2: Latest user turn and latest assistant conversation turn.
+	for i := len(window) - 1; i >= 0; i-- {
+		if window[i].role == "user" {
+			trySelectBase(i)
+			break
+		}
+	}
+	for i := len(window) - 1; i >= 0; i-- {
+		if window[i].role == "assistant" && window[i].hasConversation {
+			trySelectBase(i)
+			break
+		}
+	}
+
+	// Priority 3: Guarantee the latest file_change in the candidate window survives crowded handoffs.
+	if latestFileChangeIdx >= startIdx {
+		winFCIdx := latestFileChangeIdx - startIdx
+		if !selected[winFCIdx] {
+			if !trySelectBase(winFCIdx) {
+				compactFC := formatAssistantHandoffContent("", []string{latestFileChangeSummary})
+				compactFC, _ = truncateHandoffRunes(compactFC, opts.MaxTurnContentRunes)
+				trySelect(winFCIdx, compactFC, false)
+			}
+		}
+	}
+
+	// Priority 4: First user turn in window (preserves original constraints when space allows).
+	for i := 0; i < len(window); i++ {
+		if window[i].role == "user" {
+			trySelectBase(i)
+			break
+		}
+	}
+
+	// Priority 5: Remaining conversation turns, newest-first.
+	for i := len(window) - 1; i >= 0; i-- {
+		if window[i].hasConversation {
+			trySelectBase(i)
+		}
+	}
+
+	// Priority 6: Remaining tool-only turns, newest-first.
+	for i := len(window) - 1; i >= 0; i-- {
+		if !window[i].hasConversation {
+			trySelectBase(i)
+		}
+	}
+
+	// Priority 7: Attach tail-truncated command outputs to selected turns with remaining budget.
+	remainingTurnBudget := turnsBudget - usedTurnBudget
+	if remainingTurnBudget > 0 {
+		attachedByTurn := make([]map[int]string, len(window))
+		canAttach := make([]bool, len(window))
+		for i := range window {
+			canAttach[i] = selected[i] && selectedCanAttachCmd[i]
+		}
+		beforeRem := remainingTurnBudget
+		attachCommandOutputsNewestFirst(
+			window,
+			baseTruncated,
+			canAttach,
+			selectedTurnRunes,
+			attachedByTurn,
+			opts.MaxTurnContentRunes,
+			&remainingTurnBudget,
+		)
+		usedTurnBudget += beforeRem - remainingTurnBudget
+		for i, item := range window {
+			if len(attachedByTurn[i]) > 0 {
+				selectedContents[i] = renderAssistantWithCommandOutputs(item.baseText, item.toolSummaries, item.commandOutputs, attachedByTurn[i])
+			}
+		}
+	}
+
+	// Assemble selected turns in original chronological order and deduplicate consecutive RunIDs.
+	recent := make([]HandoffTurn, 0, selectedCount)
+	omittedAll := make([]extractedHandoffTurn, 0, len(extracted)-selectedCount)
+	omittedAll = append(omittedAll, olderOmitted...)
+	for i, item := range window {
+		if selected[i] {
+			recent = append(recent, HandoffTurn{
+				Role:    item.role,
+				Content: selectedContents[i],
+				RunID:   item.runID,
+				Status:  item.status,
+			})
+		} else {
+			omittedAll = append(omittedAll, item)
+		}
+	}
+	deduplicateHandoffTurnRunIDs(recent)
+
+	latestFCIncluded := latestFileChangeIdx >= startIdx &&
+		selected[latestFileChangeIdx-startIdx] &&
+		strings.Contains(selectedContents[latestFileChangeIdx-startIdx], latestFileChangeSummary)
+	preservedSummaryFC := ""
+	if latestFileChangeSummary != "" && !latestFCIncluded {
+		preservedSummaryFC = latestFileChangeSummary
+	}
+
+	totalOmitted := len(omittedAll) + skippedOldMessages
+	summary = buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, omittedAll, skippedOldRuns, preservedSummaryFC)
 
 	remainingSummaryBudget := contentBudget - usedTurnBudget
 	if remainingSummaryBudget < 0 {
@@ -514,12 +1047,151 @@ func BuildContextHandoffWithRuns(
 	}, nil
 }
 
-func sumExtractedTurnRunesWithOverhead(items []extractedHandoffTurn) int {
-	total := 0
-	for _, it := range items {
-		total += utf8.RuneCountInString(it.turn.Content) + handoffTurnOverheadRunes
+// attachCommandOutputsNewestFirst attaches tail-truncated command outputs to eligible turns
+// (newest command first) while respecting both the per-turn MaxTurnContentRunes cap and the
+// shared remaining handoff budget. Returns true if any command output was truncated or dropped.
+func attachCommandOutputsNewestFirst(
+	window []extractedHandoffTurn,
+	baseTruncated []bool,
+	eligible []bool,
+	turnRunes []int,
+	attachedByTurn []map[int]string,
+	maxTurnRunes int,
+	remainingBudget *int,
+) bool {
+	anyTruncated := false
+	prefixRunes := utf8.RuneCountInString(handoffCommandTruncationPrefix)
+
+	for i := len(window) - 1; i >= 0; i-- {
+		item := window[i]
+		if len(item.commandOutputs) == 0 {
+			continue
+		}
+		if baseTruncated[i] || (eligible != nil && !eligible[i]) {
+			anyTruncated = true
+			continue
+		}
+
+		for cIdx := len(item.commandOutputs) - 1; cIdx >= 0; cIdx-- {
+			co := item.commandOutputs[cIdx]
+			if co.output == "" {
+				continue
+			}
+
+			framingRunes := 1 // "\n" inserted directly beneath its existing "- [command] ..." summary line
+			if co.summaryIdx < 0 {
+				// Command summary exceeded maxToolSummariesPerRun; append "- <header>\n" too.
+				framingRunes = 4 + utf8.RuneCountInString(co.header)
+			}
+
+			turnRoom := maxTurnRunes - turnRunes[i]
+			avail := min(turnRoom, *remainingBudget) - framingRunes
+			outRunes := utf8.RuneCountInString(co.output)
+
+			var fitted string
+			if outRunes <= avail {
+				fitted = co.output
+				if co.wasTruncated {
+					anyTruncated = true
+				}
+			} else if avail >= prefixRunes+minCommandOutputTailRunes {
+				rawForTail := co.output
+				if co.wasTruncated {
+					rawForTail = strings.TrimPrefix(rawForTail, handoffCommandTruncationPrefix)
+				}
+				fitted, _ = TruncateCommandOutputTail(rawForTail, avail-prefixRunes)
+				anyTruncated = true
+			} else {
+				anyTruncated = true
+				continue
+			}
+
+			delta := framingRunes + utf8.RuneCountInString(fitted)
+			if delta > *remainingBudget || turnRunes[i]+delta > maxTurnRunes {
+				anyTruncated = true
+				continue
+			}
+
+			if attachedByTurn[i] == nil {
+				attachedByTurn[i] = make(map[int]string)
+			}
+			attachedByTurn[i][cIdx] = fitted
+			turnRunes[i] += delta
+			*remainingBudget -= delta
+		}
 	}
-	return total
+
+	return anyTruncated
+}
+
+func clampAssistantBaseContent(baseText string, toolSummaries []string, mustKeepSummary string, maxRunes int) (string, bool) {
+	full := formatAssistantHandoffContent(baseText, toolSummaries)
+	if utf8.RuneCountInString(full) <= maxRunes {
+		return full, false
+	}
+	if mustKeepSummary != "" && baseText != "" {
+		toolsBlock := formatAssistantHandoffContent("", []string{mustKeepSummary})
+		overhead := utf8.RuneCountInString("\n\n" + toolsBlock)
+		markerRunes := utf8.RuneCountInString(handoffTruncationMarker)
+		if maxRunes > overhead+markerRunes+20 {
+			trimmedBase, _ := truncateHandoffRunes(baseText, maxRunes-overhead)
+			return trimmedBase + "\n\n" + toolsBlock, true
+		}
+	}
+	return truncateHandoffRunes(full, maxRunes)
+}
+
+func renderAssistantWithCommandOutputs(
+	assistantMsg string,
+	toolSummaries []string,
+	cmdOutputs []extractedCommandOutput,
+	attached map[int]string,
+) string {
+	if len(attached) == 0 {
+		return formatAssistantHandoffContent(assistantMsg, toolSummaries)
+	}
+
+	bySummaryIdx := make(map[int][]string)
+	var extraCmdIdxs []int
+	for cIdx, co := range cmdOutputs {
+		out, ok := attached[cIdx]
+		if !ok {
+			continue
+		}
+		if co.summaryIdx >= 0 && co.summaryIdx < len(toolSummaries) {
+			bySummaryIdx[co.summaryIdx] = append(bySummaryIdx[co.summaryIdx], out)
+		} else {
+			extraCmdIdxs = append(extraCmdIdxs, cIdx)
+		}
+	}
+
+	var b strings.Builder
+	if assistantMsg != "" {
+		b.WriteString(assistantMsg)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Tools & actions:\n")
+	for i, s := range toolSummaries {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("- ")
+		b.WriteString(s)
+		for _, out := range bySummaryIdx[i] {
+			b.WriteByte('\n')
+			b.WriteString(out)
+		}
+	}
+	for _, cIdx := range extraCmdIdxs {
+		if len(toolSummaries) > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("- ")
+		b.WriteString(cmdOutputs[cIdx].header)
+		b.WriteByte('\n')
+		b.WriteString(attached[cIdx])
+	}
+	return b.String()
 }
 
 func buildHandoffSummary(
@@ -529,6 +1201,7 @@ func buildHandoffSummary(
 	totalTurns int,
 	omitted []extractedHandoffTurn,
 	skippedOldRuns int,
+	preservedFileChange string,
 ) string {
 	var b strings.Builder
 	reasonDesc := wireReason
@@ -544,6 +1217,10 @@ func buildHandoffSummary(
 
 	totalOmitted := len(omitted) + skippedOldRuns*2
 	if totalOmitted == 0 {
+		if preservedFileChange != "" {
+			b.WriteString("\nLatest file change: ")
+			b.WriteString(preservedFileChange)
+		}
 		return b.String()
 	}
 
@@ -553,9 +1230,17 @@ func buildHandoffSummary(
 		fmt.Fprintf(&b, " %d earlier message(s) omitted and summarized below.", totalOmitted)
 	}
 
+	if preservedFileChange != "" {
+		b.WriteString("\nLatest file change: ")
+		b.WriteString(preservedFileChange)
+	}
+
 	topics := make([]string, 0, maxSummaryTopics)
 	tools := make([]string, 0, maxSummaryToolHighlights)
 	seenTools := make(map[string]struct{})
+	if preservedFileChange != "" {
+		seenTools[preservedFileChange] = struct{}{}
+	}
 
 	for _, item := range omitted {
 		if item.topicExcerpt != "" && len(topics) < maxSummaryTopics {
@@ -643,9 +1328,12 @@ func extractTextPayload(raw json.RawMessage) string {
 	return strings.TrimSpace(payload.Message)
 }
 
-func extractCompactToolSummaries(items []*model.AgentTurnItem) []string {
-	summaries := make([]string, 0)
+func extractRunTools(items []*model.AgentTurnItem, maxCommandOutputRunes int) extractedRunTools {
+	res := extractedRunTools{
+		summaries: make([]string, 0),
+	}
 	omittedItems := 0
+	isFileChangeSummary := make([]bool, 0, maxToolSummariesPerRun)
 
 	for _, item := range items {
 		if item == nil {
@@ -664,17 +1352,103 @@ func extractCompactToolSummaries(items []*model.AgentTurnItem) []string {
 		line = RedactSecrets(line)
 		line, _ = truncateHandoffRunes(line, maxToolSummaryItemRunes)
 
-		if len(summaries) < maxToolSummariesPerRun {
-			summaries = append(summaries, line)
+		isFC := item.Kind == model.AgentTurnItemKindFileChange || string(item.Kind) == "diff"
+		if isFC {
+			res.lastFileChange = line
+		}
+
+		summaryIdx := -1
+		if len(res.summaries) < maxToolSummariesPerRun {
+			summaryIdx = len(res.summaries)
+			res.summaries = append(res.summaries, line)
+			isFileChangeSummary = append(isFileChangeSummary, isFC)
+		} else if isFC {
+			// Ensure the latest file_change in a busy run is never silently dropped by maxToolSummariesPerRun.
+			replaceIdx := len(res.summaries) - 1
+			for idx := len(res.summaries) - 1; idx >= 0; idx-- {
+				if !isFileChangeSummary[idx] {
+					replaceIdx = idx
+					break
+				}
+			}
+			for cIdx := range res.commandOutputs {
+				if res.commandOutputs[cIdx].summaryIdx == replaceIdx {
+					res.commandOutputs[cIdx].summaryIdx = -1
+				}
+			}
+			res.summaries[replaceIdx] = line
+			isFileChangeSummary[replaceIdx] = true
+			summaryIdx = replaceIdx
+			omittedItems++
 		} else {
 			omittedItems++
+		}
+
+		if item.Kind == model.AgentTurnItemKindCommand {
+			rawOut := extractCommandOutputText(item.Payload)
+			if rawOut != "" {
+				cappedOut, wasTrunc := redactAndTruncateCommandOutput(rawOut, maxCommandOutputRunes)
+				if cappedOut != "" {
+					res.commandOutputs = append(res.commandOutputs, extractedCommandOutput{
+						summaryIdx:   summaryIdx,
+						header:       line,
+						output:       cappedOut,
+						wasTruncated: wasTrunc,
+					})
+				}
+			}
 		}
 	}
 
 	if omittedItems > 0 {
-		summaries = append(summaries, fmt.Sprintf("(+%d more tool/action items)", omittedItems))
+		res.summaries = append(res.summaries, fmt.Sprintf("(+%d more tool/action items)", omittedItems))
 	}
-	return summaries
+	return res
+}
+
+func extractCommandOutputText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var p struct {
+		Output           json.RawMessage `json:"output"`
+		AggregatedOutput json.RawMessage `json:"aggregated_output"`
+		Stdout           json.RawMessage `json:"stdout"`
+		Stderr           json.RawMessage `json:"stderr"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return ""
+	}
+	if s := decodeJSONTextField(p.Output); strings.TrimSpace(s) != "" {
+		return s
+	}
+	if s := decodeJSONTextField(p.AggregatedOutput); strings.TrimSpace(s) != "" {
+		return s
+	}
+	stdout := decodeJSONTextField(p.Stdout)
+	stderr := decodeJSONTextField(p.Stderr)
+	if strings.TrimSpace(stdout) != "" && strings.TrimSpace(stderr) != "" {
+		return stdout + "\n" + stderr
+	}
+	if strings.TrimSpace(stdout) != "" {
+		return stdout
+	}
+	if strings.TrimSpace(stderr) != "" {
+		return stderr
+	}
+	return ""
+}
+
+func decodeJSONTextField(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return ""
 }
 
 func summarizeTurnItem(item *model.AgentTurnItem) string {
@@ -687,10 +1461,14 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 	case item.Kind == model.AgentTurnItemKindCommand:
 		var p struct {
 			Command  string `json:"command"`
+			Input    string `json:"input"`
 			ExitCode *int   `json:"exit_code"`
 		}
 		_ = json.Unmarshal(item.Payload, &p)
 		label := strings.TrimSpace(RedactSecrets(p.Command))
+		if label == "" {
+			label = strings.TrimSpace(RedactSecrets(p.Input))
+		}
 		if label == "" {
 			label = strings.TrimSpace(RedactSecrets(item.Title))
 		}

@@ -343,4 +343,48 @@ describe('agents/screens/agent_schedules/AgentSchedulesScreen', () => {
             expect(getByTestId('agent_schedules.run.sched_b').props.accessibilityState?.disabled ?? getByTestId('agent_schedules.run.sched_b').props.disabled).toBeFalsy();
         });
     });
+
+    test('includes credential-free Codex (auth_required=false) and excludes unauthenticated providers', async () => {
+        const customCodex: AgentProviderInstance = {
+            ...eligibleClaude,
+            id: 'prov_codex',
+            driver_kind: 'codex',
+            display_name: 'Codex',
+            auth_status: 'unknown',
+            capabilities: {
+                ...eligibleClaude.capabilities,
+                auth_required: false,
+            },
+            models: [{id: 'custom-gpt', display_name: 'Custom GPT', is_default: true}],
+        };
+        const unauthAntigravity: AgentProviderInstance = {
+            ...eligibleClaude,
+            id: 'prov_agy',
+            driver_kind: 'antigravity',
+            display_name: 'Antigravity',
+            auth_status: 'unauthenticated',
+            models: [],
+        };
+        jest.spyOn(harnessActions, 'fetchHarnessSchedules').mockImplementation(async () => {
+            harnessStore.setSchedules(SERVER_URL, [], 1, 0);
+            return {data: []};
+        });
+        jest.spyOn(harnessActions, 'fetchHarnessProviders').mockImplementation(async () => {
+            harnessStore.setProviders(SERVER_URL, [unauthAntigravity, customCodex]);
+            return {data: [unauthAntigravity, customCodex]};
+        });
+
+        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
+            <AgentSchedulesScreen isHarnessEnabled={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agent_schedules.create_button')).toBeTruthy();
+        });
+
+        fireEvent.press(getByTestId('agent_schedules.create_button'));
+
+        expect(getByTestId('agent_schedules.form.driver.codex')).toBeTruthy();
+        expect(queryByTestId('agent_schedules.form.driver.antigravity')).toBeNull();
+    });
 });

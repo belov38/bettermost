@@ -145,7 +145,7 @@ func TestBuildContextHandoffChronologicalWithToolSummaries(t *testing.T) {
 	)
 
 	// Add rich turn items to run2: command (with huge stdout!), file_change, tool_call, plan, and a pending item.
-	hugeStdout := strings.Repeat("verbose test log line\n", 500)
+	hugeStdout := "LEADING_NOISE_HEADER\n" + strings.Repeat("verbose test log line\n", 500) + "PASS: TestAuthMiddleware (0.04s)\n"
 	cmdPayload, _ := json.Marshal(map[string]any{
 		"command":   "go test ./channels/web/...",
 		"exit_code": 0,
@@ -218,7 +218,7 @@ func TestBuildContextHandoffChronologicalWithToolSummaries(t *testing.T) {
 	assert.Equal(t, HandoffReasonDriverSwitch, h.Reason)
 	assert.Contains(t, h.Summary, "Refactor auth middleware")
 	assert.Equal(t, 0, h.OmittedTurns)
-	assert.False(t, h.Truncated)
+	assert.True(t, h.Truncated, "oversized command stdout must mark handoff truncated")
 	require.Len(t, h.RecentTurns, 4)
 
 	assert.Equal(t, "user", h.RecentTurns[0].Role)
@@ -226,7 +226,7 @@ func TestBuildContextHandoffChronologicalWithToolSummaries(t *testing.T) {
 	assert.Equal(t, "Inspect middleware layout", h.RecentTurns[0].Content)
 
 	assert.Equal(t, "assistant", h.RecentTurns[1].Role)
-	assert.Equal(t, run1.Id, h.RecentTurns[1].RunID)
+	assert.Empty(t, h.RecentTurns[1].RunID, "consecutive turn in the same run must not repeat run_id")
 	assert.Contains(t, h.RecentTurns[1].Content, "Found auth middleware")
 
 	assert.Equal(t, "user", h.RecentTurns[2].Role)
@@ -234,13 +234,16 @@ func TestBuildContextHandoffChronologicalWithToolSummaries(t *testing.T) {
 	assert.Equal(t, "Now run unit tests and update auth.go", h.RecentTurns[2].Content)
 
 	assert.Equal(t, "assistant", h.RecentTurns[3].Role)
-	assert.Equal(t, run2.Id, h.RecentTurns[3].RunID)
+	assert.Empty(t, h.RecentTurns[3].RunID, "consecutive turn in the same run must not repeat run_id")
 	assert.Contains(t, h.RecentTurns[3].Content, "Updated auth.go and verified tests pass.")
 	assert.Contains(t, h.RecentTurns[3].Content, "go test ./channels/web/...")
 	assert.Contains(t, h.RecentTurns[3].Content, "server/channels/web/auth.go")
 	assert.Contains(t, h.RecentTurns[3].Content, "code_search")
 	assert.Contains(t, h.RecentTurns[3].Content, "Auth Migration Plan")
-	assert.NotContains(t, h.RecentTurns[3].Content, "verbose test log line", "raw command stdout must not be dumped into handoff")
+	assert.Contains(t, h.RecentTurns[3].Content, "[truncated]\n", "huge command stdout must be tail-truncated")
+	assert.Contains(t, h.RecentTurns[3].Content, "PASS: TestAuthMiddleware", "tail test verdict must be preserved")
+	assert.NotContains(t, h.RecentTurns[3].Content, "LEADING_NOISE_HEADER", "leading noise beyond tail cap must be trimmed")
+	assert.LessOrEqual(t, utf8.RuneCountInString(h.RecentTurns[3].Content), DefaultHandoffMaxTurnContentRunes)
 	assert.NotContains(t, h.RecentTurns[3].Content, "should_not_appear_while_running")
 }
 
@@ -768,4 +771,522 @@ func TestBuildContextHandoffCapsInspectedTerminalRuns(t *testing.T) {
 	require.Len(t, h.RecentTurns, 4)
 	assert.Equal(t, "Prompt #9", h.RecentTurns[0].Content)
 	assert.Equal(t, "Response #10", h.RecentTurns[3].Content)
+}
+
+func TestComputeHandoffBudgetAndModelWindowResolution(t *testing.T) {
+	t.Run("window-aware work reserve, prompt bytes, attachments, and caps match t3code semantics", func(t *testing.T) {
+		base := HandoffBudgetInput{
+			TokenCap:           DefaultHandoffTokenCap,
+			CurrentPrompt:      "Continue",
+			ModelContextWindow: 32000,
+		}
+		// 32_000 - 10 ("Continue" JSON bytes) - 16_000 (workReserve) = 15_990
+		assert.Equal(t, 15990, ComputeHandoffBudget(base))
+
+		// Native occupancy reduces available handoff budget.
+		withNative := base
+		withNative.NativeContextTokens = 8000
+		assert.Less(t, ComputeHandoffBudget(withNative), ComputeHandoffBudget(base))
+
+		// Oversized multi-byte UTF-8 prompt drains the window cleanly to 0.
+		hugePrompt := base
+		hugePrompt.CurrentPrompt = strings.Repeat("界", 30000)
+		assert.Equal(t, 0, ComputeHandoffBudget(hugePrompt))
+
+		// Attachment token allowance: 8,192 per image (MIME or image extension), 4,096 per non-image file.
+		assert.Equal(t, 8192, AttachmentTokenAllowance([]TurnAttachment{{Name: "screen.png", MimeType: "image/png"}}))
+		assert.Equal(t, 8192, AttachmentTokenAllowance([]TurnAttachment{{Name: "photo.WEBP"}}))
+		assert.Equal(t, 4096, AttachmentTokenAllowance([]TurnAttachment{{Name: "spec.pdf", MimeType: "application/pdf"}}))
+		assert.Equal(t, 12288, AttachmentTokenAllowance([]TurnAttachment{
+			{Name: "a.png", MimeType: "image/png"},
+			{Name: "notes.txt", MimeType: "text/plain"},
+		}))
+
+		withOneImage := base
+		withOneImage.Attachments = []TurnAttachment{{ID: "f1", Name: "img.png", MimeType: "image/png", Size: 100000}}
+		assert.Equal(t, 7798, ComputeHandoffBudget(withOneImage))
+
+		withTwoImages := base
+		withTwoImages.Attachments = []TurnAttachment{
+			{ID: "f1", Name: "a.png", MimeType: "image/png"},
+			{ID: "f2", Name: "b.png", MimeType: "image/png"},
+		}
+		assert.Equal(t, 0, ComputeHandoffBudget(withTwoImages))
+
+		// Work reserve never takes more than half of a small local window, and clamps to byte cap on large windows.
+		for _, tc := range []struct {
+			window   int
+			native   int
+			tokenCap int
+			expected int
+		}{
+			{window: 8192, native: 0, tokenCap: 64000, expected: 4086},
+			{window: 32768, native: 0, tokenCap: 64000, expected: 16758},
+			{window: 131072, native: 50000, tokenCap: 64000, expected: 48294},
+			{window: 1000000, native: 0, tokenCap: 64000, expected: MaxHandoffByteCap},
+			{window: 32000, native: 0, tokenCap: 2000, expected: 8000},
+		} {
+			got := ComputeHandoffBudget(HandoffBudgetInput{
+				TokenCap:            tc.tokenCap,
+				CurrentPrompt:       "Continue",
+				ModelContextWindow:  tc.window,
+				NativeContextTokens: tc.native,
+			})
+			assert.Equal(t, tc.expected, got, "window=%d native=%d tokenCap=%d", tc.window, tc.native, tc.tokenCap)
+		}
+
+		// Measured native occupancy keeps only 16k reserve (not window/4) and respects AutoCompactThreshold.
+		measured := ComputeHandoffBudget(HandoffBudgetInput{
+			TokenCap:               DefaultHandoffTokenCap,
+			CurrentPrompt:          "Continue",
+			ModelContextWindow:     1000000,
+			NativeContextTokens:    789161,
+			HasMeasuredNativeUsage: true,
+		})
+		assert.Equal(t, MaxHandoffByteCap, measured)
+
+		compacted := ComputeHandoffBudget(HandoffBudgetInput{
+			TokenCap:               DefaultHandoffTokenCap,
+			CurrentPrompt:          "Continue",
+			ModelContextWindow:     200000,
+			AutoCompactThreshold:   24000,
+			NativeContextTokens:    23000,
+			HasMeasuredNativeUsage: true,
+		})
+		assert.Equal(t, 0, compacted)
+	})
+
+	t.Run("ResolveModelContextWindow resolves probed AgentProviderInstance models", func(t *testing.T) {
+		providers := []*model.AgentProviderInstance{
+			{
+				Id:         "prov_codex",
+				DriverKind: model.AgentDriverCodex,
+				Enabled:    true,
+				Models: []model.AgentProviderModel{
+					{ID: "gpt-5-codex", ContextWindow: 200000, IsDefault: true},
+					{ID: "gpt-5-mini", ContextWindow: 32768},
+				},
+			},
+			{
+				Id:         "prov_claude",
+				DriverKind: model.AgentDriverClaude,
+				Enabled:    true,
+				Models: []model.AgentProviderModel{
+					{ID: "claude-sonnet-4-5", ContextWindow: 200000, IsDefault: true},
+					{ID: "claude-opus-4-6", ContextWindow: 1000000},
+				},
+			},
+			{
+				Id:         "prov_local",
+				DriverKind: model.AgentDriverOpenCode,
+				Enabled:    true,
+				Models: []model.AgentProviderModel{
+					{ID: "local-8k", ContextWindow: 8192},
+				},
+			},
+		}
+
+		assert.Equal(t, 32768, ResolveModelContextWindow(providers, "prov_codex", model.AgentDriverCodex, "gpt-5-mini"))
+		assert.Equal(t, 1000000, ResolveModelContextWindow(providers, "", model.AgentDriverClaude, "CLAUDE-OPUS-4-6"))
+		assert.Equal(t, 200000, ResolveModelContextWindow(providers, "prov_codex", model.AgentDriverCodex, ""))
+		assert.Equal(t, 8192, ResolveModelContextWindow(providers, "", model.AgentDriverOpenCode, ""))
+		// Stale providerInstanceID from another driver must not shadow the target driver lookup.
+		assert.Equal(t, 1000000, ResolveModelContextWindow(providers, "prov_codex", model.AgentDriverClaude, "claude-opus-4-6"))
+		assert.Equal(t, 0, ResolveModelContextWindow(providers, "prov_codex", model.AgentDriverCodex, "unknown-model"))
+	})
+
+	t.Run("BuildContextHandoff honors window-aware budget with small window and attachments", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		rctx := request.EmptyContext(host.Logger())
+		th := seedHandoffThread(t, st, rctx, "Small window budget")
+		for i := 1; i <= 5; i++ {
+			seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, int64(i*1000),
+				fmt.Sprintf("Question %d: %s", i, strings.Repeat("abcde ", 50)),
+				fmt.Sprintf("Answer %d: %s", i, strings.Repeat("vwxyz ", 50)),
+			)
+		}
+
+		// 8,192 window -> budget ~4,086 -> handoff must fit strictly within computed window budget.
+		opts := DefaultHandoffOptions()
+		opts.ModelContextWindow = 8192
+		opts.CurrentPrompt = "Continue"
+		hSmall, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, opts)
+		require.NoError(t, err)
+		require.NotNil(t, hSmall)
+		expectedBudget := ComputeHandoffBudget(HandoffBudgetInput{
+			TokenCap:           opts.TokenCap,
+			ByteCap:            opts.MaxRuneBudget,
+			ModelContextWindow: opts.ModelContextWindow,
+			CurrentPrompt:      opts.CurrentPrompt,
+		})
+		assert.LessOrEqual(t, utf8.RuneCountInString(renderCodexHandoffPrompt(hSmall)), expectedBudget)
+
+		// Adding 1 image attachment (8,192 tokens) exhausts an 8,192 window -> (nil, nil) safely.
+		opts.Attachments = []TurnAttachment{{ID: "img1", Name: "shot.png", MimeType: "image/png"}}
+		hExhausted, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, opts)
+		require.NoError(t, err)
+		assert.Nil(t, hExhausted)
+	})
+}
+
+func TestTruncateCommandOutputTailAndUTF8Safety(t *testing.T) {
+	t.Run("preserves short output verbatim without prefix", func(t *testing.T) {
+		short := "ok github.com/mattermost/mattermost/server/v8/channels/app/agents 0.42s"
+		got, truncated := TruncateCommandOutputTail(short, DefaultHandoffCommandOutputRunes)
+		assert.False(t, truncated)
+		assert.Equal(t, short, got)
+	})
+
+	t.Run("keeps exact last 2000 runes with [truncated] prefix and preserves tail verdicts", func(t *testing.T) {
+		head := "SETUP_NOISE_START\n" + strings.Repeat("compiling package...\n", 200)
+		tailVerdict := "\nFAIL: TestAuthMiddleware (expected 200, got 401)\nstack trace line 42\n"
+		full := head + tailVerdict
+
+		got, truncated := TruncateCommandOutputTail(full, DefaultHandoffCommandOutputRunes)
+		assert.True(t, truncated)
+		assert.True(t, strings.HasPrefix(got, "[truncated]\n"))
+		assert.True(t, strings.HasSuffix(got, tailVerdict))
+		assert.NotContains(t, got, "SETUP_NOISE_START")
+		body := strings.TrimPrefix(got, "[truncated]\n")
+		assert.Equal(t, DefaultHandoffCommandOutputRunes, utf8.RuneCountInString(body))
+		assert.True(t, utf8.ValidString(got))
+	})
+
+	t.Run("multi-byte UTF-8 and invalid byte sequences stay valid UTF-8 on rune boundaries", func(t *testing.T) {
+		multi := strings.Repeat("Привет界🧪", 400) + "ИТОГ_ОК✅"
+		got, truncated := TruncateCommandOutputTail(multi, 50)
+		assert.True(t, truncated)
+		assert.True(t, strings.HasPrefix(got, "[truncated]\n"))
+		assert.True(t, strings.HasSuffix(got, "ИТОГ_ОК✅"))
+		assert.True(t, utf8.ValidString(got))
+		assert.Equal(t, 50, utf8.RuneCountInString(strings.TrimPrefix(got, "[truncated]\n")))
+
+		// Raw invalid UTF-8 bytes inside command output are sanitized cleanly.
+		corrupt := string([]byte{0xff, 0xfe, 'a', 'b', 'c'}) + strings.Repeat("x", 100) + string([]byte{0xc3, 0x28}) + "END_OK"
+		clean, wasTrunc := TruncateCommandOutputTail(corrupt, 20)
+		assert.True(t, wasTrunc)
+		assert.True(t, utf8.ValidString(clean))
+		assert.True(t, strings.HasSuffix(clean, "END_OK"))
+	})
+
+	t.Run("command output secrets are redacted before tail truncation", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		rctx := request.EmptyContext(host.Logger())
+		th := seedHandoffThread(t, st, rctx, "Command secret redaction")
+		run := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000, "Run deploy check", "Checked deploy.")
+
+		secretOutput := strings.Repeat("log line\n", 300) + "Authorization: Bearer super_secret_tail_token_999\nDONE"
+		payload, _ := json.Marshal(map[string]any{
+			"command":   "deploy-check",
+			"exit_code": 0,
+			"output":    secretOutput,
+		})
+		_, err := st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run.Id,
+			Ordinal:      1,
+			NativeItemId: "cmd_sec",
+			Kind:         model.AgentTurnItemKindCommand,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Title:        "deploy-check",
+			Payload:      payload,
+		})
+		require.NoError(t, err)
+
+		h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonSessionLost, DefaultHandoffOptions())
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		raw, _ := json.Marshal(h)
+		assert.NotContains(t, string(raw), "super_secret_tail_token_999")
+		assert.Contains(t, string(raw), "[REDACTED]")
+		assert.Contains(t, string(raw), "[truncated]\\n")
+		assert.Contains(t, string(raw), "DONE")
+
+		// Very large output with a PEM block spanning across the lookbehind boundary must still redact cleanly.
+		pemOutput := strings.Repeat("build noise line\n", 1000) +
+			"-----BEGIN RSA PRIVATE KEY-----\n" +
+			strings.Repeat("SECRETPEMBODY1234567890\n", 260) +
+			"-----END RSA PRIVATE KEY-----\nFINAL_EXIT_0"
+		cappedPEM, wasTruncPEM := redactAndTruncateCommandOutput(pemOutput, DefaultHandoffCommandOutputRunes)
+		assert.True(t, wasTruncPEM)
+		assert.True(t, strings.HasPrefix(cappedPEM, "[truncated]\n"))
+		assert.NotContains(t, cappedPEM, "SECRETPEMBODY1234567890")
+		assert.Contains(t, cappedPEM, "[REDACTED PRIVATE KEY]")
+		assert.Contains(t, cappedPEM, "FINAL_EXIT_0")
+	})
+}
+
+func TestBuildContextHandoffPrioritizesConversationOverCommandOutput(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+	th := seedHandoffThread(t, st, rctx, "Multi-step planning with verbose commands")
+
+	// 6 runs: each has a user prompt, an assistant plan (~400 runes), and a huge 8,500-char command output.
+	for i := 1; i <= 6; i++ {
+		userText := fmt.Sprintf("Step %d: write plan %d, run tests, reply DONE_%d.", i, i, i)
+		assistantText := fmt.Sprintf("Plan %d: %s DONE_%d", i, strings.Repeat("plan detail ", 30), i)
+		run := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, int64(i*1000), userText, assistantText)
+
+		cmdOut := strings.Repeat("verbose command line\n", 400) + fmt.Sprintf("VERDICT_RUN_%d_PASS\n", i)
+		payload, _ := json.Marshal(map[string]any{
+			"command":   fmt.Sprintf("go test ./pkg%d/...", i),
+			"exit_code": 0,
+			"output":    cmdOut,
+		})
+		_, err := st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run.Id,
+			Ordinal:      1,
+			NativeItemId: fmt.Sprintf("cmd_%d", i),
+			Kind:         model.AgentTurnItemKindCommand,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Title:        fmt.Sprintf("go test ./pkg%d/...", i),
+			Payload:      payload,
+		})
+		require.NoError(t, err)
+	}
+
+	// Budget comfortably fits all 12 conversation turns (~4,000 runes) + newest command output (~2,000 runes),
+	// but CANNOT fit all 6 verbose command outputs (~12,000 extra runes).
+	opts := HandoffOptions{
+		MaxRuneBudget:         7200,
+		MaxRecentTurns:        12,
+		MaxTurnContentRunes:   3000,
+		MaxCommandOutputRunes: DefaultHandoffCommandOutputRunes,
+		IncludeToolSummaries:  true,
+	}
+	h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, opts)
+	require.NoError(t, err)
+	require.NotNil(t, h)
+	assert.True(t, h.Truncated)
+	assert.Equal(t, 0, h.OmittedTurns, "no conversation turn should be dropped to make room for verbose command output")
+	require.Len(t, h.RecentTurns, 12)
+
+	// Every single user/assistant conversation turn from runs 1..6 must survive intact.
+	rendered := renderCodexHandoffPrompt(h)
+	assert.LessOrEqual(t, utf8.RuneCountInString(rendered), opts.MaxRuneBudget)
+	for i := 1; i <= 6; i++ {
+		assert.Contains(t, rendered, fmt.Sprintf("Step %d: write plan %d", i, i))
+		assert.Contains(t, rendered, fmt.Sprintf("DONE_%d", i))
+	}
+	// Newest command's tail verdict must be kept, while the oldest command's verbose stdout was shed.
+	assert.Contains(t, h.RecentTurns[11].Content, "VERDICT_RUN_6_PASS")
+	assert.Contains(t, h.RecentTurns[11].Content, "[truncated]\n")
+	assert.NotContains(t, h.RecentTurns[1].Content, "VERDICT_RUN_1_PASS")
+	assert.Contains(t, h.RecentTurns[1].Content, "go test ./pkg1/...", "compact 1-line command summary must still remain")
+}
+
+func TestBuildContextHandoffPreservesLatestFileChangeInCrowdedHandoff(t *testing.T) {
+	t.Run("keeps the last file change inside a crowded window ahead of middle turns", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		rctx := request.EmptyContext(host.Logger())
+		th := seedHandoffThread(t, st, rctx, "Crowded file change in window")
+
+		// Run 1: user asks to fix export; assistant edits export.go (the ONLY file_change in the thread).
+		run1 := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000,
+			"Fix the export in server/export.go",
+			strings.Repeat("Applied export fix details. ", 30),
+		)
+		fcPayload, _ := json.Marshal(map[string]any{
+			"changes": []map[string]string{
+				{"path": "server/export.go", "kind": "update"},
+				{"path": "server/export_test.go", "kind": "update"},
+			},
+		})
+		_, err := st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run1.Id,
+			Ordinal:      1,
+			NativeItemId: "fc_export",
+			Kind:         model.AgentTurnItemKindFileChange,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Title:        "Update exports",
+			Payload:      fcPayload,
+		})
+		require.NoError(t, err)
+
+		// Runs 2..5: bulky follow-up conversation turns.
+		for i := 2; i <= 5; i++ {
+			seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, int64(i*1000),
+				fmt.Sprintf("Follow-up question %d %s", i, strings.Repeat("context ", 40)),
+				fmt.Sprintf("Follow-up analysis %d %s", i, strings.Repeat("details ", 40)),
+			)
+		}
+
+		// Run 6: final verification command + short done reply.
+		run6 := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 6000,
+			"Run tests",
+			"Done, all tests pass.",
+		)
+		_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run6.Id,
+			Ordinal:      1,
+			NativeItemId: "cmd_verify",
+			Kind:         model.AgentTurnItemKindCommand,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Title:        "go test ./...",
+			Payload:      json.RawMessage(`{"command":"go test ./...","exit_code":0,"output":"Tests passed"}`),
+		})
+		require.NoError(t, err)
+
+		// Crowded budget (1,400 runes) forces omitting middle turns, yet must preserve run1's file_change!
+		opts := HandoffOptions{
+			MaxRuneBudget:        1400,
+			MaxRecentTurns:       12,
+			MaxTurnContentRunes:  400,
+			IncludeToolSummaries: true,
+		}
+		h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, opts)
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		assert.True(t, h.Truncated)
+		assert.Greater(t, h.OmittedTurns, 0)
+
+		rendered := renderCodexHandoffPrompt(h)
+		assert.LessOrEqual(t, utf8.RuneCountInString(rendered), opts.MaxRuneBudget)
+		assert.Contains(t, rendered, "server/export.go", "latest file_change must survive crowded handoff")
+		assert.Contains(t, rendered, "go test ./...", "latest command summary must survive")
+		assert.Contains(t, rendered, "Done, all tests pass.")
+	})
+
+	t.Run("preserves latest file change in Summary when it falls outside MaxRecentTurns", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		rctx := request.EmptyContext(host.Logger())
+		th := seedHandoffThread(t, st, rctx, "Older file change beyond recent window")
+
+		run1 := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000,
+			"Edit legacy router",
+			"Updated router.",
+		)
+		_, err := st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run1.Id,
+			Ordinal:      1,
+			NativeItemId: "fc_old",
+			Kind:         model.AgentTurnItemKindFileChange,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Title:        "Patch router",
+			Payload:      json.RawMessage(`{"path":"server/router/legacy.go"}`),
+		})
+		require.NoError(t, err)
+
+		// 12 more runs (24 turns > MaxRecentTurns=6) with noisy tool calls that would overflow Earlier tools/actions.
+		for i := 2; i <= 13; i++ {
+			r := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, int64(i*1000),
+				fmt.Sprintf("Check step %d", i),
+				fmt.Sprintf("Checked step %d", i),
+			)
+			_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+				RunId:        r.Id,
+				Ordinal:      1,
+				NativeItemId: fmt.Sprintf("tc_%d", i),
+				Kind:         model.AgentTurnItemKindToolCall,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Title:        fmt.Sprintf("inspect_%d", i),
+				Payload:      json.RawMessage(fmt.Sprintf(`{"tool_name":"inspect_%d"}`, i)),
+			})
+			require.NoError(t, err)
+		}
+
+		h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonSessionLost, HandoffOptions{
+			MaxRuneBudget:        24000,
+			MaxRecentTurns:       6,
+			MaxTurnContentRunes:  3000,
+			IncludeToolSummaries: true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		require.Len(t, h.RecentTurns, 6)
+		assert.Contains(t, h.Summary, "Latest file change: [file_change] Patch router: server/router/legacy.go")
+	})
+
+	t.Run("preserves latest file change inside a run with more than maxToolSummariesPerRun items", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		rctx := request.EmptyContext(host.Logger())
+		th := seedHandoffThread(t, st, rctx, "Busy run with late file_change")
+		run := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000,
+			"Audit and patch config",
+			"Patched config after 10 checks.",
+		)
+
+		for i := 1; i <= 10; i++ {
+			_, err := st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+				RunId:        run.Id,
+				Ordinal:      i,
+				NativeItemId: fmt.Sprintf("cmd_%d", i),
+				Kind:         model.AgentTurnItemKindCommand,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Title:        fmt.Sprintf("check_%d", i),
+				Payload:      json.RawMessage(fmt.Sprintf(`{"command":"check_%d","exit_code":0}`, i)),
+			})
+			require.NoError(t, err)
+		}
+		_, err := st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run.Id,
+			Ordinal:      11,
+			NativeItemId: "fc_final",
+			Kind:         model.AgentTurnItemKindFileChange,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Title:        "Update config",
+			Payload:      json.RawMessage(`{"path":"server/config/defaults.go"}`),
+		})
+		require.NoError(t, err)
+
+		h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, DefaultHandoffOptions())
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		require.Len(t, h.RecentTurns, 2)
+		assert.Contains(t, h.RecentTurns[1].Content, "server/config/defaults.go")
+	})
+}
+
+func TestBuildContextHandoffDeduplicatesRunIDs(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+	th := seedHandoffThread(t, st, rctx, "Deduplicate IDs")
+
+	r1 := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000, "First prompt", "First answer")
+	r2 := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 2000, "Second prompt", "Second answer")
+
+	// Run 3 has deleted trigger post -> assistant turn is the FIRST surviving entry for r3 and must keep r3.Id!
+	resp3, err := host.CreatePost(rctx, &model.Post{
+		Type:      model.PostTypeLLMBot,
+		UserId:    th.BotUserId,
+		ChannelId: th.ChannelId,
+		RootId:    th.RootPostId,
+		Message:   "Third answer without trigger post",
+	})
+	require.NoError(t, err)
+	r3, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		TriggerPostId:  model.NewId(), // missing
+		ResponsePostId: resp3.Id,
+		DriverKind:     th.DriverKind,
+		Status:         model.AgentRunStatusCompleted,
+		CreateAt:       3000,
+		CompletedAt:    3100,
+	})
+	require.NoError(t, err)
+
+	h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, DefaultHandoffOptions())
+	require.NoError(t, err)
+	require.NotNil(t, h)
+	require.Len(t, h.RecentTurns, 5)
+
+	assert.Equal(t, r1.Id, h.RecentTurns[0].RunID)
+	assert.Empty(t, h.RecentTurns[1].RunID)
+	assert.Equal(t, r2.Id, h.RecentTurns[2].RunID)
+	assert.Empty(t, h.RecentTurns[3].RunID)
+	assert.Equal(t, r3.Id, h.RecentTurns[4].RunID)
+
+	raw, err := json.Marshal(h)
+	require.NoError(t, err)
+	serialized := string(raw)
+	assert.Equal(t, 1, strings.Count(serialized, r1.Id), "run1 ID must appear only once in handoff JSON")
+	assert.Equal(t, 1, strings.Count(serialized, r2.Id), "run2 ID must appear only once in handoff JSON")
+	assert.Equal(t, 1, strings.Count(serialized, r3.Id), "run3 ID must appear only once in handoff JSON")
+	assert.NotContains(t, serialized, th.Id, "thread ID should not be repeated across handoff entries")
 }
