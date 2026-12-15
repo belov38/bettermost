@@ -3118,6 +3118,9 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 			opts = CompactFallbackHandoffOptions()
 		}
 		opts.ExcludeRunID = run.Id
+		opts.CurrentPrompt = prompt
+		opts.Attachments = attachments
+		opts.ModelContextWindow = o.resolveTargetModelContextWindow(rctx, thread, run)
 
 		var err error
 		handoff, err = BuildContextHandoffWithRuns(rctx, o.store, o.host, thread, threadRuns, plan.triggerReason, opts)
@@ -5335,7 +5338,9 @@ func (o *Orchestrator) resolveHandoffForDispatch(thread *model.AgentThread, run 
 }
 
 func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.AgentThread, reason string) *ContextHandoff {
-	handoff, err := BuildContextHandoff(rctx, o.store, o.host, thread, reason, DefaultHandoffOptions())
+	opts := DefaultHandoffOptions()
+	opts.ModelContextWindow = o.resolveTargetModelContextWindow(rctx, thread, nil)
+	handoff, err := BuildContextHandoff(rctx, o.store, o.host, thread, reason, opts)
 	if err != nil {
 		o.host.Logger().Warn("Failed to build portable context handoff",
 			mlog.String("thread_id", thread.Id),
@@ -5345,6 +5350,27 @@ func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.Agent
 		return nil
 	}
 	return handoff
+}
+
+func (o *Orchestrator) resolveTargetModelContextWindow(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun) int {
+	if o.store == nil || thread == nil || thread.EnvironmentId == "" {
+		return 0
+	}
+	providers, err := o.store.ListProviderInstancesByEnv(store.RequestContextWithMaster(rctx), thread.EnvironmentId)
+	if err != nil || len(providers) == 0 {
+		return 0
+	}
+	targetDriver := thread.DriverKind
+	targetModel := thread.Model
+	if run != nil {
+		if run.DriverKind != "" {
+			targetDriver = run.DriverKind
+		}
+		if run.Model != "" {
+			targetModel = run.Model
+		}
+	}
+	return ResolveModelContextWindow(providers, thread.ProviderInstanceId, targetDriver, targetModel)
 }
 
 func (o *Orchestrator) providerSupportsSteer(rctx request.CTX, thread *model.AgentThread) bool {
