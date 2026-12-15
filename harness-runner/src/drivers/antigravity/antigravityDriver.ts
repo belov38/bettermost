@@ -1,4 +1,4 @@
-// Portions adapted from T3 Code (https://github.com/pingdotgg/t3code @ 7970cede136f, MIT License, Copyright (c) T3 Tools).
+// Portions adapted from T3 Code (https://github.com/pingdotgg/t3code @ c267843e39, MIT License, Copyright (c) T3 Tools).
 import * as crypto from "node:crypto";
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
@@ -7,6 +7,7 @@ import * as path from "node:path";
 import {
   ClientApp,
   RequestError,
+  type InitializeResponse,
   type LoadSessionResponse,
   type McpServer,
   type NewSessionResponse,
@@ -33,6 +34,7 @@ import type {
   SteerTurnParams,
   UnloadThreadParams,
 } from "../../core/driver.js";
+import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
 import type { ProcessLedger } from "../../core/processLedger.js";
 import { redactObject, redactSecrets, registerKnownSecret } from "../../core/redact.js";
 import type {
@@ -47,6 +49,7 @@ import type {
 import {
   openAgyConnection,
   type AcpConnectionHandle,
+  type AcpProcessExitInfo,
   type OpenAgyConnectionOptions,
 } from "./acpConnection.js";
 import {
@@ -59,17 +62,29 @@ import {
   extractCommandFromInput,
   flushAllPendingStreams,
   mapSessionUpdate,
+  terminalizeOpenToolCalls,
   type ActiveReasoningState,
   type AntigravityEventMapperContext,
   type StreamRedactorState,
   type TrackedAntigravityToolCall,
 } from "./eventMapper.js";
+import {
+  classifyAntigravityErrorText,
+  watchAntigravityTurnOutcome,
+  type AntigravityTurnFailure,
+  type AntigravityTurnOutcomeWatcher,
+} from "./turnOutcome.js";
 
 const MIN_ANTIGRAVITY_VERSION = [1, 5, 1] as const;
+// `agy` 1.5.26 lazy-loads client MCP servers via `call_mcp_tool` unless `_meta` names them eager.
+const EAGER_MCP_SERVERS_RELEASE = [1, 5, 26] as const;
 export const MIN_ANTIGRAVITY_VERSION_ERROR = "Antigravity 1.5.1+ required";
 const DEFAULT_INTERRUPT_GRACE_MS = 2_000;
+// An agent shutting down can answer its prompt `cancelled` just before its process exits.
+const DEFAULT_UNREQUESTED_CANCEL_GRACE_MS = 3_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
 const DEFAULT_TITLE_TIMEOUT_MS = 15_000;
+const MAX_BROKEN_SESSIONS = 512;
 
 export const ANTIGRAVITY_SUPPORTED_UPSTREAMS: ReadonlyArray<ProviderAuthUpstreamInfo> = [
   { id: "gemini", display_name: "Gemini API key" },
@@ -108,6 +123,7 @@ export interface AntigravityDriverOptions {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly interruptGraceMs?: number;
+  readonly unrequestedCancelGraceMs?: number;
   readonly probeTimeoutMs?: number;
   readonly titleTimeoutMs?: number;
   readonly log?: AntigravityLogFn;
@@ -116,7 +132,13 @@ export interface AntigravityDriverOptions {
 export type AntigravityApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 export type AntigravityPermissionMode = "auto-approve" | "auto-approve-edits" | "ask";
 
+export interface CachedModelEffortConfig {
+  readonly supportedEfforts: ReadonlyArray<string>;
+  readonly defaultEffort?: string;
+}
+
 interface ParsedSessionConfig {
+  readonly hasConfigOptions: boolean;
   readonly models: AgentProviderModel[];
   readonly modelConfigId?: string;
   readonly currentModel?: string;
@@ -151,6 +173,9 @@ interface ActiveAntigravityTurn {
   interruptRequested: boolean;
   interruptReason?: string;
   interruptTimer?: ReturnType<typeof setTimeout>;
+  awaitingUnrequestedCancelExit: boolean;
+  unrequestedCancelTimer?: ReturnType<typeof setTimeout>;
+  turnStartWatcher?: AntigravityTurnOutcomeWatcher;
   autoApproveRemaining: boolean;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
@@ -207,14 +232,58 @@ export function parseSemver(version: string | undefined): readonly [number, numb
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
+export function compareSemver(
+  left: readonly [number, number, number],
+  right: readonly [number, number, number],
+): number {
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 export function isSupportedAntigravityVersion(version: string | undefined): boolean {
   const parsed = parseSemver(version);
   if (!parsed) return false;
-  const [major, minor, patch] = parsed;
-  const [minMajor, minMinor, minPatch] = MIN_ANTIGRAVITY_VERSION;
-  if (major !== minMajor) return major > minMajor;
-  if (minor !== minMinor) return minor > minMinor;
-  return patch >= minPatch;
+  return compareSemver(parsed, MIN_ANTIGRAVITY_VERSION) >= 0;
+}
+
+export function antigravityAppendsSystemPrompt(initializeResult: InitializeResponse): boolean {
+  const meta = initializeResult.agentCapabilities?._meta;
+  const extension = isRecord(meta) ? meta.antigravity : undefined;
+  return (
+    isRecord(extension) &&
+    isRecord(extension.systemPrompt) &&
+    extension.systemPrompt.append === true
+  );
+}
+
+export function buildAntigravitySessionMeta(
+  initializeResult: InitializeResponse,
+  opts?: {
+    readonly systemPromptAppend?: string;
+    readonly eagerMcpServers?: ReadonlyArray<string>;
+  },
+): Record<string, unknown> | undefined {
+  const version = parseSemver(initializeResult.agentInfo?.version);
+  const antigravity: Record<string, unknown> = {};
+  if (
+    opts?.systemPromptAppend !== undefined &&
+    opts.systemPromptAppend.length > 0 &&
+    antigravityAppendsSystemPrompt(initializeResult)
+  ) {
+    antigravity.systemPrompt = { append: opts.systemPromptAppend };
+  }
+  const eagerMcpServers = (opts?.eagerMcpServers ?? []).filter((name) => name.length > 0);
+  if (
+    eagerMcpServers.length > 0 &&
+    version !== undefined &&
+    compareSemver(version, EAGER_MCP_SERVERS_RELEASE) >= 0
+  ) {
+    antigravity.eagerMcpServers = [...eagerMcpServers];
+  }
+  return Object.keys(antigravity).length > 0 ? { antigravity } : undefined;
 }
 
 /** Ported from T3 Code `antigravityPermissionMode`. */
@@ -330,8 +399,10 @@ function flattenSelectOptions(
 }
 
 export function parseAntigravitySessionConfig(
-  response: NewSessionResponse | LoadSessionResponse,
+  response: NewSessionResponse | LoadSessionResponse | { readonly configOptions?: ReadonlyArray<SessionConfigOption> },
 ): ParsedSessionConfig {
+  const hasConfigOptions =
+    Array.isArray(response.configOptions) && response.configOptions.length > 0;
   const configOptions: ReadonlyArray<SessionConfigOption> = Array.isArray(response.configOptions)
     ? response.configOptions
     : [];
@@ -400,6 +471,7 @@ export function parseAntigravitySessionConfig(
   }
 
   return {
+    hasConfigOptions,
     models,
     ...(modelOpt ? { modelConfigId: modelOpt.id, currentModel: modelOpt.currentValue } : {}),
     ...(thoughtOpt
@@ -449,6 +521,7 @@ export class AntigravityDriver implements HarnessDriver {
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly interruptGraceMs: number;
+  private readonly unrequestedCancelGraceMs: number;
   private readonly probeTimeoutMs: number;
   private readonly titleTimeoutMs: number;
   private readonly log?: AntigravityLogFn;
@@ -467,6 +540,9 @@ export class AntigravityDriver implements HarnessDriver {
   private readonly auxiliaryHandles = new Set<AcpConnectionHandle>();
   private readonly inflightOpens = new Set<Promise<unknown>>();
   private readonly pendingClosePromises = new Set<Promise<void>>();
+  private readonly brokenNativeSessionIds = new Set<string>();
+  private readonly modelEffortCache = new Map<string, CachedModelEffortConfig | null>();
+  private cachedModels: AgentProviderModel[] = [];
 
   constructor(options: AntigravityDriverOptions) {
     this.installer = options.installer;
@@ -479,9 +555,29 @@ export class AntigravityDriver implements HarnessDriver {
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
     this.interruptGraceMs = Math.max(100, options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS);
+    this.unrequestedCancelGraceMs = Math.max(
+      20,
+      options.unrequestedCancelGraceMs ?? DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
+    );
     this.probeTimeoutMs = Math.max(50, options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
     this.titleTimeoutMs = Math.max(50, options.titleTimeoutMs ?? DEFAULT_TITLE_TIMEOUT_MS);
     this.log = options.log;
+  }
+
+  getCachedModels(): ReadonlyArray<AgentProviderModel> {
+    return this.cachedModels.map((model) => ({
+      ...model,
+      ...(model.supported_efforts ? { supported_efforts: [...model.supported_efforts] } : {}),
+    }));
+  }
+
+  getCachedModelEfforts(modelId: string): CachedModelEffortConfig | null | undefined {
+    const cached = this.modelEffortCache.get(modelId);
+    if (!cached) return cached;
+    return {
+      supportedEfforts: [...cached.supportedEfforts],
+      ...(cached.defaultEffort ? { defaultEffort: cached.defaultEffort } : {}),
+    };
   }
 
   setEventListener(listener: DriverEventListener): void {
@@ -672,6 +768,56 @@ export class AntigravityDriver implements HarnessDriver {
           combinedSignal,
         );
         const parsed = parseAntigravitySessionConfig(sessionRes);
+        this.recordModelEffortObservation(parsed.currentModel, parsed, {
+          authoritativeDefault: true,
+        });
+
+        // Thinking levels differ per model and are reported only for the selected one;
+        // probe other models even when the default model exposes no thought_level option.
+        const otherModels = parsed.models.filter((m) => m.id !== parsed.currentModel);
+        if (parsed.modelConfigId && otherModels.length > 0 && !combinedSignal.aborted) {
+          let switched = false;
+          for (const other of otherModels) {
+            if (combinedSignal.aborted) break;
+            try {
+              const switchRes = await raceWithAbort(
+                handle.connection.agent.request("session/set_config_option", {
+                  sessionId: sessionRes.sessionId,
+                  configId: parsed.modelConfigId,
+                  value: other.id,
+                }),
+                combinedSignal,
+              );
+              switched = true;
+              const switchedParsed = parseAntigravitySessionConfig(switchRes);
+              this.recordModelEffortObservation(
+                switchedParsed.currentModel ?? other.id,
+                switchedParsed,
+                { authoritativeDefault: true },
+              );
+            } catch {
+              if (combinedSignal.aborted) break;
+            }
+          }
+          if (switched && parsed.currentModel && !combinedSignal.aborted) {
+            await raceWithAbort(
+              handle.connection.agent.request("session/set_config_option", {
+                sessionId: sessionRes.sessionId,
+                configId: parsed.modelConfigId,
+                value: parsed.currentModel,
+              }),
+              combinedSignal,
+            ).catch(() => {});
+          }
+        }
+
+        const models = this.applyModelEffortCache(
+          parsed.models,
+          parsed.supportedEfforts,
+          parsed.currentThoughtLevel,
+        );
+        this.cachedModels = models;
+
         return {
           driverKind: "antigravity",
           instanceKey: "default",
@@ -681,7 +827,7 @@ export class AntigravityDriver implements HarnessDriver {
           ...(version ? { version } : {}),
           authStatus: "authenticated",
           capabilities: this.buildProbeCapabilities(auth, "authenticated"),
-          models: parsed.models,
+          models,
           updatedAt: Date.now(),
         };
       } catch (err) {
@@ -817,6 +963,7 @@ export class AntigravityDriver implements HarnessDriver {
       startedEmitted: false,
       settled: false,
       interruptRequested: false,
+      awaitingUnrequestedCancelExit: false,
       autoApproveRemaining: false,
       recoveredFromLostSession: false,
       pendingPrompts: 0,
@@ -938,7 +1085,9 @@ export class AntigravityDriver implements HarnessDriver {
 
       let mcpServers: McpServer[] = [];
       if (params.mcp) {
-        if (handle.initialize.agentCapabilities?.mcpCapabilities?.http) {
+        // agy 1.5.22+ accepts HTTP MCP servers even when mcpCapabilities.http is omitted;
+        // only skip when the agent explicitly advertises http: false.
+        if (handle.initialize.agentCapabilities?.mcpCapabilities?.http !== false) {
           mcpServers = [
             {
               type: "http",
@@ -950,19 +1099,41 @@ export class AntigravityDriver implements HarnessDriver {
         } else {
           this.log?.(
             "warn",
-            "Antigravity ACP agent did not advertise HTTP MCP transport; skipping per-turn Bettermost MCP server",
+            "Antigravity ACP agent explicitly disabled HTTP MCP transport; skipping per-turn Bettermost MCP server",
             { runId: ctx.runId, serverName: params.mcp.serverName },
           );
         }
       }
 
-      if (params.nativeThreadId) {
+      const sessionMeta = buildAntigravitySessionMeta(handle.initialize, {
+        ...(mcpServers.length > 0 && params.mcp
+          ? {
+              systemPromptAppend: BETTERMOST_COWORK_INSTRUCTIONS,
+              eagerMcpServers: [params.mcp.serverName],
+            }
+          : {}),
+      });
+
+      if (params.nativeThreadId && this.brokenNativeSessionIds.has(params.nativeThreadId)) {
+        this.brokenNativeSessionIds.delete(params.nativeThreadId);
+        ctx.recoveredFromLostSession = true;
+        ctx.previousNativeThreadId = params.nativeThreadId;
+        this.log?.(
+          "info",
+          "Antigravity native session was previously marked broken; starting fresh session",
+          {
+            threadId: params.threadId,
+            nativeThreadId: params.nativeThreadId,
+          },
+        );
+      } else if (params.nativeThreadId) {
         try {
           const loadRes = await raceWithAbort(
             handle.connection.agent.request("session/load", {
               sessionId: params.nativeThreadId,
               cwd: params.cwd,
               mcpServers,
+              ...(sessionMeta ? { _meta: sessionMeta } : {}),
             }),
             turnSetupSignal,
           );
@@ -986,12 +1157,19 @@ export class AntigravityDriver implements HarnessDriver {
           handle.connection.agent.request("session/new", {
             cwd: params.cwd,
             mcpServers,
+            ...(sessionMeta ? { _meta: sessionMeta } : {}),
           }),
           turnSetupSignal,
         );
         sessionId = newRes.sessionId;
         sessionConfig = parseAntigravitySessionConfig(newRes);
         createdFreshSession = true;
+      }
+
+      if (sessionConfig) {
+        this.recordModelEffortObservation(sessionConfig.currentModel, sessionConfig, {
+          authoritativeDefault: createdFreshSession,
+        });
       }
 
       ctx.nativeThreadId = sessionId;
@@ -1033,6 +1211,11 @@ export class AntigravityDriver implements HarnessDriver {
             (modelRes as { configOptions: unknown[] }).configOptions.length > 0
           ) {
             sessionConfig = parseAntigravitySessionConfig(modelRes);
+            this.recordModelEffortObservation(
+              sessionConfig.currentModel ?? params.model,
+              sessionConfig,
+              { authoritativeDefault: false },
+            );
           }
         } catch (err) {
           if (turnSetupSignal.aborted) {
@@ -1076,6 +1259,11 @@ export class AntigravityDriver implements HarnessDriver {
         }
       }
 
+      const outcomeWatcher = await watchAntigravityTurnOutcome(this.geminiHome, sessionId).catch(
+        () => undefined,
+      );
+      ctx.turnStartWatcher = outcomeWatcher;
+
       if (this.shuttingDown || ctx.settled || ctx.interruptRequested) {
         this.finalizeTurn(ctx, {
           kind: "run.interrupted",
@@ -1101,7 +1289,7 @@ export class AntigravityDriver implements HarnessDriver {
           ? formatHandoffPromptPrefix(params.handoff, params.prompt)
           : params.prompt;
 
-      this.dispatchPrompt(ctx, effectivePrompt, false);
+      this.dispatchPrompt(ctx, effectivePrompt, false, outcomeWatcher);
       return { nativeThreadId: sessionId };
     } catch (err) {
       if (ctx.interruptRequested && !this.shuttingDown) {
@@ -1140,7 +1328,22 @@ export class AntigravityDriver implements HarnessDriver {
         `Antigravity turn for run "${params.runId}" is not active or cannot accept input`,
       );
     }
-    this.dispatchPrompt(ctx, params.message, true);
+    if (ctx.awaitingUnrequestedCancelExit) {
+      ctx.awaitingUnrequestedCancelExit = false;
+      if (ctx.unrequestedCancelTimer) {
+        clearTimeout(ctx.unrequestedCancelTimer);
+        ctx.unrequestedCancelTimer = undefined;
+      }
+    }
+    const outcomeWatcher = await watchAntigravityTurnOutcome(
+      this.geminiHome,
+      ctx.nativeThreadId,
+      ctx.turnStartWatcher,
+    ).catch(() => undefined);
+    if (ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
+      return;
+    }
+    this.dispatchPrompt(ctx, params.message, true, outcomeWatcher);
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -1159,6 +1362,22 @@ export class AntigravityDriver implements HarnessDriver {
     ctx.interruptRequested = true;
     ctx.interruptReason = params.reason ?? "user_interrupted";
     this.expirePendingRequestsForRun(ctx.runId, ctx.interruptReason);
+
+    if (ctx.awaitingUnrequestedCancelExit) {
+      ctx.awaitingUnrequestedCancelExit = false;
+      if (ctx.unrequestedCancelTimer) {
+        clearTimeout(ctx.unrequestedCancelTimer);
+        ctx.unrequestedCancelTimer = undefined;
+      }
+      this.finalizeTurn(ctx, {
+        kind: "run.interrupted",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+        data: { ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}) },
+      });
+      return;
+    }
 
     if (ctx.handle && ctx.nativeThreadId && ctx.startedEmitted) {
       try {
@@ -1379,7 +1598,12 @@ export class AntigravityDriver implements HarnessDriver {
     this.pendingRequests.clear();
   }
 
-  private dispatchPrompt(ctx: ActiveAntigravityTurn, text: string, isSteer: boolean): void {
+  private dispatchPrompt(
+    ctx: ActiveAntigravityTurn,
+    text: string,
+    isSteer: boolean,
+    outcomeWatcher?: AntigravityTurnOutcomeWatcher,
+  ): void {
     const handle = ctx.handle;
     const sessionId = ctx.nativeThreadId;
     if (!handle || !sessionId || ctx.settled) {
@@ -1393,7 +1617,7 @@ export class AntigravityDriver implements HarnessDriver {
         prompt: [{ type: "text", text }],
       })
       .then(
-        (res) => {
+        async (res) => {
           ctx.pendingPrompts = Math.max(0, ctx.pendingPrompts - 1);
           if (ctx.settled) return;
           if (res.stopReason === "cancelled") {
@@ -1411,6 +1635,11 @@ export class AntigravityDriver implements HarnessDriver {
                   stop_reason: ctx.completedStopReason,
                 },
               });
+              return;
+            }
+            if (!ctx.interruptRequested) {
+              // Nobody stopped this turn; wait briefly in case the agy process is crashing/exiting.
+              this.scheduleUnrequestedCancelFinalization(ctx, sessionId, outcomeWatcher);
               return;
             }
             this.finalizeTurn(ctx, {
@@ -1437,6 +1666,21 @@ export class AntigravityDriver implements HarnessDriver {
             return;
           }
           if (ctx.pendingPrompts === 0) {
+            const trajectoryFailure = await outcomeWatcher
+              ?.inspect(res.stopReason)
+              .catch(() => undefined);
+            if (ctx.settled) return;
+            if (trajectoryFailure) {
+              this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+              return;
+            }
+            if (res.stopReason === "refusal") {
+              const refusalFailure = classifyAntigravityErrorText("", { stopReason: "refusal" });
+              if (refusalFailure) {
+                this.applyTurnFailure(ctx, sessionId, refusalFailure);
+                return;
+              }
+            }
             this.finalizeTurn(ctx, {
               kind: "run.completed",
               thread_id: ctx.threadId,
@@ -1450,7 +1694,7 @@ export class AntigravityDriver implements HarnessDriver {
             ctx.completedStopReason = res.stopReason;
           }
         },
-        (err) => {
+        async (err) => {
           ctx.pendingPrompts = Math.max(0, ctx.pendingPrompts - 1);
           if (ctx.settled) return;
           const code = getJsonRpcErrorCode(err);
@@ -1483,21 +1727,11 @@ export class AntigravityDriver implements HarnessDriver {
               });
               return;
             }
-            this.finalizeTurn(ctx, {
-              kind: "run.interrupted",
-              thread_id: ctx.threadId,
-              run_id: ctx.runId,
-              native_thread_id: sessionId,
-              data: {
-                ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-              },
-            });
+            this.scheduleUnrequestedCancelFinalization(ctx, sessionId, outcomeWatcher);
             return;
           }
-          const message = redactSecrets(
-            err instanceof Error ? err.message : String(err),
-            ctx.knownSecrets,
-          );
+          const rawMessage = err instanceof Error ? err.message : String(err);
+          const message = redactSecrets(rawMessage, ctx.knownSecrets);
           if (isSteer && ctx.pendingPrompts > 0) {
             this.log?.("warn", "Antigravity steer session/prompt rejected; keeping live turn", {
               runId: ctx.runId,
@@ -1529,15 +1763,37 @@ export class AntigravityDriver implements HarnessDriver {
             // Another prompt (e.g., steer) is still in flight; let it finish the turn.
             return;
           }
+          if (isUnauthenticatedAcpError(err)) {
+            this.finalizeTurn(ctx, {
+              kind: "run.failed",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              native_thread_id: sessionId,
+              data: {
+                error_code: "antigravity_unauthenticated",
+                error_message: message,
+              },
+            });
+            return;
+          }
+          const trajectoryFailure = await outcomeWatcher?.inspect(undefined).catch(() => undefined);
+          if (ctx.settled) return;
+          if (trajectoryFailure) {
+            this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+            return;
+          }
+          const classifiedFromRpc = classifyAntigravityErrorText(rawMessage, { now: new Date() });
+          if (classifiedFromRpc) {
+            this.applyTurnFailure(ctx, sessionId, classifiedFromRpc);
+            return;
+          }
           this.finalizeTurn(ctx, {
             kind: "run.failed",
             thread_id: ctx.threadId,
             run_id: ctx.runId,
             native_thread_id: sessionId,
             data: {
-              error_code: isUnauthenticatedAcpError(err)
-                ? "antigravity_unauthenticated"
-                : "antigravity_prompt_failed",
+              error_code: "antigravity_prompt_failed",
               error_message: message,
             },
           });
@@ -1548,6 +1804,210 @@ export class AntigravityDriver implements HarnessDriver {
       });
 
     ctx.promptPromises.add(p);
+  }
+
+  private scheduleUnrequestedCancelFinalization(
+    ctx: ActiveAntigravityTurn,
+    sessionId: string,
+    outcomeWatcher?: AntigravityTurnOutcomeWatcher,
+  ): void {
+    if (ctx.settled || ctx.interruptRequested) return;
+    ctx.awaitingUnrequestedCancelExit = true;
+    if (ctx.unrequestedCancelTimer) {
+      clearTimeout(ctx.unrequestedCancelTimer);
+      ctx.unrequestedCancelTimer = undefined;
+    }
+
+    let resolved = false;
+    const handle = ctx.handle;
+
+    const onProcessExit = (exitInfo: AcpProcessExitInfo) => {
+      if (resolved || ctx.settled || !ctx.awaitingUnrequestedCancelExit || ctx.interruptRequested) {
+        return;
+      }
+      resolved = true;
+      ctx.awaitingUnrequestedCancelExit = false;
+      if (ctx.unrequestedCancelTimer) {
+        clearTimeout(ctx.unrequestedCancelTimer);
+        ctx.unrequestedCancelTimer = undefined;
+      }
+      void (async () => {
+        const trajectoryFailure = await outcomeWatcher?.inspect(undefined).catch(() => undefined);
+        if (ctx.settled) return;
+        if (trajectoryFailure) {
+          this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+          return;
+        }
+        const detail =
+          exitInfo.signal !== null
+            ? `Antigravity process exited unexpectedly (signal ${exitInfo.signal})`
+            : `Antigravity process exited unexpectedly (code ${exitInfo.code ?? "unknown"})`;
+        this.finalizeTurn(ctx, {
+          kind: "run.failed",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            error_code: "antigravity_process_exited",
+            error_message: detail,
+            error_class: "transport_error",
+            retryable: true,
+          },
+        });
+      })();
+    };
+
+    if (handle) {
+      void handle.exited.then(onProcessExit);
+    }
+
+    ctx.unrequestedCancelTimer = setTimeout(() => {
+      if (resolved || ctx.settled || !ctx.awaitingUnrequestedCancelExit) return;
+      resolved = true;
+      ctx.unrequestedCancelTimer = undefined;
+      ctx.awaitingUnrequestedCancelExit = false;
+      void (async () => {
+        const trajectoryFailure = await outcomeWatcher?.inspect("cancelled").catch(() => undefined);
+        if (ctx.settled) return;
+        if (trajectoryFailure) {
+          this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+          return;
+        }
+        this.finalizeTurn(ctx, {
+          kind: "run.interrupted",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+          },
+        });
+      })();
+    }, this.unrequestedCancelGraceMs);
+  }
+
+  private markNativeSessionBroken(sessionId: string): void {
+    this.brokenNativeSessionIds.add(sessionId);
+    if (this.brokenNativeSessionIds.size > MAX_BROKEN_SESSIONS) {
+      const oldest = this.brokenNativeSessionIds.values().next().value;
+      if (oldest !== undefined) {
+        this.brokenNativeSessionIds.delete(oldest);
+      }
+    }
+  }
+
+  private applyTurnFailure(
+    ctx: ActiveAntigravityTurn,
+    sessionId: string,
+    failure: AntigravityTurnFailure,
+  ): void {
+    if (failure.threadDisposition === "broken") {
+      this.markNativeSessionBroken(sessionId);
+    }
+    this.finalizeTurn(ctx, {
+      kind: "run.failed",
+      thread_id: ctx.threadId,
+      run_id: ctx.runId,
+      native_thread_id: sessionId,
+      data: {
+        error_code: failure.errorCode,
+        error_message: redactSecrets(failure.message, ctx.knownSecrets),
+        error_class: failure.errorClass,
+        retryable: failure.retryable,
+        thread_disposition: failure.threadDisposition,
+        ...(failure.threadDisposition === "broken" ? { session_broken: true } : {}),
+        ...(failure.providerCode ? { provider_error_code: failure.providerCode } : {}),
+        ...(failure.resetAt ? { reset_at: failure.resetAt } : {}),
+        ...(failure.resetDelay ? { reset_delay: failure.resetDelay } : {}),
+        ...(failure.verificationUrl ? { verification_url: failure.verificationUrl } : {}),
+        ...(failure.resumeWith ? { resume_with: failure.resumeWith } : {}),
+      },
+    });
+  }
+
+  private recordModelEffortObservation(
+    modelId: string | undefined,
+    parsed: ParsedSessionConfig,
+    opts: { readonly authoritativeDefault: boolean },
+  ): void {
+    if (!modelId || !parsed.hasConfigOptions) {
+      return;
+    }
+    let next: CachedModelEffortConfig | null;
+    if (parsed.supportedEfforts.length === 0) {
+      next = null;
+    } else if (opts.authoritativeDefault) {
+      next = {
+        supportedEfforts: [...parsed.supportedEfforts],
+        ...(parsed.currentThoughtLevel ? { defaultEffort: parsed.currentThoughtLevel } : {}),
+      };
+    } else {
+      const existing = this.modelEffortCache.get(modelId);
+      if (existing?.defaultEffort && parsed.supportedEfforts.includes(existing.defaultEffort)) {
+        next = {
+          supportedEfforts: [...parsed.supportedEfforts],
+          defaultEffort: existing.defaultEffort,
+        };
+      } else if (existing?.defaultEffort) {
+        next = {
+          supportedEfforts: [...parsed.supportedEfforts],
+          ...(parsed.currentThoughtLevel ? { defaultEffort: parsed.currentThoughtLevel } : {}),
+        };
+      } else {
+        // A live session's currentValue reflects the thread's choice, not necessarily the model's default.
+        next = {
+          supportedEfforts: [...parsed.supportedEfforts],
+        };
+      }
+    }
+
+    this.modelEffortCache.set(modelId, next);
+
+    if (this.cachedModels.length > 0) {
+      this.cachedModels = this.cachedModels.map((model) => {
+        if (model.id !== modelId) return model;
+        const { supported_efforts: _se, default_effort: _de, ...rest } = model;
+        if (!next || next.supportedEfforts.length === 0) {
+          return rest;
+        }
+        return {
+          ...rest,
+          supported_efforts: [...next.supportedEfforts],
+          ...(next.defaultEffort ? { default_effort: next.defaultEffort } : {}),
+        };
+      });
+    } else if (parsed.models.length > 0) {
+      this.cachedModels = this.applyModelEffortCache(parsed.models, [], undefined);
+    }
+  }
+
+  private applyModelEffortCache(
+    models: ReadonlyArray<AgentProviderModel>,
+    fallbackEfforts: ReadonlyArray<string>,
+    fallbackDefaultEffort?: string,
+  ): AgentProviderModel[] {
+    return models.map((model) => {
+      const { supported_efforts: _se, default_effort: _de, ...rest } = model;
+      if (this.modelEffortCache.has(model.id)) {
+        const observed = this.modelEffortCache.get(model.id);
+        if (!observed || observed.supportedEfforts.length === 0) {
+          return rest;
+        }
+        return {
+          ...rest,
+          supported_efforts: [...observed.supportedEfforts],
+          ...(observed.defaultEffort ? { default_effort: observed.defaultEffort } : {}),
+        };
+      }
+      if (fallbackEfforts.length > 0) {
+        return {
+          ...rest,
+          supported_efforts: [...fallbackEfforts],
+          ...(fallbackDefaultEffort ? { default_effort: fallbackDefaultEffort } : {}),
+        };
+      }
+      return rest;
+    });
   }
 
   private async handlePermissionRequest(
@@ -1685,9 +2145,14 @@ export class AntigravityDriver implements HarnessDriver {
     if (ctx.settled) return;
     ctx.settled = true;
     ctx.acceptingUpdates = false;
+    ctx.awaitingUnrequestedCancelExit = false;
     if (ctx.interruptTimer) {
       clearTimeout(ctx.interruptTimer);
       ctx.interruptTimer = undefined;
+    }
+    if (ctx.unrequestedCancelTimer) {
+      clearTimeout(ctx.unrequestedCancelTimer);
+      ctx.unrequestedCancelTimer = undefined;
     }
     this.expirePendingRequestsForRun(ctx.runId, "turn_ended");
     if (ctx.nativeThreadId && (ctx.activeReasoning || ctx.textStream || ctx.reasoningStream)) {
@@ -1706,6 +2171,26 @@ export class AntigravityDriver implements HarnessDriver {
       ctx.textStream = undefined;
       ctx.reasoningStream = undefined;
       for (const ev of flushed) {
+        this.emit(ev);
+      }
+    }
+    if (
+      ctx.nativeThreadId &&
+      ctx.toolCalls.size > 0 &&
+      (terminalEvent.kind === "run.interrupted" || terminalEvent.kind === "run.failed")
+    ) {
+      const terminalToolStatus = terminalEvent.kind === "run.failed" ? "failed" : "rejected";
+      const terminalized = terminalizeOpenToolCalls(
+        {
+          threadId: ctx.threadId,
+          runId: ctx.runId,
+          nativeThreadId: ctx.nativeThreadId,
+          toolCalls: ctx.toolCalls,
+          ...(ctx.knownSecrets ? { knownSecrets: ctx.knownSecrets } : {}),
+        },
+        terminalToolStatus,
+      );
+      for (const ev of terminalized) {
         this.emit(ev);
       }
     }
