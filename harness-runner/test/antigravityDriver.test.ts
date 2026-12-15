@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ManagedCliInstaller, type CliInstallStatus } from "../src/core/cliInstaller.js";
+import { BETTERMOST_COWORK_INSTRUCTIONS } from "../src/core/mcp.js";
 import { ProcessLedger } from "../src/core/processLedger.js";
 import { clearKnownSecrets, registerKnownSecret } from "../src/core/redact.js";
 import {
   AntigravityDriver,
+  buildAntigravitySessionMeta,
   selectAntigravityPermissionOutcome,
 } from "../src/drivers/antigravity/antigravityDriver.js";
 import {
@@ -362,6 +364,7 @@ describe("AntigravityDriver", () => {
     extraEnv?: Record<string, string>;
     probeTimeoutMs?: number;
     titleTimeoutMs?: number;
+    unrequestedCancelGraceMs?: number;
     log?: (level: "debug" | "info" | "warn" | "error", message: string, meta?: Record<string, unknown>) => void;
   }): AntigravityDriver {
     const d = new AntigravityDriver({
@@ -369,6 +372,9 @@ describe("AntigravityDriver", () => {
       ...(opts.installer !== undefined ? { installer: opts.installer } : {}),
       ...(opts.probeTimeoutMs !== undefined ? { probeTimeoutMs: opts.probeTimeoutMs } : {}),
       ...(opts.titleTimeoutMs !== undefined ? { titleTimeoutMs: opts.titleTimeoutMs } : {}),
+      ...(opts.unrequestedCancelGraceMs !== undefined
+        ? { unrequestedCancelGraceMs: opts.unrequestedCancelGraceMs }
+        : {}),
       ...(opts.log ? { log: opts.log } : {}),
       stateDir,
       workspaceRoot,
@@ -386,6 +392,7 @@ describe("AntigravityDriver", () => {
         "FAKE_AGY_STDOUT_PRELUDE",
         "FAKE_AGY_EXIT_AFTER_MS",
         "FAKE_AGY_LOG",
+        ...Object.keys(opts.extraEnv ?? {}),
       ],
     });
     drivers.push(d);
@@ -2256,5 +2263,576 @@ describe("AntigravityDriver", () => {
     expect(joinedText).not.toContain("SECRET_CONTINUATION");
     expect(joinedText).toContain("[REDACTED]");
     expect(joinedText.endsWith(" done")).toBe(true);
+  });
+
+  it("maps execute tool calls with status completed and non-zero exitCode to failed", () => {
+    const ctx: AntigravityEventMapperContext = {
+      threadId: "thread-exit",
+      runId: "run-exit",
+      nativeThreadId: "sess-exit",
+      toolCalls: new Map(),
+    };
+    const nonZero = mapSessionUpdate(
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "cmd-fail-1",
+        title: "npm test",
+        kind: "execute",
+        status: "completed",
+        rawInput: { CommandLine: "npm test" },
+        rawOutput: { combinedOutput: "FAIL", exitCode: 1 },
+      },
+      ctx,
+    );
+    expect(nonZero[0]?.data).toMatchObject({
+      native_item_id: "cmd-fail-1",
+      kind: "command",
+      status: "failed",
+      payload: {
+        command: "npm test",
+        exit_code: 1,
+        output: "FAIL",
+      },
+    });
+
+    const snakeNonZero = mapSessionUpdate(
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "cmd-fail-2",
+        title: "false",
+        kind: "execute",
+        status: "completed",
+        rawOutput: { stdout: "", exit_code: 2 },
+      },
+      ctx,
+    );
+    expect(snakeNonZero[0]?.data).toMatchObject({
+      native_item_id: "cmd-fail-2",
+      kind: "command",
+      status: "failed",
+      payload: { exit_code: 2 },
+    });
+
+    const zeroExit = mapSessionUpdate(
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "cmd-ok-1",
+        title: "true",
+        kind: "execute",
+        status: "completed",
+        rawOutput: { combinedOutput: "ok", exitCode: 0 },
+      },
+      ctx,
+    );
+    expect(zeroExit[0]?.data).toMatchObject({
+      native_item_id: "cmd-ok-1",
+      kind: "command",
+      status: "completed",
+      payload: { exit_code: 0 },
+    });
+  });
+
+  it("buildAntigravitySessionMeta gates eagerMcpServers on agy >= 1.5.26 and systemPrompt.append on capability", () => {
+    const makeInit = (version?: string, append = false) => ({
+      protocolVersion: 1,
+      ...(version ? { agentInfo: { name: "agy", version } } : {}),
+      ...(append
+        ? { agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } }
+        : {}),
+    });
+
+    expect(
+      buildAntigravitySessionMeta(makeInit(), { eagerMcpServers: ["bettermost"] }),
+    ).toBeUndefined();
+    expect(
+      buildAntigravitySessionMeta(makeInit("1.5.25"), { eagerMcpServers: ["bettermost"] }),
+    ).toBeUndefined();
+    expect(
+      buildAntigravitySessionMeta(makeInit("1.5.25", true), {
+        systemPromptAppend: BETTERMOST_COWORK_INSTRUCTIONS,
+        eagerMcpServers: ["bettermost"],
+      }),
+    ).toEqual({
+      antigravity: {
+        systemPrompt: { append: BETTERMOST_COWORK_INSTRUCTIONS },
+      },
+    });
+    expect(
+      buildAntigravitySessionMeta(makeInit("1.5.26"), { eagerMcpServers: ["bettermost"] }),
+    ).toEqual({
+      antigravity: {
+        eagerMcpServers: ["bettermost"],
+      },
+    });
+    expect(
+      buildAntigravitySessionMeta(makeInit("1.5.30", true), {
+        systemPromptAppend: BETTERMOST_COWORK_INSTRUCTIONS,
+        eagerMcpServers: ["bettermost"],
+      }),
+    ).toEqual({
+      antigravity: {
+        systemPrompt: { append: BETTERMOST_COWORK_INSTRUCTIONS },
+        eagerMcpServers: ["bettermost"],
+      },
+    });
+  });
+
+  it("sends _meta.antigravity eagerMcpServers and systemPrompt.append on session/new and session/load for agy >= 1.5.26", async () => {
+    const logPath = path.join(tmpDir, "meta-1526.jsonl");
+    const binPath = path.join(tmpDir, "metaAgy1526.mjs");
+    await fs.writeFile(
+      binPath,
+      [
+        "#!/usr/bin/env node",
+        'import { appendFileSync } from "node:fs";',
+        'import { createInterface } from "node:readline";',
+        `const logPath = ${JSON.stringify(logPath)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  appendFileSync(logPath, JSON.stringify(msg) + '\\n');",
+        "  if (msg.method === 'initialize') {",
+        "    // Omit mcpCapabilities.http to verify unadvertised HTTP MCP works like real agy 1.5.26.",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'agy', version: '1.5.26' }, agentCapabilities: { loadSession: true, _meta: { antigravity: { systemPrompt: { append: true } } } } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-meta-1' } });",
+        "  } else if (msg.method === 'session/load') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: {} });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: binPath });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // Fresh session/new with MCP.
+    await driver.startTurn({
+      runId: "run-meta-new",
+      threadId: "thread-meta",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "hello",
+      mcp: {
+        serverName: "bettermost",
+        url: "http://127.0.0.1:45555/mcp",
+        bearerToken: "tok-meta-1",
+      },
+    });
+    await waitForEvent(events, (e) => e.run_id === "run-meta-new" && e.kind === "run.completed");
+
+    // Resumed session/load with MCP.
+    await driver.startTurn({
+      runId: "run-meta-load",
+      threadId: "thread-meta",
+      nativeThreadId: "sess-meta-1",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "again",
+      mcp: {
+        serverName: "bettermost",
+        url: "http://127.0.0.1:45555/mcp",
+        bearerToken: "tok-meta-2",
+      },
+    });
+    await waitForEvent(events, (e) => e.run_id === "run-meta-load" && e.kind === "run.completed");
+
+    const msgs = await readLogMessages(logPath);
+    const sessionNew = msgs.find((m) => m.method === "session/new") as {
+      params?: { _meta?: unknown; mcpServers?: unknown[] };
+    };
+    const sessionLoad = msgs.find((m) => m.method === "session/load") as {
+      params?: { _meta?: unknown; mcpServers?: unknown[] };
+    };
+    const expectedMeta = {
+      antigravity: {
+        systemPrompt: { append: BETTERMOST_COWORK_INSTRUCTIONS },
+        eagerMcpServers: ["bettermost"],
+      },
+    };
+    expect(sessionNew?.params?._meta).toEqual(expectedMeta);
+    expect(sessionNew?.params?.mcpServers).toHaveLength(1);
+    expect(sessionLoad?.params?._meta).toEqual(expectedMeta);
+    expect(sessionLoad?.params?.mcpServers).toHaveLength(1);
+  });
+
+  it("terminalizes open tool calls on interrupt and waits unrequested-cancel grace before interrupting vs failing on process exit", async () => {
+    // Case A: Unrequested cancel where agent stays alive -> waits grace, terminalizes open tools as rejected, emits run.interrupted.
+    const stayAliveBin = path.join(tmpDir, "unreqCancelAlive.mjs");
+    await fs.writeFile(
+      stayAliveBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'agy', version: '1.5.26' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-uc-alive' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-uc-alive', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-done', title: 'echo ok', kind: 'execute', status: 'completed', rawOutput: { exitCode: 0 } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-uc-alive', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-running', title: 'sleep 300', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 300' } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-uc-alive', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-pending', title: 'Read foo', kind: 'read', status: 'pending' } } });",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } });",
+        "  }",
+        "});",
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const aliveDriver = createDriver({ binaryPath: stayAliveBin, unrequestedCancelGraceMs: 120 });
+    const aliveEvents: RunnerEventPayload[] = [];
+    aliveDriver.setEventListener((ev) => aliveEvents.push(ev));
+
+    await aliveDriver.startTurn({
+      runId: "run-uc-alive",
+      threadId: "thread-uc-alive",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "run long tool",
+    });
+    const interrupted = await waitForEvent(aliveEvents, (e) => e.kind === "run.interrupted");
+    expect(interrupted.kind).toBe("run.interrupted");
+    expect(aliveEvents.some((e) => e.kind === "run.failed")).toBe(false);
+
+    const terminalIdx = aliveEvents.findIndex((e) => e.kind === "run.interrupted");
+    const runningUpdates = aliveEvents
+      .slice(0, terminalIdx)
+      .filter((e) => e.kind === "item.upsert" && e.data.native_item_id === "tc-running");
+    const pendingUpdates = aliveEvents
+      .slice(0, terminalIdx)
+      .filter((e) => e.kind === "item.upsert" && e.data.native_item_id === "tc-pending");
+    const doneUpdates = aliveEvents
+      .slice(0, terminalIdx)
+      .filter((e) => e.kind === "item.upsert" && e.data.native_item_id === "tc-done");
+    expect(runningUpdates.at(-1)?.data.status).toBe("rejected");
+    expect(pendingUpdates.at(-1)?.data.status).toBe("rejected");
+    expect(doneUpdates).toHaveLength(1);
+    expect(doneUpdates[0]?.data.status).toBe("completed");
+
+    // Case B: Unrequested cancel followed immediately by process crash/exit -> emits run.failed and terminalizes open tools as failed.
+    const crashingBin = path.join(tmpDir, "unreqCancelCrash.mjs");
+    await fs.writeFile(
+      crashingBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'agy', version: '1.5.26' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-uc-crash' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-uc-crash', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-crash', title: 'sleep 300', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 300' } } } });",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } });",
+        "    setTimeout(() => process.exit(1), 40);",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const crashDriver = createDriver({ binaryPath: crashingBin, unrequestedCancelGraceMs: 2_000 });
+    const crashEvents: RunnerEventPayload[] = [];
+    crashDriver.setEventListener((ev) => crashEvents.push(ev));
+
+    await crashDriver.startTurn({
+      runId: "run-uc-crash",
+      threadId: "thread-uc-crash",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "crash after cancel",
+    });
+    const failed = await waitForEvent(crashEvents, (e) => e.kind === "run.failed");
+    expect(failed.data).toMatchObject({
+      error_code: "antigravity_process_exited",
+      error_class: "transport_error",
+      retryable: true,
+    });
+    expect(crashEvents.some((e) => e.kind === "run.interrupted")).toBe(false);
+    const crashFailIdx = crashEvents.findIndex((e) => e.kind === "run.failed");
+    const crashToolUpdates = crashEvents
+      .slice(0, crashFailIdx)
+      .filter((e) => e.kind === "item.upsert" && e.data.native_item_id === "tc-crash");
+    expect(crashToolUpdates.at(-1)?.data.status).toBe("failed");
+  });
+
+  it("extracts SQLite trajectory diagnostics on turn end and prevents reusing broken thinking.signature sessions", async () => {
+    const geminiHome = resolveAntigravityHome(stateDir);
+    const conversationsDir = path.join(geminiHome, "antigravity-acp", "conversations");
+    await fs.mkdir(conversationsDir, { recursive: true });
+
+    const logPath = path.join(tmpDir, "traj-driver.jsonl");
+    const diagBin = path.join(tmpDir, "diagAgy.mjs");
+    await fs.writeFile(
+      diagBin,
+      [
+        "#!/usr/bin/env node",
+        'import { appendFileSync } from "node:fs";',
+        'import { randomUUID } from "node:crypto";',
+        'import { createInterface } from "node:readline";',
+        'import * as path from "node:path";',
+        'import * as sqlite from "node:sqlite";',
+        `const logPath = ${JSON.stringify(logPath)};`,
+        `const conversationsDir = ${JSON.stringify(conversationsDir)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "let currentSession = '';",
+        "function writeStep(sessionId, idx, stepType, text) {",
+        "  const db = new sqlite.DatabaseSync(path.join(conversationsDir, `${sessionId}.db`));",
+        "  try {",
+        "    db.exec('CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)');",
+        "    db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(idx, stepType, Buffer.from(text));",
+        "  } finally { db.close(); }",
+        "}",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  appendFileSync(logPath, JSON.stringify(msg) + '\\n');",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'agy', version: '1.5.26' }, agentCapabilities: { loadSession: true } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    currentSession = `sess-traj-${randomUUID()}`;",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: currentSession } });",
+        "  } else if (msg.method === 'session/load') {",
+        "    currentSession = msg.params.sessionId;",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: {} });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    const promptText = msg.params.prompt[0]?.text ?? '';",
+        "    if (promptText === 'quota') {",
+        "      writeStep(currentSession, 0, 17, 'Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]');",
+        "    } else if (promptText === 'broken-sig') {",
+        "      writeStep(currentSession, 1, 17, 'Error 400, Message: {\"error\":{\"message\":\"messages.1.content.0.thinking.signature: Field required\"}}, Status: INVALID_ARGUMENT, Details: []');",
+        "    }",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: diagBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // Turn 1: QUOTA_EXHAUSTED written to native SQLite DB despite end_turn.
+    const started1 = await driver.startTurn({
+      runId: "run-traj-quota",
+      threadId: "thread-traj",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "quota",
+    });
+    const quotaFail = await waitForEvent(
+      events,
+      (e) => e.run_id === "run-traj-quota" && e.kind === "run.failed",
+    );
+    expect(quotaFail.data).toMatchObject({
+      error_code: "antigravity_quota_exhausted",
+      error_class: "usage_limit",
+      retryable: true,
+      reset_at: "2026-11-09T01:05:00.000Z",
+      thread_disposition: "reusable",
+    });
+    expect(String(quotaFail.data.error_message)).toContain("2026-11-09T01:05:00.000Z");
+
+    // Turn 2: INVALID_THINKING_SIGNATURE marks the native session broken.
+    const brokenSessionId = started1.nativeThreadId!;
+    await driver.startTurn({
+      runId: "run-traj-sig",
+      threadId: "thread-traj",
+      nativeThreadId: brokenSessionId,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "broken-sig",
+    });
+    const sigFail = await waitForEvent(
+      events,
+      (e) => e.run_id === "run-traj-sig" && e.kind === "run.failed",
+    );
+    expect(sigFail.data).toMatchObject({
+      error_code: "antigravity_invalid_thinking_signature",
+      thread_disposition: "broken",
+      session_broken: true,
+      retryable: true,
+    });
+
+    // Turn 3: Re-passing the broken nativeThreadId must NOT call session/load on it; starts fresh session instead.
+    const started3 = await driver.startTurn({
+      runId: "run-traj-recover",
+      threadId: "thread-traj",
+      nativeThreadId: brokenSessionId,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "fresh-ok",
+    });
+    const startedEv3 = await waitForEvent(
+      events,
+      (e) => e.run_id === "run-traj-recover" && e.kind === "run.started",
+    );
+    await waitForEvent(events, (e) => e.run_id === "run-traj-recover" && e.kind === "run.completed");
+    expect(started3.nativeThreadId).not.toBe(brokenSessionId);
+    expect(startedEv3.data).toMatchObject({
+      session_lost: true,
+      previous_native_thread_id: brokenSessionId,
+    });
+
+    const msgs = await readLogMessages(logPath);
+    const loadCalls = msgs.filter((m) => m.method === "session/load");
+    // Only Turn 2 should have attempted session/load; Turn 3 bypassed the broken session.
+    expect(loadCalls).toHaveLength(1);
+  });
+
+  it("discovers per-model thought_level during probe when default model has none and updates cache on live model switch", async () => {
+    const probeSwitchLogPath = path.join(tmpDir, "effort-discovery.jsonl");
+    const effortBin = path.join(tmpDir, "effortDiscoveryAgy.mjs");
+    await fs.writeFile(
+      effortBin,
+      [
+        "#!/usr/bin/env node",
+        'import { appendFileSync } from "node:fs";',
+        'import { createInterface } from "node:readline";',
+        `const logPath = ${JSON.stringify(probeSwitchLogPath)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "const modelOptions = [",
+        "  { value: 'model-no-think', name: 'No Think Default' },",
+        "  { value: 'model-with-think', name: 'Think Model' },",
+        "  { value: 'model-late-think', name: 'Late Think Model' },",
+        "];",
+        "let mode = process.env.EFFORT_TEST_MODE || 'probe';",
+        "function configFor(modelId) {",
+        "  const base = { id: 'model', category: 'model', type: 'select', currentValue: modelId, options: modelOptions };",
+        "  if (modelId === 'model-with-think') {",
+        "    return [base, { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }];",
+        "  }",
+        "  if (modelId === 'model-late-think' && mode === 'live') {",
+        "    return [base, { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'max', options: [{ value: 'medium', name: 'Medium' }, { value: 'max', name: 'Max' }] }];",
+        "  }",
+        "  return [base];",
+        "}",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  appendFileSync(logPath, JSON.stringify(msg) + '\\n');",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'agy', version: '1.5.26' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-effort', configOptions: configFor('model-no-think') } });",
+        "  } else if (msg.method === 'session/set_config_option') {",
+        "    if (msg.params.configId === 'model') {",
+        "      if (mode === 'probe' && msg.params.value === 'model-late-think') {",
+        "        // Simulate transient failure during probe so model-late-think is not observed yet.",
+        "        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'temporary error' } });",
+        "      } else {",
+        "        send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configFor(msg.params.value) } });",
+        "      }",
+        "    } else {",
+        "      send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [] } });",
+        "    }",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    // Phase 1: probe() discovers thought_level for model-with-think even though default model-no-think has none,
+    // and restores default model at the end.
+    const driver = createDriver({
+      binaryPath: effortBin,
+      extraEnv: { EFFORT_TEST_MODE: "probe" },
+    });
+    const snap = await driver.probe();
+    expect(snap.models).toEqual([
+      {
+        id: "model-no-think",
+        display_name: "No Think Default",
+        supports_reasoning: true,
+        is_default: true,
+      },
+      {
+        id: "model-with-think",
+        display_name: "Think Model",
+        supports_reasoning: true,
+        supported_efforts: ["low", "high"],
+        default_effort: "high",
+      },
+      {
+        id: "model-late-think",
+        display_name: "Late Think Model",
+        supports_reasoning: true,
+      },
+    ]);
+
+    const probeMsgs = await readLogMessages(probeSwitchLogPath);
+    const probeSwitches = probeMsgs
+      .filter((m) => m.method === "session/set_config_option")
+      .map((m) => (m.params as { value?: string })?.value);
+    expect(probeSwitches).toEqual(["model-with-think", "model-late-think", "model-no-think"]);
+
+    // Phase 2: live session switches to model-late-think which reveals thought_level options;
+    // driver updates cached model capabilities (omitting default_effort since live currentValue is a thread choice).
+    const liveDriver = createDriver({
+      binaryPath: effortBin,
+      extraEnv: { EFFORT_TEST_MODE: "live" },
+    });
+    // Seed cachedModels from an initial probe where model-late-think wasn't switched yet by overriding env on driver?
+    // Even simpler: run probe first (all models learned), then test live switch directly on `driver` by swapping mode via file!
+    expect(liveDriver.getCachedModels()).toEqual([]);
+
+    // Run live startTurn on `liveDriver` switching from default `model-no-think` -> `model-late-think` with effort `medium`.
+    const events: RunnerEventPayload[] = [];
+    liveDriver.setEventListener((ev) => events.push(ev));
+    await liveDriver.startTurn({
+      runId: "run-live-effort",
+      threadId: "thread-live-effort",
+      model: "model-late-think",
+      reasoningEffort: "medium",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "think medium",
+    });
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+
+    expect(liveDriver.getCachedModelEfforts("model-no-think")).toBeNull();
+    expect(liveDriver.getCachedModelEfforts("model-late-think")).toEqual({
+      supportedEfforts: ["medium", "max"],
+    });
+    const lateModel = liveDriver.getCachedModels().find((m) => m.id === "model-late-think");
+    expect(lateModel).toMatchObject({
+      id: "model-late-think",
+      supported_efforts: ["medium", "max"],
+    });
+    expect(lateModel?.default_effort).toBeUndefined();
+
+    // Verify thought_level was actually applied during the turn.
+    const allMsgs = await readLogMessages(probeSwitchLogPath);
+    const thoughtSet = allMsgs.find(
+      (m) =>
+        m.method === "session/set_config_option" &&
+        (m.params as { configId?: string; value?: string })?.configId === "thought_level" &&
+        (m.params as { configId?: string; value?: string })?.value === "medium",
+    );
+    expect(thoughtSet).toBeDefined();
   });
 });
