@@ -29,6 +29,7 @@ import type {
 } from "../../core/driver.js";
 import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
+import { makeUnavailableUsageLimits, UsageLimitsCache } from "../../core/usageLimits.js";
 import type {
   AgentInteractionMode,
   AgentProviderAuthStatus,
@@ -39,6 +40,7 @@ import type {
   AgentTurnItemStatus,
   ContextHandoff,
   ProviderAuthSource,
+  ProviderUsageLimitsSnapshot,
   RunnerEventPayload,
 } from "../../protocol/types.js";
 import {
@@ -46,6 +48,13 @@ import {
   readManagedClaudeApiKey,
   resolveClaudeConfigDir,
 } from "./env.js";
+import {
+  CLAUDE_USAGE_API_KEY_MESSAGE,
+  CLAUDE_USAGE_FAILED_MESSAGE,
+  parseClaudeRateLimitEvent,
+  parseClaudeUsageResponse,
+  type ClaudeScopedLimitNames,
+} from "./usageLimits.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -66,6 +75,7 @@ export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
 };
 
 const CLAUDE_PROBE_INIT_TIMEOUT_MS = 8_000;
+const CLAUDE_USAGE_PROBE_TIMEOUT_MS = 5_000;
 
 export interface ClaudeQueryInvocation {
   readonly prompt: string | AsyncIterable<SDKUserMessage>;
@@ -78,6 +88,9 @@ export type ClaudeQueryHandle = Pick<
 > & {
   interrupt(): Promise<unknown>;
   readonly initializationResult?: () => Promise<unknown>;
+  readonly usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (opts?: {
+    readonly skipBehaviors?: boolean;
+  }) => Promise<unknown>;
 };
 
 export type ClaudeQueryFn = (params: ClaudeQueryInvocation) => ClaudeQueryHandle;
@@ -89,6 +102,8 @@ export interface ClaudeDriverOptions {
   readonly workspaceRoot: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
+  readonly usageLimitsTimeoutMs?: number;
+  readonly usageLimitsCacheTtlMs?: number;
   readonly queryFn?: ClaudeQueryFn;
   readonly probeCliVersionFn?: (
     binaryPath: string,
@@ -602,6 +617,9 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly queryFn: ClaudeQueryFn;
   private readonly probeCliVersionFn?: ClaudeDriverOptions["probeCliVersionFn"];
+  private readonly usageLimitsTimeoutMs: number;
+  private readonly usageLimitsCache: UsageLimitsCache;
+  private scopedLimitNames: ClaudeScopedLimitNames = { overageIncluded: undefined };
   private readonly log?: ClaudeDriverOptions["log"];
 
   private listener: DriverEventListener | undefined;
@@ -626,6 +644,15 @@ export class ClaudeDriver implements HarnessDriver {
           ...(params.options ? { options: params.options } : {}),
         }));
     this.probeCliVersionFn = options.probeCliVersionFn;
+    this.usageLimitsTimeoutMs = Math.max(
+      500,
+      options.usageLimitsTimeoutMs ?? CLAUDE_USAGE_PROBE_TIMEOUT_MS,
+    );
+    this.usageLimitsCache = new UsageLimitsCache({
+      ...(options.usageLimitsCacheTtlMs !== undefined
+        ? { ttlMs: options.usageLimitsCacheTtlMs }
+        : {}),
+    });
     this.log = options.log;
   }
 
@@ -685,6 +712,22 @@ export class ClaudeDriver implements HarnessDriver {
       authMethods: hasManagedKey ? ["api_key", "sign_out"] : ["api_key"],
       authSource,
     };
+
+    let usageLimits: ProviderUsageLimitsSnapshot | undefined;
+    if (authStatus === "authenticated") {
+      usageLimits = initProbe.usageLimits ?? this.usageLimitsCache.peek();
+      if (!usageLimits && (hasManagedKey || asString(srcEnv.ANTHROPIC_API_KEY))) {
+        usageLimits = makeUnavailableUsageLimits({
+          checkedAt: new Date().toISOString(),
+          reason: "unsupported",
+          message: CLAUDE_USAGE_API_KEY_MESSAGE,
+        });
+      }
+    } else {
+      this.usageLimitsCache.clear();
+      this.scopedLimitNames = { overageIncluded: undefined };
+    }
+
     return {
       driverKind: "claude",
       instanceKey: "default",
@@ -695,8 +738,14 @@ export class ClaudeDriver implements HarnessDriver {
       authStatus,
       capabilities: probeCaps,
       models: initProbe.models,
+      ...(usageLimits ? { usageLimits } : {}),
       updatedAt: Date.now(),
     };
+  }
+
+  async refreshAfterAuthChange(): Promise<void> {
+    this.usageLimitsCache.clear();
+    this.scopedLimitNames = { overageIncluded: undefined };
   }
 
   getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
@@ -715,7 +764,11 @@ export class ClaudeDriver implements HarnessDriver {
 
   private async probeSdkInitialization(
     childEnv: NodeJS.ProcessEnv,
-  ): Promise<{ readonly models: AgentProviderModel[]; readonly authStatus?: AgentProviderAuthStatus }> {
+  ): Promise<{
+    readonly models: AgentProviderModel[];
+    readonly authStatus?: AgentProviderAuthStatus;
+    readonly usageLimits?: ProviderUsageLimitsSnapshot;
+  }> {
     const abortController = new AbortController();
     const idlePrompt: AsyncIterable<SDKUserMessage> = {
       [Symbol.asyncIterator]() {
@@ -768,7 +821,54 @@ export class ClaudeDriver implements HarnessDriver {
       )
         ? "authenticated"
         : undefined;
-      return { models, ...(authStatus ? { authStatus } : {}) };
+
+      let usageLimits: ProviderUsageLimitsSnapshot | undefined;
+      if (
+        authStatus === "authenticated" &&
+        typeof handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET === "function"
+      ) {
+        const usageFn = handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET.bind(handle);
+        const cacheKey = isRecord(initRaw.account)
+          ? `${asString(initRaw.account.email) ?? ""}:${asString(initRaw.account.tokenSource) ?? ""}:${asString(initRaw.account.apiKeySource) ?? ""}`
+          : "claude";
+        usageLimits = await this.usageLimitsCache.getOrProbe(async () => {
+          const checkedAt = new Date().toISOString();
+          let usageTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const rawUsage = await Promise.race([
+              usageFn({ skipBehaviors: true }),
+              new Promise<never>((_, reject) => {
+                usageTimer = setTimeout(
+                  () => reject(new Error("Claude usage probe timed out")),
+                  this.usageLimitsTimeoutMs,
+                );
+              }),
+            ]);
+            const parsed = parseClaudeUsageResponse(rawUsage, checkedAt);
+            this.scopedLimitNames = parsed.names;
+            return parsed.limits;
+          } catch (usageErr) {
+            this.log?.("debug", "Claude usage probe failed", {
+              error: redactSecrets(usageErr instanceof Error ? usageErr.message : String(usageErr)),
+            });
+            return makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "probe_failed",
+              message: CLAUDE_USAGE_FAILED_MESSAGE,
+            });
+          } finally {
+            if (usageTimer) {
+              clearTimeout(usageTimer);
+            }
+          }
+        }, { key: cacheKey });
+      }
+
+      return {
+        models,
+        ...(authStatus ? { authStatus } : {}),
+        ...(usageLimits ? { usageLimits } : {}),
+      };
     } catch (err) {
       this.log?.("debug", "Claude SDK initialization probe did not return models; using provider default", {
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
@@ -1277,6 +1377,14 @@ export class ClaudeDriver implements HarnessDriver {
 
     if (msgType === "user") {
       this.handleUserToolResults(ctx, rawMessage);
+      return "continue";
+    }
+
+    if (msgType === "rate_limit_event") {
+      const windows = parseClaudeRateLimitEvent(rawMessage.rate_limit_info, this.scopedLimitNames);
+      if (windows.length > 0) {
+        this.usageLimitsCache.applyLiveUpdate(windows, "claude");
+      }
       return "continue";
     }
 

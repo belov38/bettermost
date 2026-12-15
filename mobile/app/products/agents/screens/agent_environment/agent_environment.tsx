@@ -47,7 +47,13 @@ import {navigateBack} from '@screens/navigation';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
 
-import type {AgentDriverKind, AgentEnvironmentStatus, AgentThread} from '@agents/types';
+import type {
+    AgentDriverKind,
+    AgentEnvironmentStatus,
+    AgentThread,
+    ProviderUsageLimitsSnapshot,
+    ProviderUsageWindow,
+} from '@agents/types';
 
 type Props = {
     isHarnessEnabled: boolean;
@@ -102,6 +108,54 @@ function getStatusBadgeLabel(status: AgentEnvironmentStatus): string {
         return 'running';
     }
     return status;
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+function getUsageWindowRemainingPercent(win: ProviderUsageWindow): number {
+    if (typeof win.remaining_percent === 'number' && Number.isFinite(win.remaining_percent)) {
+        return Math.round(Math.max(0, Math.min(100, win.remaining_percent)));
+    }
+    const used = typeof win.used_percent === 'number' && Number.isFinite(win.used_percent) ? win.used_percent : 0;
+    return Math.round(100 - Math.max(0, Math.min(100, used)));
+}
+
+function formatUsageDuration(ms: number): string {
+    const remaining = Math.max(0, ms);
+    const days = Math.floor(remaining / DAY_MS);
+    const hours = Math.floor((remaining % DAY_MS) / HOUR_MS);
+    const minutes = Math.floor((remaining % HOUR_MS) / MINUTE_MS);
+    if (days > 0) {
+        return `${days}d ${hours}h`;
+    }
+    if (hours > 0) {
+        return `${hours}h ${minutes}m`;
+    }
+    return `${remaining > 0 ? Math.max(1, minutes) : 0}m`;
+}
+
+function groupUsageWindowsByFamily(windows: ProviderUsageWindow[]): Array<{family: string | null; windows: ProviderUsageWindow[]}> {
+    const distinct = new Set(
+        windows.map((w) => w.model_family?.trim()).filter((f): f is string => Boolean(f)),
+    );
+    if (distinct.size <= 1) {
+        return [{family: null, windows}];
+    }
+    const groups: Array<{family: string | null; windows: ProviderUsageWindow[]}> = [];
+    const byFamily = new Map<string, {family: string | null; windows: ProviderUsageWindow[]}>();
+    for (const win of windows) {
+        const family = win.model_family?.trim() || '';
+        let group = byFamily.get(family);
+        if (!group) {
+            group = {family: family || null, windows: []};
+            byFamily.set(family, group);
+            groups.push(group);
+        }
+        group.windows.push(win);
+    }
+    return groups;
 }
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
@@ -449,6 +503,67 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         textAlign: 'center',
         ...typography('Body', 100),
     },
+    usageSection: {
+        borderTopWidth: 1,
+        borderTopColor: changeOpacity(theme.centerChannelColor, 0.08),
+        paddingTop: 8,
+        gap: 8,
+    },
+    usageHeading: {
+        color: changeOpacity(theme.centerChannelColor, 0.64),
+        ...typography('Body', 50, 'SemiBold'),
+    },
+    usageGroup: {
+        gap: 6,
+    },
+    usageFamilyLabel: {
+        color: changeOpacity(theme.centerChannelColor, 0.56),
+        textTransform: 'uppercase',
+        ...typography('Body', 25, 'SemiBold'),
+    },
+    usageRow: {
+        gap: 4,
+    },
+    usageRowHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    usageLabel: {
+        color: changeOpacity(theme.centerChannelColor, 0.78),
+        flexShrink: 1,
+        ...typography('Body', 75),
+    },
+    usagePercent: {
+        color: theme.centerChannelColor,
+        ...typography('Body', 75, 'SemiBold'),
+    },
+    usageBarTrack: {
+        height: 6,
+        borderRadius: 999,
+        backgroundColor: changeOpacity(theme.centerChannelColor, 0.12),
+        overflow: 'hidden',
+    },
+    usageBarFill: {
+        height: 6,
+        borderRadius: 999,
+        backgroundColor: theme.buttonBg,
+    },
+    usageBarFillWarning: {
+        backgroundColor: theme.awayIndicator,
+    },
+    usageBarFillExhausted: {
+        backgroundColor: theme.dndIndicator,
+    },
+    usageResetText: {
+        color: changeOpacity(theme.centerChannelColor, 0.6),
+        ...typography('Body', 50),
+    },
+    usageNoticeText: {
+        color: changeOpacity(theme.centerChannelColor, 0.68),
+        ...typography('Body', 75),
+    },
 }));
 
 const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
@@ -719,6 +834,140 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         (status === 'provisioning' || status === 'waking' || status === 'degraded') && styles.statusBadgeWarning,
         status === 'error' && styles.statusBadgeError,
     ];
+
+    const renderProviderUsageLimits = (driverKind: AgentDriverKind, usageLimits?: ProviderUsageLimitsSnapshot) => {
+        if (!usageLimits) {
+            return null;
+        }
+        const windows = usageLimits.windows ?? [];
+        if (windows.length === 0) {
+            if (!usageLimits.unavailable) {
+                return null;
+            }
+            let fallback: string;
+            if (usageLimits.unavailable.reason === 'access_denied') {
+                fallback = intl.formatMessage({
+                    id: 'agents.harness.providers.usage_limits.access_denied',
+                    defaultMessage: 'Sign in to view usage limits.',
+                });
+            } else if (usageLimits.unavailable.reason === 'probe_failed') {
+                fallback = intl.formatMessage({
+                    id: 'agents.harness.providers.usage_limits.probe_failed',
+                    defaultMessage: 'Couldn’t read usage limits. Refresh to retry.',
+                });
+            } else {
+                fallback = intl.formatMessage({
+                    id: 'agents.harness.providers.usage_limits.unsupported',
+                    defaultMessage: 'This account has no subscription usage limits.',
+                });
+            }
+            return (
+                <View
+                    style={styles.usageSection}
+                    testID={`agent_environment.provider.${driverKind}.usage_notice`}
+                >
+                    <FormattedText
+                        id='agents.harness.providers.usage_limits.heading'
+                        defaultMessage='Usage limits'
+                        style={styles.usageHeading}
+                    />
+                    <Text style={styles.usageNoticeText}>
+                        {usageLimits.unavailable.message || fallback}
+                    </Text>
+                </View>
+            );
+        }
+
+        const nowMs = Date.now();
+        const groups = groupUsageWindowsByFamily(windows);
+
+        return (
+            <View
+                style={styles.usageSection}
+                testID={`agent_environment.provider.${driverKind}.usage_limits`}
+            >
+                <FormattedText
+                    id='agents.harness.providers.usage_limits.heading'
+                    defaultMessage='Usage limits'
+                    style={styles.usageHeading}
+                />
+                {groups.map((group) => (
+                    <View
+                        key={group.family ?? '__default__'}
+                        style={styles.usageGroup}
+                    >
+                        {Boolean(group.family) && (
+                            <Text style={styles.usageFamilyLabel}>{group.family}</Text>
+                        )}
+                        {group.windows.map((win) => {
+                            const remaining = getUsageWindowRemainingPercent(win);
+                            const resetMs = win.resets_at ? Date.parse(win.resets_at) : NaN;
+                            let resetText: string | null = null;
+                            if (Number.isFinite(resetMs) && resetMs > 0) {
+                                const diff = resetMs - nowMs;
+                                if (diff <= 0) {
+                                    resetText = intl.formatMessage({
+                                        id: 'agents.harness.providers.usage_limits.resets_now',
+                                        defaultMessage: 'Resets now',
+                                    });
+                                } else if (diff < MINUTE_MS) {
+                                    resetText = intl.formatMessage({
+                                        id: 'agents.harness.providers.usage_limits.resets_momentarily',
+                                        defaultMessage: 'Resets momentarily',
+                                    });
+                                } else {
+                                    resetText = intl.formatMessage(
+                                        {
+                                            id: 'agents.harness.providers.usage_limits.resets_in',
+                                            defaultMessage: 'Resets in {duration}',
+                                        },
+                                        {duration: formatUsageDuration(diff)},
+                                    );
+                                }
+                            }
+                            const leftText = intl.formatMessage(
+                                {
+                                    id: 'agents.harness.providers.usage_limits.percent_left',
+                                    defaultMessage: '{percent}% left',
+                                },
+                                {percent: remaining},
+                            );
+                            return (
+                                <View
+                                    key={win.id}
+                                    style={styles.usageRow}
+                                    testID={`agent_environment.provider.${driverKind}.usage_window.${win.id}`}
+                                >
+                                    <View style={styles.usageRowHeader}>
+                                        <Text
+                                            style={styles.usageLabel}
+                                            numberOfLines={1}
+                                        >
+                                            {win.label}
+                                        </Text>
+                                        <Text style={styles.usagePercent}>{leftText}</Text>
+                                    </View>
+                                    <View style={styles.usageBarTrack}>
+                                        <View
+                                            style={[
+                                                styles.usageBarFill,
+                                                remaining <= 0 && styles.usageBarFillExhausted,
+                                                remaining > 0 && remaining <= 25 && styles.usageBarFillWarning,
+                                                {width: `${remaining}%`},
+                                            ]}
+                                        />
+                                    </View>
+                                    {Boolean(resetText) && (
+                                        <Text style={styles.usageResetText}>{resetText}</Text>
+                                    )}
+                                </View>
+                            );
+                        })}
+                    </View>
+                ))}
+            </View>
+        );
+    };
 
     if (!isHarnessEnabled) {
         return (
@@ -1286,6 +1535,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                                     ))}
                                                 </View>
                                             )}
+                                            {renderProviderUsageLimits(prov.driver_kind, prov.usage_limits)}
                                         </View>
                                     ))
                                 )}

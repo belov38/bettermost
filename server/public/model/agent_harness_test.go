@@ -734,3 +734,75 @@ func TestIsValidAgentReasoningEffort(t *testing.T) {
 	require.NotNil(t, err)
 	assert.Equal(t, "model.agent_thread.is_valid.reasoning_effort.app_error", err.Id)
 }
+
+func TestAgentProviderInstanceUsageLimits(t *testing.T) {
+	mk := func() *AgentProviderInstance {
+		p := &AgentProviderInstance{
+			EnvironmentId: NewId(),
+			DriverKind:    AgentDriverAntigravity,
+			InstanceKey:   "default",
+			DisplayName:   "Antigravity",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    AgentAuthStatusAuthenticated,
+			UsageLimits: &ProviderUsageLimitsSnapshot{
+				CheckedAt: "2026-12-15T10:00:00Z",
+				Windows: []ProviderUsageWindow{
+					{
+						ID:                 "gemini-5h",
+						Kind:               ProviderUsageWindowKindSession,
+						Label:              "Session",
+						ModelFamily:        "Gemini",
+						ModelIDs:           []string{"gemini-2.5-pro"},
+						UsedPercent:        25,
+						RemainingPercent:   75,
+						ResetsAt:           "2026-12-15T15:00:00Z",
+						WindowDurationMins: 300,
+					},
+				},
+			},
+		}
+		p.PreSave()
+		return p
+	}
+
+	valid := mk()
+	require.Nil(t, valid.IsValid())
+
+	// Deep copy isolates UsageLimits mutations
+	cloned := valid.Clone()
+	require.NotNil(t, cloned.UsageLimits)
+	cloned.UsageLimits.Windows[0].UsedPercent = 99
+	cloned.UsageLimits.Windows[0].ModelIDs[0] = "mutated"
+	assert.Equal(t, float64(25), valid.UsageLimits.Windows[0].UsedPercent)
+	assert.Equal(t, "gemini-2.5-pro", valid.UsageLimits.Windows[0].ModelIDs[0])
+
+	// PreSave normalizes nil windows slice to empty slice
+	emptyWin := mk()
+	emptyWin.UsageLimits = &ProviderUsageLimitsSnapshot{
+		CheckedAt: "2026-12-15T10:00:00Z",
+		Unavailable: &ProviderUsageLimitsUnavailable{
+			Reason:  ProviderUsageLimitsUnavailableUnsupported,
+			Message: "No subscription limits.",
+		},
+	}
+	emptyWin.PreSave()
+	require.NotNil(t, emptyWin.UsageLimits.Windows)
+	require.Nil(t, emptyWin.IsValid())
+
+	// Validation boundaries
+	badPercent := mk()
+	badPercent.UsageLimits.Windows[0].UsedPercent = 101
+	require.NotNil(t, badPercent.IsValid())
+	assert.Equal(t, "model.agent_provider_instance.is_valid.usage_limits.app_error", badPercent.IsValid().Id)
+
+	badKind := mk()
+	badKind.UsageLimits.Windows[0].Kind = "bogus"
+	require.NotNil(t, badKind.IsValid())
+	assert.Equal(t, "model.agent_provider_instance.is_valid.usage_limits.app_error", badKind.IsValid().Id)
+
+	badReason := mk()
+	badReason.UsageLimits.Unavailable = &ProviderUsageLimitsUnavailable{Reason: "unknown"}
+	require.NotNil(t, badReason.IsValid())
+	assert.Equal(t, "model.agent_provider_instance.is_valid.usage_limits.app_error", badReason.IsValid().Id)
+}

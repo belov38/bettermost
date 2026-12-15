@@ -5,6 +5,7 @@ package model
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -23,6 +24,12 @@ const (
 	AgentProviderDisplayNameMaxRunes  = 128
 	AgentProviderStatusMaxRunes       = 32
 	AgentProviderVersionMaxRunes      = 64
+	AgentUsageLimitsMaxWindows        = 64
+	AgentUsageWindowIDMaxRunes        = 128
+	AgentUsageWindowLabelMaxRunes     = 256
+	AgentUsageWindowFamilyMaxRunes    = 128
+	AgentUsageTimestampMaxRunes       = 64
+	AgentUsageMessageMaxRunes         = 512
 	AgentThreadTitleMaxRunes          = 256
 	AgentThreadCwdMaxRunes            = 1024
 	AgentNativeIdMaxRunes             = 256
@@ -401,6 +408,143 @@ type AgentProviderModel struct {
 	IsDefault         bool     `json:"is_default,omitempty"`
 }
 
+// ProviderUsageWindowKind classifies a rate-limit or quota window period.
+type ProviderUsageWindowKind string
+
+const (
+	ProviderUsageWindowKindSession ProviderUsageWindowKind = "session"
+	ProviderUsageWindowKindWeekly  ProviderUsageWindowKind = "weekly"
+	ProviderUsageWindowKindMonthly ProviderUsageWindowKind = "monthly"
+	ProviderUsageWindowKindOther   ProviderUsageWindowKind = "other"
+)
+
+func (k ProviderUsageWindowKind) IsValid() bool {
+	switch k {
+	case ProviderUsageWindowKindSession,
+		ProviderUsageWindowKindWeekly,
+		ProviderUsageWindowKindMonthly,
+		ProviderUsageWindowKindOther:
+		return true
+	default:
+		return false
+	}
+}
+
+// ProviderUsageWindow represents one quota or rate-limit window for a harness provider.
+type ProviderUsageWindow struct {
+	ID                 string                  `json:"id"`
+	Kind               ProviderUsageWindowKind `json:"kind"`
+	Label              string                  `json:"label"`
+	ModelFamily        string                  `json:"model_family,omitempty"`
+	ModelIDs           []string                `json:"model_ids,omitempty"`
+	UsedPercent        float64                 `json:"used_percent"`
+	RemainingPercent   float64                 `json:"remaining_percent"`
+	ResetsAt           string                  `json:"resets_at,omitempty"`
+	WindowDurationMins int                     `json:"window_duration_mins,omitempty"`
+}
+
+// ProviderUsageLimitsUnavailableReason explains why usage limits could not be reported.
+type ProviderUsageLimitsUnavailableReason string
+
+const (
+	ProviderUsageLimitsUnavailableUnsupported  ProviderUsageLimitsUnavailableReason = "unsupported"
+	ProviderUsageLimitsUnavailableProbeFailed  ProviderUsageLimitsUnavailableReason = "probe_failed"
+	ProviderUsageLimitsUnavailableAccessDenied ProviderUsageLimitsUnavailableReason = "access_denied"
+)
+
+func (r ProviderUsageLimitsUnavailableReason) IsValid() bool {
+	switch r {
+	case ProviderUsageLimitsUnavailableUnsupported,
+		ProviderUsageLimitsUnavailableProbeFailed,
+		ProviderUsageLimitsUnavailableAccessDenied:
+		return true
+	default:
+		return false
+	}
+}
+
+// ProviderUsageLimitsUnavailable describes an unavailable usage-limit probe outcome.
+type ProviderUsageLimitsUnavailable struct {
+	Reason  ProviderUsageLimitsUnavailableReason `json:"reason"`
+	Message string                               `json:"message,omitempty"`
+}
+
+// ProviderUsageLimitsSnapshot captures best-effort provider quota/rate-limit status.
+type ProviderUsageLimitsSnapshot struct {
+	CheckedAt    string                          `json:"checked_at"`
+	Windows      []ProviderUsageWindow           `json:"windows"`
+	ZeroSpendCap bool                            `json:"zero_spend_cap,omitempty"`
+	Unavailable  *ProviderUsageLimitsUnavailable `json:"unavailable,omitempty"`
+}
+
+func (u *ProviderUsageLimitsSnapshot) Clone() *ProviderUsageLimitsSnapshot {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	if u.Windows != nil {
+		cp.Windows = make([]ProviderUsageWindow, len(u.Windows))
+		for i, w := range u.Windows {
+			cp.Windows[i] = w
+			if w.ModelIDs != nil {
+				cp.Windows[i].ModelIDs = append([]string(nil), w.ModelIDs...)
+			}
+		}
+	}
+	if u.Unavailable != nil {
+		unavail := *u.Unavailable
+		cp.Unavailable = &unavail
+	}
+	return &cp
+}
+
+func (u *ProviderUsageLimitsSnapshot) IsValid() *AppError {
+	if u == nil {
+		return nil
+	}
+	if utf8.RuneCountInString(u.CheckedAt) > AgentUsageTimestampMaxRunes {
+		return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "checked_at too long", http.StatusBadRequest)
+	}
+	if len(u.Windows) > AgentUsageLimitsMaxWindows {
+		return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "too many usage windows", http.StatusBadRequest)
+	}
+	for _, w := range u.Windows {
+		if w.ID == "" || utf8.RuneCountInString(w.ID) > AgentUsageWindowIDMaxRunes {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window id", http.StatusBadRequest)
+		}
+		if !w.Kind.IsValid() {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window kind", http.StatusBadRequest)
+		}
+		if w.Label == "" || utf8.RuneCountInString(w.Label) > AgentUsageWindowLabelMaxRunes {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window label", http.StatusBadRequest)
+		}
+		if utf8.RuneCountInString(w.ModelFamily) > AgentUsageWindowFamilyMaxRunes {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window model_family", http.StatusBadRequest)
+		}
+		if math.IsNaN(w.UsedPercent) || math.IsInf(w.UsedPercent, 0) || w.UsedPercent < 0 || w.UsedPercent > 100 {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window used_percent", http.StatusBadRequest)
+		}
+		if math.IsNaN(w.RemainingPercent) || math.IsInf(w.RemainingPercent, 0) || w.RemainingPercent < 0 || w.RemainingPercent > 100 {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window remaining_percent", http.StatusBadRequest)
+		}
+		if utf8.RuneCountInString(w.ResetsAt) > AgentUsageTimestampMaxRunes {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window resets_at", http.StatusBadRequest)
+		}
+		if w.WindowDurationMins < 0 {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid window_duration_mins", http.StatusBadRequest)
+		}
+	}
+	if u.Unavailable != nil {
+		if !u.Unavailable.Reason.IsValid() {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "invalid unavailable reason", http.StatusBadRequest)
+		}
+		if utf8.RuneCountInString(u.Unavailable.Message) > AgentUsageMessageMaxRunes {
+			return NewAppError("ProviderUsageLimitsSnapshot.IsValid", "model.agent_provider_instance.is_valid.usage_limits.app_error", nil, "unavailable message too long", http.StatusBadRequest)
+		}
+	}
+	return nil
+}
+
 // IsValidAgentReasoningEffort validates an optional reasoning effort level.
 func IsValidAgentReasoningEffort(raw string) bool {
 	switch raw {
@@ -543,18 +687,19 @@ func (e *AgentEnvironment) Clone() *AgentEnvironment {
 
 // AgentProviderInstance describes a probed harness instance available in an environment.
 type AgentProviderInstance struct {
-	Id            string                  `json:"id"`
-	EnvironmentId string                  `json:"environment_id"`
-	DriverKind    AgentDriverKind         `json:"driver_kind"`
-	InstanceKey   string                  `json:"instance_key"`
-	DisplayName   string                  `json:"display_name"`
-	Enabled       bool                    `json:"enabled"`
-	Status        string                  `json:"status"`
-	Version       string                  `json:"version,omitempty"`
-	AuthStatus    AgentProviderAuthStatus `json:"auth_status"`
-	Capabilities  ProviderCapabilities    `json:"capabilities"`
-	Models        []AgentProviderModel    `json:"models"`
-	UpdateAt      int64                   `json:"update_at"`
+	Id            string                       `json:"id"`
+	EnvironmentId string                       `json:"environment_id"`
+	DriverKind    AgentDriverKind              `json:"driver_kind"`
+	InstanceKey   string                       `json:"instance_key"`
+	DisplayName   string                       `json:"display_name"`
+	Enabled       bool                         `json:"enabled"`
+	Status        string                       `json:"status"`
+	Version       string                       `json:"version,omitempty"`
+	AuthStatus    AgentProviderAuthStatus      `json:"auth_status"`
+	Capabilities  ProviderCapabilities         `json:"capabilities"`
+	Models        []AgentProviderModel         `json:"models"`
+	UsageLimits   *ProviderUsageLimitsSnapshot `json:"usage_limits,omitempty"`
+	UpdateAt      int64                        `json:"update_at"`
 }
 
 func (p *AgentProviderInstance) PreSave() {
@@ -566,6 +711,9 @@ func (p *AgentProviderInstance) PreSave() {
 	}
 	if p.Models == nil {
 		p.Models = []AgentProviderModel{}
+	}
+	if p.UsageLimits != nil && p.UsageLimits.Windows == nil {
+		p.UsageLimits.Windows = []ProviderUsageWindow{}
 	}
 	p.UpdateAt = GetMillis()
 }
@@ -594,6 +742,9 @@ func (p *AgentProviderInstance) IsValid() *AppError {
 	}
 	if !p.AuthStatus.IsValid() {
 		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.auth_status.app_error", nil, "", http.StatusBadRequest)
+	}
+	if err := p.UsageLimits.IsValid(); err != nil {
+		return err
 	}
 	if p.UpdateAt == 0 {
 		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.update_at.app_error", nil, "", http.StatusBadRequest)
@@ -631,6 +782,9 @@ func (p *AgentProviderInstance) Clone() *AgentProviderInstance {
 	}
 	if p.Models != nil {
 		cp.Models = append([]AgentProviderModel(nil), p.Models...)
+	}
+	if p.UsageLimits != nil {
+		cp.UsageLimits = p.UsageLimits.Clone()
 	}
 	return &cp
 }

@@ -102,6 +102,34 @@ export interface AgentProviderModel {
   readonly is_default?: boolean;
 }
 
+export type ProviderUsageWindowKind = "session" | "weekly" | "monthly" | "other";
+
+export interface ProviderUsageWindow {
+  readonly id: string;
+  readonly kind: ProviderUsageWindowKind;
+  readonly label: string;
+  readonly model_family?: string;
+  readonly model_ids?: ReadonlyArray<string>;
+  readonly used_percent: number;
+  readonly remaining_percent: number;
+  readonly resets_at?: string;
+  readonly window_duration_mins?: number;
+}
+
+export type ProviderUsageLimitsUnavailableReason = "unsupported" | "probe_failed" | "access_denied";
+
+export interface ProviderUsageLimitsUnavailable {
+  readonly reason: ProviderUsageLimitsUnavailableReason;
+  readonly message?: string;
+}
+
+export interface ProviderUsageLimitsSnapshot {
+  readonly checked_at: string;
+  readonly windows: ReadonlyArray<ProviderUsageWindow>;
+  readonly zero_spend_cap?: boolean;
+  readonly unavailable?: ProviderUsageLimitsUnavailable;
+}
+
 export interface AgentProviderInstance {
   readonly id?: string;
   readonly environment_id?: string;
@@ -114,6 +142,7 @@ export interface AgentProviderInstance {
   readonly auth_status: AgentProviderAuthStatus;
   readonly capabilities: ProviderCapabilities;
   readonly models: ReadonlyArray<AgentProviderModel>;
+  readonly usage_limits?: ProviderUsageLimitsSnapshot;
   readonly update_at: number;
 }
 

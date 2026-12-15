@@ -4086,3 +4086,135 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	assert.Equal(t, ToolCallStatusSuccess, foundPreTool.Status, "historical approved request must not overwrite completed tool status")
 	assert.Equal(t, "file-a.txt", foundPreTool.Result, "historical approved request must not wipe completed tool result")
 }
+
+func TestOrchestrator_ProviderUsageLimitsPersistAndScopeToOwner(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 100 * time.Millisecond,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerA := model.NewId()
+	ownerB := model.NewId()
+
+	envA, tokenA, err := orch.EnsureUserEnvironment(rctx, ownerA)
+	require.NoError(t, err)
+	_, _, err = orch.EnsureUserEnvironment(rctx, ownerB)
+	require.NoError(t, err)
+
+	helloLimits := &model.ProviderUsageLimitsSnapshot{
+		CheckedAt: "2026-12-15T10:00:00Z",
+		Windows: []model.ProviderUsageWindow{
+			{
+				ID:                 "gemini-5h",
+				Kind:               model.ProviderUsageWindowKindSession,
+				Label:              "Session",
+				ModelFamily:        "Gemini",
+				UsedPercent:        20,
+				RemainingPercent:   80,
+				ResetsAt:           "2026-12-15T15:00:00Z",
+				WindowDurationMins: 300,
+			},
+		},
+	}
+
+	conn, _, _ := connectTestRunner(t, orch.Gateway(), tokenA, envA.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverAntigravity,
+			InstanceKey: "default",
+			DisplayName: "Antigravity",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			UsageLimits: helloLimits,
+		},
+	})
+	defer conn.Close()
+
+	// Owner A sees usage_limits from runner.hello.
+	providersA, err := orch.ListProviders(rctx, ownerA)
+	require.NoError(t, err)
+	require.Len(t, providersA, 1)
+	require.NotNil(t, providersA[0].UsageLimits)
+	assert.Equal(t, helloLimits, providersA[0].UsageLimits)
+
+	// Owner B cannot see Owner A's provider or usage limits.
+	providersB, err := orch.ListProviders(rctx, ownerB)
+	require.NoError(t, err)
+	assert.Empty(t, providersB)
+
+	// Updated usage_limits via providers.probed persist and broadcast only to Owner A.
+	probedLimits := &model.ProviderUsageLimitsSnapshot{
+		CheckedAt: "2026-12-15T10:05:00Z",
+		Windows: []model.ProviderUsageWindow{
+			{
+				ID:                 "gemini-5h",
+				Kind:               model.ProviderUsageWindowKindSession,
+				Label:              "Session",
+				ModelFamily:        "Gemini",
+				UsedPercent:        55,
+				RemainingPercent:   45,
+				ResetsAt:           "2026-12-15T15:00:00Z",
+				WindowDurationMins: 300,
+			},
+			{
+				ID:                 "3p-weekly",
+				Kind:               model.ProviderUsageWindowKindWeekly,
+				Label:              "Claude and GPT weekly",
+				ModelFamily:        "Claude and GPT",
+				UsedPercent:        10,
+				RemainingPercent:   90,
+				WindowDurationMins: 10080,
+			},
+		},
+	}
+	probedData, err := json.Marshal(ProvidersProbedData{
+		Providers: []*model.AgentProviderInstance{
+			{
+				DriverKind:  model.AgentDriverAntigravity,
+				InstanceKey: "default",
+				DisplayName: "Antigravity",
+				Enabled:     true,
+				Status:      "ready",
+				AuthStatus:  model.AgentAuthStatusAuthenticated,
+				UsageLimits: probedLimits,
+			},
+		},
+	})
+	require.NoError(t, err)
+	evtPayload, err := json.Marshal(RunnerEventPayload{
+		Kind: EventProvidersProbed,
+		Data: probedData,
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      model.NewId(),
+		Type:    MsgRunnerEvent,
+		TS:      model.GetMillis(),
+		Payload: evtPayload,
+	}))
+
+	require.Eventually(t, func() bool {
+		list, listErr := orch.ListProviders(rctx, ownerA)
+		return listErr == nil &&
+			len(list) == 1 &&
+			list[0].UsageLimits != nil &&
+			len(list[0].UsageLimits.Windows) == 2 &&
+			list[0].UsageLimits.Windows[0].UsedPercent == 55
+	}, 3*time.Second, 25*time.Millisecond)
+
+	// Verify broadcast WS events only ever targeted ownerA and carried usage_limits.
+	sawStatusEvent := false
+	for _, rec := range host.pub.Events() {
+		if rec.Event.EventType() == model.WebsocketEventAgentEnvironmentStatusUpdated {
+			assert.Equal(t, ownerA, rec.UserID)
+			sawStatusEvent = true
+		}
+	}
+	assert.True(t, sawStatusEvent)
+}

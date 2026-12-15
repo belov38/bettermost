@@ -270,5 +270,10 @@ export type {
     AgentTurnItemStatus,
     CreateAgentScheduleInput,
     ProviderCapabilities,
+    ProviderUsageLimitsSnapshot,
+    ProviderUsageLimitsUnavailable,
+    ProviderUsageLimitsUnavailableReason,
+    ProviderUsageWindow,
+    ProviderUsageWindowKind,
     UpdateAgentScheduleInput,
 } from './harness';

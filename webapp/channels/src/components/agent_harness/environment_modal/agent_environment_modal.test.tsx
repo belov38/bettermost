@@ -227,4 +227,39 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         expect(screen.getByTestId('agent-provider-badge-antigravity')).toHaveTextContent('Installing…');
         expect(screen.getByTestId('agent-provider-badge-antigravity')).not.toHaveTextContent('Error');
     });
+
+    test('renders provider usage limits in collapsed summary and expanded details panel', async () => {
+        const claudeWithLimits: AgentProviderInstance = {
+            ...sampleProviders[1],
+            usage_limits: {
+                checked_at: '2026-12-15T10:00:00.000Z',
+                windows: [
+                    {
+                        id: 'five_hour',
+                        kind: 'session',
+                        label: 'Session',
+                        used_percent: 30,
+                        remaining_percent: 70,
+                        window_duration_mins: 300,
+                    },
+                ],
+            },
+        };
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'ready'});
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([claudeWithLimits]);
+        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockResolvedValue({keys: []});
+
+        renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('agent-provider-usage-summary-claude')).toBeInTheDocument();
+        });
+        expect(screen.getByTestId('agent-provider-usage-summary-claude')).toHaveTextContent('Session');
+        expect(screen.getByTestId('agent-provider-usage-summary-claude')).toHaveTextContent('70% left');
+
+        await userEvent.click(screen.getByTestId('agent-provider-action-claude'));
+        expect(screen.getByTestId('agent-provider-usage-details-claude')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-provider-usage-details-claude')).toHaveTextContent('Usage limits');
+        expect(screen.getByTestId('agent-provider-usage-details-claude')).toHaveTextContent('70% left');
+    });
 });

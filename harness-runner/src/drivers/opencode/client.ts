@@ -437,6 +437,56 @@ export class OpenCodeClient {
     }
   }
 
+  /**
+   * Best-effort read of OpenCode v2 workspace usage limits (`GET /api/experimental/usage/limits`).
+   * Returns `{ kind: "unsupported" }` on OpenCode v1 or servers without the experimental endpoint.
+   */
+  async readUsageLimits(
+    cwd?: string,
+    signal?: AbortSignal,
+  ): Promise<
+    | { readonly kind: "ok"; readonly body: unknown }
+    | { readonly kind: "unsupported" }
+    | { readonly kind: "failed"; readonly message?: string }
+  > {
+    if (this.apiVersion !== "v2") {
+      return { kind: "unsupported" };
+    }
+    const route = cwd
+      ? `/api/experimental/usage/limits?${new URLSearchParams({ "location[directory]": cwd }).toString()}`
+      : "/api/experimental/usage/limits";
+    try {
+      const res = await this.fetchWithTimeout("readUsageLimits", "GET", route, {
+        ...(signal ? { signal } : {}),
+      });
+      if (
+        res.status === 404 ||
+        res.status === 405 ||
+        (res.ok && !isJsonContentType(res.contentType))
+      ) {
+        return { kind: "unsupported" };
+      }
+      if (!res.ok) {
+        let message: string | undefined;
+        if (isJsonContentType(res.contentType)) {
+          try {
+            const errBody = JSON.parse(res.text) as unknown;
+            if (isRecord(errBody) && typeof errBody.message === "string" && errBody.message.trim()) {
+              message = redactSecrets(errBody.message.trim());
+            }
+          } catch {
+            // ignore non-JSON error body
+          }
+        }
+        return { kind: "failed", ...(message ? { message } : {}) };
+      }
+      const parsed = JSON.parse(res.text) as unknown;
+      return { kind: "ok", body: parsed };
+    } catch {
+      return { kind: "failed" };
+    }
+  }
+
   async createSession(
     cwd: string,
     options?: {

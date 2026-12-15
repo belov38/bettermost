@@ -21,6 +21,7 @@ import type {
 import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
 import type { ProcessLedger } from "../../core/processLedger.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
+import { makeUnavailableUsageLimits, UsageLimitsCache } from "../../core/usageLimits.js";
 import type {
   AgentProviderAuthStatus,
   AgentProviderModel,
@@ -31,6 +32,7 @@ import type {
   ProviderAuthMethod,
   ProviderAuthSource,
   ProviderAuthUpstreamInfo,
+  ProviderUsageLimitsSnapshot,
   RunnerEventPayload,
 } from "../../protocol/types.js";
 import {
@@ -44,10 +46,16 @@ import {
 } from "./client.js";
 import { buildOpenCodeChildEnv, resolveOpenCodeXdgDirs } from "./env.js";
 import { OpenCodeServerOwner } from "./serverOwner.js";
+import {
+  OPENCODE_USAGE_FAILED_MESSAGE,
+  OPENCODE_USAGE_UNSUPPORTED_MESSAGE,
+  parseOpenCodeV2UsageLimits,
+} from "./usageLimits.js";
 
 const execFileAsync = promisify(execFile);
 
 const CLI_VERSION_TIMEOUT_MS = 5_000;
+const DEFAULT_USAGE_LIMITS_TIMEOUT_MS = 3_000;
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = 2_000;
 const GLOBAL_SSE_KEY = "__global__";
 
@@ -87,6 +95,8 @@ export interface OpenCodeDriverOptions {
   readonly serverUrl?: string;
   readonly opencodeHome?: string;
   readonly startTimeoutMs?: number;
+  readonly usageLimitsTimeoutMs?: number;
+  readonly usageLimitsCacheTtlMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly log?: (
@@ -561,6 +571,8 @@ export class OpenCodeDriver implements HarnessDriver {
   private readonly opencodeHome?: string;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
+  private readonly usageLimitsTimeoutMs: number;
+  private readonly usageLimitsCache: UsageLimitsCache;
   private readonly log?: OpenCodeDriverOptions["log"];
   private readonly serverOwner: OpenCodeServerOwner;
 
@@ -584,6 +596,15 @@ export class OpenCodeDriver implements HarnessDriver {
     this.opencodeHome = options.opencodeHome;
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
+    this.usageLimitsTimeoutMs = Math.max(
+      500,
+      options.usageLimitsTimeoutMs ?? DEFAULT_USAGE_LIMITS_TIMEOUT_MS,
+    );
+    this.usageLimitsCache = new UsageLimitsCache({
+      ...(options.usageLimitsCacheTtlMs !== undefined
+        ? { ttlMs: options.usageLimitsCacheTtlMs }
+        : {}),
+    });
     this.log = options.log;
 
     this.serverOwner = new OpenCodeServerOwner({
@@ -623,6 +644,10 @@ export class OpenCodeDriver implements HarnessDriver {
         } catch {
           authStatus = "unknown";
         }
+        const usageLimits =
+          authStatus === "authenticated"
+            ? await this.probeUsageLimitsBestEffort(conn.client, conn.version)
+            : (this.usageLimitsCache.clear(), undefined);
         return {
           driverKind: "opencode",
           instanceKey: "default",
@@ -637,6 +662,7 @@ export class OpenCodeDriver implements HarnessDriver {
             authSource: "external",
           },
           models,
+          ...(usageLimits ? { usageLimits } : {}),
           updatedAt: Date.now(),
         };
       } catch {
@@ -671,11 +697,13 @@ export class OpenCodeDriver implements HarnessDriver {
 
     let models: AgentProviderModel[] = [];
     let authStatus: AgentProviderAuthStatus = "unauthenticated";
+    let activeClient: OpenCodeClient | undefined;
 
     const runningConn = this.serverOwner.getRunningConnection();
     if (runningConn || this.hasConfiguredOpenCodeCredentials()) {
       try {
         const conn = runningConn ?? (await this.serverOwner.ensureRunning());
+        activeClient = conn.client;
         models = await conn.client.listModels(this.workspaceRoot);
         authStatus = models.length > 0 ? "authenticated" : "unauthenticated";
       } catch {
@@ -723,6 +751,19 @@ export class OpenCodeDriver implements HarnessDriver {
       };
     })();
 
+    let usageLimits: ProviderUsageLimitsSnapshot | undefined;
+    if (authStatus === "authenticated") {
+      usageLimits = activeClient
+        ? await this.probeUsageLimitsBestEffort(activeClient, version)
+        : makeUnavailableUsageLimits({
+            checkedAt: new Date().toISOString(),
+            reason: "unsupported",
+            message: OPENCODE_USAGE_UNSUPPORTED_MESSAGE,
+          });
+    } else {
+      this.usageLimitsCache.clear();
+    }
+
     return {
       driverKind: "opencode",
       instanceKey: "default",
@@ -733,8 +774,41 @@ export class OpenCodeDriver implements HarnessDriver {
       authStatus,
       capabilities: probeCaps,
       models,
+      ...(usageLimits ? { usageLimits } : {}),
       updatedAt: Date.now(),
     };
+  }
+
+  private async probeUsageLimitsBestEffort(
+    client: OpenCodeClient,
+    version: string | undefined,
+  ): Promise<ProviderUsageLimitsSnapshot | undefined> {
+    const cacheKey = `${client.getApiVersion()}:${client.baseUrl}:${version ?? ""}`;
+    return this.usageLimitsCache.getOrProbe(
+      async () => {
+        const checkedAt = new Date().toISOString();
+        const result = await client.readUsageLimits(
+          this.workspaceRoot,
+          AbortSignal.timeout(this.usageLimitsTimeoutMs),
+        );
+        if (result.kind === "unsupported") {
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: OPENCODE_USAGE_UNSUPPORTED_MESSAGE,
+          });
+        }
+        if (result.kind === "failed") {
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probe_failed",
+            message: result.message ?? OPENCODE_USAGE_FAILED_MESSAGE,
+          });
+        }
+        return parseOpenCodeV2UsageLimits(result.body, checkedAt);
+      },
+      { key: cacheKey },
+    );
   }
 
   getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
@@ -783,6 +857,7 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   async refreshAfterAuthChange(): Promise<void> {
+    this.usageLimitsCache.clear();
     if (this.externalServerUrl) {
       return;
     }
@@ -795,6 +870,7 @@ export class OpenCodeDriver implements HarnessDriver {
 
   private async recycleLocalServerForAuth(): Promise<void> {
     this.pendingAuthRefresh = false;
+    this.usageLimitsCache.clear();
     if (this.externalServerUrl) {
       return;
     }
