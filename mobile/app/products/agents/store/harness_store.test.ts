@@ -171,6 +171,18 @@ describe('harnessStore', () => {
         expect(harnessStore.getState(SERVER_A).threadsById.th1).toBeUndefined();
     });
 
+    it('keeps a resolved decision when a stale run or request arrives late', () => {
+        const approved = {...sampleRequest, status: 'approved' as const, resolved_at: 4000};
+        harnessStore.upsertRuntimeRequest(SERVER_A, approved);
+        harnessStore.setRunDetail(SERVER_A, sampleRunDetail);
+        expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1).toEqual(approved);
+        expect(harnessStore.getState(SERVER_A).runDetailsByRunId.run1.requests).toEqual([approved]);
+
+        harnessStore.upsertRuntimeRequest(SERVER_A, sampleRequest);
+        expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1).toEqual(approved);
+        expect(harnessStore.getState(SERVER_A).runDetailsByRunId.run1.requests).toEqual([approved]);
+    });
+
     it('syncs runtime requests between runDetailsByRunId and runtimeRequestsById', () => {
         harnessStore.setRunDetail(SERVER_A, sampleRunDetail);
         expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1?.status).toBe('pending');

@@ -12,7 +12,7 @@ import {observeCurrentUserId} from '@queries/servers/system';
 
 import {observeAgentConversation} from './observe';
 
-import type {AgentRuntimeRequest, AgentThread} from '@agents/types';
+import type {AgentRunDetail, AgentRuntimeRequest, AgentThread} from '@agents/types';
 import type {Database} from '@nozbe/watermelondb';
 import type ChannelModel from '@typings/database/models/servers/channel';
 import type PostModel from '@typings/database/models/servers/post';
@@ -23,6 +23,7 @@ jest.mock('@queries/servers/post', () => ({queryNewestThreadReplies: jest.fn()})
 jest.mock('@queries/servers/system', () => ({observeCurrentUserId: jest.fn()}));
 
 const getHarnessThread = jest.fn();
+const getHarnessRun = jest.fn();
 const serverUrl = 'https://chat.bettermost.org';
 const database = {} as Database;
 const channel = {id: 'dm', type: General.DM_CHANNEL, name: 'owner__bot'} as ChannelModel;
@@ -33,6 +34,10 @@ const thread = {
     bot_user_id: 'bot',
     root_post_id: 'root',
 } as AgentThread;
+
+const run = {id: 'r'.repeat(26), agent_thread_id: thread.id};
+const cachedRun = {run, requests: [], items: []} as unknown as AgentRunDetail;
+const request = {id: 'approval', run_id: run.id, agent_thread_id: thread.id, status: 'pending'} as AgentRuntimeRequest;
 
 function mockReplies(userId: string) {
     const reply = {
@@ -50,7 +55,7 @@ function mockReplies(userId: string) {
 describe('agent conversation routing', () => {
     beforeEach(() => {
         jest.clearAllMocks();
-        jest.mocked(NetworkManager.getClient).mockReturnValue({getHarnessThread} as unknown as ReturnType<typeof NetworkManager.getClient>);
+        jest.mocked(NetworkManager.getClient).mockReturnValue({getHarnessThread, getHarnessRun} as unknown as ReturnType<typeof NetworkManager.getClient>);
         getHarnessThread.mockResolvedValue({thread});
         harnessStore.removeServer(serverUrl);
         jest.mocked(observeCurrentUserId).mockReturnValue(of$('owner'));
@@ -78,7 +83,7 @@ describe('agent conversation routing', () => {
 
     it('restores a verified notification without overwriting a newer approval', async () => {
         mockReplies('bot');
-        const request = {id: 'approval', run_id: 'run', status: 'pending'} as AgentRuntimeRequest;
+        harnessStore.setRunDetail(serverUrl, cachedRun);
         getHarnessThread.mockResolvedValueOnce({thread, pending_requests: [request]});
         const updates = jest.fn();
         const subscription = observeAgentConversation(database, serverUrl, 'root', of$(channel)).subscribe(updates);
@@ -89,10 +94,24 @@ describe('agent conversation routing', () => {
         expect(updates).toHaveBeenLastCalledWith(thread);
         expect(harnessStore.getState(serverUrl).runtimeRequestsById.approval.status).toBe('approved');
 
+        expect(getHarnessRun).not.toHaveBeenCalled();
         const renamed = {...thread, title: 'Updated'};
         harnessStore.upsertThread(serverUrl, renamed);
         expect(updates).toHaveBeenLastCalledWith(renamed);
         expect(getHarnessThread).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it('refreshes a cached run when the notification reveals a missed request', async () => {
+        mockReplies('bot');
+        harnessStore.setRunDetail(serverUrl, cachedRun);
+        getHarnessThread.mockResolvedValueOnce({thread, pending_requests: [request]});
+        const refreshed = {...request, payload: {title: 'Current title'}};
+        getHarnessRun.mockResolvedValueOnce({...cachedRun, requests: [refreshed]});
+        const subscription = observeAgentConversation(database, serverUrl, 'root', of$(channel)).subscribe();
+        await new Promise(setImmediate);
+        expect(getHarnessRun).toHaveBeenCalledWith(run.id);
+        expect(harnessStore.getState(serverUrl).runtimeRequestsById.approval).toEqual(refreshed);
         subscription.unsubscribe();
     });
 

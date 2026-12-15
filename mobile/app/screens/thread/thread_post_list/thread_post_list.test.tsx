@@ -17,7 +17,7 @@ jest.mock('@components/post_list', () => ({header}: {header?: React.ReactElement
 
 describe('thread loading indicator', () => {
     beforeEach(() => {
-        jest.useFakeTimers();
+        jest.useFakeTimers({doNotFake: ['nextTick']});
         setFetchingThreadState('root', true);
     });
 

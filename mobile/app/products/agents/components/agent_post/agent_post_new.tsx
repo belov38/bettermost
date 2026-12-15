@@ -532,6 +532,9 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         harnessPersistedStatus,
     ]);
 
+    // The decision can reach the request card before the run leaves its waiting state.
+    const showRequestStatusInCard = hasPendingHarnessRequest || (harnessRuntimeRequests.length > 0 &&
+        (harnessEffectiveStatus === 'waiting_approval' || harnessEffectiveStatus === 'waiting_input'));
     const isHarnessRunActive = isHarnessPost && ACTIVE_HARNESS_RUN_STATUSES.has(harnessEffectiveStatus);
     const harnessErrorText = asString(postProps.agent_error) || asString(harnessRunDetail?.run?.error_message);
 
@@ -581,7 +584,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
 
     return (
         <View style={styles.container}>
-            {isHarnessPost && agentConversation && !isPrecontent && !hasPendingHarnessRequest && (
+            {isHarnessPost && agentConversation && !isPrecontent && !showRequestStatusInCard && (
                 <HarnessPostStatus
                     status={harnessEffectiveStatus}
                     postId={post.id}

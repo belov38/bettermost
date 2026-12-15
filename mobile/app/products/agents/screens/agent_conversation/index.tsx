@@ -9,6 +9,7 @@ import AgentProviderIcon, {formatDriverLabel} from '@agents/components/agent_pro
 import {goToAgentEnvironment, goToAgentThreadsList} from '@agents/screens/navigation';
 import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
+import RoundedHeaderContext from '@components/rounded_header_context';
 import {useTheme} from '@context/theme';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {HANDLE_HEIGHT} from '@screens/bottom_sheet';
@@ -29,7 +30,8 @@ const messages = defineMessages({
 });
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
-    container: {flex: 1, backgroundColor: theme.centerChannelBg},
+    container: {flex: 1},
+    conversation: {backgroundColor: theme.centerChannelBg},
     header: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -50,12 +52,34 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 }));
 
 type Props = {
-    thread: AgentThread;
+    thread?: AgentThread;
     onBack: () => void;
     children: ReactNode;
 };
 
 export default function AgentConversationScreen({thread, onBack, children}: Props) {
+    const styles = getStyleSheet(useTheme());
+
+    // Keep the post list and draft mounted when a notification lookup resolves.
+    return (
+        <AgentConversationContext.Provider value={thread}>
+            <View
+                style={[styles.container, thread && styles.conversation]}
+                testID={thread ? 'agent_conversation.screen' : undefined}
+            >
+                {thread ? (
+                    <AgentConversationHeader
+                        thread={thread}
+                        onBack={onBack}
+                    />
+                ) : <RoundedHeaderContext/>}
+                {children}
+            </View>
+        </AgentConversationContext.Provider>
+    );
+}
+
+function AgentConversationHeader({thread, onBack}: {thread: AgentThread; onBack: () => void}) {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const intl = useIntl();
@@ -95,62 +119,54 @@ export default function AgentConversationScreen({thread, onBack, children}: Prop
     });
 
     return (
-        <AgentConversationContext.Provider value={thread}>
-            <View
-                style={styles.container}
-                testID='agent_conversation.screen'
+        <View style={styles.header}>
+            <Pressable
+                accessibilityLabel={intl.formatMessage(messages.back)}
+                accessibilityRole='button'
+                onPress={onBack}
+                style={({pressed}) => [styles.button, pressed && styles.pressed]}
             >
-                <View style={styles.header}>
-                    <Pressable
-                        accessibilityLabel={intl.formatMessage(messages.back)}
-                        accessibilityRole='button'
-                        onPress={onBack}
-                        style={({pressed}) => [styles.button, pressed && styles.pressed]}
+                <CompassIcon
+                    name={Platform.OS === 'ios' ? 'arrow-back-ios' : 'arrow-left'}
+                    color={theme.centerChannelColor}
+                    size={22}
+                />
+            </Pressable>
+            <View style={styles.center}>
+                <Text
+                    accessibilityRole='header'
+                    numberOfLines={1}
+                    style={styles.title}
+                >
+                    {thread.title?.trim() || intl.formatMessage(messages.untitled)}
+                </Text>
+                <View style={styles.model}>
+                    <AgentProviderIcon
+                        driverKind={thread.driver_kind}
+                        color={styles.subtitle.color}
+                        size={15}
+                    />
+                    <Text
+                        numberOfLines={1}
+                        style={styles.subtitle}
                     >
-                        <CompassIcon
-                            name={Platform.OS === 'ios' ? 'arrow-back-ios' : 'arrow-left'}
-                            color={theme.centerChannelColor}
-                            size={22}
-                        />
-                    </Pressable>
-                    <View style={styles.center}>
-                        <Text
-                            accessibilityRole='header'
-                            numberOfLines={1}
-                            style={styles.title}
-                        >
-                            {thread.title?.trim() || intl.formatMessage(messages.untitled)}
-                        </Text>
-                        <View style={styles.model}>
-                            <AgentProviderIcon
-                                driverKind={thread.driver_kind}
-                                color={styles.subtitle.color}
-                                size={15}
-                            />
-                            <Text
-                                numberOfLines={1}
-                                style={styles.subtitle}
-                            >
-                                {subtitle}
-                            </Text>
-                        </View>
-                    </View>
-                    <Pressable
-                        accessibilityRole='button'
-                        accessibilityLabel={intl.formatMessage(messages.options)}
-                        onPress={showOptions}
-                        style={({pressed}) => [styles.button, pressed && styles.pressed]}
-                        testID='agent_conversation.options'
-                    >
-                        <CompassIcon
-                            name='dots-horizontal'
-                            color={theme.centerChannelColor}
-                            size={24}
-                        />
-                    </Pressable>
+                        {subtitle}
+                    </Text>
                 </View>
-                {children}
             </View>
-        </AgentConversationContext.Provider>
+            <Pressable
+                accessibilityRole='button'
+                accessibilityLabel={intl.formatMessage(messages.options)}
+                onPress={showOptions}
+                style={({pressed}) => [styles.button, pressed && styles.pressed]}
+                testID='agent_conversation.options'
+            >
+                <CompassIcon
+                    name='dots-horizontal'
+                    color={theme.centerChannelColor}
+                    size={24}
+                />
+            </Pressable>
+        </View>
     );
 }

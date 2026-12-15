@@ -10,7 +10,6 @@ import {type Edge, SafeAreaView} from 'react-native-safe-area-context';
 import {storeLastViewedThreadIdAndServer, removeLastViewedThreadIdAndServer} from '@actions/app/global';
 import AgentConversationScreen from '@agents/screens/agent_conversation';
 import FloatingCallContainer from '@calls/components/floating_call_container';
-import RoundedHeaderContext from '@components/rounded_header_context';
 import {Screens} from '@constants';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import useDidUpdate from '@hooks/did_update';
@@ -98,17 +97,6 @@ const Thread = ({
 
     const showFloatingCallContainer = showJoinCallBanner || isInACall || showIncomingCalls;
 
-    const content = rootPost && (
-        <ThreadContent
-            rootId={rootId}
-            rootPost={rootPost}
-            scheduledPostCount={scheduledPostCount}
-            containerHeight={containerHeight}
-            enabled={isVisible}
-            includeChannelBanner={includeChannelBanner}
-        />
-    );
-
     return (
         <SafeAreaView
             style={styles.flex}
@@ -116,19 +104,21 @@ const Thread = ({
             testID='thread.screen'
             onLayout={onLayout}
         >
-            {agentThread ? (
-                <AgentConversationScreen
-                    thread={agentThread}
-                    onBack={navigation.goBack}
-                >
-                    {content}
-                </AgentConversationScreen>
-            ) : (
-                <>
-                    <RoundedHeaderContext/>
-                    {content}
-                </>
-            )}
+            <AgentConversationScreen
+                thread={agentThread}
+                onBack={navigation.goBack}
+            >
+                {rootPost && (
+                    <ThreadContent
+                        rootId={rootId}
+                        rootPost={rootPost}
+                        scheduledPostCount={scheduledPostCount}
+                        containerHeight={containerHeight}
+                        enabled={isVisible}
+                        includeChannelBanner={includeChannelBanner}
+                    />
+                )}
+            </AgentConversationScreen>
             {showFloatingCallContainer &&
             <FloatingCallContainer
                 channelId={rootPost?.channelId}

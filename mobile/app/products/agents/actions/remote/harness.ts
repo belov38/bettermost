@@ -230,12 +230,10 @@ export async function createHarnessThread(
     }
 }
 
-// Routing only needs the thread. Never publish a possibly stale approval
-// snapshot or repopulate the server cache after the screen closes.
-export async function lookupHarnessThread(serverUrl: string, threadId: string): Promise<AgentThread | undefined> {
+// The routing observer verifies ownership before using a notification lookup.
+export async function lookupHarnessThread(serverUrl: string, threadId: string): Promise<AgentThreadDetail | undefined> {
     try {
-        const detail = await NetworkManager.getClient(serverUrl).getHarnessThread(threadId);
-        return detail?.thread;
+        return await NetworkManager.getClient(serverUrl).getHarnessThread(threadId);
     } catch (error) {
         logError('[lookupHarnessThread]', getFullErrorMessage(error));
         return undefined;
@@ -386,7 +384,11 @@ export async function fetchHarnessRunDetail(
 ): Promise<{data?: AgentRunDetail; error?: string}> {
     try {
         const client = NetworkManager.getClient(serverUrl);
+        const isCurrentSession = harnessStore.captureSession(serverUrl);
         const detail = await client.getHarnessRun(runId);
+        if (!isCurrentSession()) {
+            return {};
+        }
         harnessStore.setRunDetail(serverUrl, detail);
         return {data: detail};
     } catch (error) {

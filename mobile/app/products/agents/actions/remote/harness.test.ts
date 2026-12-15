@@ -9,6 +9,7 @@ import {
     cancelHarnessTurn,
     fetchHarnessEnvironment,
     fetchHarnessProviders,
+    fetchHarnessRunDetail,
     fetchHarnessSecretKeys,
     fetchHarnessThreads,
     recreateHarnessEnvironment,
@@ -26,6 +27,7 @@ const mockClient = {
     listHarnessProviders: jest.fn(),
     listHarnessThreads: jest.fn(),
     getHarnessThread: jest.fn(),
+    getHarnessRun: jest.fn(),
     archiveHarnessThread: jest.fn(),
     unarchiveHarnessThread: jest.fn(),
     interruptHarnessThread: jest.fn(),
@@ -45,6 +47,19 @@ describe('harness remote actions', () => {
         jest.resetAllMocks();
         harnessStore.removeServer(SERVER_URL);
         (NetworkManager.getClient as jest.Mock).mockReturnValue(mockClient);
+    });
+
+    it('discards run details after logout even when the same server is opened again', async () => {
+        mockClient.getHarnessRun.mockResolvedValueOnce({
+            run: {id: 'run'},
+            requests: [{id: 'approval', run_id: 'run', status: 'pending'}],
+        });
+        const pending = fetchHarnessRunDetail(SERVER_URL, 'run');
+        harnessStore.removeServer(SERVER_URL);
+        harnessStore.observeState(SERVER_URL);
+        expect((await pending).data).toBeUndefined();
+        expect(harnessStore.getState(SERVER_URL).runDetailsByRunId).toEqual({});
+        expect(harnessStore.getState(SERVER_URL).runtimeRequestsById).toEqual({});
     });
 
     it.each([true, false])('preserves a confirmed archive change during refresh (archived=%s)', async (archived) => {

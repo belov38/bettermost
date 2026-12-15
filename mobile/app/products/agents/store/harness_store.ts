@@ -57,6 +57,12 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     schedulesMutationGen: 0,
 };
 
+// A resolved request cannot become pending again, even if an older read
+// completes after the websocket event or the user's decision.
+function isStaleRequest(existing: AgentRuntimeRequest | undefined, incoming: AgentRuntimeRequest) {
+    return existing && existing.status !== 'pending' && incoming.status === 'pending';
+}
+
 class HarnessStoreSingleton {
     private subjects: Record<string, BehaviorSubject<AgentHarnessServerState>> = {};
 
@@ -67,6 +73,11 @@ class HarnessStoreSingleton {
             this.subjects[serverUrl] = subject;
         }
         return subject;
+    };
+
+    captureSession = (serverUrl: string) => {
+        const session = this.getSubject(serverUrl);
+        return () => this.subjects[serverUrl] === session;
     };
 
     getState = (serverUrl: string): AgentHarnessServerState => {
@@ -219,17 +230,20 @@ class HarnessStoreSingleton {
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
         const nextRequests = {...current.runtimeRequestsById};
-        for (const req of detail.requests ?? []) {
-            if (req?.id) {
-                nextRequests[req.id] = req;
+        const requests = (detail.requests ?? []).filter((req) => req?.id).map((req) => {
+            const existing = nextRequests[req.id];
+            if (isStaleRequest(existing, req)) {
+                return existing;
             }
-        }
+            nextRequests[req.id] = req;
+            return req;
+        });
         subject.next({
             ...current,
             runtimeRequestsById: nextRequests,
             runDetailsByRunId: {
                 ...current.runDetailsByRunId,
-                [detail.run.id]: detail,
+                [detail.run.id]: {...detail, requests},
             },
         });
     };
@@ -240,6 +254,9 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
+        if (isStaleRequest(current.runtimeRequestsById[request.id], request)) {
+            return;
+        }
         const nextRequests = {
             ...current.runtimeRequestsById,
             [request.id]: request,

@@ -8,7 +8,9 @@ import FloatingCallContainer from '@calls/components/floating_call_container';
 import {renderWithIntlAndTheme} from '@test/intl-test-helper';
 
 import Thread from './thread';
+import ThreadContent from './thread_content';
 
+import type {AgentThread} from '@agents/types';
 import type PostModel from '@typings/database/models/servers/post';
 
 jest.mock('@react-navigation/native', () => ({
@@ -17,8 +19,9 @@ jest.mock('@react-navigation/native', () => ({
 
 jest.mock('./thread_content', () => ({
     __esModule: true,
-    default: () => null,
+    default: jest.fn(),
 }));
+jest.mocked(ThreadContent).mockImplementation(() => <View testID='thread-content'/>);
 
 jest.mock('@calls/components/floating_call_container', () => ({
     __esModule: true,
@@ -42,6 +45,27 @@ describe('screens/thread/thread', () => {
         rootId: 'thread-1',
         scheduledPostCount: 0,
     };
+
+    it('keeps the mounted content when a notification resolves to an agent conversation', () => {
+        const rootPost = {id: 'thread-1', channelId: 'dm'} as PostModel;
+        const agentThread = {id: 'agent', driver_kind: 'codex'} as AgentThread;
+        const {getByTestId, rerender} = renderWithIntlAndTheme(
+            <Thread
+                {...baseProps}
+                rootPost={rootPost}
+            />,
+        );
+        const content = getByTestId('thread-content');
+        rerender(
+            <Thread
+                {...baseProps}
+                rootPost={rootPost}
+                agentThread={agentThread}
+            />,
+        );
+        expect(getByTestId('agent_conversation.screen')).toBeOnTheScreen();
+        expect(getByTestId('thread-content') === content).toBe(true);
+    });
 
     it('should render the call container without a rootPost instead of crashing', () => {
         const {getByTestId} = renderWithIntlAndTheme(<Thread {...baseProps}/>);

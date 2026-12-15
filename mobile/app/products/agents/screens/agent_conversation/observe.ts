@@ -3,7 +3,7 @@
 
 import {combineLatest, distinctUntilChanged, endWith, from, map, type Observable, of as of$, startWith, switchMap} from 'rxjs';
 
-import {lookupHarnessThread} from '@agents/actions/remote/harness';
+import {fetchHarnessRunDetail, lookupHarnessThread} from '@agents/actions/remote/harness';
 import {observeIsAgentHarnessEnabled, observeSystemAgentBotUserId} from '@agents/queries/harness';
 import harnessStore from '@agents/store/harness_store';
 import {isAgentPost, isPostRequester} from '@agents/utils';
@@ -11,7 +11,7 @@ import {General} from '@constants';
 import {queryNewestThreadReplies} from '@queries/servers/post';
 import {observeCurrentUserId} from '@queries/servers/system';
 
-import type {AgentThread} from '@agents/types';
+import type {AgentThread, AgentThreadDetail} from '@agents/types';
 import type {Database} from '@nozbe/watermelondb';
 import type ChannelModel from '@typings/database/models/servers/channel';
 import type PostModel from '@typings/database/models/servers/post';
@@ -42,7 +42,13 @@ function observeOwnedThread(database: Database, serverUrl: string, rootId: strin
         }
 
         return from(lookupHarnessThread(serverUrl, id)).pipe(
-            map((result) => (result?.id === id && matches(result) ? result : undefined)),
+            map((detail) => {
+                if (detail?.thread?.id !== id || !matches(detail.thread)) {
+                    return undefined;
+                }
+                refreshMissingRequests(serverUrl, detail);
+                return detail.thread;
+            }),
             startWith(undefined),
         );
     };
@@ -64,6 +70,23 @@ function observeOwnedThread(database: Database, serverUrl: string, rootId: strin
             return observeConversationId(database, rootId, dm, userId).pipe(switchMap(lookup));
         }),
     );
+}
+
+// A cached run skips its initial fetch. Use the notification only as a hint
+// to refresh that run if we missed an approval event while disconnected.
+function refreshMissingRequests(serverUrl: string, detail: AgentThreadDetail) {
+    const {runDetailsByRunId, runtimeRequestsById} = harnessStore.getState(serverUrl);
+    const runs = new Set<string>();
+    for (const request of detail.pending_requests ?? []) {
+        const run = runDetailsByRunId[request.run_id]?.run;
+        if (run?.agent_thread_id === detail.thread.id && request.agent_thread_id === detail.thread.id &&
+            request.status === 'pending' && !runtimeRequestsById[request.id]) {
+            runs.add(request.run_id);
+        }
+    }
+    for (const runId of runs) {
+        fetchHarnessRunDetail(serverUrl, runId);
+    }
 }
 
 function observeConversationId(database: Database, rootId: string, dm: Pick<ChannelModel, 'id' | 'name'>, userId: string) {
