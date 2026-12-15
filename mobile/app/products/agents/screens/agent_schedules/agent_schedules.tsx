@@ -556,7 +556,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         const seen = new Set<AgentDriverKind>();
         const out: AgentProviderInstance[] = [];
         for (const p of harnessState.providers) {
-            if (isProviderEligible(p) && !seen.has(p.driver_kind)) {
+            if (isProviderEligible(p) && (p.driver_kind === 'acp' || !seen.has(p.driver_kind))) {
                 seen.add(p.driver_kind);
                 out.push(p);
             }
@@ -1415,7 +1415,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                 const nextRunLabel = schedule.enabled && schedule.next_run_at > 0 ?formatScheduleTimestamp(schedule.next_run_at, {locale: intl.locale}) :'Paused';
                                 const lastRunText = schedule.last_run_at > 0 ?formatScheduleTimestamp(schedule.last_run_at, {locale: intl.locale}) :'Open latest run';
                                 const scheduleProvider = schedule.provider_instance_id ?
-                                    providers.find((p) => p.id === schedule.provider_instance_id) :
+                                    harnessState.providers.find((p) => p.id === schedule.provider_instance_id) :
                                     undefined;
                                 const providerDisplayLabel = scheduleProvider?.display_name || getDriverLabel(schedule.driver);
 
