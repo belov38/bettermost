@@ -48,10 +48,12 @@ const (
 	defaultK8sMemoryRequest   = "1Gi"
 	defaultK8sMemoryLimit     = "4Gi"
 
-	k8sWorkspaceMountPath    = "/workspace"
-	k8sRunnerAppLabel        = "bettermost-agent-runner"
-	k8sManagedByLabel        = "bettermost"
-	k8sSecretsHashAnnotation = "bettermost.io/secrets-hash"
+	k8sWorkspaceMountPath     = "/workspace"
+	k8sRunnerAppLabel         = "bettermost-agent-runner"
+	k8sManagedByLabel         = "bettermost"
+	k8sSecretsHashAnnotation  = "bettermost.io/secrets-hash"
+	k8sTemplateHashAnnotation = "bettermost.io/template-hash"
+	k8sRecreatedAtAnnotation  = "bettermost.io/recreated-at"
 
 	k8sMaxErrorBodyBytes    = 4096
 	k8sMaxSecretKeyLen      = 128
@@ -149,7 +151,7 @@ func (p *UnavailableK8sProvisioner) EnsureEnvironment(_ context.Context, _ *mode
 	return p.err()
 }
 
-func (p *UnavailableK8sProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment) error {
+func (p *UnavailableK8sProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment, _ ...WakeOption) error {
 	return p.err()
 }
 
@@ -211,6 +213,12 @@ type K8sProvisionerConfig struct {
 	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
 	AntigravityCliChannel string
 
+	// ExtraReadOnlyMounts are optional read-only ConfigMap or PVC volumes mounted into every runner pod.
+	ExtraReadOnlyMounts []model.HarnessK8sReadOnlyMount
+	// ExtraPATH is an optional colon-separated list of clean absolute read-only directories
+	// exported to the runner as BETTERMOST_EXTRA_PATH and appended to PATH for harness child processes.
+	ExtraPATH string
+
 	Logger mlog.LoggerIFace
 }
 
@@ -259,6 +267,18 @@ func K8sProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string
 		if v := strings.TrimSpace(model.SafeDereference(harness.K8s.MemoryLimit)); v != "" {
 			cfg.MemoryLimit = v
 		}
+		if len(harness.K8s.ExtraReadOnlyMounts) > 0 {
+			cfg.ExtraReadOnlyMounts = make([]model.HarnessK8sReadOnlyMount, len(harness.K8s.ExtraReadOnlyMounts))
+			for i, m := range harness.K8s.ExtraReadOnlyMounts {
+				copied := m
+				if len(m.Items) > 0 {
+					copied.Items = make([]model.HarnessK8sConfigMapKeyToPath, len(m.Items))
+					copy(copied.Items, m.Items)
+				}
+				cfg.ExtraReadOnlyMounts[i] = copied
+			}
+		}
+		cfg.ExtraPATH = strings.TrimSpace(model.SafeDereference(harness.K8s.ExtraPATH))
 	}
 	return cfg
 }
@@ -308,6 +328,18 @@ func NewK8sProvisioner(cfg K8sProvisionerConfig) (*K8sProvisioner, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	normalizedMounts, err := model.ValidateHarnessK8sReadOnlyMounts(cfg.ExtraReadOnlyMounts)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ExtraReadOnlyMounts = normalizedMounts
+
+	normalizedExtraPATH, err := model.ValidateHarnessK8sExtraPATH(cfg.ExtraPATH)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ExtraPATH = normalizedExtraPATH
 
 	restClient, err := newK8sRESTClient(cfg)
 	if err != nil {
@@ -370,31 +402,48 @@ func (p *K8sProvisioner) EnsureEnvironment(ctx context.Context, env *model.Agent
 	return nil
 }
 
-func (p *K8sProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment) error {
+func (p *K8sProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment, opts ...WakeOption) error {
 	names, err := resolveEnvResourceNames(env)
 	if err != nil {
 		return err
 	}
+	wakeOpts := resolveWakeOptions(opts)
 
-	// A suspended StatefulSet keeps its old pod template; apply the configured runner image
-	// before scaling up. Running StatefulSets (replicas unset or > 0) are left untouched.
+	// A suspended StatefulSet keeps its old pod template; reconcile any template drift
+	// (runner image, extra read-only mounts, extra PATH, resources, etc.) before scaling up.
+	// Running StatefulSets (replicas unset or > 0) are left untouched unless HardRecreate is set.
 	var sts k8sStatefulSet
 	if err := p.client.doJSON(ctx, http.MethodGet, p.statefulSetPath(names.statefulSet), "", nil, &sts); err != nil {
 		return fmt.Errorf("get k8s statefulset %s: %w", names.statefulSet, err)
 	}
+	isSuspended := sts.Spec.Replicas != nil && *sts.Spec.Replicas == 0
 	containers := sts.Spec.Template.Spec.Containers
-	if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 0 &&
-		len(containers) > 0 && containers[0].Image != p.cfg.RunnerImage {
-		// Reuse the current secrets-hash so this patch never changes it.
-		secretsHash := sts.Spec.Template.Metadata.Annotations[k8sSecretsHashAnnotation]
-		desired := p.buildStatefulSet(env, names, buildResourceLabels(env), secretsHash)
+	secretsHash := ""
+	existingTemplateHash := ""
+	if sts.Spec.Template.Metadata.Annotations != nil {
+		secretsHash = sts.Spec.Template.Metadata.Annotations[k8sSecretsHashAnnotation]
+		existingTemplateHash = sts.Spec.Template.Metadata.Annotations[k8sTemplateHashAnnotation]
+	}
+
+	desired := p.buildStatefulSet(env, names, buildResourceLabels(env), secretsHash)
+	desiredTemplateHash := desired.Spec.Template.Metadata.Annotations[k8sTemplateHashAnnotation]
+	imageChanged := len(containers) > 0 && containers[0].Image != p.cfg.RunnerImage
+	templateDrifted := imageChanged || existingTemplateHash != desiredTemplateHash
+
+	if wakeOpts.HardRecreate || (isSuspended && templateDrifted) {
+		if wakeOpts.HardRecreate {
+			if desired.Spec.Template.Metadata.Annotations == nil {
+				desired.Spec.Template.Metadata.Annotations = make(map[string]string)
+			}
+			desired.Spec.Template.Metadata.Annotations[k8sRecreatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		patch := map[string]any{
 			"spec": map[string]any{
 				"template": desired.Spec.Template,
 			},
 		}
 		if err := p.client.doJSON(ctx, http.MethodPatch, p.statefulSetPath(names.statefulSet), "application/merge-patch+json", patch, nil); err != nil {
-			return fmt.Errorf("patch k8s statefulset %s runner image: %w", names.statefulSet, err)
+			return fmt.Errorf("patch k8s statefulset %s template: %w", names.statefulSet, err)
 		}
 	}
 	return p.scaleStatefulSet(ctx, names.statefulSet, 1)
@@ -1024,32 +1073,40 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 		{Name: "CODEX_HOME", Value: codexHome},
 		{Name: "CLAUDE_CONFIG_DIR", Value: claudeConfigDir},
 		{Name: "OPENCODE_HOME", Value: opencodeHome},
+	}
+	if p.cfg.ExtraPATH != "" {
+		envVars = append(envVars, k8sEnvVar{
+			Name:  "BETTERMOST_EXTRA_PATH",
+			Value: p.cfg.ExtraPATH,
+		})
+	}
+	envVars = append(envVars,
 		// Downward API metadata
-		{
+		k8sEnvVar{
 			Name: "POD_NAME",
 			ValueFrom: &k8sEnvVarSource{
 				FieldRef: &k8sObjectFieldSelector{FieldPath: "metadata.name"},
 			},
 		},
-		{
+		k8sEnvVar{
 			Name: "POD_NAMESPACE",
 			ValueFrom: &k8sEnvVarSource{
 				FieldRef: &k8sObjectFieldSelector{FieldPath: "metadata.namespace"},
 			},
 		},
-		{
+		k8sEnvVar{
 			Name: "POD_UID",
 			ValueFrom: &k8sEnvVarSource{
 				FieldRef: &k8sObjectFieldSelector{FieldPath: "metadata.uid"},
 			},
 		},
-		{
+		k8sEnvVar{
 			Name: "NODE_NAME",
 			ValueFrom: &k8sEnvVarSource{
 				FieldRef: &k8sObjectFieldSelector{FieldPath: "spec.nodeName"},
 			},
 		},
-	}
+	)
 
 	replicas := int32(1)
 	automount := false
@@ -1059,6 +1116,58 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 	gid := k8sRunnerGID
 	fsGroup := k8sRunnerGID
 	termGrace := k8sTerminationGraceSecs
+
+	volumeMounts := make([]k8sVolumeMount, 0, 1+len(p.cfg.ExtraReadOnlyMounts))
+	volumeMounts = append(volumeMounts, k8sVolumeMount{
+		Name:      "workspace",
+		MountPath: k8sWorkspaceMountPath,
+	})
+	volumes := make([]k8sVolume, 0, 1+len(p.cfg.ExtraReadOnlyMounts))
+	volumes = append(volumes, k8sVolume{
+		Name: "workspace",
+		PersistentVolumeClaim: &k8sPVCVolumeSource{
+			ClaimName: names.pvc,
+		},
+	})
+	for _, m := range p.cfg.ExtraReadOnlyMounts {
+		volumeMounts = append(volumeMounts, k8sVolumeMount{
+			Name:      m.Name,
+			MountPath: m.MountPath,
+			SubPath:   m.SubPath,
+			ReadOnly:  true,
+		})
+		switch m.Source {
+		case model.HarnessK8sMountSourceConfigMap:
+			cm := &k8sConfigMapVolumeSource{
+				Name: m.ConfigMapName,
+			}
+			if m.Optional {
+				opt := true
+				cm.Optional = &opt
+			}
+			if len(m.Items) > 0 {
+				cm.Items = make([]k8sKeyToPath, 0, len(m.Items))
+				for _, item := range m.Items {
+					cm.Items = append(cm.Items, k8sKeyToPath{
+						Key:  item.Key,
+						Path: item.Path,
+					})
+				}
+			}
+			volumes = append(volumes, k8sVolume{
+				Name:      m.Name,
+				ConfigMap: cm,
+			})
+		case model.HarnessK8sMountSourcePVC:
+			volumes = append(volumes, k8sVolume{
+				Name: m.Name,
+				PersistentVolumeClaim: &k8sPVCVolumeSource{
+					ClaimName: m.ClaimName,
+					ReadOnly:  true,
+				},
+			})
+		}
+	}
 
 	podSpec := k8sPodSpec{
 		AutomountServiceAccountToken:  &automount,
@@ -1105,22 +1214,10 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 						"memory": p.cfg.MemoryLimit,
 					},
 				},
-				VolumeMounts: []k8sVolumeMount{
-					{
-						Name:      "workspace",
-						MountPath: k8sWorkspaceMountPath,
-					},
-				},
+				VolumeMounts: volumeMounts,
 			},
 		},
-		Volumes: []k8sVolume{
-			{
-				Name: "workspace",
-				PersistentVolumeClaim: &k8sPVCVolumeSource{
-					ClaimName: names.pvc,
-				},
-			},
-		},
+		Volumes: volumes,
 	}
 
 	if p.cfg.RuntimeClassName != "" {
@@ -1138,11 +1235,11 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 		"bettermost.io/environment-id": labels["bettermost.io/environment-id"],
 	}
 
-	var templateAnnotations map[string]string
+	templateAnnotations := map[string]string{
+		k8sTemplateHashAnnotation: computePodSpecHash(podSpec),
+	}
 	if secretsHash != "" {
-		templateAnnotations = map[string]string{
-			k8sSecretsHashAnnotation: secretsHash,
-		}
+		templateAnnotations[k8sSecretsHashAnnotation] = secretsHash
 	}
 
 	return k8sStatefulSet{
@@ -1830,16 +1927,37 @@ type k8sResourceRequirements struct {
 	Limits   map[string]string `json:"limits,omitempty"`
 }
 
+func computePodSpecHash(spec k8sPodSpec) string {
+	raw, _ := json.Marshal(spec)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
 type k8sVolumeMount struct {
 	Name      string `json:"name"`
 	MountPath string `json:"mountPath"`
+	SubPath   string `json:"subPath,omitempty"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
 }
 
 type k8sVolume struct {
-	Name                  string              `json:"name"`
-	PersistentVolumeClaim *k8sPVCVolumeSource `json:"persistentVolumeClaim,omitempty"`
+	Name                  string                    `json:"name"`
+	PersistentVolumeClaim *k8sPVCVolumeSource       `json:"persistentVolumeClaim,omitempty"`
+	ConfigMap             *k8sConfigMapVolumeSource `json:"configMap,omitempty"`
 }
 
 type k8sPVCVolumeSource struct {
 	ClaimName string `json:"claimName"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
+}
+
+type k8sConfigMapVolumeSource struct {
+	Name     string         `json:"name"`
+	Items    []k8sKeyToPath `json:"items,omitempty"`
+	Optional *bool          `json:"optional,omitempty"`
+}
+
+type k8sKeyToPath struct {
+	Key  string `json:"key"`
+	Path string `json:"path"`
 }

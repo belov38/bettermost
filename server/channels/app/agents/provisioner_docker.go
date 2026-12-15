@@ -84,7 +84,7 @@ func (p *UnavailableDockerProvisioner) EnsureEnvironment(_ context.Context, _ *m
 	return p.err()
 }
 
-func (p *UnavailableDockerProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment) error {
+func (p *UnavailableDockerProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment, _ ...WakeOption) error {
 	return p.err()
 }
 
@@ -306,6 +306,10 @@ func (p *DockerProvisioner) EnsureEnvironment(ctx context.Context, env *model.Ag
 
 // EnsureRunning starts the user's container (0 -> 1), preserving its persistent workspace volume.
 func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentEnvironment) error {
+	return p.ensureRunning(ctx, env, false)
+}
+
+func (p *DockerProvisioner) ensureRunning(ctx context.Context, env *model.AgentEnvironment, hardRecreate bool) error {
 	names, err := resolveDockerResourceNames(env)
 	if err != nil {
 		return err
@@ -315,11 +319,12 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 
 	// A stopped container keeps the image it was created with; recreate it (preserving token,
 	// user secrets and the volume) so waking applies the currently configured runner image.
+	// When hardRecreate is set, recreate even if the container is already running.
 	existing, err := p.inspectContainer(ctx, names.container)
 	if err != nil && !isDockerNotFound(err) {
 		return fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
-	if existing != nil && !existing.State.Running && existing.Config.Image != p.cfg.RunnerImage {
+	if existing != nil && (hardRecreate || (!existing.State.Running && existing.Config.Image != p.cfg.RunnerImage)) {
 		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 		if err := p.recreateContainer(ctx, env, names, curToken, userSecrets, true); err != nil {
 			return fmt.Errorf("recreate docker container %s with image %s: %w", names.container, p.cfg.RunnerImage, err)
@@ -329,8 +334,8 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 	return p.startContainer(ctx, names.container)
 }
 
-func (p *DockerProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment) error {
-	return p.EnsureRunning(ctx, env)
+func (p *DockerProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment, opts ...WakeOption) error {
+	return p.ensureRunning(ctx, env, resolveWakeOptions(opts).HardRecreate)
 }
 
 // Suspend stops the user's container (1 -> 0) without removing the container or its persistent volume.

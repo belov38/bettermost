@@ -205,6 +205,33 @@ agents:
   # excluding RFC1918/metadata/CGNAT, and this release's Bettermost server pods).
   networkPolicy:
     enabled: true
+  # Optional read-only ConfigMap or PVC mounts injected into every runner pod.
+  # Every mount is enforced readOnly: true by K8sProvisioner and must reference a
+  # ConfigMap or PVC in agents.runnersNamespace. Example:
+  #   - name: shared-skills
+  #     source: configMap
+  #     configMapName: bettermost-shared-skills
+  #     mountPath: /etc/codex/skills/company-tools
+  #     optional: false
+  #     items:
+  #       - key: skill.md
+  #         path: SKILL.md
+  #   - name: shared-tools
+  #     source: pvc
+  #     claimName: bettermost-shared-tools
+  #     mountPath: /opt/shared
+  extraReadOnlyMounts: []
+  # Optional colon-separated read-only directories appended to PATH inside runner pods
+  # (e.g. "/opt/shared/bin"). Must be clean absolute paths outside /workspace.
+  extraPath: ""
+  # Optional chart-managed ConfigMaps rendered in agents.runnersNamespace so admins can
+  # ship shared skills or non-secret harness configs directly from Helm values.
+  # Example:
+  #   bettermost-shared-skills:
+  #     data:
+  #       skill.md: |
+  #         # Company Tools
+  extraConfigMaps: {}
 
 # Plugin management.
 plugins:
