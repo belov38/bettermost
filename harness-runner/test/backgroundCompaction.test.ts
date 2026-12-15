@@ -751,4 +751,97 @@ describe("SessionManager background compaction integration", () => {
     await sm.shutdown();
     expect(order).toEqual(["discard", "driver.shutdown"]);
   });
+
+  it("honors interrupt received while awaiting prepared compaction apply without starting provider turn", async () => {
+    const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "bm-bg-interrupt-"));
+    tempDirs.push(workspaceRoot);
+
+    let resolveApply!: (value: { readonly nativeThreadId: string } | null) => void;
+    let applyStarted!: () => void;
+    const applyStartedPromise = new Promise<void>((r) => {
+      applyStarted = r;
+    });
+
+    const fake = createFakeDriver({
+      async applyPreparedCompaction() {
+        applyStarted();
+        return new Promise((resolve) => {
+          resolveApply = resolve;
+        });
+      },
+    });
+
+    const runEvents: RunnerEventPayload[] = [];
+    const runlessEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env-1",
+      workspaceRoot,
+      deltaFlushMs: 10,
+      backgroundCompactionEnabled: true,
+      drivers: [fake.driver],
+      sink: {
+        sendRunEvent: (e) => runEvents.push(e),
+        sendRunlessEvent: (e) => runlessEvents.push(e),
+      },
+    });
+
+    // Prepare a ready compaction on thread-1 and cross threshold so next turn applies it
+    fake.getObserver()?.onTokenUsage({
+      threadId: "thread-1",
+      runId: "run-1",
+      driverKind: "claude",
+      nativeThreadId: "native-src-1",
+      model: "claude-sonnet-4-6",
+      cwd: workspaceRoot,
+      usage: makeUsage(105_000, 100_000),
+    });
+    await sm.getBackgroundCompactionCoordinator().waitForIdle();
+    sm.getBackgroundCompactionCoordinator().recordRunCompleted({
+      threadId: "thread-1",
+      runId: "run-1",
+    });
+
+    // Start turn-2 which begins applying the prepared compaction
+    const startPromise = sm.handleServerFrame({
+      id: "m-int-1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run-2",
+        thread_id: "thread-1",
+        driver_kind: "claude",
+        native_thread_id: "native-src-1",
+        model: "claude-sonnet-4-6",
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        prompt: "Continue work",
+        background_compaction_enabled: true,
+      },
+    });
+
+    await applyStartedPromise;
+
+    // Interrupt arrives while applyPreparedCompaction is still awaiting!
+    await sm.handleServerFrame({
+      id: "m-int-2",
+      type: "server.interrupt_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run-2",
+        thread_id: "thread-1",
+        reason: "user_cancelled",
+      },
+    });
+
+    resolveApply({ nativeThreadId: "native-fork-compacted" });
+    await startPromise;
+
+    expect(fake.startTurnCalls).toHaveLength(0);
+    expect(runlessEvents.some((e) => e.kind === "thread.compacted")).toBe(false);
+    const interrupted = runEvents.find((e) => e.run_id === "run-2" && e.kind === "run.interrupted");
+    expect(interrupted).toBeDefined();
+    expect(interrupted?.data.reason).toBe("user_cancelled");
+
+    await sm.shutdown();
+  });
 });

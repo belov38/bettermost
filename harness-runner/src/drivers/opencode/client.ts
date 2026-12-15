@@ -37,6 +37,11 @@ export class OpenCodeSessionNotFoundError extends OpenCodeHttpError {
   }
 }
 
+export interface OpenCodeServerConfig {
+  readonly compaction?: OpenCodeCompactionConfig;
+  readonly autoShareEnabled: boolean;
+}
+
 export interface OpenCodeHealthResponse {
   readonly healthy: boolean;
   readonly version?: string;
@@ -548,26 +553,45 @@ export class OpenCodeClient {
     }
   }
 
-  async getCompactionConfig(
+  async getServerConfig(
     cwd?: string,
     signal?: AbortSignal,
-  ): Promise<OpenCodeCompactionConfig | undefined> {
+  ): Promise<OpenCodeServerConfig> {
     if (this.apiVersion === "v2") {
-      return undefined;
+      return { autoShareEnabled: false };
     }
     const raw = await this.requestJson("getConfig", "GET", "/config", {
       ...(cwd ? { cwd } : {}),
       ...(signal ? { signal } : {}),
     });
-    if (!isRecord(raw) || !isRecord(raw.compaction)) {
-      return undefined;
+    if (!isRecord(raw)) {
+      return { autoShareEnabled: false };
     }
+    const compaction: OpenCodeCompactionConfig | undefined = isRecord(raw.compaction)
+      ? {
+          ...(typeof raw.compaction.auto === "boolean" ? { auto: raw.compaction.auto } : {}),
+          ...(typeof raw.compaction.reserved === "number" &&
+          Number.isFinite(raw.compaction.reserved)
+            ? { reserved: raw.compaction.reserved }
+            : {}),
+        }
+      : undefined;
+    const autoShareEnabled =
+      raw.share === "auto" ||
+      raw.autoshare === true ||
+      (isRecord(raw.share) && raw.share.auto === true);
     return {
-      ...(typeof raw.compaction.auto === "boolean" ? { auto: raw.compaction.auto } : {}),
-      ...(typeof raw.compaction.reserved === "number" && Number.isFinite(raw.compaction.reserved)
-        ? { reserved: raw.compaction.reserved }
-        : {}),
+      ...(compaction ? { compaction } : {}),
+      autoShareEnabled,
     };
+  }
+
+  async getCompactionConfig(
+    cwd?: string,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeCompactionConfig | undefined> {
+    const config = await this.getServerConfig(cwd, signal);
+    return config.compaction;
   }
 
   async getSessionFull(

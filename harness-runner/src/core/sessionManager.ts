@@ -669,6 +669,18 @@ export class SessionManager {
               prompt: p.prompt,
               hasPendingHandoff,
             });
+            const compactionInterrupt = this.consumePendingInterrupt(runEntry);
+            if (compactionInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(compactionInterrupt.reason ? { reason: compactionInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
             if (applied.status === "settled_command" || applied.status === "switched") {
               effectiveNativeThreadId = applied.nativeThreadId;
               runEntry.compactedFromNativeThreadId = applied.previousNativeThreadId;
@@ -738,6 +750,18 @@ export class SessionManager {
           let driverMcp: TurnMcpConfig | undefined;
           if (turnMcp) {
             driverMcp = await this.mcpProxy.activateTurn(p.thread_id, p.run_id, turnMcp);
+            const mcpInterrupt = this.consumePendingInterrupt(runEntry);
+            if (mcpInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(mcpInterrupt.reason ? { reason: mcpInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
           } else {
             this.mcpProxy.clearThreadActiveTurn(p.thread_id);
           }

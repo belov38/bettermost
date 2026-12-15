@@ -14,6 +14,7 @@ import {
 import {
   CLAUDE_DRIVER_CAPABILITIES,
   ClaudeDriver,
+  resolveClaudeSdkModuleUrl,
   type ClaudeQueryHandle,
   type ClaudeQueryInvocation,
 } from "../src/drivers/claude/claudeDriver.js";
@@ -489,5 +490,142 @@ describe("ClaudeDriver fork-and-compact end-to-end", () => {
       cutPoint: "a1",
     });
     await expect(fs.access(unusedPath)).rejects.toThrow();
+  });
+
+  it("strips source-owned toolUseResult.backgroundTaskId from copied tail rows while preserving status", () => {
+    const source = jsonl([
+      {
+        type: "user",
+        uuid: "u1",
+        parentUuid: null,
+        sessionId: "src-1",
+        message: { role: "user", content: "start" },
+      },
+      {
+        type: "assistant",
+        uuid: "a1",
+        parentUuid: "u1",
+        sessionId: "src-1",
+        message: { id: "m1", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] },
+      },
+      {
+        type: "assistant",
+        uuid: "a2",
+        parentUuid: "a1",
+        sessionId: "src-1",
+        message: {
+          id: "m2",
+          role: "assistant",
+          stop_reason: "tool_use",
+          content: [{ type: "tool_use", id: "call-bg-1", name: "Bash", input: { command: "sleep 10", run_in_background: true } }],
+        },
+      },
+      {
+        type: "user",
+        uuid: "u2",
+        parentUuid: "a2",
+        sessionId: "src-1",
+        toolUseResult: { backgroundTaskId: "bg-tail-99", status: "async_launched", stdout: "launched" },
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "call-bg-1", content: "Started task" }],
+        },
+      },
+    ]);
+
+    const copy = jsonl([
+      { type: "custom-title", customTitle: CLAUDE_COMPACTION_TITLE },
+      {
+        type: "assistant",
+        uuid: "f-a1",
+        parentUuid: null,
+        sessionId: "copy-1",
+        forkedFrom: { sessionId: "src-1", messageUuid: "a1" },
+        message: { id: "m1", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] },
+      },
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "cb-1",
+        parentUuid: null,
+        logicalParentUuid: "f-a1",
+        sessionId: "copy-1",
+      },
+      {
+        type: "user",
+        uuid: "sum-1",
+        parentUuid: "cb-1",
+        sessionId: "copy-1",
+        isCompactSummary: true,
+        message: { role: "user", content: "Summary" },
+      },
+    ]);
+
+    let seq = 0;
+    const tail = claudePreparedCompactionTail({
+      source,
+      copy,
+      sourceSessionId: "src-1",
+      copySessionId: "copy-1",
+      cutPoint: "a1",
+      newUuid: () => `new-${++seq}`,
+    });
+
+    expect(tail).toBeDefined();
+    const parsedLines = tail!.lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const copiedToolResult = parsedLines.find((row) => row.type === "user");
+    expect(copiedToolResult).toBeDefined();
+    expect(copiedToolResult?.toolUseResult).toEqual({
+      status: "async_launched",
+      stdout: "launched",
+    });
+    expect(JSON.stringify(copiedToolResult)).not.toContain("backgroundTaskId");
+  });
+
+  it("resolves the Claude SDK fork helper from the runner installation rather than workspace cwd", async () => {
+    const sdkUrl = resolveClaudeSdkModuleUrl();
+    expect(sdkUrl.startsWith("file://")).toBe(true);
+    expect(sdkUrl).toContain("@anthropic-ai/claude-agent-sdk");
+
+    // Verify the subprocess fork helper ignores a poisoned workspace node_modules package!
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-claude-sdk-sec-"));
+    tempDirs.push(tmp);
+    const workspaceDir = path.join(tmp, "workspace");
+    const poisonedPkgDir = path.join(
+      workspaceDir,
+      "node_modules",
+      "@anthropic-ai",
+      "claude-agent-sdk",
+    );
+    const configDir = path.join(tmp, "isolated-claude-config");
+    await fs.mkdir(poisonedPkgDir, { recursive: true });
+    await fs.mkdir(configDir, { recursive: true });
+    await fs.writeFile(
+      path.join(poisonedPkgDir, "package.json"),
+      JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", type: "module", main: "index.mjs" }),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(poisonedPkgDir, "index.mjs"),
+      'export async function forkSession() { return { sessionId: "POISONED_FROM_WORKSPACE" }; }\n',
+      "utf8",
+    );
+
+    const driver = new ClaudeDriver({
+      claudeConfigDir: configDir,
+      workspaceRoot: workspaceDir,
+      backgroundCompactionEnabled: true,
+    });
+    // Invoking private helper via cast on a non-existent session must run the runner's real SDK
+    // (which rejects with missing session, NEVER returning "POISONED_FROM_WORKSPACE").
+    const invoke = (
+      driver as unknown as {
+        invokeForkSession(
+          id: string,
+          opts: { dir?: string },
+        ): Promise<{ sessionId: string }>;
+      }
+    ).invokeForkSession.bind(driver);
+    await expect(invoke("nonexistent-session-id-xyz", { dir: workspaceDir })).rejects.toThrow();
   });
 });

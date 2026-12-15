@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import {
@@ -1632,20 +1634,23 @@ export class ClaudeDriver implements HarnessDriver {
       return sdkForkSession(sessionId, options);
     }
     // Run sdk.forkSession in a short-lived Node subprocess with CLAUDE_CONFIG_DIR isolated
-    // so we never mutate the host runner's process.env.
+    // so we never mutate the host runner's process.env. Always resolve the SDK from the
+    // runner's own module location (never from the untrusted workspace cwd).
     const childEnv = buildClaudeChildEnv({
       ...(this.baseEnv ? { sourceEnv: this.baseEnv } : {}),
       claudeConfigDir: this.claudeConfigDir,
       ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
     });
+    const sdkModuleUrl = resolveClaudeSdkModuleUrl();
     const script =
-      'import { forkSession } from "@anthropic-ai/claude-agent-sdk";' +
+      "const { forkSession } = await import(process.env.BM_CLAUDE_SDK_URL);" +
       "const res = await forkSession(process.env.BM_FORK_SESSION_ID, JSON.parse(process.env.BM_FORK_OPTIONS));" +
       "process.stdout.write(JSON.stringify(res));";
     const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], {
       cwd: this.workspaceRoot,
       env: {
         ...childEnv,
+        BM_CLAUDE_SDK_URL: sdkModuleUrl,
         BM_FORK_SESSION_ID: sessionId,
         BM_FORK_OPTIONS: JSON.stringify(options),
       },
@@ -3492,4 +3497,13 @@ export class ClaudeDriver implements HarnessDriver {
   private emit(event: RunnerEventPayload): void {
     this.listener?.(event);
   }
+}
+
+export function resolveClaudeSdkModuleUrl(): string {
+  const resolved = import.meta.resolve?.("@anthropic-ai/claude-agent-sdk");
+  if (resolved) {
+    return resolved;
+  }
+  const req = createRequire(import.meta.url);
+  return pathToFileURL(req.resolve("@anthropic-ai/claude-agent-sdk")).href;
 }

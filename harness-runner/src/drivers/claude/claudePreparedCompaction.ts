@@ -130,6 +130,29 @@ export function isUnusedClaudeCompaction(text: string, interruptedCut?: string):
   });
 }
 
+function sanitizeBackgroundTaskResult(entry: Entry): Entry {
+  if (field(entry, "type") !== "user") {
+    return entry;
+  }
+  const result = field(entry, "toolUseResult");
+  if (
+    typeof result !== "object" ||
+    result === null ||
+    Array.isArray(result) ||
+    typeof field(result, "backgroundTaskId") !== "string"
+  ) {
+    return entry;
+  }
+  const { backgroundTaskId: _backgroundTaskId, ...sanitizedResult } = result as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...entry,
+    toolUseResult: sanitizedResult,
+  };
+}
+
 // On resume Claude queues a notification for inherited background tasks. Its result can
 // arrive before /compact's boundary. Only the parent session owns those tasks.
 export function detachClaudeCompactionTasks(
@@ -142,21 +165,18 @@ export function detachClaudeCompactionTasks(
     if (!line.includes('"backgroundTaskId"')) continue;
     const entry: unknown = JSON.parse(line);
     if (
-      field(entry, "type") !== "user" ||
+      typeof entry !== "object" ||
+      entry === null ||
+      Array.isArray(entry) ||
+      field(entry, "forkedFrom") == null ||
       field(field(entry, "forkedFrom"), "sessionId") !== sourceSessionId
     ) {
       continue;
     }
-    const result = field(entry, "toolUseResult");
-    if (
-      typeof result !== "object" ||
-      result === null ||
-      typeof field(result, "backgroundTaskId") !== "string"
-    ) {
-      continue;
+    const sanitized = sanitizeBackgroundTaskResult(entry as Entry);
+    if (sanitized !== entry) {
+      lines[index] = JSON.stringify(sanitized);
     }
-    Reflect.deleteProperty(result, "backgroundTaskId");
-    lines[index] = JSON.stringify(entry);
   }
   return lines.join("\n");
 }
@@ -410,11 +430,12 @@ export function claudePreparedCompactionTail(input: {
     const sourceUuid = uuidOf(entry)!;
     const uuid = input.newUuid();
     copiedUuids.set(sourceUuid, uuid);
+    const sanitizedEntry = sanitizeBackgroundTaskResult(entry);
     const {
       logicalParentUuid: _logicalParent,
       sourceToolAssistantUUID,
       ...rest
-    } = entry;
+    } = sanitizedEntry;
     const toolAssistant =
       typeof sourceToolAssistantUUID === "string"
         ? copiedUuids.get(sourceToolAssistantUUID)

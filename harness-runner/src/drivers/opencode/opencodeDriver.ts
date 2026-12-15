@@ -1,4 +1,3 @@
-import * as crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
@@ -323,6 +322,14 @@ interface SseChannelState {
   isGlobal: boolean;
   readonly abortController: AbortController;
   readonly subscription: OpenCodeSseSubscription;
+}
+
+interface DirectoryCompactionMetadata {
+  configLoaded: boolean;
+  compaction: OpenCodeCompactionConfig | undefined;
+  autoShareEnabled: boolean;
+  modelLimitsLoaded: boolean;
+  readonly modelLimits: Map<string, OpenCodeModelLimit>;
 }
 
 interface OwnedOpenCodeCopy {
@@ -1189,11 +1196,10 @@ export class OpenCodeDriver implements HarnessDriver {
   private listener: DriverEventListener | undefined;
   private compactionObserver: DriverCompactionObserver | undefined;
   private backgroundCompactionEnabled: boolean;
-  private compactionConfigCache:
-    | { readonly value: OpenCodeCompactionConfig | undefined }
-    | undefined;
-  private readonly modelLimitsCache = new Map<string, OpenCodeModelLimit>();
-  private modelLimitsLoaded = false;
+  private compactionMetadataByClient = new WeakMap<
+    OpenCodeClient,
+    Map<string, DirectoryCompactionMetadata>
+  >();
   private readonly ownedCopies = new Map<string, OwnedOpenCodeCopy>();
   private contextUsageListener: ((update: OpenCodeContextUsageUpdate) => void) | undefined;
   private useGlobalSse = false;
@@ -1284,8 +1290,9 @@ export class OpenCodeDriver implements HarnessDriver {
     if (!conn || conn.apiVersion !== "v1") {
       return undefined;
     }
-    await this.ensureCompactionMetadata(conn.client, params.cwd ?? this.workspaceRoot);
-    return this.computeAutoCompactThreshold(params.model);
+    const cwd = params.cwd ?? this.workspaceRoot;
+    await this.ensureCompactionMetadata(conn.client, cwd);
+    return this.computeAutoCompactThreshold(conn.client, cwd, params.model);
   }
 
   /**
@@ -1313,6 +1320,17 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     const client = conn.client;
     const sourceId = params.sourceNativeThreadId;
+
+    // Never fork a background compaction session if OpenCode auto-share is enabled (or cannot be
+    // verified disabled) — `forkSession` creates a root session that OpenCode would auto-publish.
+    const serverConfig = await this.refreshServerConfigForDirectory(
+      client,
+      params.cwd,
+      params.signal,
+    );
+    if (!serverConfig || serverConfig.autoShareEnabled) {
+      return null;
+    }
 
     const session = await client.getSessionFull(sourceId, params.cwd, params.signal);
     if (session.revert !== undefined) {
@@ -1489,7 +1507,9 @@ export class OpenCodeDriver implements HarnessDriver {
         : `The conversation continued after the summary above. What happened since, in order:\n\n${tailText}`;
 
     await this.ensureCompactionMetadata(client, cwd);
-    const threshold = params.model ? this.computeAutoCompactThreshold(params.model) : undefined;
+    const threshold = params.model
+      ? this.computeAutoCompactThreshold(client, cwd, params.model)
+      : undefined;
     const summaryOut = summary.tokens?.output ?? 0;
     if (
       threshold === undefined ||
@@ -1501,7 +1521,6 @@ export class OpenCodeDriver implements HarnessDriver {
       return null;
     }
 
-    const tailMessageId = `msg_bm_${crypto.randomUUID().replaceAll("-", "")}`;
     const sourceMeta = {
       id: sourceId,
       count: sourceMessages.length,
@@ -1512,8 +1531,9 @@ export class OpenCodeDriver implements HarnessDriver {
       .reverse()
       .find((m) => m.info.role === "user")?.info.agent;
 
-    await client.promptSync(prepared.nativeThreadId, cwd, {
-      messageID: tailMessageId,
+    // Omit `messageID` so OpenCode assigns a native ascending ID (preventing lexicographical
+    // inversion against later `msg_0...` IDs when a subsequent compaction forks this session).
+    const promptRes = await client.promptSync(prepared.nativeThreadId, cwd, {
       model: parsedModel,
       ...(lastUserAgent ? { agent: lastUserAgent } : {}),
       noReply: true,
@@ -1526,6 +1546,12 @@ export class OpenCodeDriver implements HarnessDriver {
         },
       ],
     });
+    const tailMessageId =
+      asString(isRecord(promptRes.info) ? promptRes.info.id : undefined) ??
+      asString(promptRes.id);
+    if (!tailMessageId) {
+      return null;
+    }
 
     const verifiedCopy = await this.readOwnedCopy(client, prepared, owned, {
       id: tailMessageId,
@@ -1559,7 +1585,10 @@ export class OpenCodeDriver implements HarnessDriver {
   /**
    * Safely deletes an unused OpenCode 1.x compaction fork after verifying ownership and zero children.
    */
-  async discardPreparedCompaction(prepared: PreparedCompaction): Promise<void> {
+  async discardPreparedCompaction(
+    prepared: PreparedCompaction,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (!prepared.nativeThreadId || prepared.nativeThreadId === prepared.sourceNativeThreadId) {
       return;
     }
@@ -1577,14 +1606,14 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     const client = conn.client;
     try {
-      const verified = await this.readOwnedCopy(client, prepared, owned);
+      const verified = await this.readOwnedCopy(client, prepared, owned, undefined, signal);
       if (!verified) {
         this.ownedCopies.delete(prepared.nativeThreadId);
         return;
       }
       if (owned.state === "abort") {
-        await client.abortSession(prepared.nativeThreadId, owned.cwd).catch(() => {});
-        const stopped = await this.readOwnedCopy(client, prepared, owned);
+        await client.abortSession(prepared.nativeThreadId, owned.cwd, signal).catch(() => {});
+        const stopped = await this.readOwnedCopy(client, prepared, owned, undefined, signal);
         if (!stopped) {
           this.ownedCopies.delete(prepared.nativeThreadId);
           return;
@@ -1592,7 +1621,7 @@ export class OpenCodeDriver implements HarnessDriver {
         owned.state = "discard";
         owned.snapshot = openCodeSnapshot(stopped.messages);
       }
-      await client.deleteSession(prepared.nativeThreadId, owned.cwd);
+      await client.deleteSession(prepared.nativeThreadId, owned.cwd, signal);
       this.ownedCopies.delete(prepared.nativeThreadId);
     } catch (err) {
       this.log?.("warn", "Failed to delete unused OpenCode compaction fork", {
@@ -1602,31 +1631,77 @@ export class OpenCodeDriver implements HarnessDriver {
     }
   }
 
-  private async ensureCompactionMetadata(client: OpenCodeClient, cwd: string): Promise<void> {
-    if (this.compactionConfigCache === undefined) {
-      try {
-        const value = await client.getCompactionConfig(cwd);
-        this.compactionConfigCache = { value };
-      } catch {
-        // Default to OpenCode's default compaction config when /config is unavailable.
-        this.compactionConfigCache = { value: undefined };
-      }
+  private clearCompactionMetadataCache(): void {
+    this.compactionMetadataByClient = new WeakMap();
+  }
+
+  private getOrCreateCompactionMetadata(
+    client: OpenCodeClient,
+    cwd: string,
+  ): DirectoryCompactionMetadata {
+    let byDir = this.compactionMetadataByClient.get(client);
+    if (!byDir) {
+      byDir = new Map();
+      this.compactionMetadataByClient.set(client, byDir);
     }
-    if (!this.modelLimitsLoaded) {
+    const key = normalizeDirectoryKey(cwd);
+    let entry = byDir.get(key);
+    if (!entry) {
+      entry = {
+        configLoaded: false,
+        compaction: undefined,
+        autoShareEnabled: false,
+        modelLimitsLoaded: false,
+        modelLimits: new Map(),
+      };
+      byDir.set(key, entry);
+    }
+    return entry;
+  }
+
+  private async refreshServerConfigForDirectory(
+    client: OpenCodeClient,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly compaction?: OpenCodeCompactionConfig; readonly autoShareEnabled: boolean } | undefined> {
+    const entry = this.getOrCreateCompactionMetadata(client, cwd);
+    try {
+      const cfg = await client.getServerConfig(cwd, signal);
+      entry.compaction = cfg.compaction;
+      entry.autoShareEnabled = cfg.autoShareEnabled;
+      entry.configLoaded = true;
+      return cfg;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async ensureCompactionMetadata(client: OpenCodeClient, cwd: string): Promise<void> {
+    const entry = this.getOrCreateCompactionMetadata(client, cwd);
+    if (!entry.configLoaded) {
+      await this.refreshServerConfigForDirectory(client, cwd);
+    }
+    if (!entry.modelLimitsLoaded) {
       try {
         const limits = await client.listModelLimits(cwd);
+        entry.modelLimits.clear();
         for (const [key, limit] of limits.entries()) {
-          this.modelLimitsCache.set(key, limit);
+          entry.modelLimits.set(key, limit);
         }
-        this.modelLimitsLoaded = true;
+        entry.modelLimitsLoaded = true;
       } catch {
         // Retry on next lookup
       }
     }
   }
 
-  private computeAutoCompactThreshold(model: string): number | undefined {
-    const limit = this.modelLimitsCache.get(model.trim());
+  private computeAutoCompactThreshold(
+    client: OpenCodeClient,
+    cwd: string,
+    model: string,
+  ): number | undefined {
+    const entry = this.compactionMetadataByClient.get(client)?.get(normalizeDirectoryKey(cwd));
+    const limit = entry?.modelLimits.get(model.trim());
     if (!limit) {
       return undefined;
     }
@@ -1638,7 +1713,7 @@ export class OpenCodeDriver implements HarnessDriver {
         );
     return openCodeAutoCompactThreshold({
       limit,
-      compaction: this.compactionConfigCache?.value,
+      compaction: entry?.compaction,
       outputTokenMax: envCap && Number.isFinite(envCap) && envCap > 0 ? envCap : OPENCODE_OUTPUT_TOKEN_MAX,
     });
   }
@@ -1648,12 +1723,13 @@ export class OpenCodeDriver implements HarnessDriver {
     prepared: PreparedCompaction,
     owned: OwnedOpenCodeCopy,
     tail?: { readonly id: string; readonly text: string; readonly source: string },
+    signal?: AbortSignal,
   ): Promise<{ readonly session: Record<string, unknown>; readonly messages: OpenCodeMessageWithParts[] } | undefined> {
     const id = prepared.nativeThreadId;
     const [session, rawMessages, children] = await Promise.all([
-      client.getSessionFull(id, owned.cwd),
-      client.getSessionMessages(id, owned.cwd),
-      client.listSessionChildren(id, owned.cwd),
+      client.getSessionFull(id, owned.cwd, signal),
+      client.getSessionMessages(id, owned.cwd, signal),
+      client.listSessionChildren(id, owned.cwd, signal),
     ]);
     const messages = parseOpenCodeMessagesWithParts(rawMessages);
     if (!messages || session.revert !== undefined || children.length !== 0) {
@@ -1795,7 +1871,9 @@ export class OpenCodeDriver implements HarnessDriver {
     if (usedTokens <= 0) {
       return;
     }
-    const threshold = ctx.model ? this.computeAutoCompactThreshold(ctx.model) : undefined;
+    const threshold = ctx.model
+      ? this.computeAutoCompactThreshold(conn.client, ctx.cwd, ctx.model)
+      : undefined;
     const usage: BackgroundCompactionUsage = {
       usedTokens,
       inputTokens,
@@ -2210,9 +2288,7 @@ export class OpenCodeDriver implements HarnessDriver {
       this.stopAllBackgroundShells();
       this.clearModelCatalogCache();
       this.useGlobalSse = false;
-      this.compactionConfigCache = undefined;
-      this.modelLimitsCache.clear();
-      this.modelLimitsLoaded = false;
+      this.clearCompactionMetadataCache();
       this.ownedCopies.clear();
       this.compactionObserver?.onSessionReset?.({ driverKind: "opencode" });
       return this.serverOwner.stopIdle(handle);
@@ -2276,9 +2352,7 @@ export class OpenCodeDriver implements HarnessDriver {
     if (this.externalServerUrl) {
       return;
     }
-    this.compactionConfigCache = undefined;
-    this.modelLimitsCache.clear();
-    this.modelLimitsLoaded = false;
+    this.clearCompactionMetadataCache();
     this.ownedCopies.clear();
     this.compactionObserver?.onSessionReset?.({ driverKind: "opencode" });
     for (const channel of this.sseChannelsByKey.values()) {
@@ -2917,92 +2991,106 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     // Reject pending requests & abort active sessions on the server (critical for external servers!) BEFORE clearing state (#7)
     const conn = this.serverOwner.getRunningConnection();
-    // Discard any remaining unused compaction forks before stopping the OpenCode server.
-    if (this.ownedCopies.size > 0) {
-      const remaining = [...this.ownedCopies.keys()];
-      await Promise.allSettled(
-        remaining.map((copyId) =>
-          this.discardPreparedCompaction({
-            nativeThreadId: copyId,
-            sourceNativeThreadId: "",
-            cutPoint: "",
-          }),
-        ),
-      );
-      this.ownedCopies.clear();
-    }
-    this.compactionConfigCache = undefined;
-    this.modelLimitsCache.clear();
-    this.modelLimitsLoaded = false;
-
+    const remainingCopies = [...this.ownedCopies.keys()];
     const activeTurns = [...this.activeTurnsByRunId.values()];
 
-    if (activeTurns.length > 0) {
-      // Run pending-request expiry and session abort CONCURRENTLY with independent timeouts
-      // so a slow/stalled reject endpoint never starves abortSession (#6)
-      await Promise.allSettled(
-        activeTurns.map(async (ctx) => {
-          ctx.interruptRequested = true;
-          ctx.interruptReason = "driver_shutdown";
-          if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
-            ctx.promptAbortController.abort(new Error("driver_shutdown"));
-          }
-
-          const expireTask = (async () => {
+    // Run bounded fork cleanup concurrently with active-turn cleanup so a stalled fork
+    // history/delete request never delays pending-request rejection or active-session abort,
+    // while keeping the OpenCode server available until both paths settle or hit their deadlines.
+    const forkCleanupTask =
+      remainingCopies.length > 0
+        ? (async () => {
             const ac = new AbortController();
             const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
             try {
-              await this.expirePendingRequestsForRun(
-                ctx.runId,
-                "driver_shutdown",
-                conn?.client,
-                ac.signal,
+              await Promise.allSettled(
+                remainingCopies.map((copyId) =>
+                  this.discardPreparedCompaction(
+                    {
+                      nativeThreadId: copyId,
+                      sourceNativeThreadId: "",
+                      cutPoint: "",
+                    },
+                    ac.signal,
+                  ),
+                ),
               );
             } finally {
               clearTimeout(timer);
             }
-          })();
+          })()
+        : Promise.resolve();
 
-          const abortTask =
-            conn && ctx.nativeThreadId
-              ? (async () => {
-                  const ac = new AbortController();
-                  const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
-                  try {
-                    await conn.client
-                      .abortSession(ctx.nativeThreadId!, ctx.cwd, ac.signal)
-                      .catch(() => {});
-                  } finally {
-                    clearTimeout(timer);
-                  }
-                })()
-              : Promise.resolve();
+    const activeTurnsCleanupTask =
+      activeTurns.length > 0
+        ? Promise.allSettled(
+            activeTurns.map(async (ctx) => {
+              ctx.interruptRequested = true;
+              ctx.interruptReason = "driver_shutdown";
+              if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
+                ctx.promptAbortController.abort(new Error("driver_shutdown"));
+              }
 
-          const mcpCleanupTask =
-            conn && ctx.mcpRegistration
-              ? (async () => {
-                  const reg = ctx.mcpRegistration!;
-                  ctx.mcpRegistration = undefined;
-                  if (this.mcpGenerationByKey.get(reg.key) !== reg.generation) {
-                    return;
-                  }
-                  this.mcpGenerationByKey.delete(reg.key);
-                  const ac = new AbortController();
-                  const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
-                  try {
-                    await conn.client
-                      .disconnectMcpServer(reg.cwd, reg.serverName, ac.signal)
-                      .catch(() => {});
-                  } finally {
-                    clearTimeout(timer);
-                  }
-                })()
-              : Promise.resolve();
+              const expireTask = (async () => {
+                const ac = new AbortController();
+                const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                try {
+                  await this.expirePendingRequestsForRun(
+                    ctx.runId,
+                    "driver_shutdown",
+                    conn?.client,
+                    ac.signal,
+                  );
+                } finally {
+                  clearTimeout(timer);
+                }
+              })();
 
-          await Promise.allSettled([expireTask, abortTask, mcpCleanupTask]);
-        }),
-      );
-    }
+              const abortTask =
+                conn && ctx.nativeThreadId
+                  ? (async () => {
+                      const ac = new AbortController();
+                      const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                      try {
+                        await conn.client
+                          .abortSession(ctx.nativeThreadId!, ctx.cwd, ac.signal)
+                          .catch(() => {});
+                      } finally {
+                        clearTimeout(timer);
+                      }
+                    })()
+                  : Promise.resolve();
+
+              const mcpCleanupTask =
+                conn && ctx.mcpRegistration
+                  ? (async () => {
+                      const reg = ctx.mcpRegistration!;
+                      ctx.mcpRegistration = undefined;
+                      if (this.mcpGenerationByKey.get(reg.key) !== reg.generation) {
+                        return;
+                      }
+                      this.mcpGenerationByKey.delete(reg.key);
+                      const ac = new AbortController();
+                      const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                      try {
+                        await conn.client
+                          .disconnectMcpServer(reg.cwd, reg.serverName, ac.signal)
+                          .catch(() => {});
+                      } finally {
+                        clearTimeout(timer);
+                      }
+                    })()
+                  : Promise.resolve();
+
+              await Promise.allSettled([expireTask, abortTask, mcpCleanupTask]);
+            }),
+          )
+        : Promise.resolve();
+
+    await Promise.allSettled([forkCleanupTask, activeTurnsCleanupTask]);
+
+    this.ownedCopies.clear();
+    this.clearCompactionMetadataCache();
 
     this.closeAllSseChannels();
     this.stopAllBackgroundShells();
@@ -3634,9 +3722,7 @@ export class OpenCodeDriver implements HarnessDriver {
     this.closeAllSseChannels();
     this.clearModelCatalogCache();
     this.useGlobalSse = false;
-    this.compactionConfigCache = undefined;
-    this.modelLimitsCache.clear();
-    this.modelLimitsLoaded = false;
+    this.clearCompactionMetadataCache();
     this.ownedCopies.clear();
     this.compactionObserver?.onSessionReset?.({ driverKind: "opencode" });
 
