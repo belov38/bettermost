@@ -59,6 +59,7 @@ export interface ProviderSnapshot {
 export interface StartTurnParams {
   readonly runId: string;
   readonly threadId: string;
+  readonly instanceKey?: string;
   readonly nativeThreadId?: string;
   readonly model?: string;
   readonly reasoningEffort?: string;
@@ -94,6 +95,7 @@ export interface RespondRequestParams {
 
 export interface UnloadThreadParams {
   readonly threadId: string;
+  readonly instanceKey?: string;
   readonly nativeThreadId?: string;
   readonly reason?: "explicit" | "idle_timeout";
 }
@@ -105,6 +107,7 @@ export interface BackgroundWorkCheckParams {
 
 export interface GenerateTitleParams {
   readonly threadId: string;
+  readonly instanceKey?: string;
   readonly model?: string;
   readonly promptExcerpt: string;
   readonly responseExcerpt: string;
@@ -151,6 +154,7 @@ export interface HarnessDriver extends CompactionDriverAdapter {
   setCompactionObserver?(observer: DriverCompactionObserver): void;
   setBackgroundCompactionEnabled?(enabled: boolean): void;
   probe(): Promise<ProviderSnapshot>;
+  probeAll?(opts?: { readonly force?: boolean }): Promise<ReadonlyArray<ProviderSnapshot>>;
   ensureSession(): Promise<void>;
   startTurn(params: StartTurnParams): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }>;
   steerTurn(params: SteerTurnParams): Promise<void>;

@@ -33,6 +33,7 @@ import {
 } from "./core/providerAutoUpdate.js";
 import { redactObject, redactSecrets, registerKnownSecret } from "./core/redact.js";
 import { SessionManager } from "./core/sessionManager.js";
+import { AcpRegistryDriver } from "./drivers/acpRegistry/acpRegistryDriver.js";
 import {
   AntigravityDriver,
   isSupportedAntigravityVersion,
@@ -187,6 +188,21 @@ export async function startRunner(
     log: logJson,
   });
 
+  const acpRegistryDriver = new AcpRegistryDriver({
+    stateDir: config.stateDir,
+    workspaceRoot: config.workspaceRoot,
+    processLedger,
+    ...(config.acpAgents ? { agents: config.acpAgents } : {}),
+    ...(config.acpAgentsFile ? { agentsFilePath: config.acpAgentsFile } : {}),
+    ...(config.acpRegistryManifestPath
+      ? { registryManifestPath: config.acpRegistryManifestPath }
+      : {}),
+    ...(config.acpAllowPackageRunners ? { allowPackageRunners: true } : {}),
+    ...(config.acpDiscoverPath ? { discoverFromPath: true } : {}),
+    clientVersion: RUNNER_VERSION,
+    log: logJson,
+  });
+
   let wsClient!: RunnerWsClient;
 
   const lockDir = path.join(config.stateDir, "locks");
@@ -235,7 +251,14 @@ export async function startRunner(
     deltaFlushMs: config.deltaFlushMs,
     idleSessionTtlMs: config.idleSessionTtlMs,
     warmThreadTtlMs: config.warmThreadTtlMs,
-    drivers: [codexDriver, claudeDriver, opencodeDriver, antigravityDriver, ...extraDrivers],
+    drivers: [
+      codexDriver,
+      claudeDriver,
+      opencodeDriver,
+      antigravityDriver,
+      acpRegistryDriver,
+      ...extraDrivers,
+    ],
     installationGate,
     onActiveWorkChange: (active) => {
       workLeaseController.setActive(active);

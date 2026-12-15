@@ -99,7 +99,7 @@ describe('AdminDefinition - AI Agents section', () => {
             if (defaultDriverSetting && 'options' in defaultDriverSetting && Array.isArray(defaultDriverSetting.options)) {
                 optionValues = defaultDriverSetting.options.map((opt) => opt.value);
             }
-            expect(optionValues).toEqual(expect.arrayContaining(['codex', 'claude', 'opencode', 'antigravity']));
+            expect(optionValues).toEqual(expect.arrayContaining(['codex', 'claude', 'opencode', 'antigravity', 'acp']));
         }
     });
 });

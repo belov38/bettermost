@@ -2175,6 +2175,10 @@
     "defaultMessage": "Automatic Provider CLI Updates:",
     "description": "Setting label for the HarnessSettings.AutoUpdateProviders toggle under System Console > AI Agents."
   },
+  "admin.aiAgents.driver.acp": {
+    "defaultMessage": "ACP",
+    "description": "Dropdown option label for the Agent Client Protocol (ACP) Registry agent driver under System Console > AI Agents > Default Driver."
+  },
   "admin.aiAgents.driver.antigravity": {
     "defaultMessage": "Antigravity",
     "description": "Dropdown option label for the Google Antigravity agent driver under System Console > AI Agents > Default Driver."

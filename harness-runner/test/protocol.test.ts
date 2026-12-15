@@ -336,4 +336,62 @@ describe("protocol codec", () => {
       ),
     ).toThrow(/background_compaction_enabled/);
   });
+
+  it("accepts the acp driver kind and optional instance_key on turn, unload, and title frames", () => {
+    const startTurn = decodeServerFrame(
+      JSON.stringify({
+        id: "srv_acp_1",
+        type: "server.start_turn",
+        ts: 1733270000401,
+        payload: {
+          run_id: "run_acp_1",
+          thread_id: "th_acp_1",
+          driver_kind: "acp",
+          instance_key: "github-copilot-cli",
+          prompt: "hello",
+        },
+      }),
+    );
+    expect(startTurn.type).toBe("server.start_turn");
+    if (startTurn.type === "server.start_turn") {
+      expect(startTurn.payload.driver_kind).toBe("acp");
+      expect(startTurn.payload.instance_key).toBe("github-copilot-cli");
+    }
+
+    const unload = decodeServerFrame(
+      JSON.stringify({
+        id: "srv_acp_2",
+        type: "server.unload_thread",
+        ts: 1733270000402,
+        payload: {
+          thread_id: "th_acp_1",
+          driver_kind: "acp",
+          instance_key: "github-copilot-cli",
+        },
+      }),
+    );
+    expect(unload.type).toBe("server.unload_thread");
+    if (unload.type === "server.unload_thread") {
+      expect(unload.payload.instance_key).toBe("github-copilot-cli");
+    }
+
+    const genTitle = decodeServerFrame(
+      JSON.stringify({
+        id: "srv_acp_3",
+        type: "server.generate_title",
+        ts: 1733270000403,
+        payload: {
+          thread_id: "th_acp_1",
+          driver_kind: "acp",
+          instance_key: "github-copilot-cli",
+          prompt_excerpt: "hi",
+          response_excerpt: "hello",
+        },
+      }),
+    );
+    expect(genTitle.type).toBe("server.generate_title");
+    if (genTitle.type === "server.generate_title") {
+      expect(genTitle.payload.instance_key).toBe("github-copilot-cli");
+    }
+  });
 });

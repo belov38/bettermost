@@ -45,11 +45,12 @@ const (
 	AgentDriverClaude      AgentDriverKind = "claude"
 	AgentDriverOpenCode    AgentDriverKind = "opencode"
 	AgentDriverAntigravity AgentDriverKind = "antigravity"
+	AgentDriverACP         AgentDriverKind = "acp"
 )
 
 func (d AgentDriverKind) IsValid() bool {
 	switch d {
-	case AgentDriverCodex, AgentDriverClaude, AgentDriverOpenCode, AgentDriverAntigravity:
+	case AgentDriverCodex, AgentDriverClaude, AgentDriverOpenCode, AgentDriverAntigravity, AgentDriverACP:
 		return true
 	default:
 		return false
@@ -991,8 +992,9 @@ type AgentSchedule struct {
 	LastRunAt       int64            `json:"last_run_at"`
 	LastRunId       string           `json:"last_run_id,omitempty"`
 	LastError       string           `json:"last_error,omitempty"`
-	Driver          AgentDriverKind  `json:"driver,omitempty"`
-	Model           string           `json:"model,omitempty"`
+	Driver             AgentDriverKind  `json:"driver,omitempty"`
+	ProviderInstanceId string           `json:"provider_instance_id,omitempty"`
+	Model              string           `json:"model,omitempty"`
 	Cwd             string           `json:"cwd,omitempty"`
 	RuntimeMode     AgentRuntimeMode `json:"runtime_mode,omitempty"`
 	Enabled         bool             `json:"enabled"`
@@ -1008,6 +1010,7 @@ func (s *AgentSchedule) PreSave() {
 	s.Title = strings.TrimSpace(s.Title)
 	s.Prompt = strings.TrimSpace(s.Prompt)
 	s.CronExpr = strings.TrimSpace(s.CronExpr)
+	s.ProviderInstanceId = strings.TrimSpace(s.ProviderInstanceId)
 	s.Model = strings.TrimSpace(s.Model)
 	s.Cwd = strings.TrimSpace(s.Cwd)
 	now := GetMillis()
@@ -1022,6 +1025,7 @@ func (s *AgentSchedule) PreUpdate() {
 	s.Title = strings.TrimSpace(s.Title)
 	s.Prompt = strings.TrimSpace(s.Prompt)
 	s.CronExpr = strings.TrimSpace(s.CronExpr)
+	s.ProviderInstanceId = strings.TrimSpace(s.ProviderInstanceId)
 	s.Model = strings.TrimSpace(s.Model)
 	s.Cwd = strings.TrimSpace(s.Cwd)
 	s.UpdateAt = GetMillis()
@@ -1064,6 +1068,9 @@ func (s *AgentSchedule) IsValid() *AppError {
 	}
 	if s.Driver != "" && !s.Driver.IsValid() {
 		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.driver.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.ProviderInstanceId != "" && !IsValidId(s.ProviderInstanceId) {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.provider_instance_id.app_error", nil, "", http.StatusBadRequest)
 	}
 	if utf8.RuneCountInString(s.Model) > AgentModelNameMaxRunes {
 		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.model.app_error", nil, "", http.StatusBadRequest)

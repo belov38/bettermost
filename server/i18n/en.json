@@ -17660,6 +17660,11 @@
     "description": "Validation error when an AI agent schedule prompt is empty or exceeds the maximum allowed length."
   },
   {
+    "id": "model.agent_schedule.is_valid.provider_instance_id.app_error",
+    "translation": "Invalid agent schedule provider instance ID.",
+    "description": "Validation error when an AI agent schedule references a malformed provider_instance_id."
+  },
+  {
     "id": "model.agent_schedule.is_valid.runtime_mode.app_error",
     "translation": "Invalid agent schedule runtime mode.",
     "description": "Validation error when an AI agent schedule specifies an unrecognized approval runtime mode."

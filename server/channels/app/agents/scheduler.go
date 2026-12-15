@@ -48,8 +48,9 @@ type CreateScheduleRequest struct {
 	Prompt          string                 `json:"prompt"`
 	CronExpr        string                 `json:"cron_expr,omitempty"`
 	IntervalSeconds int                    `json:"interval_seconds,omitempty"`
-	Driver          model.AgentDriverKind  `json:"driver,omitempty"`
-	Model           string                 `json:"model,omitempty"`
+	Driver             model.AgentDriverKind  `json:"driver,omitempty"`
+	ProviderInstanceID string                 `json:"provider_instance_id,omitempty"`
+	Model              string                 `json:"model,omitempty"`
 	Cwd             string                 `json:"cwd,omitempty"`
 	RuntimeMode     model.AgentRuntimeMode `json:"runtime_mode,omitempty"`
 	Enabled         *bool                  `json:"enabled,omitempty"`
@@ -62,8 +63,9 @@ type UpdateScheduleRequest struct {
 	Prompt          *string                 `json:"prompt,omitempty"`
 	CronExpr        *string                 `json:"cron_expr,omitempty"`
 	IntervalSeconds *int                    `json:"interval_seconds,omitempty"`
-	Driver          *model.AgentDriverKind  `json:"driver,omitempty"`
-	Model           *string                 `json:"model,omitempty"`
+	Driver             *model.AgentDriverKind  `json:"driver,omitempty"`
+	ProviderInstanceID *string                 `json:"provider_instance_id,omitempty"`
+	Model              *string                 `json:"model,omitempty"`
 	Cwd             *string                 `json:"cwd,omitempty"`
 	RuntimeMode     *model.AgentRuntimeMode `json:"runtime_mode,omitempty"`
 	Enabled         *bool                   `json:"enabled,omitempty"`
@@ -772,20 +774,34 @@ func (o *Orchestrator) CreateSchedule(rctx request.CTX, userID string, req Creat
 		title = deriveFallbackTitle(req.Prompt)
 	}
 
+	driver := req.Driver
+	providerInstanceID := strings.TrimSpace(req.ProviderInstanceID)
+	if providerInstanceID != "" {
+		if env, envErr := o.GetUserEnvironment(masterCtx, userID); envErr == nil && env != nil {
+			if resolvedProv, provErr := o.validateProviderForSelection(masterCtx, env.Id, providerInstanceID, driver, false); provErr == nil && resolvedProv != nil {
+				providerInstanceID = resolvedProv.Id
+				if driver == "" {
+					driver = resolvedProv.DriverKind
+				}
+			}
+		}
+	}
+
 	sched := &model.AgentSchedule{
-		UserId:          userID,
-		BotUserId:       botUserID,
-		ChannelId:       channelID,
-		Title:           title,
-		Prompt:          strings.TrimSpace(req.Prompt),
-		CronExpr:        strings.TrimSpace(req.CronExpr),
-		IntervalSeconds: req.IntervalSeconds,
-		NextRunAt:       nextRunAt,
-		Driver:          req.Driver,
-		Model:           strings.TrimSpace(req.Model),
-		Cwd:             cwd,
-		RuntimeMode:     req.RuntimeMode,
-		Enabled:         enabled,
+		UserId:             userID,
+		BotUserId:          botUserID,
+		ChannelId:          channelID,
+		Title:              title,
+		Prompt:             strings.TrimSpace(req.Prompt),
+		CronExpr:           strings.TrimSpace(req.CronExpr),
+		IntervalSeconds:    req.IntervalSeconds,
+		NextRunAt:          nextRunAt,
+		Driver:             driver,
+		ProviderInstanceId: providerInstanceID,
+		Model:              strings.TrimSpace(req.Model),
+		Cwd:                cwd,
+		RuntimeMode:        req.RuntimeMode,
+		Enabled:            enabled,
 	}
 
 	return o.store.SaveSchedule(masterCtx, sched)
@@ -835,7 +851,13 @@ func (o *Orchestrator) UpdateSchedule(rctx request.CTX, scheduleID string, patch
 		timingChanged = true
 	}
 	if patch.Driver != nil {
+		if *patch.Driver != existing.Driver && patch.ProviderInstanceID == nil {
+			existing.ProviderInstanceId = ""
+		}
 		existing.Driver = *patch.Driver
+	}
+	if patch.ProviderInstanceID != nil {
+		existing.ProviderInstanceId = strings.TrimSpace(*patch.ProviderInstanceID)
 	}
 	if patch.Model != nil {
 		existing.Model = strings.TrimSpace(*patch.Model)
@@ -1017,6 +1039,15 @@ func (o *Orchestrator) ExecuteSchedule(rctx request.CTX, schedule *model.AgentSc
 	}
 
 	driver := schedule.Driver
+	providerInstanceID := strings.TrimSpace(schedule.ProviderInstanceId)
+	if providerInstanceID != "" {
+		if resolvedProv, provErr := o.validateProviderForSelection(masterCtx, env.Id, providerInstanceID, driver, false); provErr != nil {
+			return nil, provErr
+		} else if resolvedProv != nil {
+			providerInstanceID = resolvedProv.Id
+			driver = resolvedProv.DriverKind
+		}
+	}
 	if driver == "" {
 		driver = o.defaultDriver()
 	}
@@ -1036,18 +1067,19 @@ func (o *Orchestrator) ExecuteSchedule(rctx request.CTX, schedule *model.AgentSc
 	}
 
 	thread, err := o.store.SaveThread(masterCtx, &model.AgentThread{
-		OwnerUserId:     schedule.UserId,
-		EnvironmentId:   env.Id,
-		ChannelId:       targetChannelID,
-		RootPostId:      rootPost.Id,
-		BotUserId:       bot.UserId,
-		Title:           title,
-		TitleSource:     titleSource,
-		DriverKind:      driver,
-		Model:           schedule.Model,
-		RuntimeMode:     runtimeMode,
-		InteractionMode: model.AgentInteractionModeDefault,
-		Cwd:             cwd,
+		OwnerUserId:        schedule.UserId,
+		EnvironmentId:      env.Id,
+		ChannelId:          targetChannelID,
+		RootPostId:         rootPost.Id,
+		BotUserId:          bot.UserId,
+		Title:              title,
+		TitleSource:        titleSource,
+		DriverKind:         driver,
+		ProviderInstanceId: providerInstanceID,
+		Model:              schedule.Model,
+		RuntimeMode:        runtimeMode,
+		InteractionMode:    model.AgentInteractionModeDefault,
+		Cwd:                cwd,
 	})
 	if err != nil {
 		return nil, err
@@ -1058,6 +1090,7 @@ func (o *Orchestrator) ExecuteSchedule(rctx request.CTX, schedule *model.AgentSc
 	run, err := o.StartTurn(masterCtx, thread.Id, StartTurnRequest{
 		Prompt:             schedule.Prompt,
 		DriverKind:         driver,
+		ProviderInstanceID: providerInstanceID,
 		Model:              schedule.Model,
 		RuntimeMode:        runtimeMode,
 		TriggerPostID:      rootPost.Id,
@@ -1144,8 +1177,9 @@ type MCPScheduleSummary struct {
 	CronExpr        string                 `json:"cron_expr,omitempty"`
 	IntervalSeconds int                    `json:"interval_seconds,omitempty"`
 	ChannelID       string                 `json:"channel_id,omitempty"`
-	Driver          model.AgentDriverKind  `json:"driver,omitempty"`
-	Model           string                 `json:"model,omitempty"`
+	Driver             model.AgentDriverKind  `json:"driver,omitempty"`
+	ProviderInstanceID string                 `json:"provider_instance_id,omitempty"`
+	Model              string                 `json:"model,omitempty"`
 	RuntimeMode     model.AgentRuntimeMode `json:"runtime_mode,omitempty"`
 	Enabled         bool                   `json:"enabled"`
 	NextRunAt       int64                  `json:"next_run_at"`

@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-export type AgentDriverKind = 'codex' | 'claude' | 'opencode' | 'antigravity';
+export type AgentDriverKind = 'codex' | 'claude' | 'opencode' | 'antigravity' | 'acp';
 
 export type AgentHarnessAccessMode = 'all' | 'allowlist';
 
@@ -55,6 +55,7 @@ export type AgentSchedule = {
     last_run_id?: string;
     last_error?: string;
     driver?: AgentDriverKind;
+    provider_instance_id?: string;
     model?: string;
     cwd?: string;
     runtime_mode?: AgentRuntimeMode;

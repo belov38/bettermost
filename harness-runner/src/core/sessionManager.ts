@@ -75,6 +75,7 @@ interface ActiveRunEntry {
 interface LoadedThreadEntry {
   readonly threadId: string;
   driverKind: AgentDriverKind;
+  instanceKey?: string;
   nativeThreadId?: string;
   lastActivityAt: number;
   generation: number;
@@ -103,7 +104,7 @@ export class SessionManager {
   private readonly warmThreadTtlMs: number;
   private readonly nowImpl: () => number;
   private readonly drivers = new Map<AgentDriverKind, HarnessDriver>();
-  private readonly cachedSnapshots = new Map<AgentDriverKind, ProviderSnapshot>();
+  private readonly cachedSnapshots = new Map<AgentDriverKind, ReadonlyArray<ProviderSnapshot>>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly settledRunIds = new Set<string>();
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
@@ -276,23 +277,35 @@ export class SessionManager {
     await driver.prepareForUpdate?.();
   }
 
-  private buildInstallingSnapshot(driver: HarnessDriver): ProviderSnapshot {
+  private buildInstallingSnapshots(driver: HarnessDriver): ReadonlyArray<ProviderSnapshot> {
     const cached = this.cachedSnapshots.get(driver.driverKind);
-    return {
-      driverKind: driver.driverKind,
-      instanceKey: cached?.instanceKey ?? "default",
-      displayName: cached?.displayName ?? driver.driverKind,
-      enabled: cached?.enabled ?? true,
-      status: "installing",
-      ...(cached?.version ? { version: cached.version } : {}),
-      authStatus: cached?.authStatus ?? "unknown",
-      capabilities: cached?.capabilities ?? driver.capabilities,
-      models: cached?.models ?? [],
-      updatedAt: Date.now(),
-    };
+    const now = Date.now();
+    if (cached && cached.length > 0) {
+      return cached.map((entry) => ({
+        ...entry,
+        status: "installing" as const,
+        updatedAt: now,
+      }));
+    }
+    return [
+      {
+        driverKind: driver.driverKind,
+        instanceKey: "default",
+        displayName: driver.driverKind,
+        enabled: true,
+        status: "installing",
+        authStatus: "unknown",
+        capabilities: driver.capabilities,
+        models: [],
+        updatedAt: now,
+      },
+    ];
   }
 
-  private async probeSingleDriver(driver: HarnessDriver): Promise<ProviderSnapshot> {
+  private async probeSingleDriver(
+    driver: HarnessDriver,
+    force: boolean,
+  ): Promise<ReadonlyArray<ProviderSnapshot>> {
     this.bumpDriverActivity(driver.driverKind);
     const pendingRelease = this.inFlightDriverReleases.get(driver.driverKind);
     if (pendingRelease) {
@@ -303,33 +316,37 @@ export class SessionManager {
     if (this.installationGate) {
       releasePermit = await this.installationGate.tryAcquireExecutionPermit(driver.driverKind);
       if (!releasePermit) {
-        const snapshot = this.buildInstallingSnapshot(driver);
-        this.cachedSnapshots.set(driver.driverKind, snapshot);
+        const snapshots = this.buildInstallingSnapshots(driver);
+        this.cachedSnapshots.set(driver.driverKind, snapshots);
         this.scheduleDriverIdleRelease(driver.driverKind);
-        return snapshot;
+        return snapshots;
       }
     }
 
     try {
-      const snapshot = await driver.probe();
-      this.cachedSnapshots.set(driver.driverKind, snapshot);
-      return snapshot;
+      const snapshots = driver.probeAll
+        ? await driver.probeAll({ force })
+        : [await driver.probe()];
+      this.cachedSnapshots.set(driver.driverKind, snapshots);
+      return snapshots;
     } catch (err) {
       this.log?.("warn", "Driver probe failed", {
         driverKind: driver.driverKind,
         error: err instanceof Error ? err.message : String(err),
       });
-      const fallback: ProviderSnapshot = {
-        driverKind: driver.driverKind,
-        instanceKey: "default",
-        displayName: driver.driverKind,
-        enabled: true,
-        status: "error",
-        authStatus: "error",
-        capabilities: driver.capabilities,
-        models: [],
-        updatedAt: Date.now(),
-      };
+      const fallback: ReadonlyArray<ProviderSnapshot> = [
+        {
+          driverKind: driver.driverKind,
+          instanceKey: "default",
+          displayName: driver.driverKind,
+          enabled: true,
+          status: "error",
+          authStatus: "error",
+          capabilities: driver.capabilities,
+          models: [],
+          updatedAt: Date.now(),
+        },
+      ];
       this.cachedSnapshots.set(driver.driverKind, fallback);
       return fallback;
     } finally {
@@ -341,6 +358,7 @@ export class SessionManager {
   async probeProviders(
     requestedDrivers?: ReadonlyArray<AgentDriverKind>,
   ): Promise<ReadonlyArray<AgentProviderInstance>> {
+    const force = Boolean(requestedDrivers && requestedDrivers.length > 0);
     const targets: HarnessDriver[] =
       requestedDrivers && requestedDrivers.length > 0
         ? requestedDrivers
@@ -348,15 +366,17 @@ export class SessionManager {
             .filter((d): d is HarnessDriver => d !== undefined)
         : [...this.drivers.values()];
 
-    await Promise.all(targets.map((driver) => this.probeSingleDriver(driver)));
+    await Promise.all(targets.map((driver) => this.probeSingleDriver(driver, force)));
 
     const inventory: AgentProviderInstance[] = [];
     for (const driver of this.drivers.values()) {
-      let snapshot = this.cachedSnapshots.get(driver.driverKind);
-      if (!snapshot) {
-        snapshot = await this.probeSingleDriver(driver);
+      let snapshots = this.cachedSnapshots.get(driver.driverKind);
+      if (!snapshots) {
+        snapshots = await this.probeSingleDriver(driver, false);
       }
-      inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
+      for (const snapshot of snapshots) {
+        inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
+      }
     }
     return inventory;
   }
@@ -437,6 +457,11 @@ export class SessionManager {
         const loadedEntry: LoadedThreadEntry = {
           threadId: p.thread_id,
           driverKind: p.driver_kind,
+          ...(p.instance_key
+            ? { instanceKey: p.instance_key }
+            : prevLoaded && prevLoaded.driverKind === p.driver_kind && prevLoaded.instanceKey
+              ? { instanceKey: prevLoaded.instanceKey }
+              : {}),
           ...(p.native_thread_id
             ? { nativeThreadId: p.native_thread_id }
             : prevLoaded && prevLoaded.driverKind === p.driver_kind && prevLoaded.nativeThreadId
@@ -770,6 +795,7 @@ export class SessionManager {
           const started = await driver.startTurn({
             runId: p.run_id,
             threadId: p.thread_id,
+            ...(p.instance_key ? { instanceKey: p.instance_key } : {}),
             ...(effectiveNativeThreadId ? { nativeThreadId: effectiveNativeThreadId } : {}),
             ...(p.model ? { model: p.model } : {}),
             ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
@@ -935,6 +961,7 @@ export class SessionManager {
         const driver = this.drivers.get(p.driver_kind);
         const loaded = this.loadedThreads.get(p.thread_id);
         const nativeThreadId = p.native_thread_id ?? loaded?.nativeThreadId;
+        const instanceKey = p.instance_key ?? loaded?.instanceKey;
         if (loaded?.idleTimer) {
           clearTimeout(loaded.idleTimer);
           loaded.idleTimer = undefined;
@@ -956,6 +983,7 @@ export class SessionManager {
         if (driver) {
           await driver.unloadThread({
             threadId: p.thread_id,
+            ...(instanceKey ? { instanceKey } : {}),
             ...(nativeThreadId ? { nativeThreadId } : {}),
             reason: "explicit",
           });
@@ -978,6 +1006,7 @@ export class SessionManager {
         const runGenerate = () =>
           driver.generateTitle({
             threadId: p.thread_id,
+            ...(p.instance_key ? { instanceKey: p.instance_key } : {}),
             ...(p.model ? { model: p.model } : {}),
             promptExcerpt: p.prompt_excerpt,
             responseExcerpt: p.response_excerpt,
@@ -1698,7 +1727,7 @@ export class SessionManager {
       return;
     }
 
-    const { driverKind, nativeThreadId } = current;
+    const { driverKind, instanceKey, nativeThreadId } = current;
     if (current.idleTimer) {
       clearTimeout(current.idleTimer);
       current.idleTimer = undefined;
@@ -1714,6 +1743,7 @@ export class SessionManager {
         await this.cleanupThreadAttachments(threadId);
         await driver.unloadThread({
           threadId,
+          ...(instanceKey ? { instanceKey } : {}),
           ...(nativeThreadId ? { nativeThreadId } : {}),
           reason: "idle_timeout",
         });

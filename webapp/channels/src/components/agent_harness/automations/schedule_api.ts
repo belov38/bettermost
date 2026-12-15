@@ -19,6 +19,7 @@ export type CreateAgentScheduleInput = {
     cron_expr?: string;
     interval_seconds?: number;
     driver?: AgentDriverKind;
+    provider_instance_id?: string;
     model?: string;
     cwd?: '';
     runtime_mode?: AgentRuntimeMode;
@@ -32,6 +33,7 @@ export type UpdateAgentScheduleInput = {
     cron_expr?: string;
     interval_seconds?: number;
     driver?: AgentDriverKind;
+    provider_instance_id?: string;
     model?: string;
     cwd?: '';
     runtime_mode?: AgentRuntimeMode;
@@ -151,6 +153,7 @@ export async function createAgentSchedule(input: CreateAgentScheduleInput): Prom
         cron_expr: input.cron_expr?.trim() || '',
         interval_seconds: input.interval_seconds || 0,
         driver: input.driver,
+        ...(input.provider_instance_id ? {provider_instance_id: input.provider_instance_id.trim()} : {}),
         model: input.model?.trim() || '',
         cwd: '',
         runtime_mode: input.runtime_mode,

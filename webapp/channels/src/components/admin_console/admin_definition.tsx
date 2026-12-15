@@ -6127,6 +6127,10 @@ const AdminDefinition: AdminDefinitionType = {
                                     value: 'antigravity',
                                     display_name: defineMessage({id: 'admin.aiAgents.driver.antigravity', defaultMessage: 'Antigravity'}),
                                 },
+                                {
+                                    value: 'acp',
+                                    display_name: defineMessage({id: 'admin.aiAgents.driver.acp', defaultMessage: 'ACP'}),
+                                },
                             ],
                         },
                         {

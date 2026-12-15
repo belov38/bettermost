@@ -98,6 +98,7 @@ type ScheduleFormState = {
     prompt: string;
     preset: SchedulePresetValue;
     driver: AgentDriverKind | '';
+    providerInstanceId: string;
     model: string;
     runtimeMode: FriendlyExecutionMode;
     originalRuntimeMode?: AgentRuntimeMode;
@@ -224,6 +225,7 @@ function createEmptyFormState(defaultProvider?: AgentProviderInstance): Schedule
         prompt: '',
         preset: createDefaultPreset(),
         driver: defaultProvider?.driver_kind || '',
+        providerInstanceId: defaultProvider?.id || '',
         model: defaultModel,
         runtimeMode: 'full-access',
         originalRuntimeMode: undefined,
@@ -240,6 +242,7 @@ function createFormStateFromSchedule(schedule: AgentSchedule): ScheduleFormState
         prompt: schedule.prompt || '',
         preset: scheduleTimingToPreset(schedule),
         driver: schedule.driver || '',
+        providerInstanceId: schedule.provider_instance_id || '',
         model: schedule.model || '',
         runtimeMode: toFriendlyMode(schedule.runtime_mode),
         originalRuntimeMode: schedule.runtime_mode,
@@ -272,12 +275,12 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
     const providers = providersProp ?? storeProviders;
     const eligibleProviders = useMemo(() => filterEligibleProviders(providers), [providers]);
 
-    // Deduplicate eligible providers by driver_kind since AgentSchedule stores `driver` + `model`.
+    // Keep all ACP instances selectable; deduplicate single-instance drivers by driver_kind.
     const selectableProviders = useMemo(() => {
         const seen = new Set<AgentDriverKind>();
         const result: AgentProviderInstance[] = [];
         for (const prov of eligibleProviders) {
-            if (!seen.has(prov.driver_kind)) {
+            if (prov.driver_kind === 'acp' || !seen.has(prov.driver_kind)) {
                 seen.add(prov.driver_kind);
                 result.push(prov);
             }
@@ -338,9 +341,16 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         if (!formState?.driver) {
             return undefined;
         }
+        if (formState.providerInstanceId) {
+            const byId = selectableProviders.find((p) => p.id === formState.providerInstanceId) ??
+                providers.find((p) => p.id === formState.providerInstanceId);
+            if (byId) {
+                return byId;
+            }
+        }
         return selectableProviders.find((p) => p.driver_kind === formState.driver) ??
             providers.find((p) => p.driver_kind === formState.driver);
-    }, [formState?.driver, providers, selectableProviders]);
+    }, [formState?.driver, formState?.providerInstanceId, providers, selectableProviders]);
 
     const availableModels = useMemo(() => {
         return selectedProvider?.models ?? [];
@@ -404,23 +414,31 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         setActionError(null);
     }, []);
 
-    const handleFormDriverChange = useCallback((nextDriver: AgentDriverKind | '') => {
+    const providerOptionValue = useCallback((prov: AgentProviderInstance): string => {
+        return prov.driver_kind === 'acp' ? `${prov.driver_kind}:${prov.id}` : prov.driver_kind;
+    }, []);
+
+    const handleFormDriverChange = useCallback((rawSelection: string) => {
         setFormState((prev) => {
             if (!prev) {
                 return prev;
             }
-            if (!nextDriver) {
-                return {...prev, driver: '', model: ''};
+            if (!rawSelection) {
+                return {...prev, driver: '', providerInstanceId: '', model: ''};
             }
-            const prov = selectableProviders.find((p) => p.driver_kind === nextDriver);
+            const prov = selectableProviders.find((p) => providerOptionValue(p) === rawSelection) ??
+                selectableProviders.find((p) => p.driver_kind === rawSelection);
+            const nextDriver = (prov?.driver_kind || (rawSelection.startsWith('acp:') ? 'acp' : rawSelection)) as AgentDriverKind;
+            const nextProviderInstanceId = prov?.id || (rawSelection.startsWith('acp:') ? rawSelection.slice(4) : '');
             const defaultModel = prov?.models?.find((m) => m.is_default)?.id || prov?.models?.[0]?.id || '';
             return {
                 ...prev,
                 driver: nextDriver,
+                providerInstanceId: nextProviderInstanceId,
                 model: defaultModel,
             };
         });
-    }, [selectableProviders]);
+    }, [providerOptionValue, selectableProviders]);
 
     const handleFormSubmit = useCallback(async (e: React.FormEvent) => {
         e.preventDefault();
@@ -460,6 +478,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                     cron_expr: timing.cron_expr,
                     interval_seconds: timing.interval_seconds,
                     driver: (formState.driver || '') as AgentDriverKind,
+                    provider_instance_id: formState.driver ? formState.providerInstanceId : '',
                     model: formState.driver ? formState.model.trim() : '',
                     cwd: '',
                     runtime_mode: effectiveRuntimeMode,
@@ -482,6 +501,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                     cron_expr: timing.cron_expr,
                     interval_seconds: timing.interval_seconds,
                     driver: formState.driver || undefined,
+                    ...(formState.driver && formState.providerInstanceId ? {provider_instance_id: formState.providerInstanceId} : {}),
                     model: formState.model.trim(),
                     cwd: '',
                     runtime_mode: formState.runtimeMode,
@@ -984,8 +1004,8 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                             <select
                                 id='agent-schedule-provider-select'
                                 className='form-control AgentSchedulesPanel__select'
-                                value={formState.driver}
-                                onChange={(e) => handleFormDriverChange(e.target.value as AgentDriverKind | '')}
+                                value={formState.driver === 'acp' && formState.providerInstanceId ? `acp:${formState.providerInstanceId}` : formState.driver}
+                                onChange={(e) => handleFormDriverChange(e.target.value)}
                                 data-testid='agent-schedule-provider-select'
                             >
                                 <option value=''>
@@ -997,13 +1017,17 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                                 {selectableProviders.map((prov) => (
                                     <option
                                         key={prov.id}
-                                        value={prov.driver_kind}
+                                        value={providerOptionValue(prov)}
                                     >
                                         {prov.display_name || getAgentDriverDisplayName(prov.driver_kind)}
                                     </option>
                                 ))}
-                                {formState.driver && !selectableProviders.some((p) => p.driver_kind === formState.driver) && (
-                                    <option value={formState.driver}>
+                                {formState.driver && !selectableProviders.some((p) => (
+                                    formState.driver === 'acp' && formState.providerInstanceId ?
+                                        p.id === formState.providerInstanceId :
+                                        p.driver_kind === formState.driver
+                                )) && (
+                                    <option value={formState.driver === 'acp' && formState.providerInstanceId ? `acp:${formState.providerInstanceId}` : formState.driver}>
                                         {`${getAgentDriverDisplayName(formState.driver)} (currently unavailable)`}
                                     </option>
                                 )}
