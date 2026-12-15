@@ -6,7 +6,8 @@
   commit on `main` with a green `CI Gate`; if it has no nightly yet, tags it
   `vX.Y.Z-nightly.YYYYMMDD.<run>` (next patch after the last stable tag), builds every
   artifact a stable release has (same `build-release-artifacts.yml`: server, Calls, push-proxy,
-  signed desktop and Android), pushes `ghcr.io/<owner>/bettermost:<tag>` and `:nightly`, and
+  signed desktop and Android), pushes `ghcr.io/<owner>/bettermost:<tag>` and `:nightly` (plus the runner, push-proxy and
+  website images, see [Component images](#component-images)), and
   publishes a GitHub prerelease. Nightlies are not uploaded to RuStore. Keeps the 10 newest. Pause: `gh variable set PAUSE_NIGHTLY -b true`.
 - **iOS TestFlight** — `.github/workflows/ios-testflight.yml`, runs after `CI` passes on `main` when `mobile/**` or the iOS release scripts change (or on demand; `upload=false` archives any ref with no Apple secrets). Uses Apple Cloud-Managed Distribution signing via App Store Connect API key (no `.p12` or keychain setup), auto-increments `CFBundleVersion` via `release/asc-next-build-number.mjs`, and uploads directly to TestFlight. Skips automatic runs until the four Apple credentials are configured. Pause: `gh variable set PAUSE_IOS_TESTFLIGHT -b true`.
 - **stable** — promotes a nightly's commit, never `main` HEAD:
@@ -50,13 +51,15 @@ from the workflow's commit, then builds in parallel:
 | Job | Runner | Signing |
 |---|---|---|
 | server, Calls, push-proxy | `boat-large` | — |
+| runner, push-proxy, website images | `ubuntu-latest` | — |
 | Android APK | `ubuntu-latest` | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_ALIAS` |
 | desktop Linux | `ubuntu-latest` (x64), `ubuntu-24.04-arm` (arm64) | — |
 | desktop macOS | `macos-latest` | `MAC_CERT_P12_BASE64` + `MAC_CERT_PASSWORD` (Developer ID .p12, imported into a temporary keychain); notarization with the App Store Connect key `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` |
 | desktop Windows | `windows-2022` (node-gyp does not detect the Visual Studio 2026 on `windows-latest`), environment `release` | Azure Artifact Signing through OIDC: `azure/login` with variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then signtool with the `Microsoft.ArtifactSigning.Client` dlib (version and SHA-256 pinned in the workflow) and variables `WIN_SIGN_ENDPOINT`, `WIN_SIGN_ACCOUNT`, `WIN_SIGN_PROFILE`, `WIN_SIGN_PUBLISHER` |
 
 Only when every build succeeds, `publish` drafts the GitHub release with notes and all assets
-plus `SHA256SUMS`, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:latest`, publishes the
+plus `SHA256SUMS`, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:latest`, points the
+component images at the same tags, publishes the
 release as latest, and starts the RuStore workflow for the tag (a release created with
 `GITHUB_TOKEN` does not trigger it by itself).
 
@@ -68,6 +71,20 @@ jobs (or run Release again with its tag) to publish it.
 The Azure app registration needs a federated credential with subject
 `repo:<owner>/<repo>:environment:release` and the role *Artifact Signing Certificate Profile
 Signer* on the signing account. The `release` environment allows only `main` and tags `v*`.
+
+## Component images
+
+`images.sh build` pushes each of `bettermost-runner` (`harness-runner/`), `bettermost-push-proxy`
+(`push-proxy/`) and `bettermost-website` (`website/`) as `:src-<recipe>-<tree>`, where `<tree>`
+is the git tree hash of its directory. If that tag already exists the component did not change
+and is not rebuilt. `images.sh tag` then points `:<version>` and `:latest` (or `:nightly`) at it.
+So every release has every image tag, and a stable release reuses the exact image its nightly
+ran instead of rebuilding the same code against newer base images. The runner reports the version
+that first built its image.
+
+GitHub Actions pushes with `GITHUB_TOKEN`, so each of these packages needs this repository under
+package settings → **Manage Actions access** with the **Write** role (or set a `GHCR_TOKEN`
+secret with `write:packages`).
 
 ## Stable build (local fallback)
 
@@ -84,6 +101,7 @@ the tag (`lib.sh` refuses a tree that differs from the tag outside `release/`).
 | `server.sh` | `bettermost-server-<v>-linux-{amd64,arm64}.tar.gz` (server + webapp + slim prepackaged Calls) | — |
 | `calls.sh` | `com.mattermost.calls-<upstream>+bettermost.<v>.tar.gz` (`CALLS_BASE` = upstream version) | — |
 | `push-proxy.sh` | `bettermost-push-proxy-<v>-linux-{amd64,arm64}.tar.gz` | — |
+| `images.sh` | `ghcr.io/<owner>/bettermost-{runner,push-proxy,website}:<v>` + `:latest` (`ALIAS=nightly` in CI), amd64 + arm64 | — |
 | `docker.sh` | `ghcr.io/<owner>/bettermost:<v>` + `:latest` (`ALIAS=nightly` in CI), amd64 + arm64 (needs `server.sh` output) | — |
 | `desktop-mac.sh` | `.dmg` + `.zip`, x64 / arm64 / universal | Developer ID + notarization |
 | `desktop-win.sh` | `.msi` + `.zip`, x64 / arm64, built on a Windows host over ssh | Azure Trusted Signing |

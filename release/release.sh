@@ -4,7 +4,7 @@
 #   1. checks the tag exists locally and on origin
 #   2. makes a clean worktree of the tag (other commits on the checkout cannot leak in)
 #   3. builds every artifact in parallel, logs in release/out/logs-<version>/
-#   4. pushes the server image, creates the GitHub release with notes from release/notes.py
+#   4. pushes the server and component images (release/images.sh), creates the GitHub release with notes from release/notes.py
 #      (PR release notes since the previous stable tag), and uploads the artifacts. Asks first unless YES=1.
 #
 # ONLY="server calls push-proxy desktop-mac desktop-win desktop-linux android" limits
@@ -77,6 +77,8 @@ if [[ ${YES:-} != 1 ]]; then
   [[ $a == [yY]* ]] || { echo "not published; rerun with SKIP_PUBLISH unset when ready"; exit 0; }
 fi
 "$ROOT/release/docker.sh"
+"$ROOT/release/images.sh" build
+"$ROOT/release/images.sh" tag
 if ! gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
   notes=$(mktemp)
   # release-note blocks of the PRs since the previous stable tag, then the full PR list.

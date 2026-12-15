@@ -8,10 +8,12 @@ name: Build release artifacts
 #   desktop Windows               windows-2022         Azure Artifact (Trusted) Signing via OIDC
 #   desktop Linux                 ubuntu x64 / arm64   unsigned packages
 #   Android APK                   ubuntu-latest        release keystore
+#   runner, push-proxy, website   ubuntu-latest        ghcr images, pushed only as :src-* tags
 #
 # Each job checks out `sha`, overlays release/ from the caller's commit, points a local tag
 # `version` at `sha` (release/lib.sh builds only a tree that matches its tag) and uploads its
-# files as an artifact named release-*. The caller publishes them. Secrets and variables are
+# files as an artifact named release-*. The caller publishes them (and moves the image tags with
+# release/images.sh tag). Secrets and variables are
 # listed in release.yml; callers pass `secrets: inherit`.
 
 on:
@@ -35,6 +37,37 @@ env:
   SIGNING_CLIENT_SHA256: 7761e5d8f31e54b764da21d33cd8b0a2940e1b05526c7dfcb5e94b0431426f70
 
 jobs:
+  images:
+    name: Component images
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+      - name: Use this workflow's release scripts
+        # Build the commit `resolve` checked, even if the tag moves meanwhile; release/lib.sh and
+        # git archive read the tag, so point a local one at that commit.
+        run: |
+          git fetch -q origin "$GITHUB_SHA"
+          git checkout FETCH_HEAD -- release
+          git tag -f "$VERSION" HEAD
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          # Each package must grant this repo write access (package settings -> Manage Actions
+          # access); GHCR_TOKEN (a PAT with write:packages) is the fallback.
+          password: ${{ secrets.GHCR_TOKEN || github.token }}
+      # Unchanged components are skipped: their src-* tag already exists.
+      - run: release/images.sh build
+
   server:
     name: Server, Calls, push-proxy
     runs-on: boat-large

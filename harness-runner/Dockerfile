@@ -72,7 +72,10 @@ RUN chmod +x /opt/bettermost-runner/dist/index.js \
 # Claude Code: the Agent SDK's bundled native binary (always present, independent of INSTALL_HARNESS_CLIS)
 RUN ln -sf "$(node -e "console.log(require.resolve('@anthropic-ai/claude-agent-sdk-linux-'+process.arch+'/claude',{paths:['/opt/bettermost-runner']}))")" /usr/local/bin/claude
 
+# Release version that built this image (release/images.sh); the runner reports it to the server.
+ARG RUNNER_VERSION=dev
 ENV NODE_ENV=production \
+    BETTERMOST_RUNNER_VERSION=${RUNNER_VERSION} \
     BETTERMOST_WORKSPACE_ROOT=/workspace \
     HARNESS_STATE_DIR=/home/runner/.bettermost-runner \
     UV_CACHE_DIR=/workspace/.cache/uv

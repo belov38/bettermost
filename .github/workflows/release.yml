@@ -2,7 +2,8 @@ name: Release
 
 # Stable release, built, signed and published entirely in GitHub Actions: every artifact comes
 # from build-release-artifacts.yml (server, Calls, push-proxy, signed desktop for macOS, Windows
-# and Linux, signed Android APK); `publish` then pushes the ghcr image (:<tag> + :latest),
+# and Linux, signed Android APK, component images); `publish` then pushes the ghcr image
+# (:<tag> + :latest), points the runner, push-proxy and website images at the same tags,
 # publishes the GitHub release with notes written by Claude (release/notes.py --ai, plain notes
 # if that fails) and starts the RuStore workflow for the same tag.
 #
@@ -90,6 +91,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: write
 
   publish:
     name: Publish
@@ -153,12 +155,16 @@ jobs:
             {
               echo
               echo "**Image:** \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bettermost:$VERSION\` (also \`:latest\`)"
+              echo
+              echo "**Component images:** \`bettermost-runner\`, \`bettermost-push-proxy\`, \`bettermost-website\` with the same tags"
             } >> "$RUNNER_TEMP/notes.md"
             gh release create "$VERSION" --draft --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
           fi
           release/publish.sh
       - name: Push image
         run: release/docker.sh
+      - name: Tag component images
+        run: release/images.sh tag
       - name: Publish release
         run: gh release edit "$VERSION" --draft=false --latest
       # A release published with GITHUB_TOKEN does not trigger other workflows, so start the
