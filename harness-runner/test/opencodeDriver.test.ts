@@ -2026,8 +2026,14 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
         interactionMode: "default",
       });
 
-      // Wait briefly for startTurn's initial refresh to read partial catalog
-      await new Promise((r) => setTimeout(r, 40));
+      // Wait with a deadline for startTurn's initial refresh to read partial catalog
+      const partialDeadline = Date.now() + 2_000;
+      while (
+        d.getModelContextWindow("openai/other-model", tmpDir) !== 64_000 &&
+        Date.now() < partialDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
       expect(d.getModelContextWindow("openai/other-model", tmpDir)).toBe(64_000);
       expect(d.getModelContextWindow("openai/big-pickle", tmpDir)).toBeUndefined();
 
@@ -2759,8 +2765,10 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
           e.data.kind === "command" &&
           e.data.status === "running",
       );
-      // At most 2 running command upserts: initial launch + first non-whitespace output row (NEVER 1 per poll!)
-      expect(runningShellUpserts.length).toBeLessThanOrEqual(2);
+      // Must publish initial running command + first running update with line1, and NEVER spam more on later polls!
+      expect(runningShellUpserts).toHaveLength(2);
+      expect((runningShellUpserts[0]!.data.payload as { output?: string }).output).toBeUndefined();
+      expect(String((runningShellUpserts[1]!.data.payload as { output?: string }).output ?? "")).toContain("line1");
 
       // Exit background shell -> final completed command upsert with full accumulated output
       for (const c of sseClients) {
@@ -2833,6 +2841,432 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       );
       expect(turnFailed.data.error_code).toBe("opencode_status_check_failed");
       expect(sseCount).toBeGreaterThanOrEqual(2);
+    } finally {
+      await d.shutdown();
+      srv.closeAllConnections();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("evaluates v2 form when conditions before required/minChoices checks, learns model from session.step.started, clears removed limits, ignores repeated terminal tool events, settles running shells on turn end, drains multi-page shell output, and reconciles held steers after failed status check", async () => {
+    // 1. v2 form `when` conditions (scalar eq/neq + multiselect eq/neq + unanswered ref -> false)
+    const conditionalFields = normalizeV2FormFields([
+      {
+        key: "mode",
+        type: "string",
+        title: "Mode",
+        required: true,
+        options: [
+          { label: "Basic", value: "basic" },
+          { label: "Advanced", value: "advanced" },
+        ],
+      },
+      {
+        key: "details",
+        type: "string",
+        title: "Details",
+        required: true,
+        when: [{ field: "mode", eq: "advanced" }],
+      },
+      {
+        key: "features",
+        type: "multiselect",
+        title: "Features",
+        options: [
+          { label: "Cache", value: "cache" },
+          { label: "TLS", value: "tls" },
+        ],
+      },
+      {
+        key: "tls_cert",
+        type: "string",
+        title: "TLS Cert",
+        required: true,
+        when: [{ field: "features", eq: "tls" }],
+      },
+      {
+        key: "non_tls_note",
+        type: "string",
+        title: "Non-TLS Note",
+        required: true,
+        when: [{ field: "features", neq: "tls" }],
+      },
+    ]);
+
+    // mode=basic with unanswered features: details, tls_cert, and non_tls_note (unanswered ref -> false) are inactive!
+    expect(mapFormAnswersToRecord({ answers: { mode: "basic" } }, conditionalFields)).toEqual({
+      mode: "basic",
+    });
+    // mode=advanced without details MUST reject
+    expect(() =>
+      mapFormAnswersToRecord({ answers: { mode: "advanced" } }, conditionalFields),
+    ).toThrow(/Form field "details" is required/);
+    // mode=advanced with details succeeds
+    expect(
+      mapFormAnswersToRecord({ answers: { mode: "advanced", details: "custom" } }, conditionalFields),
+    ).toEqual({ mode: "advanced", details: "custom" });
+    // multiselect features=["tls"]: tls_cert is active (required), non_tls_note is inactive
+    expect(() =>
+      mapFormAnswersToRecord({ answers: { mode: "basic", features: ["tls"] } }, conditionalFields),
+    ).toThrow(/Form field "tls_cert" is required/);
+    expect(
+      mapFormAnswersToRecord(
+        { answers: { mode: "basic", features: ["tls"], tls_cert: "cert.pem" } },
+        conditionalFields,
+      ),
+    ).toEqual({ mode: "basic", features: ["tls"], tls_cert: "cert.pem" });
+    // multiselect features=["cache"]: tls_cert is inactive, non_tls_note is active (required)
+    expect(() =>
+      mapFormAnswersToRecord({ answers: { mode: "basic", features: ["cache"] } }, conditionalFields),
+    ).toThrow(/Form field "non_tls_note" is required/);
+
+    // 2. Live v2 server covering:
+    // - session.step.started setting model without requested model
+    // - catalog refresh removing limit clears max_tokens to null + awaited when in flight
+    // - repeated session.tool.success does not replace apply_patch file_change or running background shell
+    // - multi-page shell output drained on shell.exited
+    // - still-running background shell emits explicit tracking_ended terminal item on turn end
+    // - held completion reconciles from history after failed reconnect status check
+    const sseClients = new Set<http.ServerResponse>();
+    let modelPhase: "initial" | "updated_no_limit" = "initial";
+    let delayModelListMs = 0;
+    let sessSeq = 0;
+    let failActiveStatus = false;
+    let heldSteerDeliveredInHistory = false;
+
+    const srv = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      let rawBody = "";
+      for await (const chunk of req) rawBody += chunk.toString("utf8");
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+
+      if (url.pathname === "/api/info") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ version: "2.5.0" }));
+        return;
+      }
+      if (url.pathname === "/api/model") {
+        const respond = () => {
+          res.writeHead(200, { "content-type": "application/json" });
+          if (modelPhase === "initial") {
+            res.end(
+              JSON.stringify({
+                location: { directory: tmpDir },
+                data: [
+                  {
+                    id: "auto-model",
+                    providerID: "openai",
+                    name: "Auto Model",
+                    enabled: true,
+                    limit: { input: 64_000 },
+                  },
+                ],
+              }),
+            );
+          } else {
+            // Limit omitted for auto-model -> must clear max_tokens to null!
+            res.end(
+              JSON.stringify({
+                location: { directory: tmpDir },
+                data: [
+                  {
+                    id: "auto-model",
+                    providerID: "openai",
+                    name: "Auto Model",
+                    enabled: true,
+                  },
+                ],
+              }),
+            );
+          }
+        };
+        if (delayModelListMs > 0) {
+          setTimeout(respond, delayModelListMs);
+        } else {
+          respond();
+        }
+        return;
+      }
+      if (url.pathname === "/api/event") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write('data: {"type":"server.connected","data":{}}\n\n');
+        sseClients.add(res);
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname === "/api/session" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: { id: `sess_rev_${++sessSeq}` } }));
+        return;
+      }
+      const promptMatch = /^\/api\/session\/([^/]+)\/prompt$/.exec(url.pathname);
+      if (promptMatch && req.method === "POST") {
+        const isSteer = body.delivery === "steer";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: { id: isSteer ? "inbox_held_1" : `inbox_${promptMatch[1]}` } }));
+        return;
+      }
+      if (url.pathname === "/api/session/active") {
+        if (failActiveStatus) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "status down" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: {} }));
+        return;
+      }
+      if (url.pathname === "/api/session/sess_rev_2/message") {
+        res.writeHead(200, { "content-type": "application/json" });
+        if (heldSteerDeliveredInHistory) {
+          res.end(
+            JSON.stringify({
+              data: [
+                { id: "inbox_sess_rev_2", type: "user", content: [{ type: "text", text: "first" }] },
+                { id: "inbox_held_1", type: "user", content: [{ type: "text", text: "steer msg" }] },
+                {
+                  id: "asst_follow",
+                  type: "assistant",
+                  blocks: [{ type: "text", ordinal: 0, text: "Followup done" }],
+                },
+                { id: "idle_follow", type: "idle", outcome: "succeeded" },
+              ],
+            }),
+          );
+        } else {
+          res.end(
+            JSON.stringify({
+              data: [
+                { id: "inbox_sess_rev_2", type: "user", content: [{ type: "text", text: "first" }] },
+              ],
+            }),
+          );
+        }
+        return;
+      }
+      if (url.pathname === "/api/shell/sh_paged/output") {
+        const cursor = Number(url.searchParams.get("cursor") ?? "0");
+        res.writeHead(200, { "content-type": "application/json" });
+        if (cursor === 0) {
+          res.end(JSON.stringify({ data: { output: "page1-", cursor: 6, size: 12 } }));
+        } else if (cursor === 6) {
+          res.end(JSON.stringify({ data: { output: "page2", cursor: 12, size: 12 } }));
+        } else {
+          res.end(JSON.stringify({ data: { output: "", cursor: 12, size: 12 } }));
+        }
+        return;
+      }
+      if (url.pathname === "/api/shell/sh_linger/output") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: { output: "", cursor: 0, size: 0 } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as { port: number }).port;
+    const liveUsages: OpenCodeContextUsageUpdate[] = [];
+    const d = new OpenCodeDriver({
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      serverUrl: `http://127.0.0.1:${port}`,
+      onContextUsage: (u) => liveUsages.push(u),
+      shellPollIntervalMs: 500,
+    });
+    const events: RunnerEventPayload[] = [];
+    d.setEventListener((e) => events.push(e));
+
+    try {
+      // Turn 1: NO requested model -> learns openai/auto-model from session.step.started
+      await d.startTurn({
+        runId: "run_rev_1",
+        threadId: "th_rev_1",
+        cwd: tmpDir,
+        prompt: "auto model + tools",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+
+      // Wait for initial catalog to populate 64_000
+      const catDeadline = Date.now() + 2_000;
+      while (d.getModelContextWindow("openai/auto-model", tmpDir) !== 64_000 && Date.now() < catDeadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(d.getModelContextWindow("openai/auto-model", tmpDir)).toBe(64_000);
+
+      for (const c of sseClients) {
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.step.started",
+            data: { sessionID: "sess_rev_1", model: { providerID: "openai", id: "auto-model" } },
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.step.ended",
+            data: {
+              sessionID: "sess_rev_1",
+              id: "st_1",
+              tokens: { input: 500, output: 50, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+          })}\n\n`,
+        );
+        // apply_patch + repeated session.tool.success MUST NOT downgrade file_change to tool_call
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.called",
+            data: { sessionID: "sess_rev_1", id: "ap_1", name: "apply_patch", input: { patchText: "*** Add File: a.ts\n+1" } },
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.success",
+            data: {
+              sessionID: "sess_rev_1",
+              id: "ap_1",
+              content: [{ type: "text", text: "ok" }],
+              metadata: { files: [{ filePath: "/w/a.ts", type: "add" }] },
+            },
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.success",
+            data: {
+              sessionID: "sess_rev_1",
+              id: "ap_1",
+              content: [{ type: "text", text: "ok" }],
+              metadata: { files: [{ filePath: "/w/a.ts", type: "add" }] },
+            },
+          })}\n\n`,
+        );
+        // Background shell with multi-page output on shell.exited + repeated session.tool.success ignored
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.called",
+            data: { sessionID: "sess_rev_1", id: "sh_call_1", name: "shell", input: { command: "cat big.log" } },
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.success",
+            data: { sessionID: "sess_rev_1", id: "sh_call_1", metadata: { shellID: "sh_paged" } },
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.success",
+            data: { sessionID: "sess_rev_1", id: "sh_call_1", metadata: { shellID: "sh_paged" } },
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "shell.exited",
+            data: { shellID: "sh_paged", info: { id: "sh_paged", status: "exited", exit: 0 } },
+          })}\n\n`,
+        );
+        // Lingering background shell still running when turn finishes
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.called",
+            data: { sessionID: "sess_rev_1", id: "sh_call_2", name: "shell", input: { command: "tail -f log" } },
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.tool.success",
+            data: { sessionID: "sess_rev_1", id: "sh_call_2", metadata: { shellID: "sh_linger" } },
+          })}\n\n`,
+        );
+      }
+
+      const pagedDone = await waitForEvent(
+        events,
+        (e) => e.run_id === "run_rev_1" && e.kind === "item.upsert" && e.data.native_item_id === "sh_call_1" && e.data.status === "completed",
+      );
+      expect((pagedDone.data.payload as { output?: string }).output).toBe("page1-page2");
+      expect(liveUsages[0]?.usage.max_tokens).toBe(64_000);
+
+      // Now trigger a delayed model.updated that REMOVES the limit while cached 64_000 exists,
+      // and immediately complete the turn -> driver MUST wait for the in-flight refresh and clear max_tokens to null!
+      modelPhase = "updated_no_limit";
+      delayModelListMs = 50;
+      for (const c of sseClients) {
+        c.write(
+          `data: ${JSON.stringify({
+            type: "model.updated",
+            location: { directory: tmpDir },
+            data: {},
+          })}\n\n`,
+        );
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.execution.succeeded",
+            data: { sessionID: "sess_rev_1" },
+          })}\n\n`,
+        );
+      }
+
+      const comp1 = await waitForEvent(
+        events,
+        (e) => e.run_id === "run_rev_1" && e.kind === "run.completed",
+      );
+      expect((comp1.data.context_usage as { max_tokens?: number | null } | undefined)?.max_tokens).toBeNull();
+
+      // Repeated session.tool.success on ap_1 must NOT emit a generic tool_call
+      const apUpserts = events.filter(
+        (e) => e.run_id === "run_rev_1" && e.kind === "item.upsert" && e.data.native_item_id === "ap_1",
+      );
+      expect(apUpserts.every((e) => e.data.kind === "file_change")).toBe(true);
+      expect(apUpserts).toHaveLength(2);
+
+      // Lingering background shell sh_call_2 must receive an explicit tracking_ended terminal upsert before run.completed
+      const lingerEnd = events.find(
+        (e) =>
+          e.run_id === "run_rev_1" &&
+          e.kind === "item.upsert" &&
+          e.data.native_item_id === "sh_call_2" &&
+          e.data.status === "completed",
+      );
+      expect(lingerEnd).toBeDefined();
+      expect((lingerEnd?.data.payload as { tracking_ended?: boolean; exit_code?: number }).tracking_ended).toBe(true);
+      expect((lingerEnd?.data.payload as { exit_code?: number }).exit_code).toBeUndefined();
+
+      // Turn 2: held completion + SSE drop + failed status check reconciles from history once steer + follow-up settle
+      await d.startTurn({
+        runId: "run_rev_2",
+        threadId: "th_rev_2",
+        cwd: tmpDir,
+        prompt: "first",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      await d.steerTurn({ runId: "run_rev_2", threadId: "th_rev_2", message: "steer msg" });
+      for (const c of sseClients) {
+        c.write(
+          `data: ${JSON.stringify({
+            type: "session.execution.succeeded",
+            data: { sessionID: "sess_rev_2" },
+          })}\n\n`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 25));
+      expect(events.some((e) => e.run_id === "run_rev_2" && e.kind === "run.completed")).toBe(false);
+
+      // Drop SSE with failing status check while steer & follow-up ALREADY settled in history!
+      failActiveStatus = true;
+      heldSteerDeliveredInHistory = true;
+      for (const c of [...sseClients]) {
+        c.end();
+      }
+      await waitForEvent(events, (e) => e.run_id === "run_rev_2" && e.kind === "run.completed", 5_000);
+      const text2 = events
+        .filter((e) => e.run_id === "run_rev_2" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join("");
+      expect(text2).toBe("Followup done");
     } finally {
       await d.shutdown();
       srv.closeAllConnections();

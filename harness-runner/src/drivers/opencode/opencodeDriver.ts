@@ -53,6 +53,7 @@ const MODEL_REFRESH_TIMEOUT_MS = 5_000;
 const DEFAULT_MODEL_SETTLE_TIMEOUT_MS = 2_000;
 const DEFAULT_SHELL_POLL_INTERVAL_MS = 1_500;
 const MAX_SHELL_OUTPUT_CHARS = 262_144;
+const MAX_FINAL_SHELL_OUTPUT_PAGES = 16;
 const GLOBAL_SSE_KEY = "__global__";
 
 export class OpenCodeRequestDeliveryError extends Error {
@@ -154,6 +155,12 @@ export interface OpenCodeDriverOptions {
   ) => void;
 }
 
+export interface OpenCodeV2FormWhenCondition {
+  readonly field: string;
+  readonly op: "eq" | "neq" | "in" | "nin";
+  readonly value: unknown;
+}
+
 export interface NormalizedOpenCodeQuestion {
   readonly id: string;
   readonly header: string;
@@ -169,6 +176,8 @@ export interface NormalizedOpenCodeQuestion {
   readonly minSelections?: number;
   readonly min_selections?: number;
   readonly fieldType?: string;
+  readonly hidden?: boolean;
+  readonly when?: ReadonlyArray<OpenCodeV2FormWhenCondition>;
 }
 
 interface RawStepTokens {
@@ -200,6 +209,7 @@ interface TrackedBackgroundShell {
   outputPublished: boolean;
   pollTimer?: ReturnType<typeof setTimeout>;
   pollInFlight: boolean;
+  exitHandled: boolean;
   consecutivePollFailures: number;
 }
 
@@ -246,6 +256,7 @@ interface ActiveOpenCodeTurn {
   readonly completedReasoningParts: Set<string>;
   readonly v2ToolNames: Map<string, string>;
   readonly v2ToolInputs: Map<string, unknown>;
+  readonly completedV2ToolIds: Set<string>;
   readonly emittedItemFingerprints: Map<string, string>;
   readonly pendingSteers: Map<string, PendingOpenCodeSteer>;
   readonly strandedSteers: Set<string>;
@@ -401,6 +412,40 @@ function normalizeOpenCodeQuestions(rawQuestions: unknown): NormalizedOpenCodeQu
   return out;
 }
 
+function normalizeV2FormWhen(rawWhen: unknown): OpenCodeV2FormWhenCondition[] {
+  const list = Array.isArray(rawWhen) ? rawWhen : isRecord(rawWhen) ? [rawWhen] : [];
+  const out: OpenCodeV2FormWhenCondition[] = [];
+  for (const cond of list) {
+    if (!isRecord(cond)) continue;
+    const field = asString(cond.field) ?? asString(cond.key);
+    if (!field) continue;
+    const explicitOp = asString(cond.op)?.toLowerCase();
+    if (
+      explicitOp === "eq" ||
+      explicitOp === "neq" ||
+      explicitOp === "in" ||
+      explicitOp === "nin"
+    ) {
+      const value = "value" in cond ? cond.value : cond.values;
+      out.push({ field, op: explicitOp, value });
+      continue;
+    }
+    if ("eq" in cond) {
+      out.push({ field, op: "eq", value: cond.eq });
+    }
+    if ("neq" in cond) {
+      out.push({ field, op: "neq", value: cond.neq });
+    }
+    if ("in" in cond) {
+      out.push({ field, op: "in", value: cond.in });
+    }
+    if ("nin" in cond) {
+      out.push({ field, op: "nin", value: cond.nin });
+    }
+  }
+  return out;
+}
+
 export function normalizeV2FormFields(rawFields: unknown): NormalizedOpenCodeQuestion[] {
   if (!Array.isArray(rawFields)) {
     return [];
@@ -424,6 +469,8 @@ export function normalizeV2FormFields(rawFields: unknown): NormalizedOpenCodeQue
             : 0;
     const minItems = multiSelect && rawMin > 0 ? rawMin : 0;
     const required = field.required === true || minItems > 0;
+    const hidden = field.hidden === true;
+    const when = normalizeV2FormWhen(field.when);
 
     const rawOptions = Array.isArray(field.options) ? field.options : [];
     const options: Array<{ label: string; description: string; value?: string }> = [];
@@ -449,6 +496,8 @@ export function normalizeV2FormFields(rawFields: unknown): NormalizedOpenCodeQue
       ...(required ? { required: true } : {}),
       ...(minItems > 1 ? { minSelections: minItems, min_selections: minItems } : {}),
       ...(fieldType ? { fieldType } : {}),
+      ...(hidden ? { hidden: true } : {}),
+      ...(when.length > 0 ? { when } : {}),
     });
   }
   return out;
@@ -534,24 +583,131 @@ function coerceV2FormValue(
   return q.multiSelect ? mapped : mapped.join(", ");
 }
 
+function formConditionValuesEqual(actual: unknown, expected: unknown): boolean {
+  if (actual === expected) return true;
+  if (
+    (typeof actual === "string" || typeof actual === "number" || typeof actual === "boolean") &&
+    (typeof expected === "string" || typeof expected === "number" || typeof expected === "boolean")
+  ) {
+    return String(actual) === String(expected);
+  }
+  return false;
+}
+
+function isRawAnswerEmpty(raw: unknown): boolean {
+  return (
+    raw === undefined ||
+    raw === null ||
+    (typeof raw === "string" && raw.trim().length === 0) ||
+    (Array.isArray(raw) && raw.length === 0)
+  );
+}
+
+function evaluateV2FormFieldActive(
+  q: NormalizedOpenCodeQuestion,
+  questionsById: ReadonlyMap<string, NormalizedOpenCodeQuestion>,
+  coercedById: ReadonlyMap<string, unknown>,
+  visiting: Set<string>,
+): boolean {
+  if (q.hidden) {
+    return false;
+  }
+  if (!q.when || q.when.length === 0) {
+    return true;
+  }
+  if (visiting.has(q.id)) {
+    return false;
+  }
+  visiting.add(q.id);
+  try {
+    for (const cond of q.when) {
+      const refQuestion = questionsById.get(cond.field);
+      if (refQuestion && !evaluateV2FormFieldActive(refQuestion, questionsById, coercedById, visiting)) {
+        return false;
+      }
+      if (!coercedById.has(cond.field)) {
+        // Per OpenCode v2.5.0 schema, an unanswered referenced field makes the condition false.
+        return false;
+      }
+      const refVal = coercedById.get(cond.field);
+      if (refVal === undefined || (Array.isArray(refVal) && refVal.length === 0)) {
+        return false;
+      }
+      const isMulti = Array.isArray(refVal);
+      switch (cond.op) {
+        case "eq": {
+          const matches = isMulti
+            ? refVal.some((item) => formConditionValuesEqual(item, cond.value))
+            : formConditionValuesEqual(refVal, cond.value);
+          if (!matches) return false;
+          break;
+        }
+        case "neq": {
+          const includes = isMulti
+            ? refVal.some((item) => formConditionValuesEqual(item, cond.value))
+            : formConditionValuesEqual(refVal, cond.value);
+          if (includes) return false;
+          break;
+        }
+        case "in": {
+          if (!Array.isArray(cond.value)) return false;
+          const matches = isMulti
+            ? cond.value.some((target) =>
+                refVal.some((item) => formConditionValuesEqual(item, target)),
+              )
+            : cond.value.some((target) => formConditionValuesEqual(refVal, target));
+          if (!matches) return false;
+          break;
+        }
+        case "nin": {
+          if (!Array.isArray(cond.value)) return false;
+          const matches = isMulti
+            ? cond.value.some((target) =>
+                refVal.some((item) => formConditionValuesEqual(item, target)),
+              )
+            : cond.value.some((target) => formConditionValuesEqual(refVal, target));
+          if (matches) return false;
+          break;
+        }
+      }
+    }
+    return true;
+  } finally {
+    visiting.delete(q.id);
+  }
+}
+
 export function mapFormAnswersToRecord(
   response: Record<string, unknown>,
   questions: ReadonlyArray<NormalizedOpenCodeQuestion>,
 ): Record<string, unknown> {
   const rawAnswers = isRecord(response.answers) ? response.answers : response;
+  const questionsById = new Map<string, NormalizedOpenCodeQuestion>();
+  const coercedById = new Map<string, unknown>();
+
+  for (const q of questions) {
+    questionsById.set(q.id, q);
+    const raw = rawAnswers[q.id] ?? rawAnswers[q.header] ?? rawAnswers[q.question];
+    if (!isRawAnswerEmpty(raw)) {
+      const coerced = coerceV2FormValue(raw, q);
+      if (coerced !== undefined) {
+        coercedById.set(q.id, coerced);
+      }
+    }
+  }
+
   const out: Record<string, unknown> = {};
   for (const q of questions) {
+    if (!evaluateV2FormFieldActive(q, questionsById, coercedById, new Set())) {
+      continue;
+    }
+
     const raw = rawAnswers[q.id] ?? rawAnswers[q.header] ?? rawAnswers[q.question];
     const minSelections = q.multiSelect
       ? (q.minSelections ?? q.min_selections ?? (q.required ? 1 : 0))
       : 0;
-    const isEmpty =
-      raw === undefined ||
-      raw === null ||
-      (typeof raw === "string" && raw.trim().length === 0) ||
-      (Array.isArray(raw) && raw.length === 0);
 
-    if (isEmpty) {
+    if (isRawAnswerEmpty(raw)) {
       if (minSelections > 0) {
         throw new Error(
           `Form field "${q.id}" requires at least ${minSelections} selection${minSelections === 1 ? "" : "s"}`,
@@ -1040,7 +1196,8 @@ export class OpenCodeDriver implements HarnessDriver {
         continue;
       }
       const resolvedWindow = windows.get(ctx.model);
-      if (resolvedWindow !== undefined && ctx.latestContextUsage?.max_tokens !== resolvedWindow) {
+      const nextMaxTokens = resolvedWindow ?? null;
+      if (ctx.latestContextUsage?.max_tokens !== nextMaxTokens) {
         const updated = buildContextUsage(ctx.lastStepTokens, resolvedWindow);
         ctx.latestContextUsage = updated;
         this.notifyContextUsage(ctx, ctx.nativeThreadId, updated);
@@ -1197,8 +1354,9 @@ export class OpenCodeDriver implements HarnessDriver {
     if (runningConn || this.hasConfiguredOpenCodeCredentials()) {
       try {
         const conn = runningConn ?? (await this.serverOwner.ensureRunning());
-        models = await conn.client.listModels(this.workspaceRoot);
-        if (models.length > 0) {
+        const probedClient = conn.client;
+        models = await probedClient.listModels(this.workspaceRoot);
+        if (models.length > 0 && this.serverOwner.getRunningConnection()?.client === probedClient) {
           this.populateModelCatalog(normalizeDirectoryKey(this.workspaceRoot), models);
         }
         authStatus = models.length > 0 ? "authenticated" : "unauthenticated";
@@ -1421,6 +1579,7 @@ export class OpenCodeDriver implements HarnessDriver {
       completedReasoningParts: new Set(),
       v2ToolNames: new Map(),
       v2ToolInputs: new Map(),
+      completedV2ToolIds: new Set(),
       emittedItemFingerprints: new Map(),
       pendingSteers: new Map(),
       strandedSteers: new Set(),
@@ -2234,16 +2393,13 @@ export class OpenCodeDriver implements HarnessDriver {
       }
 
       if (statusCheckFailed) {
-        // If live SSE events arrived for this turn while the status check was in flight (or a held
-        // completion owns the turn), do not fail it — live execution is still driving the turn.
-        if (
-          ctx.activitySeq !== activitySeqBeforeCheck.get(ctx.runId) ||
-          ctx.heldCompletionSessionId !== undefined
-        ) {
+        // If live SSE events arrived for this turn while the status check was in flight,
+        // do not fail it — live execution is still driving the turn.
+        // Note: do NOT skip solely because `heldCompletionSessionId` is set, because the held steer
+        // and its follow-up may have settled while disconnected and need history reconciliation.
+        if (ctx.activitySeq !== activitySeqBeforeCheck.get(ctx.runId)) {
           continue;
         }
-        // Status check failed and no live activity arrived: confirm from history or fail visibly
-        // so commands/turns never stay stuck `running` indefinitely.
         await this.reconcileStoppedTurnFromMessages(ctx, sessionId, client, {
           statusCheckFailed: true,
         });
@@ -2275,12 +2431,20 @@ export class OpenCodeDriver implements HarnessDriver {
   ): Promise<void> {
     if (ctx.settled) return;
     const statusCheckFailed = options?.statusCheckFailed === true;
+    const seqBeforeRead = ctx.activitySeq;
+    const heldBeforeRead = ctx.heldCompletionSessionId;
 
     let messages: ReadonlyArray<Record<string, unknown>>;
     try {
       messages = await client.getSessionMessages(sessionId, ctx.cwd);
     } catch (err) {
-      if (ctx.settled) return;
+      if (
+        ctx.settled ||
+        ctx.activitySeq !== seqBeforeRead ||
+        ctx.heldCompletionSessionId !== heldBeforeRead
+      ) {
+        return;
+      }
       const usage = sumTurnUsage(ctx.usageByKey);
       if (ctx.interruptRequested) {
         this.finalizeInterruptedTurn(ctx, sessionId);
@@ -2311,7 +2475,7 @@ export class OpenCodeDriver implements HarnessDriver {
       return;
     }
 
-    if (ctx.settled) return;
+    if (ctx.settled || ctx.activitySeq !== seqBeforeRead) return;
 
     const getMsgId = (msg: Record<string, unknown>): string | undefined => {
       const info = isRecord(msg.info) ? msg.info : undefined;
@@ -2364,6 +2528,16 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     if (lastUserIdx >= 0) {
       turnStartIdx = lastUserIdx + 1;
+    }
+
+    // If completion was held for a pending steer and that steer has still not appeared in history,
+    // retain the hold while the server still has pending steer work (unless interrupted).
+    if (
+      ctx.heldCompletionSessionId !== undefined &&
+      !ctx.interruptRequested &&
+      (this.hasBlockingPendingSteers(ctx) || ctx.inFlightSteerCount > 0)
+    ) {
+      return;
     }
 
     const turnMessages = messages.slice(turnStartIdx);
@@ -2441,19 +2615,12 @@ export class OpenCodeDriver implements HarnessDriver {
     if (latestIdle) {
       const outcome = asString(latestIdle.outcome)?.toLowerCase();
       if (outcome === "interrupted" || outcome === "aborted" || outcome === "cancelled") {
-        this.finalizeTurn(ctx, {
-          kind: "run.interrupted",
-          thread_id: ctx.threadId,
-          run_id: ctx.runId,
-          native_thread_id: sessionId,
-          data: {
-            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-            ...(usage ? { usage } : {}),
-          },
-        });
+        ctx.heldCompletionSessionId = undefined;
+        this.finalizeInterruptedTurn(ctx, sessionId);
         return;
       }
       if (outcome === "failed" || outcome === "error") {
+        ctx.heldCompletionSessionId = undefined;
         const rawIdleErr = latestIdle.error;
         const idleErrMsg = isRecord(rawIdleErr)
           ? asString(rawIdleErr.message) ?? "OpenCode session failed"
@@ -2467,6 +2634,7 @@ export class OpenCodeDriver implements HarnessDriver {
             error_code: "opencode_session_error",
             error_message: redactSecrets(idleErrMsg),
             ...(usage ? { usage } : {}),
+            ...(ctx.latestContextUsage ? { context_usage: ctx.latestContextUsage } : {}),
           },
         });
         return;
@@ -2518,19 +2686,12 @@ export class OpenCodeDriver implements HarnessDriver {
         asString(errData?.message) ?? asString(errorObj.message) ?? "OpenCode session error";
 
       if (ctx.interruptRequested || errName === "MessageAbortedError") {
-        this.finalizeTurn(ctx, {
-          kind: "run.interrupted",
-          thread_id: ctx.threadId,
-          run_id: ctx.runId,
-          native_thread_id: sessionId,
-          data: {
-            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-            ...(usage ? { usage } : {}),
-          },
-        });
+        ctx.heldCompletionSessionId = undefined;
+        this.finalizeInterruptedTurn(ctx, sessionId);
         return;
       }
 
+      ctx.heldCompletionSessionId = undefined;
       this.finalizeTurn(ctx, {
         kind: "run.failed",
         thread_id: ctx.threadId,
@@ -2540,26 +2701,20 @@ export class OpenCodeDriver implements HarnessDriver {
           error_code: errName ?? "opencode_session_error",
           error_message: redactSecrets(errMessage),
           ...(usage ? { usage } : {}),
+          ...(ctx.latestContextUsage ? { context_usage: ctx.latestContextUsage } : {}),
         },
       });
       return;
     }
 
     if (ctx.interruptRequested || msgStatus === "aborted" || msgStatus === "cancelled") {
-      this.finalizeTurn(ctx, {
-        kind: "run.interrupted",
-        thread_id: ctx.threadId,
-        run_id: ctx.runId,
-        native_thread_id: sessionId,
-        data: {
-          ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-          ...(usage ? { usage } : {}),
-        },
-      });
+      ctx.heldCompletionSessionId = undefined;
+      this.finalizeInterruptedTurn(ctx, sessionId);
       return;
     }
 
     if (msgStatus === "error" || msgStatus === "failed") {
+      ctx.heldCompletionSessionId = undefined;
       this.finalizeTurn(ctx, {
         kind: "run.failed",
         thread_id: ctx.threadId,
@@ -2569,6 +2724,7 @@ export class OpenCodeDriver implements HarnessDriver {
           error_code: "opencode_session_error",
           error_message: `OpenCode session ended with status "${msgStatus}"`,
           ...(usage ? { usage } : {}),
+          ...(ctx.latestContextUsage ? { context_usage: ctx.latestContextUsage } : {}),
         },
       });
       return;
@@ -2605,6 +2761,7 @@ export class OpenCodeDriver implements HarnessDriver {
       return;
     }
 
+    ctx.heldCompletionSessionId = undefined;
     this.completeOrInterruptSession(ctx, sessionId);
   }
 
@@ -2642,7 +2799,6 @@ export class OpenCodeDriver implements HarnessDriver {
 
   private handleServerUnexpectedExit(error: Error): void {
     this.closeAllSseChannels();
-    this.stopAllBackgroundShells();
     this.clearModelCatalogCache();
     this.useGlobalSse = false;
 
@@ -2656,9 +2812,11 @@ export class OpenCodeDriver implements HarnessDriver {
         data: {
           error_code: "opencode_server_exited",
           error_message: redactSecrets(error.message),
+          ...(ctx.latestContextUsage ? { context_usage: ctx.latestContextUsage } : {}),
         },
       });
     }
+    this.stopAllBackgroundShells();
   }
 
   private extractEventSessionId(event: OpenCodeSseEvent): string | undefined {
@@ -3213,6 +3371,8 @@ export class OpenCodeDriver implements HarnessDriver {
         ctx.turnActivityObserved = true;
         const toolId = asString(props.id);
         if (!toolId) return;
+        // Retain terminal state per call ID so repeated terminal events never rebuild/downgrade the item.
+        if (ctx.completedV2ToolIds.has(toolId)) return;
         const toolName = ctx.v2ToolNames.get(toolId) ?? "tool";
         const args = ctx.v2ToolInputs.get(toolId);
         const metadata = isRecord(props.metadata) ? props.metadata : undefined;
@@ -3229,13 +3389,13 @@ export class OpenCodeDriver implements HarnessDriver {
           metadata?.signal === undefined &&
           metadata?.timeout !== true
         ) {
+          ctx.completedV2ToolIds.add(toolId);
           const command = (isRecord(args) ? asString(args.command) : undefined) ?? "Shell command";
           this.trackBackgroundShell(ctx, sessionId, shellId, toolId, command);
-          ctx.v2ToolNames.delete(toolId);
-          ctx.v2ToolInputs.delete(toolId);
           return;
         }
 
+        ctx.completedV2ToolIds.add(toolId);
         const errObj = isRecord(props.error) ? props.error : undefined;
         const output = isFailed
           ? asString(errObj?.message) ?? "Tool failed"
@@ -3254,8 +3414,17 @@ export class OpenCodeDriver implements HarnessDriver {
         });
 
         this.emitItemUpsertDedup(ctx, sessionId, itemData);
-        ctx.v2ToolNames.delete(toolId);
-        ctx.v2ToolInputs.delete(toolId);
+        return;
+      }
+
+      case "session.step.started": {
+        ctx.turnActivityObserved = true;
+        const modelObj = isRecord(props.model) ? props.model : undefined;
+        const providerId = asString(modelObj?.providerID) ?? asString(props.providerID);
+        const modelId = asString(modelObj?.id) ?? asString(modelObj?.modelID) ?? asString(props.modelID);
+        if (!ctx.model && providerId && modelId) {
+          ctx.model = `${providerId}/${modelId}`;
+        }
         return;
       }
 
@@ -3546,6 +3715,7 @@ export class OpenCodeDriver implements HarnessDriver {
       published: false,
       outputPublished: false,
       pollInFlight: false,
+      exitHandled: false,
       consecutivePollFailures: 0,
     };
     this.backgroundShellsById.set(shellId, shell);
@@ -3559,6 +3729,7 @@ export class OpenCodeDriver implements HarnessDriver {
     status: AgentTurnItemStatus,
     exitCode?: number,
     errorMessage?: string,
+    options?: { readonly trackingEnded?: boolean },
   ): void {
     const includeOutput =
       status !== "running" ||
@@ -3577,6 +3748,12 @@ export class OpenCodeDriver implements HarnessDriver {
         ? { output: redactSecrets(shell.output) }
         : {}),
       ...(errorMessage ? { error: redactSecrets(errorMessage) } : {}),
+      ...(options?.trackingEnded
+        ? {
+            tracking_ended: true,
+            note: "Background command tracking ended when the turn finished; the process may still be running.",
+          }
+        : {}),
     };
     const itemData = {
       native_item_id: shell.toolId,
@@ -3655,6 +3832,27 @@ export class OpenCodeDriver implements HarnessDriver {
     }
   }
 
+  private async drainBackgroundShellOutput(
+    shell: TrackedBackgroundShell,
+    client: OpenCodeClient,
+  ): Promise<void> {
+    try {
+      for (let page = 0; page < MAX_FINAL_SHELL_OUTPUT_PAGES; page++) {
+        const next = await client.getShellOutput(shell.shellId, shell.cwd, shell.cursor);
+        if (!next || next.cursor <= shell.cursor) {
+          break;
+        }
+        shell.cursor = next.cursor;
+        shell.output = appendBoundedShellOutput(shell.output, next.output);
+        if (next.cursor >= next.size || next.output.length === 0) {
+          break;
+        }
+      }
+    } catch {
+      // Best-effort final output read
+    }
+  }
+
   private async verifyOrFailBackgroundShell(
     shell: TrackedBackgroundShell,
     client: OpenCodeClient,
@@ -3665,15 +3863,26 @@ export class OpenCodeDriver implements HarnessDriver {
     const ctx = this.activeTurnsByRunId.get(shell.runId);
     try {
       const info = await client.getShell(shell.shellId, shell.cwd);
+      if (!shell.running || this.backgroundShellsById.get(shell.shellId) !== shell) {
+        return;
+      }
       if (!info || info.status !== "running") {
+        shell.running = false;
+        if (shell.pollTimer) {
+          clearTimeout(shell.pollTimer);
+          shell.pollTimer = undefined;
+        }
+        await this.drainBackgroundShellOutput(shell, client);
+        if (this.backgroundShellsById.get(shell.shellId) !== shell) {
+          return;
+        }
         const status: AgentTurnItemStatus =
           info?.status === "killed"
             ? "failed"
             : info?.exit === 0
               ? "completed"
               : "failed";
-        shell.running = false;
-        this.stopBackgroundShell(shell.shellId);
+        this.backgroundShellsById.delete(shell.shellId);
         this.emitBackgroundShellItem(ctx, shell, status, info?.exit);
         return;
       }
@@ -3681,6 +3890,9 @@ export class OpenCodeDriver implements HarnessDriver {
       shell.consecutivePollFailures = 0;
       this.scheduleBackgroundShellPoll(shell);
     } catch {
+      if (!shell.running || this.backgroundShellsById.get(shell.shellId) !== shell) {
+        return;
+      }
       // Status check failed — do not leave the command stuck `running` indefinitely.
       shell.running = false;
       this.stopBackgroundShell(shell.shellId);
@@ -3700,7 +3912,8 @@ export class OpenCodeDriver implements HarnessDriver {
     exitCode?: number,
   ): Promise<void> {
     const shell = this.backgroundShellsById.get(shellId);
-    if (!shell) return;
+    if (!shell || shell.exitHandled) return;
+    shell.exitHandled = true;
     shell.running = false;
     if (shell.pollTimer) {
       clearTimeout(shell.pollTimer);
@@ -3708,16 +3921,9 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     const conn = this.serverOwner.getRunningConnection();
     if (conn) {
-      try {
-        const tail = await conn.client.getShellOutput(shell.shellId, shell.cwd, shell.cursor);
-        if (tail && tail.cursor > shell.cursor) {
-          shell.cursor = tail.cursor;
-          shell.output = appendBoundedShellOutput(shell.output, tail.output);
-        }
-      } catch {
-        // Best effort final tail read
-      }
+      await this.drainBackgroundShellOutput(shell, conn.client);
     }
+    if (this.backgroundShellsById.get(shellId) !== shell) return;
     this.backgroundShellsById.delete(shellId);
     const ctx = this.activeTurnsByRunId.get(shell.runId);
     const finalStatus: AgentTurnItemStatus =
@@ -3752,10 +3958,18 @@ export class OpenCodeDriver implements HarnessDriver {
     this.backgroundShellsById.delete(shellId);
   }
 
-  private stopBackgroundShellsForRun(runId: string): void {
+  private stopBackgroundShellsForRun(runId: string, emitTrackingEnded = false): void {
     for (const [id, shell] of [...this.backgroundShellsById.entries()]) {
       if (shell.runId === runId) {
+        const wasRunning = shell.running;
         this.stopBackgroundShell(id);
+        if (emitTrackingEnded && wasRunning) {
+          // Publish an explicit terminal command item before the turn ends so the item does not
+          // stay stuck in `running`, without claiming the background process itself exited.
+          this.emitBackgroundShellItem(undefined, shell, "completed", undefined, undefined, {
+            trackingEnded: true,
+          });
+        }
       }
     }
   }
@@ -3776,7 +3990,8 @@ export class OpenCodeDriver implements HarnessDriver {
     const needsModelWindowWait = Boolean(
       ctx.lastStepTokens &&
         ctx.model &&
-        this.getModelContextWindow(ctx.model, ctx.cwd) === undefined,
+        (this.getModelContextWindow(ctx.model, ctx.cwd) === undefined ||
+          this.modelRefreshes.has(normalizeDirectoryKey(ctx.cwd))),
     );
     if (needsModelWindowWait) {
       if (ctx.settlingCompletion) {
@@ -3821,7 +4036,8 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     if (ctx.lastStepTokens && ctx.model) {
       const resolvedWindow = this.getModelContextWindow(ctx.model, ctx.cwd);
-      if (resolvedWindow !== undefined) {
+      const nextMaxTokens = resolvedWindow ?? null;
+      if (ctx.latestContextUsage?.max_tokens !== nextMaxTokens) {
         const updated = buildContextUsage(ctx.lastStepTokens, resolvedWindow);
         ctx.latestContextUsage = updated;
         this.notifyContextUsage(ctx, sessionId, updated);
@@ -3943,7 +4159,7 @@ export class OpenCodeDriver implements HarnessDriver {
       }
     }
 
-    this.stopBackgroundShellsForRun(ctx.runId);
+    this.stopBackgroundShellsForRun(ctx.runId, true);
     this.cleanupTurnMcpRegistration(ctx);
     this.pruneUnusedSseChannels();
     this.emit(terminalEvent);
