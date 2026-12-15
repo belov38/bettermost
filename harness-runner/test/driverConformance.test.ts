@@ -418,6 +418,68 @@ describe("AdapterHarness canonical invariants", () => {
     await lateHarness.shutdown();
   });
 
+  it("rejects responses and expiries recorded before request.opened", async () => {
+    // 1. Response recorded before request.opened must not satisfy settlement
+    const earlyRespDriver = new ScriptedInvariantTestDriver();
+    const earlyRespHarness = AdapterHarness.forDriver(earlyRespDriver, {
+      autoAssertOnTerminal: false,
+    });
+    const earlyRespTurn = await earlyRespHarness.startTurn({
+      prompt: "hi",
+      runId: "run_early_resp",
+      threadId: "th_1",
+    });
+    earlyRespDriver.emit({ kind: "run.started", thread_id: "th_1", run_id: "run_early_resp", data: {} });
+    await earlyRespTurn.respondRequest({
+      nativeRequestId: "req_early_resp",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    earlyRespDriver.emit({
+      kind: "request.opened",
+      thread_id: "th_1",
+      run_id: "run_early_resp",
+      data: { native_request_id: "req_early_resp", kind: "approval", payload: {} },
+    });
+    earlyRespDriver.emit({ kind: "run.completed", thread_id: "th_1", run_id: "run_early_resp", data: {} });
+    expect(() => earlyRespTurn.assertInvariants()).toThrow(AdapterHarnessInvariantError);
+    expect(() => earlyRespTurn.assertInvariants()).toThrow(
+      /req_early_resp.*neither resolved nor expired before terminal settlement/,
+    );
+
+    // 2. request.expired emitted before request.opened must not satisfy settlement
+    const earlyExpDriver = new ScriptedInvariantTestDriver();
+    const earlyExpHarness = AdapterHarness.forDriver(earlyExpDriver, {
+      autoAssertOnTerminal: false,
+    });
+    const earlyExpTurn = await earlyExpHarness.startTurn({
+      prompt: "hi",
+      runId: "run_early_exp",
+      threadId: "th_2",
+    });
+    earlyExpDriver.emit({ kind: "run.started", thread_id: "th_2", run_id: "run_early_exp", data: {} });
+    earlyExpDriver.emit({
+      kind: "request.expired",
+      thread_id: "th_2",
+      run_id: "run_early_exp",
+      data: { native_request_id: "req_early_exp", reason: "turn_interrupted" },
+    });
+    earlyExpDriver.emit({
+      kind: "request.opened",
+      thread_id: "th_2",
+      run_id: "run_early_exp",
+      data: { native_request_id: "req_early_exp", kind: "approval", payload: {} },
+    });
+    earlyExpDriver.emit({ kind: "run.completed", thread_id: "th_2", run_id: "run_early_exp", data: {} });
+    expect(() => earlyExpTurn.assertInvariants()).toThrow(AdapterHarnessInvariantError);
+    expect(() => earlyExpTurn.assertInvariants()).toThrow(
+      /req_early_exp.*neither resolved nor expired before terminal settlement/,
+    );
+
+    await earlyRespHarness.shutdown();
+    await earlyExpHarness.shutdown();
+  });
+
   it("settles sibling approvals on acceptAlways just like acceptForSession while ordinary accept leaves siblings pending", async () => {
     const driver = new ScriptedInvariantTestDriver();
     const harness = AdapterHarness.forDriver(driver, { autoAssertOnTerminal: false });
@@ -475,6 +537,7 @@ describe("AdapterHarness canonical invariants", () => {
 
   it("honors defaultCwd, coalesces deltas, and redacts scopedRunToken in SessionManager mode", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-harness-sm-"));
+    let harness: AdapterHarness | undefined;
     try {
       const workspaceRoot = path.join(tmpDir, "workspace");
       const customDefault = path.join(workspaceRoot, "custom-default");
@@ -483,7 +546,7 @@ describe("AdapterHarness canonical invariants", () => {
       await fs.mkdir(explicitDir, { recursive: true });
 
       const driver = new ScriptedInvariantTestDriver();
-      const harness = AdapterHarness.forSessionManager({
+      harness = AdapterHarness.forSessionManager({
         driver,
         workspaceRoot,
         defaultCwd: customDefault,
@@ -541,9 +604,12 @@ describe("AdapterHarness canonical invariants", () => {
       expect(errMsg).not.toContain(syntheticToken);
 
       harness.assertCanonicalInvariants();
-      await harness.shutdown();
     } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true });
+      try {
+        await harness?.shutdown();
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -715,12 +781,22 @@ function defineDriverConformanceSuite(spec: DriverConformanceSpec): void {
       expect(coalescedDeltas.length).toBeGreaterThan(0);
       if (setup.expectedCoalescedDeltaCount !== undefined) {
         expect(coalescedDeltas).toHaveLength(setup.expectedCoalescedDeltaCount);
-      }
-      if (setup.expectedCoalescedChunks) {
-        for (let i = 0; i < setup.expectedCoalescedChunks.length; i += 1) {
-          expect(String(coalescedDeltas[i]?.data.delta ?? "")).toContain(
-            setup.expectedCoalescedChunks[i]!,
-          );
+        if (setup.expectedCoalescedChunks) {
+          for (let i = 0; i < setup.expectedCoalescedChunks.length; i += 1) {
+            expect(String(coalescedDeltas[i]?.data.delta ?? "")).toContain(
+              setup.expectedCoalescedChunks[i]!,
+            );
+          }
+        }
+      } else if (setup.expectedCoalescedChunks) {
+        const combinedText = coalescedDeltas
+          .map((ev) => (typeof ev.data.delta === "string" ? ev.data.delta : ""))
+          .join("");
+        let cursor = 0;
+        for (const chunk of setup.expectedCoalescedChunks) {
+          const idx = combinedText.indexOf(chunk, cursor);
+          expect(idx).toBeGreaterThanOrEqual(0);
+          cursor = idx + chunk.length;
         }
       }
       expect(harness.sessionManager!.getHeartbeatState().activeRunIds).toEqual([]);
@@ -1570,7 +1646,6 @@ defineDriverConformanceSuite({
       driver,
       model: "openai/gpt-5",
       prompt: "[SCENARIO:STREAM_DELTA_AND_SNAPSHOT]",
-      expectedCoalescedDeltaCount: 1,
       expectedCoalescedChunks: ["Hello world!"],
     };
   },

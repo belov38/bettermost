@@ -513,6 +513,8 @@ export class AdapterHarness {
   }
 
   async respondRequest(params: RespondRequestParams): Promise<void> {
+    const key = requestKey(params.runId, params.nativeRequestId);
+    const wasOpenedBeforeRespond = this.openedRequestKinds.has(key);
     if (this.sessionManager) {
       await this.sessionManager.handleServerFrame({
         id: `frame_${++this.frameSeq}`,
@@ -530,7 +532,7 @@ export class AdapterHarness {
     } else {
       await this.driver.respondRequest(params);
     }
-    this.markRequestResolved(params);
+    this.markRequestResolved(params, wasOpenedBeforeRespond);
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
@@ -797,7 +799,7 @@ export class AdapterHarness {
         }
       }
 
-      // Invariant 3: Every opened request is resolved or expired before/at terminal settlement
+      // Invariant 3: Every opened request is resolved or expired after opening and before/at terminal settlement
       const openedIds = new Set<string>();
       const expiredBeforeTerminalIds = new Set<string>();
       for (let i = 0; i < runEvents.length; i += 1) {
@@ -810,10 +812,11 @@ export class AdapterHarness {
             );
           } else {
             openedIds.add(reqId);
+            expiredBeforeTerminalIds.delete(reqId);
           }
         } else if (ev.kind === "request.expired") {
           const reqId = extractNativeRequestId(ev);
-          if (reqId && (firstTerminalIdx === -1 || i < firstTerminalIdx)) {
+          if (reqId && openedIds.has(reqId) && (firstTerminalIdx === -1 || i < firstTerminalIdx)) {
             expiredBeforeTerminalIds.add(reqId);
           }
         }
@@ -920,8 +923,14 @@ export class AdapterHarness {
     return [...combined];
   }
 
-  private markRequestResolved(params: RespondRequestParams): void {
+  private markRequestResolved(
+    params: RespondRequestParams,
+    wasOpenedBeforeRespond: boolean,
+  ): void {
     const key = requestKey(params.runId, params.nativeRequestId);
+    if (!wasOpenedBeforeRespond || !this.openedRequestKinds.has(key)) {
+      return;
+    }
     this.resolvedRequestKeys.add(key);
 
     // Respect acceptForSession / acceptAlways auto-approval of already-pending sibling approval requests on the same run
@@ -953,10 +962,16 @@ export class AdapterHarness {
     if (event.run_id) {
       const nativeReqId = extractNativeRequestId(event);
       if (event.kind === "request.opened" && nativeReqId) {
+        const key = requestKey(event.run_id, nativeReqId);
         const kind = typeof event.data.kind === "string" ? event.data.kind : "approval";
-        this.openedRequestKinds.set(requestKey(event.run_id, nativeReqId), kind);
+        this.openedRequestKinds.set(key, kind);
+        this.resolvedRequestKeys.delete(key);
+        this.expiredRequestKeys.delete(key);
       } else if (event.kind === "request.expired" && nativeReqId) {
-        this.expiredRequestKeys.add(requestKey(event.run_id, nativeReqId));
+        const key = requestKey(event.run_id, nativeReqId);
+        if (this.openedRequestKinds.has(key)) {
+          this.expiredRequestKeys.add(key);
+        }
       } else if (
         isTerminalRunnerEvent(event) &&
         !this.resolvedAtTerminalByRun.has(event.run_id)
