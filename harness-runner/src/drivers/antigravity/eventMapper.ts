@@ -1,4 +1,4 @@
-// Portions adapted from T3 Code (https://github.com/pingdotgg/t3code @ 7970cede136f, MIT License, Copyright (c) T3 Tools).
+// Portions adapted from T3 Code (https://github.com/pingdotgg/t3code @ c267843e39, MIT License, Copyright (c) T3 Tools).
 import type {
   PlanEntryStatus,
   SessionNotification,
@@ -503,8 +503,9 @@ function buildToolCallUpsert(
     readonly native_turn_id?: string;
   },
   knownSecrets?: ReadonlyArray<string>,
+  overrideStatus?: AgentTurnItemStatus,
 ): RunnerEventPayload {
-  const status = mapToolCallStatus(tracked.status);
+  const status = overrideStatus ?? mapToolCallStatus(tracked.status);
 
   if (tracked.kind === "execute") {
     const { command, cwd } = extractCommandFromInput(tracked.rawInput);
@@ -513,6 +514,9 @@ function buildToolCallUpsert(
       tracked.content,
       knownSecrets,
     );
+    // agy reports run_command as completed even when the shell exits non-zero.
+    const effectiveStatus: AgentTurnItemStatus =
+      status === "completed" && exitCode !== undefined && exitCode !== 0 ? "failed" : status;
     const safeCommand = command ? redactSecrets(command, knownSecrets) : "";
     const title = (safeCommand || redactSecrets(tracked.title, knownSecrets) || "Command").slice(
       0,
@@ -524,7 +528,7 @@ function buildToolCallUpsert(
       data: {
         native_item_id: tracked.toolCallId,
         kind: "command" satisfies AgentTurnItemKind,
-        status,
+        status: effectiveStatus,
         title,
         payload: {
           command: safeCommand,
@@ -589,6 +593,27 @@ function buildToolCallUpsert(
       },
     },
   };
+}
+
+export function terminalizeOpenToolCalls(
+  ctx: AntigravityEventMapperContext,
+  terminalStatus: "failed" | "rejected",
+): RunnerEventPayload[] {
+  const base = {
+    thread_id: ctx.threadId,
+    run_id: ctx.runId,
+    native_thread_id: ctx.nativeThreadId,
+    ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+  };
+  const events: RunnerEventPayload[] = [];
+  for (const tracked of ctx.toolCalls.values()) {
+    if (tracked.status !== "pending" && tracked.status !== "in_progress") {
+      continue;
+    }
+    tracked.status = "failed";
+    events.push(buildToolCallUpsert(tracked, base, ctx.knownSecrets, terminalStatus));
+  }
+  return events;
 }
 
 export function mapSessionUpdate(

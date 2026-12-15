@@ -80,6 +80,7 @@ function persistState() {
   );
 }
 const threadConfigs = new Map();
+const threadModels = new Map();
 const pendingServerRequests = new Map();
 const activeTurns = new Map();
 
@@ -133,13 +134,31 @@ rl.on("line", (line) => {
         });
         return;
       }
+      const version = process.env.MOCK_CODEX_VERSION || "0.99.0-mock";
       send({
         id,
         result: {
-          userAgent: "codex-app-server/0.99.0-mock (test)",
+          userAgent: `codex-app-server/${version} (test)`,
           capabilities: { experimentalApi: Boolean(params?.capabilities?.experimentalApi) },
         },
       });
+      return;
+    }
+
+    case "account/rateLimits/read": {
+      if (process.env.MOCK_CODEX_RATE_LIMIT_MODE === "exhausted") {
+        send({
+          id,
+          result: {
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 100, resetsAt: 2000100000, windowDurationMins: 300 },
+            },
+          },
+        });
+      } else {
+        send({ id, error: { code: -32600, message: "Not signed in." } });
+      }
       return;
     }
 
@@ -199,10 +218,14 @@ rl.on("line", (line) => {
       } else {
         threadConfigs.delete(threadId);
       }
+      if (typeof params.model === "string" && params.model.length > 0) {
+        threadModels.set(threadId, params.model);
+      }
       send({
         id,
         result: {
           thread: { id: threadId, createdAt: 1733270000, updatedAt: 1733270000 },
+          ...(threadModels.has(threadId) ? { model: threadModels.get(threadId) } : {}),
         },
       });
       return;
@@ -240,10 +263,18 @@ rl.on("line", (line) => {
       if (params.config) {
         threadConfigs.set(params.threadId, params.config);
       }
+      const resumedModel =
+        process.env.MOCK_CODEX_RESUME_MODEL ||
+        (typeof params.model === "string" && params.model.length > 0 ? params.model : undefined) ||
+        threadModels.get(params.threadId);
+      if (resumedModel) {
+        threadModels.set(params.threadId, resumedModel);
+      }
       send({
         id,
         result: {
           thread: { id: params.threadId, createdAt: 1733270000, updatedAt: 1733270001 },
+          ...(resumedModel ? { model: resumedModel } : {}),
         },
       });
       return;
@@ -292,6 +323,15 @@ rl.on("line", (line) => {
         interrupted: false,
         steers: [],
         failInterruptRpc: promptText.includes("[SCENARIO:INTERRUPT_RPC_FAIL]"),
+        steerMode: promptText.includes("[SCENARIO:STEER_RECEIPTS_RECORDED]")
+          ? "record"
+          : promptText.includes("[SCENARIO:STEER_RECEIPTS_UNREAD]")
+            ? "unread"
+            : promptText.includes("[SCENARIO:STEER_RECEIPTS_REJECT]")
+              ? "reject"
+              : promptText.includes("[SCENARIO:STEER_CRASH]")
+                ? "crash"
+                : "legacy",
       };
 
       if (promptText.includes("[SCENARIO:FAST_COMPLETE_BEFORE_RPC_RETURN]")) {
@@ -541,8 +581,320 @@ rl.on("line", (line) => {
           return;
         }
 
-        if (promptText.includes("[SCENARIO:STEER_AND_INTERRUPT]")) {
-          // Stay active until steered/interrupted
+        if (
+          promptText.includes("[SCENARIO:STEER_AND_INTERRUPT]") ||
+          promptText.includes("[SCENARIO:STEER_RECEIPTS_UNREAD]") ||
+          promptText.includes("[SCENARIO:STEER_RECEIPTS_RECORDED]") ||
+          promptText.includes("[SCENARIO:STEER_RECEIPTS_REJECT]") ||
+          promptText.includes("[SCENARIO:STEER_CRASH]")
+        ) {
+          // Stay active until steered/interrupted/crashed
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:ECHO_WITH_RECEIPT]")) {
+          if (params.clientUserMessageId) {
+            send({
+              method: "item/started",
+              params: {
+                threadId,
+                turnId,
+                item: {
+                  id: `um_prompt_${turnId}`,
+                  type: "userMessage",
+                  clientId: params.clientUserMessageId,
+                },
+              },
+            });
+          }
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_echo_rcpt", delta: `PROMPT:${promptText}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:PHASELESS_REPLIES]")) {
+          // Non-OpenAI models emit agentMessage items without a `phase` field.
+          send({
+            method: "item/started",
+            params: { threadId, turnId, item: { id: "a", type: "agentMessage" } },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "a", delta: "Checking the files" },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "a", type: "agentMessage", text: "Checking the files" },
+            },
+          });
+          send({
+            method: "item/started",
+            params: { threadId, turnId, item: { id: "b", type: "agentMessage" } },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "b", delta: "Here is the long answer" },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "b", type: "agentMessage", text: "Here is the long answer" },
+            },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "c", type: "agentMessage", text: "Checking the files" },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:FINAL_ANSWER_RETRY_DEDUP]")) {
+          // First tagged final_answer streams and completes.
+          send({
+            method: "item/started",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f1", type: "agentMessage", phase: "final_answer" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "f1", delta: "Done." },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f1", type: "agentMessage", phase: "final_answer", text: "Done." },
+            },
+          });
+          // Duplicate tagged final_answer retry must be suppressed.
+          send({
+            method: "item/started",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f2", type: "agentMessage", phase: "final_answer" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "f2", delta: "Done." },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f2", type: "agentMessage", phase: "final_answer", text: "Done." },
+            },
+          });
+          // Distinct tagged final_answer must be kept and flushed on completion.
+          send({
+            method: "item/started",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f3", type: "agentMessage", phase: "final_answer" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "f3", delta: "Updated." },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f3", type: "agentMessage", phase: "final_answer", text: "Updated." },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        const stalledMatch = /\[SCENARIO:STALLED_429:([a-z-]+)\]/.exec(promptText);
+        if (stalledMatch) {
+          const variant = stalledMatch[1];
+          if (variant === "expired-snapshot") {
+            send({
+              method: "account/rateLimits/updated",
+              params: {
+                rateLimits: {
+                  limitId: "codex",
+                  primary: { usedPercent: 100, resetsAt: 300, windowDurationMins: 300 },
+                },
+              },
+            });
+          }
+          const code =
+            variant === "retry-exhaustion"
+              ? "responseTooManyFailedAttempts"
+              : "responseStreamDisconnected";
+          const details =
+            variant === "quota-message"
+              ? "You’ve hit your usage limit. Try again later."
+              : "exceeded retry limit, last status: 429 Too Many Requests";
+          send({
+            method: "error",
+            params: {
+              threadId,
+              turnId,
+              willRetry: true,
+              error: {
+                message: "Reconnecting... 1/5",
+                additionalDetails: details,
+                codexErrorInfo: { [code]: { httpStatusCode: 429 } },
+              },
+            },
+          });
+          // Stay stalled until the driver's retry watchdog interrupts and fails the turn.
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:LATE_USAGE_DEDUP]")) {
+          // Restored previous turn seeds baseline.
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId: "prev_turn",
+              tokenUsage: {
+                total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+                last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          // Current turn response 1 -> delta (40, 20, 5)
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId,
+              tokenUsage: {
+                total: { inputTokens: 140, cachedInputTokens: 60, outputTokens: 25, reasoningOutputTokens: 0 },
+                last: { inputTokens: 30, cachedInputTokens: 15, outputTokens: 4, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          // Late duplicate snapshot from previous turn (regressed total) MUST NOT reset baseline!
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId: "prev_turn",
+              tokenUsage: {
+                total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+                last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          // Current turn response 2 -> delta (30, 15, 4); total for turn = (70, 35, 9)
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId,
+              tokenUsage: {
+                total: { inputTokens: 170, cachedInputTokens: 75, outputTokens: 29, reasoningOutputTokens: 0 },
+                last: { inputTokens: 30, cachedInputTokens: 15, outputTokens: 4, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:HOOK_WARNING_ANSI]")) {
+          send({
+            method: "hook/completed",
+            params: {
+              threadId,
+              turnId,
+              run: {
+                id: "stop:0:/home/me/.codex/hooks.json",
+                eventName: "stop",
+                source: "user",
+                status: "completed",
+                entries: [
+                  {
+                    kind: "warning",
+                    text: "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b[1mmain*\u001b[0m +25 -1 ?3",
+                  },
+                ],
+              },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:MODEL_SETTINGS_UPDATE]")) {
+          send({
+            method: "thread/settings/updated",
+            params: {
+              threadId,
+              threadSettings: { model: "gpt-6-luna", effort: "medium" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_m1", delta: `TURN_MODEL:${params.model || "NONE"}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:ECHO_TURN_MODEL]")) {
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_m2", delta: `TURN_MODEL:${params.model || "NONE"}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
           return;
         }
 
@@ -615,8 +967,37 @@ rl.on("line", (line) => {
         send({ id, error: { code: -32000, message: "Turn not active" } });
         return;
       }
+      if (state.steerMode === "reject") {
+        send({ id, error: { code: -32000, message: "Steer rejected" } });
+        return;
+      }
       const steeredText = params.input?.[0]?.text || "";
       state.steers.push(steeredText);
+      if (state.steerMode === "record") {
+        send({
+          method: "item/started",
+          params: {
+            threadId: state.threadId,
+            turnId: state.turnId,
+            item: {
+              id: `um_steer_${state.steers.length}`,
+              type: "userMessage",
+              clientId: params.clientUserMessageId,
+            },
+          },
+        });
+        send({ id, result: { ok: true } });
+        return;
+      }
+      if (state.steerMode === "unread") {
+        send({ id, result: { ok: true } });
+        return;
+      }
+      if (state.steerMode === "crash") {
+        send({ id, result: { ok: true } });
+        setTimeout(() => process.exit(1), 20);
+        return;
+      }
       send({ id, result: { ok: true } });
       send({
         method: "item/agentMessage/delta",
