@@ -53,7 +53,7 @@ from the workflow's commit, then builds in parallel:
 | Android APK | `ubuntu-latest` | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_ALIAS` |
 | desktop Linux | `ubuntu-latest` (x64), `ubuntu-24.04-arm` (arm64) | — |
 | desktop macOS | `macos-latest` | `MAC_CERT_P12_BASE64` + `MAC_CERT_PASSWORD` (Developer ID .p12, imported into a temporary keychain); notarization with the App Store Connect key `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` |
-| desktop Windows | `windows-latest`, environment `release` | Azure Artifact Signing through OIDC: `azure/login` with variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then signtool with the `Microsoft.ArtifactSigning.Client` dlib (version and SHA-256 pinned in the workflow) and variables `WIN_SIGN_ENDPOINT`, `WIN_SIGN_ACCOUNT`, `WIN_SIGN_PROFILE`, `WIN_SIGN_PUBLISHER` |
+| desktop Windows | `windows-2022` (node-gyp does not detect the Visual Studio 2026 on `windows-latest`), environment `release` | Azure Artifact Signing through OIDC: `azure/login` with variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then signtool with the `Microsoft.ArtifactSigning.Client` dlib (version and SHA-256 pinned in the workflow) and variables `WIN_SIGN_ENDPOINT`, `WIN_SIGN_ACCOUNT`, `WIN_SIGN_PROFILE`, `WIN_SIGN_PUBLISHER` |
 
 Only when every build succeeds, `publish` drafts the GitHub release with notes and all assets
 plus `SHA256SUMS`, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:latest`, publishes the

@@ -5,7 +5,7 @@ name: Build release artifacts
 #
 #   server + Calls + push-proxy   boat-large           tarballs
 #   desktop macOS                 macos-latest         Developer ID + notarization
-#   desktop Windows               windows-latest       Azure Artifact (Trusted) Signing via OIDC
+#   desktop Windows               windows-2022         Azure Artifact (Trusted) Signing via OIDC
 #   desktop Linux                 ubuntu x64 / arm64   unsigned packages
 #   Android APK                   ubuntu-latest        release keystore
 #
@@ -226,7 +226,9 @@ jobs:
 
   desktop-win:
     name: Desktop Windows
-    runs-on: windows-latest
+    # windows-latest ships Visual Studio 2026, which node-gyp 11 cannot detect, so native
+    # modules (cf-prefs) fail to build. windows-2022 has Visual Studio 2022.
+    runs-on: windows-2022
     timeout-minutes: 90
     environment: release
     permissions:
