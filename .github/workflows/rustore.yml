@@ -4,8 +4,9 @@ name: RuStore
 # to RuStore through the RuStore Public API (release/rustore-publish.mjs).
 #
 # - Stable GitHub release published: build the release commit, upload a new RuStore draft and
-#   send it to moderation with publishType MANUAL, so the version goes live only after someone
-#   presses "Publish" in RuStore Console once moderation passes.
+#   send it to moderation with publishType INSTANTLY, so the version goes live as soon as
+#   moderation passes. Set the variable RUSTORE_PUBLISH_TYPE=MANUAL to press "Publish" in
+#   RuStore Console yourself instead.
 # - Manual run (Actions -> RuStore -> Run workflow):
 #     check   authenticate and list RuStore versions (no build)
 #     build   build and verify the APK, keep it as a workflow artifact
@@ -20,6 +21,7 @@ name: RuStore
 #   ANDROID_KEYSTORE_PASS, ANDROID_KEY_ALIAS release keystore password and alias
 # Repository variable:
 #   RUSTORE_PROJECT_ID                       RuStore Push project id baked into the APK
+#   RUSTORE_PUBLISH_TYPE (optional)          INSTANTLY (default) or MANUAL
 #
 # Pause automatic uploads: gh variable set PAUSE_RUSTORE -b true
 
@@ -258,13 +260,14 @@ jobs:
           APK: ${{ steps.build.outputs.apk }}
           INPUT_WHATS_NEW: ${{ inputs.whats_new }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          PUBLISH_TYPE: ${{ vars.RUSTORE_PUBLISH_TYPE || 'INSTANTLY' }}
         run: |
           set -euo pipefail
           whats_new=$INPUT_WHATS_NEW
           if [[ -z $whats_new && -n $TAG ]]; then
             whats_new="Bettermost ${TAG#v}: исправления и улучшения."
           fi
-          args=(upload "$APK")
+          args=(upload "$APK" --publish-type "$PUBLISH_TYPE")
           [[ $ACTION == submit ]] && args+=(--submit)
           [[ -n $whats_new ]] && args+=("--whats-new=$whats_new")
           status=0
