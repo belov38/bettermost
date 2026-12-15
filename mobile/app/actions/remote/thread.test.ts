@@ -344,6 +344,9 @@ describe('thread remote actions', () => {
             harnessStore.setRunDetail(serverUrl, detail);
             harnessStore.setRunDetail(serverUrl, {...detail, run: {...detail.run, id: 'finished', status: 'completed'}});
             harnessStore.setRunDetail(serverUrl, {...detail, run: {...detail.run, id: 'other', agent_thread_id: 'unrelated'}});
+            const deleted = {...thread, id: 'deleted'};
+            harnessStore.setRunDetail(serverUrl, {...detail, thread: deleted, run: {...detail.run, id: 'stale', agent_thread_id: deleted.id}});
+            harnessStore.removeThread(serverUrl, deleted.id);
             jest.mocked(mockClient.getHarnessRun).mockResolvedValueOnce({...detail, requests: [request]});
             const open = jest.spyOn(localThread, 'switchToThread').mockResolvedValue({});
             try {

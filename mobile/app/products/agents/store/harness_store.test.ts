@@ -171,6 +171,19 @@ describe('harnessStore', () => {
         expect(harnessStore.getState(SERVER_A).threadsById.th1).toBeUndefined();
     });
 
+    it('rejects late snapshots of an uncached deleted chat only for its server session', () => {
+        harnessStore.removeThread(SERVER_A, sampleThread.id);
+        harnessStore.setThreads(SERVER_A, [sampleThread]);
+        harnessStore.upsertThread(SERVER_A, sampleThread);
+        expect(harnessStore.getState(SERVER_A).threadsById.th1).toBeUndefined();
+
+        harnessStore.upsertThread(SERVER_B, sampleThread);
+        expect(harnessStore.getState(SERVER_B).threadsById.th1).toBe(sampleThread);
+        harnessStore.removeServer(SERVER_A);
+        harnessStore.setThreads(SERVER_A, [sampleThread]);
+        expect(harnessStore.getState(SERVER_A).threadsById.th1).toBe(sampleThread);
+    });
+
     it('keeps a resolved decision when a stale run or request arrives late', () => {
         const approved = {...sampleRequest, status: 'approved' as const, resolved_at: 4000};
         harnessStore.upsertRuntimeRequest(SERVER_A, approved);

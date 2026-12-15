@@ -31,6 +31,7 @@ export type AgentHarnessServerState = {
     secretKeys: string[];
     secretsSupported: boolean;
     threadsById: Record<string, AgentThread>;
+    deletedThreadIds: ReadonlySet<string>;
     runDetailsByRunId: Record<string, AgentRunDetail>;
     runtimeRequestsById: Record<string, AgentRuntimeRequest>;
     schedulesById: Record<string, AgentSchedule>;
@@ -48,6 +49,7 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     secretKeys: [],
     secretsSupported: true,
     threadsById: {},
+    deletedThreadIds: new Set<string>(),
     runDetailsByRunId: {},
     runtimeRequestsById: {},
     schedulesById: {},
@@ -166,7 +168,7 @@ class HarnessStoreSingleton {
         const current = subject.value;
         const nextThreads = {...current.threadsById};
         for (const thread of threads) {
-            if (!thread?.id) {
+            if (!thread?.id || current.deletedThreadIds.has(thread.id)) {
                 continue;
             }
 
@@ -190,6 +192,9 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
+        if (current.deletedThreadIds.has(thread.id)) {
+            return;
+        }
         subject.next({
             ...current,
             threadsById: {
@@ -205,13 +210,17 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
-        if (!(threadId in current.threadsById)) {
+
+        // A notification can open a conversation before the inbox has cached it.
+        // Keep only its ID until logout so late responses cannot restore it.
+        if (current.deletedThreadIds.has(threadId)) {
             return;
         }
         const nextThreads = {...current.threadsById};
         delete nextThreads[threadId];
         subject.next({
             ...current,
+            deletedThreadIds: new Set(current.deletedThreadIds).add(threadId),
             threadsById: nextThreads,
         });
     };

@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {combineLatest, distinctUntilChanged, endWith, from, map, type Observable, of as of$, startWith, switchMap} from 'rxjs';
+import {combineLatest, distinctUntilChanged, endWith, from, map, type Observable, of as of$, startWith, switchMap, takeWhile} from 'rxjs';
 
 import {fetchHarnessRunDetail, lookupHarnessThread} from '@agents/actions/remote/harness';
 import {observeIsAgentHarnessEnabled, observeSystemAgentBotUserId} from '@agents/queries/harness';
@@ -36,11 +36,7 @@ export function observeAgentConversation(database: Database, serverUrl: string, 
 function observeOwnedThread(database: Database, serverUrl: string, rootId: string, dm: Pick<ChannelModel, 'id' | 'name'>, userId: string) {
     const matches = (t: AgentThread) => t.root_post_id === rootId && t.channel_id === dm.id && t.owner_user_id === userId && !t.delete_at;
 
-    const lookup = (id?: string) => {
-        if (!id) {
-            return of$(undefined);
-        }
-
+    const lookup = (id: string) => {
         return from(lookupHarnessThread(serverUrl, id)).pipe(
             map((detail) => {
                 if (detail?.thread?.id !== id || !matches(detail.thread)) {
@@ -53,8 +49,23 @@ function observeOwnedThread(database: Database, serverUrl: string, rootId: strin
         );
     };
 
-    return harnessStore.observeState(serverUrl).pipe(
-        map((state) => state.threadsById),
+    const state = harnessStore.observeState(serverUrl);
+    const observeLookup = (id?: string) => {
+        if (!id) {
+            return of$(undefined);
+        }
+
+        // A deletion invalidates both a pending lookup and an already visible result.
+        return state.pipe(
+            map((value) => value.deletedThreadIds.has(id)),
+            distinctUntilChanged(),
+            takeWhile((deleted) => !deleted, true),
+            switchMap((deleted) => (deleted ? of$(undefined) : lookup(id))),
+        );
+    };
+
+    return state.pipe(
+        map((value) => value.threadsById),
         distinctUntilChanged(),
         map((threads) => Object.values(threads).find(matches)),
         distinctUntilChanged(),
@@ -67,7 +78,7 @@ function observeOwnedThread(database: Database, serverUrl: string, rootId: strin
             }
 
             // Notifications can open the thread before the inbox has been loaded.
-            return observeConversationId(database, rootId, dm, userId).pipe(switchMap(lookup));
+            return observeConversationId(database, rootId, dm, userId).pipe(switchMap(observeLookup));
         }),
     );
 }

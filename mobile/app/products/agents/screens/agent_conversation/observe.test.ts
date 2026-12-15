@@ -115,6 +115,33 @@ describe('agent conversation routing', () => {
         subscription.unsubscribe();
     });
 
+    it('ignores a late notification lookup after deletion, including its approval hints', async () => {
+        mockReplies('bot');
+        harnessStore.setRunDetail(serverUrl, cachedRun);
+        getHarnessThread.mockResolvedValueOnce({thread, pending_requests: [request]});
+        const updates = jest.fn();
+        const subscription = observeAgentConversation(database, serverUrl, 'root', of$(channel)).subscribe(updates);
+        expect(getHarnessThread).toHaveBeenCalledWith(thread.id);
+        harnessStore.handleThreadUpdated(serverUrl, {thread, action: 'deleted'});
+        await new Promise(setImmediate);
+        subscription.unsubscribe();
+        expect(updates.mock.calls).toEqual([[undefined]]);
+        expect(getHarnessRun).not.toHaveBeenCalled();
+    });
+
+    it('clears a visible notification conversation only when that conversation is deleted', async () => {
+        mockReplies('bot');
+        const updates = jest.fn();
+        const subscription = observeAgentConversation(database, serverUrl, 'root', of$(channel)).subscribe(updates);
+        await new Promise(setImmediate);
+        harnessStore.removeThread(serverUrl, 'other');
+        expect(updates).toHaveBeenLastCalledWith(thread);
+        harnessStore.handleThreadUpdated(serverUrl, {thread, action: 'deleted'});
+        subscription.unsubscribe();
+        expect(updates).toHaveBeenLastCalledWith(undefined);
+        expect(getHarnessThread).toHaveBeenCalledTimes(1);
+    });
+
     it('drops an in-flight notification lookup when the server session ends', async () => {
         mockReplies('bot');
         const updates = jest.fn();

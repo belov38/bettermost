@@ -28,9 +28,10 @@ export async function refreshNotifiedAgentRuns(serverUrl: string, database: Data
         return;
     }
 
+    const current = harnessStore.getState(serverUrl);
     for (const {run, thread} of candidates) {
-        const chat = threadsById[run.agent_thread_id] ?? thread;
-        if (chat?.owner_user_id === userId) {
+        const chat = current.threadsById[run.agent_thread_id] ?? thread;
+        if (chat?.owner_user_id === userId && !current.deletedThreadIds.has(run.agent_thread_id)) {
             fetchHarnessRunDetail(serverUrl, run.id);
         }
     }
