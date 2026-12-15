@@ -2,7 +2,7 @@
 
 ## Channels
 
-- **nightly** — `.github/workflows/nightly.yml`, daily at 02:17 UTC or on demand. Takes the newest
+- **nightly** — `.github/workflows/nightly.yml`, daily at 02:17 UTC or on demand (run it from `main`; other refs are refused). Takes the newest
   commit on `main` with a green `CI Gate`; if it has no nightly yet, tags it
   `vX.Y.Z-nightly.YYYYMMDD.<run>` (next patch after the last stable tag), builds every
   artifact a stable release has (same `build-release-artifacts.yml`: server, Calls, push-proxy,

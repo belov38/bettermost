@@ -153,6 +153,12 @@ def ai_notes(title, items):
     allowed_urls = {i["url"] for i in items}
     cited = set(re.findall(r"#(\d+)", text))
     urls = set(re.findall(r"https?://[^\s)\]>]+", text))
+    # Every link destination, relative ones included: inline [x](dest), autolinks <dest> and
+    # reference definitions [x]: dest. Only the given PR URLs may appear.
+    urls |= set(re.findall(r"\]\(\s*<?([^\s)>]*)", text))
+    urls |= set(re.findall(r"<([a-zA-Z][\w+.-]*:[^\s>]*)>", text))
+    urls |= set(re.findall(r"^\s*\[[^\]]+\]:\s*<?(\S+?)>?\s*$", text, re.M))
+    urls |= set(re.findall(r"""(?:href|src)\s*=\s*["']?([^"'\s>]+)""", text, re.I))
     problems = []
     if not text.startswith("## Highlights") or "## Changes" not in text:
         problems.append("missing sections")
