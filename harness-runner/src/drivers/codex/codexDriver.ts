@@ -1138,11 +1138,6 @@ export class CodexDriver implements HarnessDriver {
     this.threadsWithMcp.clear();
     void exitedHandle.stop(500).catch(() => {});
 
-    for (const pending of this.pendingRequests.values()) {
-      pending.reject(error);
-    }
-    this.pendingRequests.clear();
-
     const orphanedTurns = [...this.activeTurnsByRunId.values()];
     for (const ctx of orphanedTurns) {
       this.finalizeTurn(ctx, {
@@ -1157,6 +1152,11 @@ export class CodexDriver implements HarnessDriver {
         },
       });
     }
+
+    for (const pending of this.pendingRequests.values()) {
+      pending.reject(error);
+    }
+    this.pendingRequests.clear();
   }
 
   private extractVersionFromInitialize(): string | undefined {
@@ -1955,6 +1955,22 @@ export class CodexDriver implements HarnessDriver {
     for (const [key, pending] of [...this.pendingRequests.entries()]) {
       if (pending.runId === ctx.runId) {
         this.pendingRequests.delete(key);
+        this.emit({
+          kind: "request.expired",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+          ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+          data: {
+            native_request_id: pending.nativeRequestId,
+            reason:
+              terminalEvent.kind === "run.interrupted"
+                ? "turn_interrupted"
+                : terminalEvent.kind === "run.failed"
+                  ? "turn_failed"
+                  : "turn_ended",
+          },
+        });
         pending.reject(
           new Error(`Turn ${ctx.runId} ended before request ${pending.nativeRequestId} was resolved`),
         );
