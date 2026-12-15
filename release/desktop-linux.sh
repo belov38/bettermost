@@ -5,7 +5,7 @@
 # ARCHS limits the build (default "x64 arm64"); CI builds each on a runner of that arch.
 . "$(dirname "$0")/lib.sh"
 node=$(sed 's/^v//' "$ROOT/desktop/.nvmrc")
-src=$(mktemp -t bm-desktop-src).tar
+src=$(mktemp "${TMPDIR:-/tmp}/bm-desktop-src.XXXXXX")
 git -C "$ROOT" archive --format=tar "$VERSION" desktop > "$src"
 trap 'rm -f "$src"' EXIT
 for arch in ${ARCHS:-x64 arm64}; do
