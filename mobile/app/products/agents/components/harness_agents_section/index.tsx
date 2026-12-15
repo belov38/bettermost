@@ -7,7 +7,7 @@ import {Pressable, Text, View} from 'react-native';
 
 import {fetchAndSwitchToThread} from '@actions/remote/thread';
 import {fetchHarnessThreads} from '@agents/actions/remote/harness';
-import AgentProviderIcon from '@agents/components/agent_provider_icon';
+import AgentProviderIcon, {formatDriverLabel} from '@agents/components/agent_provider_icon';
 import {goToAgentThreadsList} from '@agents/screens/navigation';
 import {useHarnessState} from '@agents/store/harness_store';
 import {ROW_HEIGHT} from '@components/channel_item/channel_item';
@@ -29,23 +29,6 @@ const ACTIVE_THREAD_STATUSES = new Set<string>([
     'waiting_approval',
     'waiting_input',
 ]);
-
-function formatDriverLabel(driverKind?: string): string {
-    switch ((driverKind || '').toLowerCase()) {
-        case 'codex':
-            return 'Codex';
-        case 'claude':
-            return 'Claude';
-        case 'opencode':
-            return 'OpenCode';
-        case 'antigravity':
-            return 'Antigravity';
-        case 'acp':
-            return 'ACP';
-        default:
-            return '';
-    }
-}
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     section: {

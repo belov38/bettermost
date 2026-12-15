@@ -9,6 +9,7 @@ import {removeDuplicatesModels} from '@helpers/database';
 import PushNotifications from '@init/push_notifications';
 import AppsManager from '@managers/apps_manager';
 import NetworkManager from '@managers/network_manager';
+import {getChannelById} from '@queries/servers/channel';
 import {getPostById} from '@queries/servers/post';
 import {getConfigValue, getCurrentChannelId, getCurrentTeamId} from '@queries/servers/system';
 import {getIsCRTEnabled, getThreadById, getTeamThreadsSyncData} from '@queries/servers/thread';
@@ -19,6 +20,7 @@ import {logDebug, logError} from '@utils/log';
 import {showThreadFollowingSnackbar} from '@utils/snack_bar';
 import {getThreadsListEdges} from '@utils/thread';
 
+import {fetchMyChannel} from './channel';
 import {fetchChannelAttributeValues} from './classification';
 import {forceLogoutIfNecessary} from './session';
 
@@ -48,8 +50,17 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
         return {error: `${serverUrl} database not found`};
     }
 
-    // Load thread before we open to the thread modal
-    fetchPostThread(serverUrl, rootId, undefined, false, groupLabel);
+    // A new agent chat can arrive before its root post and DM reach the local database.
+    // Keep the background refresh for cached threads, but switchToThread needs both records.
+    const loading = fetchPostThread(serverUrl, rootId, undefined, false, groupLabel);
+    let threadPost = await getPostById(database, rootId);
+    if (!threadPost) {
+        const result = await loading;
+        threadPost = await getPostById(database, rootId);
+        if (!threadPost && result.error) {
+            return {error: getFullErrorMessage(result.error)};
+        }
+    }
 
     // The thread screen renders the channel banner, and a thread can be opened
     // without ever entering its channel — from a notification, or by restoring the
@@ -57,8 +68,13 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
     // paths, so the values it would have fetched are requested here too. The fetch
     // dedupes per channel, so the common case of opening a thread from its own
     // channel costs nothing.
-    const threadPost = await getPostById(database, rootId);
     if (threadPost?.channelId) {
+        if (!await getChannelById(database, threadPost.channelId)) {
+            const channel = await fetchMyChannel(serverUrl, '', threadPost.channelId, false, groupLabel);
+            if (channel.error) {
+                return {error: getFullErrorMessage(channel.error)};
+            }
+        }
         fetchChannelAttributeValues(serverUrl, threadPost.channelId);
     }
 

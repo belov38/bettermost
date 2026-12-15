@@ -1,22 +1,41 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {fireEvent, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, waitFor} from '@testing-library/react-native';
 import React from 'react';
 
 import {fetchAndSwitchToThread} from '@actions/remote/thread';
 import {
+    archiveHarnessThread,
     createHarnessThread,
     fetchHarnessProviders,
     fetchHarnessThreads,
+    unarchiveHarnessThread,
 } from '@agents/actions/remote/harness';
 import {goToAgentEnvironment} from '@agents/screens/navigation';
 import harnessStore from '@agents/store/harness_store';
-import {renderWithIntlAndTheme} from '@test/intl-test-helper';
+import DatabaseManager from '@database/manager';
+import {bottomSheet, dismissBottomSheet, navigateBack} from '@screens/navigation';
+import {renderWithEverything} from '@test/intl-test-helper';
 
 import HarnessThreadsListView from './harness_threads_list';
 
 import type {AgentProviderInstance, AgentThread} from '@agents/types';
+
+jest.mock('react-native-gesture-handler/ReanimatedSwipeable', () => {
+    return function MockSwipeable({children, renderRightActions}: {children: React.ReactNode; renderRightActions: () => React.ReactNode}) {
+        return (
+            <>
+                {children}
+                {renderRightActions()}
+            </>
+        );
+    };
+});
+
+jest.mock('@gorhom/bottom-sheet', () => ({
+    BottomSheetScrollView: require('react-native').ScrollView,
+}));
 
 jest.mock('expo-router', () => ({
     useLocalSearchParams: () => ({}),
@@ -31,6 +50,8 @@ jest.mock('@actions/remote/thread', () => ({
 }));
 
 jest.mock('@agents/actions/remote/harness', () => ({
+    archiveHarnessThread: jest.fn().mockResolvedValue({}),
+    unarchiveHarnessThread: jest.fn().mockResolvedValue({}),
     createHarnessThread: jest.fn(),
     fetchHarnessProviders: jest.fn().mockResolvedValue({data: []}),
     fetchHarnessThreads: jest.fn().mockResolvedValue({data: []}),
@@ -43,6 +64,8 @@ jest.mock('@agents/screens/navigation', () => ({
 
 jest.mock('@screens/navigation', () => ({
     navigateBack: jest.fn(),
+    bottomSheet: jest.fn(),
+    dismissBottomSheet: jest.fn(),
 }));
 
 const SERVER_URL = 'https://chat.bettermost.org';
@@ -99,65 +122,155 @@ function makeThread(overrides: Partial<AgentThread> = {}): AgentThread {
 }
 
 describe('HarnessThreadsListView', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+        await DatabaseManager.init([SERVER_URL]);
         jest.clearAllMocks();
+        jest.mocked(createHarnessThread).mockReset();
         harnessStore.removeServer(SERVER_URL);
     });
 
-    test('renders active harness threads and creates a new thread with selected provider', async () => {
-        harnessStore.setProviders(SERVER_URL, [
-            {
-                id: 'prov-codex',
-                environment_id: 'env-1',
-                driver_kind: 'codex',
-                instance_key: 'codex',
-                display_name: 'Codex',
-                enabled: true,
-                status: 'ready',
-                auth_status: 'authenticated',
-                capabilities: {
-                    supports_steer: true,
-                    supports_interrupt: true,
-                    supports_plan_mode: true,
-                    supports_approvals: true,
-                    supports_user_input: true,
-                    supports_reasoning: true,
-                    supports_resume: true,
-                    supports_attachments: true,
-                },
-                models: [{id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol'}],
-                update_at: 1000,
-            },
-        ]);
-        harnessStore.setThreads(SERVER_URL, [
-            makeThread({id: 'th-1', title: 'Sales Dashboard Example', root_post_id: 'root-1'}),
-        ]);
-        (createHarnessThread as jest.Mock).mockResolvedValue({
-            data: makeThread({id: 'th-new', title: 'New Chat', root_post_id: 'root-new'}),
+    afterEach(async () => {
+        await act(async () => {
+            await DatabaseManager.destroyServerDatabase(SERVER_URL);
         });
+    });
 
-        const {getAllByTestId, getByTestId, getByText} = renderWithIntlAndTheme(
-            <HarnessThreadsListView initialOpenComposer={true}/>,
+    function renderScreen(initialOpenComposer = false, locale = 'en') {
+        const {database} = DatabaseManager.getServerDatabaseAndOperator(SERVER_URL);
+        return renderWithEverything(
+            <HarnessThreadsListView initialOpenComposer={initialOpenComposer}/>,
+            {database, locale},
         );
+    }
 
-        await waitFor(() => {
-            expect(fetchHarnessThreads).toHaveBeenCalledWith(SERVER_URL, false);
-            expect(fetchHarnessProviders).toHaveBeenCalledWith(SERVER_URL);
+    test('shows the inbox and opens a separate composer with no picker for one provider', async () => {
+        harnessStore.setProviders(SERVER_URL, [makeProvider()]);
+        harnessStore.setThreads(SERVER_URL, [makeThread()]);
+        jest.mocked(createHarnessThread).mockResolvedValue({
+            data: makeThread({id: 'th-new', root_post_id: 'root-new'}),
         });
 
-        expect(getByText('Sales Dashboard Example')).toBeTruthy();
-        expect(getAllByTestId('agent_provider_icon.codex')).toHaveLength(2);
+        const {getByTestId, queryByTestId, getByText} = renderScreen();
+        expect(getByText('Sales Dashboard Example')).toBeOnTheScreen();
+        expect(queryByTestId('agent_threads_list.prompt_input')).toBeNull();
+        expect(fetchHarnessProviders).not.toHaveBeenCalled();
+        fireEvent.press(getByTestId('agent_threads_list.new_chat_button'));
+        expect(queryByTestId('agent_threads_list.flat_list')).toBeNull();
+        expect(queryByTestId('agent_threads_list.provider_picker')).toBeNull();
+        expect(getByText('Codex')).toBeOnTheScreen();
+        const send = getByTestId('agent_threads_list.start_chat_button');
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), '  ');
+        expect(send).toBeDisabled();
+        expect(createHarnessThread).not.toHaveBeenCalled();
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), '  Build a KPI chart  ');
+        await act(async () => {
+            fireEvent.press(send);
+        });
+        expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-new', false);
+        expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
+            driver_kind: 'codex',
+            provider_instance_id: 'prov-codex',
+            initial_prompt: 'Build a KPI chart',
+        });
+        expect(queryByTestId('agent_threads_list.new_chat_composer')).toBeNull();
+    });
 
-        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Build a KPI chart');
+    test('uses Russian labels throughout the inbox and first message', async () => {
+        harnessStore.setProviders(SERVER_URL, [makeProvider()]);
+        harnessStore.setThreads(SERVER_URL, [makeThread()]);
+        const {getByText, getByLabelText, getByPlaceholderText} = renderScreen(false, 'ru');
+        expect(getByText('Агенты')).toBeOnTheScreen();
+        expect(getByText('Активные')).toBeOnTheScreen();
+        expect(getByText('Архив')).toBeOnTheScreen();
+        await act(async () => {
+            fireEvent.press(getByLabelText('Новый чат'));
+        });
+        expect(getByText('Чем могу помочь?')).toBeOnTheScreen();
+        expect(getByPlaceholderText('Напишите сообщение…')).toBeOnTheScreen();
+        expect(getByLabelText('Отправить')).toBeDisabled();
+    });
+
+    test('chooses an eligible provider in the sheet, remembers it and keeps the prompt on failure', async () => {
+        harnessStore.setProviders(SERVER_URL, [
+            makeProvider(),
+            makeProvider({id: 'work', display_name: 'Work Claude', driver_kind: 'claude'}),
+            makeProvider({id: 'disabled', driver_kind: 'opencode', enabled: false}),
+        ]);
+        jest.mocked(createHarnessThread).mockResolvedValueOnce({error: 'Offline'});
+        const {getByTestId, queryByTestId, findByText, rerender} = renderScreen(true);
+        fireEvent.press(getByTestId('agent_threads_list.provider_picker'));
+        const [renderSheet] = jest.mocked(bottomSheet).mock.calls[0];
+        rerender(
+            <>
+                <HarnessThreadsListView initialOpenComposer={true}/>
+                {renderSheet()}
+            </>,
+        );
+        expect(queryByTestId('agent_threads_list.driver.opencode')).toBeNull();
+        fireEvent.press(getByTestId('agent_threads_list.driver.claude'));
+        expect(dismissBottomSheet).toHaveBeenCalled();
+        rerender(<HarnessThreadsListView initialOpenComposer={true}/>);
+        expect(await findByText('Work Claude')).toBeOnTheScreen();
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Hello');
         fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
-
-        await waitFor(() => {
-            expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
-                driver_kind: 'codex',
-                initial_prompt: 'Build a KPI chart',
-            });
-            expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-new', false);
+        expect(await findByText('Offline')).toBeOnTheScreen();
+        expect(getByTestId('agent_threads_list.prompt_input')).toHaveDisplayValue('Hello');
+        expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
+            driver_kind: 'claude', provider_instance_id: 'work', initial_prompt: 'Hello',
         });
+        expect(fetchAndSwitchToThread).not.toHaveBeenCalled();
+        jest.mocked(createHarnessThread).mockResolvedValueOnce({data: makeThread()});
+        await act(async () => {
+            fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        });
+        expect(fetchAndSwitchToThread).toHaveBeenCalledTimes(1);
+        expect(createHarnessThread).toHaveBeenCalledTimes(2);
+        fireEvent.press(getByTestId('agent_threads_list.new_chat_button'));
+        expect(await findByText('Work Claude')).toBeOnTheScreen();
+        await act(async () => {
+            fireEvent.press(getByTestId('agent_threads_list.back_button'));
+        });
+        expect(navigateBack).not.toHaveBeenCalled();
+        expect(getByTestId('agent_threads_list.flat_list')).toBeOnTheScreen();
+    });
+
+    test('opens existing chats and supports archive and restore on the matching tabs', async () => {
+        harnessStore.setThreads(SERVER_URL, [makeThread(), makeThread({id: 'old', title: 'Older', archived_at: 2000})]);
+        const {getByTestId, queryByText, getByText} = renderScreen();
+        expect(queryByText('Older')).toBeNull();
+        fireEvent.press(getByText('Sales Dashboard Example'));
+        expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-1', false);
+        fireEvent.press(getByTestId('agent_threads_list.archive.th-1'));
+        expect(archiveHarnessThread).toHaveBeenCalledWith(SERVER_URL, 'th-1');
+        fireEvent.press(getByTestId('agent_threads_list.filter.archived'));
+        expect(queryByText('Sales Dashboard Example')).toBeNull();
+        expect(fetchHarnessThreads).toHaveBeenCalledWith(SERVER_URL, true);
+        fireEvent.press(getByTestId('agent_threads_list.archive.old'));
+        expect(unarchiveHarnessThread).toHaveBeenCalledWith(SERVER_URL, 'old');
+        fireEvent.press(getByTestId('agent_threads_list.new_chat_button'));
+        await act(async () => {
+            fireEvent.press(getByTestId('agent_threads_list.back_button'));
+        });
+        expect(getByText('Older')).toBeOnTheScreen();
+        expect(navigateBack).not.toHaveBeenCalled();
+    });
+
+    test('does not submit twice or reopen a chat after going back during a pending send', async () => {
+        harnessStore.setProviders(SERVER_URL, [makeProvider()]);
+        let finish!: (result: {data: AgentThread}) => void;
+        jest.mocked(createHarnessThread).mockImplementationOnce(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const {getByTestId} = renderScreen();
+        fireEvent.press(getByTestId('agent_threads_list.new_chat_button'));
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Hello');
+        const send = getByTestId('agent_threads_list.start_chat_button');
+        fireEvent.press(send);
+        fireEvent.press(send);
+        expect(createHarnessThread).toHaveBeenCalledTimes(1);
+        fireEvent.press(getByTestId('agent_threads_list.back_button'));
+        await act(async () => finish({data: makeThread()}));
+        expect(fetchAndSwitchToThread).not.toHaveBeenCalled();
     });
 
     test('selects custom-endpoint Codex (auth_status=unknown, auth_required=false) and hides unauthenticated harnesses', async () => {
@@ -203,27 +316,26 @@ describe('HarnessThreadsListView', () => {
             data: makeThread({id: 'th-custom', title: 'Custom Codex Chat', root_post_id: 'root-custom'}),
         });
 
-        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
-            <HarnessThreadsListView initialOpenComposer={true}/>,
-        );
+        const {getByTestId, queryByTestId} = renderScreen(true);
 
         await waitFor(() => {
             expect(fetchHarnessProviders).toHaveBeenCalledWith(SERVER_URL);
         });
 
-        expect(getByTestId('agent_threads_list.driver.codex')).toBeTruthy();
+        expect(queryByTestId('agent_threads_list.provider_picker')).toBeNull();
         expect(queryByTestId('agent_threads_list.driver.antigravity')).toBeNull();
         expect(queryByTestId('agent_threads_list.driver.claude')).toBeNull();
         expect(queryByTestId('agent_threads_list.driver.opencode')).toBeNull();
 
         fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Run custom endpoint');
-        fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        await act(async () => {
+            fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        });
 
-        await waitFor(() => {
-            expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
-                driver_kind: 'codex',
-                initial_prompt: 'Run custom endpoint',
-            });
+        expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
+            driver_kind: 'codex',
+            provider_instance_id: 'prov-codex',
+            initial_prompt: 'Run custom endpoint',
         });
     });
 
@@ -254,9 +366,7 @@ describe('HarnessThreadsListView', () => {
             }),
         ]);
 
-        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
-            <HarnessThreadsListView initialOpenComposer={true}/>,
-        );
+        const {getByTestId, queryByTestId} = renderScreen(true);
 
         await waitFor(() => {
             expect(getByTestId('agent_threads_list.connect_provider_cta')).toBeTruthy();
@@ -269,6 +379,8 @@ describe('HarnessThreadsListView', () => {
 
         fireEvent.press(getByTestId('agent_threads_list.connect_provider_button'));
         expect(goToAgentEnvironment).toHaveBeenCalledWith({tab: 'providers'});
+        fireEvent.press(getByTestId('agent_threads_list.back_button'));
+        expect(navigateBack).toHaveBeenCalledTimes(1);
     });
 
     test('shows retry CTA when initial provider fetch fails with no cached providers and shows loading while retrying', async () => {
@@ -279,9 +391,7 @@ describe('HarnessThreadsListView', () => {
                 resolveRetry = resolve;
             }));
 
-        const {getByTestId, getByText, queryByTestId} = renderWithIntlAndTheme(
-            <HarnessThreadsListView initialOpenComposer={true}/>,
-        );
+        const {getByTestId, getByText, queryByTestId} = renderScreen(true);
 
         await waitFor(() => {
             expect(getByTestId('agent_threads_list.retry_providers_button')).toBeTruthy();

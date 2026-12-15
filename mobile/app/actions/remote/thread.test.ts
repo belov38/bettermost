@@ -1,6 +1,9 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import * as localThread from '@actions/local/thread';
+import * as remoteChannel from '@actions/remote/channel';
+import * as remotePost from '@actions/remote/post';
 import {ActionType} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
@@ -243,7 +246,33 @@ describe('thread remote actions', () => {
             expect(result.error).toBeTruthy();
         });
 
+        it('waits for an uncached root and its channel before opening a newly created chat', async () => {
+            const load = jest.spyOn(remotePost, 'fetchPostThread').mockImplementationOnce(async () => {
+                await operator.handlePosts({
+                    actionType: ActionType.POSTS.RECEIVED_IN_THREAD,
+                    order: [post1.id],
+                    posts: [post1],
+                    prepareRecordsOnly: false,
+                });
+                return {posts: [post1], redactionVerifiedEpoch: 0};
+            });
+            const channel = jest.spyOn(remoteChannel, 'fetchMyChannel').mockResolvedValueOnce({channels: [], memberships: []});
+            const open = jest.spyOn(localThread, 'switchToThread').mockResolvedValueOnce({});
+            try {
+                await fetchAndSwitchToThread(serverUrl, post1.id);
+                expect(load).toHaveBeenCalledTimes(1);
+                expect(channel).toHaveBeenCalledWith(serverUrl, '', channelId, false, undefined);
+                expect(open).toHaveBeenCalledWith(serverUrl, post1.id, false);
+                expect(channel.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]);
+            } finally {
+                load.mockRestore();
+                channel.mockRestore();
+                open.mockRestore();
+            }
+        });
+
         it('fetchAndSwitchToThread - base case', async () => {
+            await operator.handleChannel({channels: [TestHelper.fakeChannel({id: channelId})], prepareRecordsOnly: false});
             await operator.handlePosts({
                 actionType: ActionType.POSTS.RECEIVED_IN_CHANNEL,
                 order: [post1.id],

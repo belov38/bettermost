@@ -7,7 +7,7 @@ import React from 'react';
 import AgentProviderIcon from './index';
 
 describe('AgentProviderIcon', () => {
-    it.each(['codex', 'claude'])('renders the %s logo', (driverKind) => {
+    it.each(['codex', 'claude', 'opencode', 'antigravity'])('renders the %s logo', (driverKind) => {
         render(
             <AgentProviderIcon
                 driverKind={driverKind}
