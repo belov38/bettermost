@@ -181,6 +181,7 @@ const Organization = (props: Props) => {
                                     value={props.organization || ''}
                                     onChange={(e) => handleOnChange(e)}
                                     onKeyUp={onNext}
+                                    disabled={submitting}
                                     autoFocus={true}
                                     ref={inputRef as unknown as any}
                                 />

@@ -70,6 +70,8 @@ export type Props = {
     placeholder?: string;
     autoComplete?: string;
     autoFocus?: boolean;
+
+    disabled?: boolean;
     type?: string;
     id?: string;
     onInput?: (e?: React.FormEvent<HTMLInputElement>) => void;

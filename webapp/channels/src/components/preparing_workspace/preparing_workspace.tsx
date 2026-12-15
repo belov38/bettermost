@@ -242,8 +242,13 @@ const PreparingWorkspace = ({
         // Completing setup without a team leaves the admin on a blank workspace, so send them
         // back to the step that creates it.
         if (!team) {
+            // Without an Organization step (Cloud) no step in this wizard can create the team.
+            if (!stepOrder.includes(WizardSteps.Organization)) {
+                history.push('/create_team');
+                return;
+            }
             redirectWithError(
-                stepOrder.includes(WizardSteps.Organization) ? WizardSteps.Organization : WizardSteps.InviteMembers,
+                WizardSteps.Organization,
                 intl.formatMessage({
                     id: 'onboarding_wizard.submit_error.no_team',
                     defaultMessage: 'Your workspace wasn’t created. Check the organization name and try again.',
