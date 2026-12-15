@@ -185,7 +185,7 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
         const post = makeHarnessPost({message: 'First.Second.'});
         harnessStore.setRunDetail(SERVER_URL, {
             ...sampleRunDetail,
-            run: {...sampleRunDetail.run, status: 'completed'},
+            run: {...sampleRunDetail.run, status: 'running'},
             requests: [],
             items: [
                 {...sampleRunDetail.items[0], id: 'text1', kind: 'text', payload: {text: 'First.'}},
@@ -215,11 +215,13 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
         fireEvent.press(toggle);
         expect(toggle).toHaveProp('accessibilityState', expect.objectContaining({expanded: true}));
         expect(getByText('Изменение файла')).toBeVisible();
-        await act(async () => {
-            harnessStore.setRunDetail(SERVER_URL, {...sampleRunDetail, run: {...sampleRunDetail.run, status: 'running'}, requests: []});
-        });
         expect(getByText('Агент работает…')).toBeVisible();
         expect(getByTestId('agents.controls_bar.stop_button')).toBeVisible();
+        await act(async () => {
+            harnessStore.setRunDetail(SERVER_URL, {...sampleRunDetail, run: {...sampleRunDetail.run, status: 'completed'}, requests: []});
+        });
+        expect(queryByTestId('agents.controls_bar.stop_button')).toBeNull();
+        expect(queryByTestId('agents.controls_bar.regenerate_button')).toBeNull();
     });
 
     it('does not ask for approval again when an older run follows the decision', async () => {
@@ -244,6 +246,16 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
         expect(getByText('approved')).toBeVisible();
         expect(queryByTestId('agents.harness.request.req-approve-1.approve')).toBeNull();
         expect(queryByTestId('agents.harness.post_status.post1')).toBeNull();
+
+        await act(async () => {
+            harnessStore.setRunDetail(SERVER_URL, {
+                ...sampleRunDetail,
+                run: {...sampleRunDetail.run, status: 'completed', completed_at: 5000},
+                requests: [{...approvalRequest, status: 'approved', resolved_at: 4000}],
+            });
+            harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+        });
+        expect(queryByTestId('agents.controls_bar.stop_button')).toBeNull();
     });
 
     it('renders zero harness chrome and does not fetch run details when EnableAgentHarness is false', () => {

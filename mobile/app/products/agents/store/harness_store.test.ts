@@ -183,6 +183,21 @@ describe('harnessStore', () => {
         expect(harnessStore.getState(SERVER_A).runDetailsByRunId.run1.requests).toEqual([approved]);
     });
 
+    it.each(['completed', 'failed', 'interrupted'] as const)('keeps the %s status when an earlier approval read arrives', (status) => {
+        const finished = {
+            ...sampleRunDetail,
+            run: {...sampleRunDetail.run, status, completed_at: 5000},
+            items: [],
+            requests: [],
+        };
+        harnessStore.setRunDetail(SERVER_A, finished);
+        harnessStore.setRunDetail(SERVER_A, sampleRunDetail);
+        harnessStore.upsertRuntimeRequest(SERVER_A, sampleRequest);
+
+        expect(harnessStore.getState(SERVER_A).runDetailsByRunId.run1).toEqual(finished);
+        expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1).toBeUndefined();
+    });
+
     it('syncs runtime requests between runDetailsByRunId and runtimeRequestsById', () => {
         harnessStore.setRunDetail(SERVER_A, sampleRunDetail);
         expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1?.status).toBe('pending');

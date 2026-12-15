@@ -5,7 +5,7 @@ import {combineLatest, distinctUntilChanged, endWith, from, map, type Observable
 
 import {fetchHarnessRunDetail, lookupHarnessThread} from '@agents/actions/remote/harness';
 import {observeIsAgentHarnessEnabled, observeSystemAgentBotUserId} from '@agents/queries/harness';
-import harnessStore from '@agents/store/harness_store';
+import harnessStore, {isTerminalRun} from '@agents/store/harness_store';
 import {isAgentPost, isPostRequester} from '@agents/utils';
 import {General} from '@constants';
 import {queryNewestThreadReplies} from '@queries/servers/post';
@@ -79,7 +79,7 @@ function refreshMissingRequests(serverUrl: string, detail: AgentThreadDetail) {
     const runs = new Set<string>();
     for (const request of detail.pending_requests ?? []) {
         const run = runDetailsByRunId[request.run_id]?.run;
-        if (run?.agent_thread_id === detail.thread.id && request.agent_thread_id === detail.thread.id &&
+        if (run?.agent_thread_id === detail.thread.id && !isTerminalRun(run.status) && request.agent_thread_id === detail.thread.id &&
             request.status === 'pending' && !runtimeRequestsById[request.id]) {
             runs.add(request.run_id);
         }

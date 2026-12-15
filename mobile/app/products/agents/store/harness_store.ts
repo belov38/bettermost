@@ -9,6 +9,7 @@ import type {
     AgentEnvironmentStatusUpdatedEventData,
     AgentProviderInstance,
     AgentRunDetail,
+    AgentRunStatus,
     AgentRuntimeRequest,
     AgentSchedule,
     AgentThread,
@@ -56,6 +57,10 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     schedulesFetchSeq: 0,
     schedulesMutationGen: 0,
 };
+
+export function isTerminalRun(status: AgentRunStatus) {
+    return status === 'completed' || status === 'failed' || status === 'interrupted';
+}
 
 // A resolved request cannot become pending again, even if an older read
 // completes after the websocket event or the user's decision.
@@ -229,6 +234,14 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
+
+        // A late notification read must not restore Stop on a finished turn.
+        // Stop interrupts the entire thread, including any newer turn.
+        const existingRun = current.runDetailsByRunId[detail.run.id];
+        if (existingRun && isTerminalRun(existingRun.run.status) && !isTerminalRun(detail.run.status)) {
+            return;
+        }
+
         const nextRequests = {...current.runtimeRequestsById};
         const requests = (detail.requests ?? []).filter((req) => req?.id).map((req) => {
             const existing = nextRequests[req.id];
@@ -254,7 +267,9 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
-        if (isStaleRequest(current.runtimeRequestsById[request.id], request)) {
+        const existingRun = current.runDetailsByRunId[request.run_id];
+        if ((existingRun && isTerminalRun(existingRun.run.status) && request.status === 'pending') ||
+            isStaleRequest(current.runtimeRequestsById[request.id], request)) {
             return;
         }
         const nextRequests = {
@@ -262,7 +277,6 @@ class HarnessStoreSingleton {
             [request.id]: request,
         };
 
-        const existingRun = current.runDetailsByRunId[request.run_id];
         if (!existingRun) {
             subject.next({
                 ...current,

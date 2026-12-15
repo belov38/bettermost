@@ -6,7 +6,8 @@ import {waitFor} from '@testing-library/react-native';
 import * as localThread from '@actions/local/thread';
 import * as remoteChannel from '@actions/remote/channel';
 import * as remotePost from '@actions/remote/post';
-import {ActionType} from '@constants';
+import harnessStore from '@agents/store/harness_store';
+import {ActionType, General} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
@@ -29,6 +30,7 @@ import {
     batchTeamThreadSync,
 } from './thread';
 
+import type {AgentRunDetail, AgentRuntimeRequest, AgentThread} from '@agents/types';
 import type {Client} from '@client/rest';
 import type ServerDataOperator from '@database/operator/server_data_operator';
 
@@ -71,6 +73,7 @@ const throwFunc = () => {
 };
 
 const partialClient: Partial<Client> = {
+    getHarnessRun: jest.fn(),
     getThread: jest.fn((userId: string, _teamId: string, threadId: string) => Promise.resolve({...thread1, id: threadId})),
     updateTeamThreadsAsRead: jest.fn(),
     markThreadAsRead: jest.fn(),
@@ -321,6 +324,39 @@ describe('thread remote actions', () => {
                 prepareRecordsOnly: false,
             });
             expect(await fetchAndSwitchToThread(serverUrl, post1.id)).toEqual({error: 'User not found'});
+        });
+
+        it('recovers a missed approval on notification even when the conversation and run are cached', async () => {
+            await operator.handleSystem({systems: [{id: SYSTEM_IDENTIFIERS.CURRENT_USER_ID, value: user1.id}], prepareRecordsOnly: false});
+            await operator.handleUsers({users: [user1], prepareRecordsOnly: false});
+            await operator.handleConfigs({configs: [{id: 'EnableAgentHarness', value: 'true'}], configsToDelete: [], prepareRecordsOnly: false});
+            await operator.handleChannel({channels: [TestHelper.fakeChannel({id: channelId, type: General.DM_CHANNEL})], prepareRecordsOnly: false});
+            await operator.handlePosts({
+                actionType: ActionType.POSTS.RECEIVED_IN_CHANNEL,
+                order: [post1.id],
+                posts: [post1],
+                prepareRecordsOnly: false,
+            });
+            const thread = {id: 'chat', owner_user_id: user1.id, root_post_id: post1.id, channel_id: channelId} as AgentThread;
+            const detail = {run: {id: 'run', agent_thread_id: thread.id, status: 'running'}, requests: [], items: []} as unknown as AgentRunDetail;
+            const request = {id: 'approval', agent_thread_id: thread.id, run_id: detail.run.id, status: 'pending'} as AgentRuntimeRequest;
+            harnessStore.upsertThread(serverUrl, thread);
+            harnessStore.setRunDetail(serverUrl, detail);
+            harnessStore.setRunDetail(serverUrl, {...detail, run: {...detail.run, id: 'finished', status: 'completed'}});
+            harnessStore.setRunDetail(serverUrl, {...detail, run: {...detail.run, id: 'other', agent_thread_id: 'unrelated'}});
+            jest.mocked(mockClient.getHarnessRun).mockResolvedValueOnce({...detail, requests: [request]});
+            const open = jest.spyOn(localThread, 'switchToThread').mockResolvedValue({});
+            try {
+                await fetchAndSwitchToThread(serverUrl, post1.id, false);
+                expect(mockClient.getHarnessRun).not.toHaveBeenCalled();
+                await fetchAndSwitchToThread(serverUrl, post1.id, true);
+                await waitFor(() => expect(harnessStore.getState(serverUrl).runtimeRequestsById.approval).toEqual(request));
+                expect(mockClient.getHarnessRun).toHaveBeenCalledTimes(1);
+                expect(mockClient.getHarnessRun).toHaveBeenCalledWith(detail.run.id);
+            } finally {
+                open.mockRestore();
+                harnessStore.removeServer(serverUrl);
+            }
         });
 
         it('fetchAndSwitchToThread - base case', async () => {
