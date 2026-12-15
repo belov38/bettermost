@@ -162,6 +162,10 @@ jobs:
             fi
           fi
           tag=${TAG:-$INPUT_TAG}
+          # A manual run started on a stable tag builds that tag's commit; use its version too.
+          if [[ -z $tag && $GITHUB_REF =~ ^refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            tag=${BASH_REMATCH[1]}
+          fi
           { echo "skip=false"; echo "action=$action"; echo "sha=$sha"; echo "app_version=${tag#v}"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
