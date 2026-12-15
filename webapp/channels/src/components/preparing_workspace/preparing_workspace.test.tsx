@@ -341,4 +341,25 @@ describe('components/preparing_workspace/preparing_workspace', () => {
         expect(screen.queryByText(siteUrlTitle)).not.toBeInTheDocument();
         expect(screen.getByText(inviteTitle)).toBeInTheDocument();
     });
+
+    test('shows the step when the configs load while the team is being created', async () => {
+        let resolveEnvConfig: (result: ConfigResult) => void = () => {};
+        mockConfigs(new Promise((resolve) => {
+            resolveEnvConfig = resolve;
+        }));
+        let resolveCreateTeam: (result: unknown) => void = () => {};
+        const createTeam = jest.fn(() => new Promise((resolve) => {
+            resolveCreateTeam = resolve;
+        }));
+        renderWizard(noTeamsState(), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+        expect(createTeam).toHaveBeenCalled();
+
+        await act(async () => resolveEnvConfig({data: {}}));
+        await act(async () => resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}}));
+
+        expect(await screen.findByText(siteUrlTitle)).toBeInTheDocument();
+    });
 });

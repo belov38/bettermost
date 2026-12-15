@@ -113,6 +113,10 @@ const PreparingWorkspace = ({
         WizardSteps.LaunchingWorkspace,
     ].filter((x) => Boolean(x)) as WizardStep[];
 
+    // Read by step callbacks that run after an await, when the order may have gained the Site URL step.
+    const stepOrderRef = useRef(stepOrder);
+    stepOrderRef.current = stepOrder;
+
     // first steporder that is not false
     const firstShowablePage = stepOrder[0];
 
@@ -204,14 +208,15 @@ const PreparingWorkspace = ({
     };
     const makeNext = useCallback((currentStep: WizardStep) => {
         return function innerMakeNext() {
-            const stepIndex = stepOrder.indexOf(currentStep);
-            if (stepIndex === -1 || stepIndex >= stepOrder.length) {
+            const currentOrder = stepOrderRef.current;
+            const stepIndex = currentOrder.indexOf(currentStep);
+            if (stepIndex === -1 || stepIndex >= currentOrder.length) {
                 return;
             }
-            setStepHistory([currentStep, stepOrder[stepIndex + 1]]);
+            setStepHistory([currentStep, currentOrder[stepIndex + 1]]);
             setSubmitError(null);
         };
-    }, [stepOrder]);
+    }, []);
 
     const redirectWithError = useCallback((redirectTo: WizardStep, error: string) => {
         setStepHistory([WizardSteps.LaunchingWorkspace, redirectTo]);
