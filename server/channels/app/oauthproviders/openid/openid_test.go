@@ -214,6 +214,28 @@ func TestGetSSOSettings(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("bounds fallback when discovery cannot be refreshed", func(t *testing.T) {
+		idp := newFakeIdP(t)
+		cfg := testConfig(idp)
+		p := New()
+		rctx := request.TestContext(t)
+		fetchedAt := time.Now()
+		p.now = func() time.Time { return fetchedAt }
+
+		settings, err := p.GetSSOSettings(rctx, cfg, model.ServiceOpenid)
+		require.NoError(t, err)
+		idp.server.Close()
+
+		p.now = func() time.Time { return fetchedAt.Add(24*time.Hour - time.Second) }
+		cached, err := p.GetSSOSettings(rctx, cfg, model.ServiceOpenid)
+		require.NoError(t, err)
+		assert.Equal(t, settings.TokenEndpoint, cached.TokenEndpoint)
+
+		p.now = func() time.Time { return fetchedAt.Add(24 * time.Hour) }
+		_, err = p.GetSSOSettings(rctx, cfg, model.ServiceOpenid)
+		require.ErrorContains(t, err, "failed to fetch the OpenID Connect discovery document")
+	})
+
 	t.Run("derives the Entra ID discovery endpoint from the directory ID", func(t *testing.T) {
 		cfg := &model.Config{}
 		cfg.SetDefaults()
