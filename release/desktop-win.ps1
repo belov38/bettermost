@@ -46,7 +46,9 @@ function Run { $exe = $args[0]; [string[]]$rest = if ($args.Count -gt 1) { $args
 if (-not $SkipBuild) {
   Run npm.cmd ci
   Run npm.cmd run build-prod
-  $versionArgs = if ($AppVersion) { @("-c.extraMetadata.version=$AppVersion") } else { @() }
+  # @(...) keeps an array: a one-element array returned from `if` unrolls to a string, and
+  # splatting a string passes it one character per argument.
+  [string[]]$versionArgs = @(if ($AppVersion) { "-c.extraMetadata.version=$AppVersion" })
   Run npx.cmd electron-builder --win zip msi --x64 --arm64 --publish=never "-c.win.signtoolOptions.sign=../release/win-sign.js" @versionArgs
 }
 # electron-builder signs the binaries it packs but not the .msi itself.
