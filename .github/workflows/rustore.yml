@@ -161,7 +161,8 @@ jobs:
               exit 1
             fi
           fi
-          { echo "skip=false"; echo "action=$action"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+          tag=${TAG:-$INPUT_TAG}
+          { echo "skip=false"; echo "action=$action"; echo "sha=$sha"; echo "app_version=${tag#v}"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         if: steps.target.outputs.skip != 'true'
@@ -233,6 +234,8 @@ jobs:
           RUSTORE_PROJECT_ID: ${{ vars.RUSTORE_PROJECT_ID }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           CODE: ${{ steps.code.outputs.code }}
+          # Blank for a build of a branch: build.gradle's versionName.
+          APP_VERSION: ${{ steps.target.outputs.app_version }}
         run: |
           set -euo pipefail
           release/android-rustore.sh build "$CODE"

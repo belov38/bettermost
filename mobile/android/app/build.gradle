@@ -123,7 +123,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode((findProperty('BETTERMOST_ANDROID_VERSION_CODE') ?: '845').toString().toInteger())
-        versionName "0.2.1"
+        // release/android.sh sets the release version; local builds keep this one.
+        versionName((findProperty('BETTERMOST_ANDROID_VERSION_NAME') ?: '0.2.1').toString())
         testBuildType System.getProperty('testBuildType', 'debug')
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""

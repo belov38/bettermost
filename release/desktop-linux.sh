@@ -12,12 +12,13 @@ for arch in ${ARCHS:-x64 arm64}; do
   platform=linux/$([[ $arch = x64 ]] && echo amd64 || echo arm64)
   log "desktop linux $arch ($platform)"
   docker run --rm --platform "$platform" -v "$src:/src.tar:ro" -v "$OUT:/out" \
-    -e GIT_SHA="$(git -C "$ROOT" rev-parse --short "$VERSION^{commit}")" \
+    -e GIT_SHA="$(git -C "$ROOT" rev-parse --short "$VERSION^{commit}")" -e APP_VERSION="$APP_VERSION" \
     "node:$node-bookworm" bash -euo pipefail -c "
       apt-get update -qq && apt-get install -y -qq --no-install-recommends rpm fakeroot ruby ruby-dev build-essential libarchive-tools >/dev/null
       gem install --no-document fpm >/dev/null
       mkdir /w && tar -xf /src.tar -C /w && cd /w
       cd desktop
+      if [[ -n \$APP_VERSION ]]; then npm pkg set version=\"\$APP_VERSION\"; fi
       sed -i \"s/childProcess.execSync('git rev-parse --short HEAD'[^)]*)/String(process.env.GIT_SHA)/\" webpack.config.base.js
       npm ci --no-audit --no-fund
       npm run build-prod

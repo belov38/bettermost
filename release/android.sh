@@ -13,6 +13,8 @@ make setup-mobile setup-android
 cd mobile
 cd android
 log "android: assembleRelease"
+if [[ -n $APP_VERSION ]]; then export ORG_GRADLE_PROJECT_BETTERMOST_ANDROID_VERSION_NAME=$APP_VERSION; fi
+log "android: versionName ${APP_VERSION:-from build.gradle}"
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_STORE_FILE="$ks" \
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS" \
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_PASSWORD="$(cat "$pass_file")" \

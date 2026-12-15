@@ -20,7 +20,13 @@ else
   notary=(--key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
 fi
 cd "$ROOT/desktop"
-log "desktop: webpack production build"
+if [[ -n $APP_VERSION ]]; then
+  # electron-builder and the app read the version from package.json; restore it afterwards so
+  # the tree still matches the tag.
+  trap 'git -C "$ROOT" checkout -q -- desktop/package.json' EXIT
+  $MISE npm pkg set version="$APP_VERSION"
+fi
+log "desktop: webpack production build $APP_VERSION"
 $MISE npm run build-prod
 log "desktop: package, sign and notarize macOS"
 rm -rf release/mac* release/*/*.dmg release/*/*mac*.zip

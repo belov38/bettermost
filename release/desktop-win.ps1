@@ -10,6 +10,7 @@ param(
   [string]$Dlib,                             # or: Azure.CodeSigning.Dlib.dll, az and .NET on PATH
   [string]$Metadata,                         # with -Dlib: the dlib's metadata.json
   [Parameter(Mandatory)] [string]$Publisher, # expected signer, e.g. 'My Company Ltd'
+  [string]$AppVersion,                       # X.Y.Z[-pre] stamped into package.json; empty keeps it
   [switch]$SkipBuild                         # only sign + verify an existing build
 )
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
@@ -44,6 +45,7 @@ Set-Location "$Src\desktop"
 function Run { $exe = $args[0]; [string[]]$rest = if ($args.Count -gt 1) { $args[1..($args.Count - 1)] } else { @() }; & $exe @rest; if ($LASTEXITCODE -ne 0) { throw "$args failed: $LASTEXITCODE" } }
 if (-not $SkipBuild) {
   Run npm.cmd ci
+  if ($AppVersion) { Run npm.cmd pkg set "version=$AppVersion" }
   Run npm.cmd run build-prod
   Run npx.cmd electron-builder --win zip msi --x64 --arm64 --publish=never "-c.win.signtoolOptions.sign=../release/win-sign.js"
 }

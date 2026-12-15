@@ -37,6 +37,11 @@ and summaries; the output is checked (only PR numbers and links from the range) 
 failure the plain notes are used: the `release-note` blocks, then the PR list. The full PR
 list and the compare link are always appended unchanged.
 
+The desktop apps and the Android APK carry the release version (`X.Y.Z`, or the nightly's
+`X.Y.Z-nightly.YYYYMMDD.N`): `release/lib.sh` derives `APP_VERSION` from the tag and the build
+scripts stamp it into `desktop/package.json` and the Android `versionName` for the build only.
+The versions committed there are for local builds. iOS sets its marketing version in `ios.sh`.
+
 ## Stable build in CI
 
 The build jobs live in `.github/workflows/build-release-artifacts.yml`, shared with the
