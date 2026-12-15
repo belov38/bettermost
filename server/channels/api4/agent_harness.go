@@ -1065,7 +1065,16 @@ func wakeHarnessEnvironment(c *Context, w http.ResponseWriter, r *http.Request) 
 	if !requireHarnessEnabled(c) {
 		return
 	}
-	env, err := c.App.AgentHarness().WakeEnvironment(c.AppContext, c.AppContext.Session().UserId)
+	hardRecreate, _ := strconv.ParseBool(r.URL.Query().Get("hard_recreate"))
+	if !hardRecreate && r.Body != nil {
+		var body struct {
+			HardRecreate bool `json:"hard_recreate"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			hardRecreate = body.HardRecreate
+		}
+	}
+	env, err := c.App.AgentHarness().WakeEnvironmentWithOptions(c.AppContext, c.AppContext.Session().UserId, hardRecreate)
 	if err != nil {
 		c.Err = mapHarnessError("Api4.wakeHarnessEnvironment", err)
 		return

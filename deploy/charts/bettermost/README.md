@@ -91,6 +91,33 @@ agents:
 
 This sets the server's `HarnessSettings` for the Kubernetes provisioner and creates, in the runners namespace, a `Role` and `RoleBinding` for the server's ServiceAccount (the same least-privilege verbs as `deploy/k8s/agents/01-rbac.yaml`) and a baseline `NetworkPolicy` (aligned with `deploy/k8s/agents/02-networkpolicy.yaml`: deny ingress; allow DNS, public HTTPS/WSS excluding private/metadata CIDRs, and this release's server pods). By default `K8sProvisioner` derives `wss://<siteUrl>/api/v4/harness/runner/ws` from your `https://` `siteUrl` (plaintext non-loopback `ws://` is refused by the provisioner); set `agents.runnerWsEndpointUrl` to override with another `wss://` endpoint. A runner may connect to any server pod: requests reaching other pods are forwarded to the pod that holds its WebSocket.
 
+To distribute shared read-only skills, non-secret harness configs (`ConfigMap`), or larger CLI binaries/datasets (`ReadOnlyMany`/`ReadWriteMany` PVC) into every runner pod without rebuilding the runner image, use `agents.extraConfigMaps`, `agents.extraReadOnlyMounts`, and `agents.extraPath`:
+
+```yaml
+agents:
+  enabled: true
+  extraConfigMaps:
+    bettermost-shared-skills:
+      data:
+        skill.md: |
+          # Company Tools
+  extraReadOnlyMounts:
+    - name: shared-skills
+      source: configMap
+      configMapName: bettermost-shared-skills
+      mountPath: /etc/codex/skills/company-tools
+      items:
+        - key: skill.md
+          path: SKILL.md
+    - name: shared-tools
+      source: pvc
+      claimName: bettermost-shared-tools
+      mountPath: /opt/shared
+  extraPath: /opt/shared/bin
+```
+
+Every extra mount is enforced `readOnly: true` and resolved inside `agents.runnersNamespace` without granting the server extra RBAC permissions. Suspended runner StatefulSets pick up mount or `extraPath` changes on next wake; running pods can be rolled immediately via `POST /api/v4/harness/environment/wake?hard_recreate=true`.
+
 ## Built-in S3 notes
 
 - **Credentials** are generated on first install into the `<release>-bettermost-s3` Secret and reused on upgrade. GitOps tools that render without cluster access (Argo CD) would regenerate them on every sync: create the Secret yourself (keys `accessKeyId`, `secretAccessKey`) and set `localS3.existingSecret`.

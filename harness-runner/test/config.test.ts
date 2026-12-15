@@ -23,7 +23,8 @@ describe("loadConfig", () => {
     expect(config.stateDir).toBe(path.join(os.homedir(), ".bettermost-runner"));
     expect(config.deltaFlushMs).toBe(60);
     expect(config.heartbeatMs).toBe(25_000);
-    expect(config.idleTtlMs).toBeUndefined();
+    expect(config.idleSessionTtlMs).toBe(120_000);
+    expect(config.warmThreadTtlMs).toBe(480_000);
     expect(config.podName).toBe("");
     expect(config.nodeName).toBe("");
     expect(config.claudeBin).toBe(resolveBundledClaudeBinary() ?? "claude");
@@ -93,7 +94,8 @@ describe("loadConfig", () => {
     expect(config.workspaceRoot).toBe(path.join(os.homedir(), "ws"));
     expect(config.codexBinaryPath).toBe("/usr/local/bin/codex");
     expect(config.codexLaunchArgs).toBe("--config foo=bar");
-    expect(config.idleTtlMs).toBe(1_800_000);
+    expect(config.idleSessionTtlMs).toBe(1_800_000);
+    expect(config.warmThreadTtlMs).toBe(0);
     expect(config.deltaFlushMs).toBe(45);
     expect(config.heartbeatMs).toBe(20_000);
   });
@@ -271,6 +273,49 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...base, BM_AUTO_UPDATE_PROVIDERS: "1" }).autoUpdateProviders).toBe(true);
     expect(loadConfig({ ...base, BM_AUTO_UPDATE_PROVIDERS: "false" }).autoUpdateProviders).toBe(
       false,
+    );
+  });
+
+  it("parses RUNNER_IDLE_SESSION_TTL_MS, HARNESS_IDLE_TTL_MS alias, and RUNNER_WARM_THREAD_TTL_MS", () => {
+    const base = {
+      BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+      BETTERMOST_RUNNER_TOKEN: "tok",
+      BM_ENV_ID: "env_1",
+    };
+
+    // RUNNER_IDLE_SESSION_TTL_MS takes precedence over legacy HARNESS_IDLE_TTL_MS and disables default warm window
+    const primary = loadConfig({
+      ...base,
+      RUNNER_IDLE_SESSION_TTL_MS: "60000",
+      HARNESS_IDLE_TTL_MS: "180000",
+    });
+    expect(primary.idleSessionTtlMs).toBe(60_000);
+    expect(primary.warmThreadTtlMs).toBe(0);
+
+    // Explicit RUNNER_WARM_THREAD_TTL_MS overrides warm retention independently
+    const withWarm = loadConfig({
+      ...base,
+      RUNNER_IDLE_SESSION_TTL_MS: "60000",
+      RUNNER_WARM_THREAD_TTL_MS: "300000",
+    });
+    expect(withWarm.idleSessionTtlMs).toBe(60_000);
+    expect(withWarm.warmThreadTtlMs).toBe(300_000);
+
+    // 0 cleanly disables idle session release and/or warm retention
+    const disabled = loadConfig({
+      ...base,
+      RUNNER_IDLE_SESSION_TTL_MS: "0",
+      RUNNER_WARM_THREAD_TTL_MS: "0",
+    });
+    expect(disabled.idleSessionTtlMs).toBe(0);
+    expect(disabled.warmThreadTtlMs).toBe(0);
+
+    // Negative / non-integer values are rejected
+    expect(() => loadConfig({ ...base, RUNNER_IDLE_SESSION_TTL_MS: "-1" })).toThrow(
+      /RUNNER_IDLE_SESSION_TTL_MS/,
+    );
+    expect(() => loadConfig({ ...base, RUNNER_WARM_THREAD_TTL_MS: "abc" })).toThrow(
+      /RUNNER_WARM_THREAD_TTL_MS/,
     );
   });
 });

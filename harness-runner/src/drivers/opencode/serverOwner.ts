@@ -87,6 +87,7 @@ export class OpenCodeServerOwner {
   private activeConnection: OpenCodeServerConnection | undefined;
   private activeHandle: TrackedProcessHandle | undefined;
   private startPromise: Promise<OpenCodeServerConnection> | undefined;
+  private stopIdlePromise: Promise<void> | undefined;
   private disposed = false;
 
   constructor(options: OpenCodeServerOwnerOptions) {
@@ -110,9 +111,24 @@ export class OpenCodeServerOwner {
     return undefined;
   }
 
+  getActiveHandle(): TrackedProcessHandle | undefined {
+    return this.isLocalHandleAlive() ? this.activeHandle : undefined;
+  }
+
+  isStarting(): boolean {
+    return this.startPromise !== undefined;
+  }
+
   async ensureRunning(): Promise<OpenCodeServerConnection> {
     if (this.disposed) {
       throw new Error("OpenCodeServerOwner has been disposed");
+    }
+
+    while (this.stopIdlePromise) {
+      await this.stopIdlePromise.catch(() => {});
+      if (this.disposed) {
+        throw new Error("OpenCodeServerOwner has been disposed");
+      }
     }
 
     const running = this.getRunningConnection();
@@ -131,9 +147,40 @@ export class OpenCodeServerOwner {
     return this.startPromise;
   }
 
+  async stopIdle(expectedHandle?: TrackedProcessHandle): Promise<boolean> {
+    if (this.disposed || this.externalServerUrl) {
+      return true;
+    }
+    if (this.startPromise) {
+      return false;
+    }
+    const handle = this.activeHandle;
+    if (!handle) {
+      return true;
+    }
+    if (expectedHandle && handle !== expectedHandle) {
+      return false;
+    }
+    this.activeHandle = undefined;
+    this.activeConnection = undefined;
+    const stopTask = handle.stop().catch(() => {});
+    this.stopIdlePromise = stopTask;
+    try {
+      await stopTask;
+    } finally {
+      if (this.stopIdlePromise === stopTask) {
+        this.stopIdlePromise = undefined;
+      }
+    }
+    return true;
+  }
+
   async recycle(): Promise<void> {
     if (this.disposed || this.externalServerUrl) {
       return;
+    }
+    if (this.stopIdlePromise) {
+      await this.stopIdlePromise.catch(() => {});
     }
     const inflightStart = this.startPromise;
     if (inflightStart) {
@@ -150,6 +197,9 @@ export class OpenCodeServerOwner {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    if (this.stopIdlePromise) {
+      await this.stopIdlePromise.catch(() => {});
+    }
     const inflightStart = this.startPromise;
     if (inflightStart) {
       await inflightStart.catch(() => {});

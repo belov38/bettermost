@@ -201,6 +201,28 @@ app.kubernetes.io/component: livekit-redis
 {{- else if not (hasPrefix "https://" (.Values.siteUrl | trim)) }}
 {{- fail "agents.enabled requires either an https:// siteUrl or an explicit wss:// agents.runnerWsEndpointUrl" }}
 {{- end }}
+{{- range $idx, $m := .Values.agents.extraReadOnlyMounts }}
+{{- if not $m.name }}
+{{- fail (printf "agents.extraReadOnlyMounts[%d].name is required" $idx) }}
+{{- end }}
+{{- if eq $m.name "workspace" }}
+{{- fail (printf "agents.extraReadOnlyMounts[%d].name cannot be \"workspace\"" $idx) }}
+{{- end }}
+{{- if or (not $m.mountPath) (not (hasPrefix "/" $m.mountPath)) }}
+{{- fail (printf "agents.extraReadOnlyMounts[%d].mountPath must be an absolute path" $idx) }}
+{{- end }}
+{{- if eq $m.source "configMap" }}
+{{- if not $m.configMapName }}
+{{- fail (printf "agents.extraReadOnlyMounts[%d].configMapName is required when source is \"configMap\"" $idx) }}
+{{- end }}
+{{- else if eq $m.source "pvc" }}
+{{- if not $m.claimName }}
+{{- fail (printf "agents.extraReadOnlyMounts[%d].claimName is required when source is \"pvc\"" $idx) }}
+{{- end }}
+{{- else }}
+{{- fail (printf "agents.extraReadOnlyMounts[%d].source must be \"configMap\" or \"pvc\"" $idx) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if .Values.calls.enabled }}
 {{- if not (has .Values.calls.livekit.mode (list "builtin" "external")) }}

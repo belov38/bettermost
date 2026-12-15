@@ -1209,6 +1209,153 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     expect(text3).toBe("TURN_MODEL:gpt-5.4");
   });
 
+  it("stops idle codex app-server via releaseIdleSession, waits for thread/closed before resume, and resumes seamlessly without session_lost", async () => {
+    const pidLogPath = path.join(tmpDir, "codex-pids.log");
+    const stateFile = path.join(tmpDir, "codex-state.json");
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      extraAllowedEnv: ["MOCK_CODEX_PID_LOG", "MOCK_CODEX_STATE_FILE", "MOCK_CODEX_DELAYED_CLOSE"],
+      baseEnv: {
+        ...process.env,
+        MOCK_CODEX_PID_LOG: pidLogPath,
+        MOCK_CODEX_STATE_FILE: stateFile,
+        MOCK_CODEX_DELAYED_CLOSE: "1",
+      },
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // Turn 1 starts codex app-server #1
+    const started1 = await driver.startTurn({
+      runId: "run_idle_c1",
+      threadId: "th_idle_c",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "First turn",
+    });
+    expect(started1.nativeThreadId).toBe("codex_th_1");
+    await waitForEvent(events, (e) => e.run_id === "run_idle_c1" && e.kind === "run.completed");
+
+    // 1. Thread-level idle unload returns { status: "unsubscribed" } and emits thread/closed 50ms later;
+    //    immediate Turn 2 must wait for thread/closed and resume seamlessly without "thread is closing" error!
+    await driver.unloadThread({
+      threadId: "th_idle_c",
+      nativeThreadId: started1.nativeThreadId,
+      reason: "idle_timeout",
+    });
+    const started2 = await driver.startTurn({
+      runId: "run_idle_c2",
+      threadId: "th_idle_c",
+      nativeThreadId: started1.nativeThreadId,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Immediate resume after unsubscribe",
+    });
+    expect(started2.nativeThreadId).toBe(started1.nativeThreadId);
+    await waitForEvent(events, (e) => e.run_id === "run_idle_c2" && e.kind === "run.completed");
+
+    // 2. Full idle daemon release stops codex app-server #1 cleanly
+    const pidsBefore = (await fs.readFile(pidLogPath, "utf8")).trim().split(/\r?\n/).map(Number);
+    expect(pidsBefore).toHaveLength(1);
+    const pid1 = pidsBefore[0]!;
+    expect(() => process.kill(pid1, 0)).not.toThrow();
+
+    const released = await driver.releaseIdleSession();
+    expect(released).toBe(true);
+    expect(() => process.kill(pid1, 0)).toThrow();
+
+    // 3. Turn 3 spawns a fresh codex app-server #2 and resumes the persisted nativeThreadId seamlessly (NO session_lost!)
+    const started3 = await driver.startTurn({
+      runId: "run_idle_c3",
+      threadId: "th_idle_c",
+      nativeThreadId: started1.nativeThreadId,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Resume after app-server stopped",
+    });
+    expect(started3.nativeThreadId).toBe(started1.nativeThreadId);
+    const run3Started = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_idle_c3" && e.kind === "run.started",
+    );
+    expect(run3Started.data.session_lost).toBeUndefined();
+    await waitForEvent(events, (e) => e.run_id === "run_idle_c3" && e.kind === "run.completed");
+
+    const pidsAfter = (await fs.readFile(pidLogPath, "utf8")).trim().split(/\r?\n/).map(Number);
+    expect(pidsAfter).toHaveLength(2);
+    expect(pidsAfter[1]).not.toBe(pid1);
+  });
+
+  it("defers idle codex app-server release while an agent-spawned dev server is listening, then releases after it stops", async () => {
+    const pidLogPath = path.join(tmpDir, "codex-dev-pids.log");
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      extraAllowedEnv: ["MOCK_CODEX_PID_LOG"],
+      baseEnv: {
+        ...process.env,
+        MOCK_CODEX_PID_LOG: pidLogPath,
+      },
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_dev_1",
+      threadId: "th_dev",
+      model: "gpt-5-codex",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:SPAWN_DEV_SERVER]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_dev_1" && e.kind === "run.completed");
+
+    const devText = events
+      .filter((e) => e.run_id === "run_dev_1" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    const devInfo = JSON.parse(devText.replace(/^DEV_SERVER:/, "")) as { pid: number; port: number };
+
+    try {
+      // Dev server is listening -> releaseIdleSession MUST defer and keep both processes alive!
+      expect(await driver.hasPendingBackgroundWork()).toBe(true);
+      expect(await driver.releaseIdleSession()).toBe(false);
+      expect(() => process.kill(devInfo.pid, 0)).not.toThrow();
+
+      // Stop dev server -> once gone, releaseIdleSession stops codex app-server cleanly
+      process.kill(devInfo.pid, "SIGTERM");
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline && (await driver.hasPendingBackgroundWork())) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(await driver.hasPendingBackgroundWork()).toBe(false);
+      expect(await driver.releaseIdleSession()).toBe(true);
+
+      const serverPid = Number((await fs.readFile(pidLogPath, "utf8")).trim().split(/\r?\n/)[0]);
+      expect(() => process.kill(serverPid, 0)).toThrow();
+    } finally {
+      try {
+        process.kill(devInfo.pid, "SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+  });
+
   it("prepareForUpdate stops idle codex app-server so subsequent turns launch fresh", async () => {
     const prepLedger = await ProcessLedger.create({ stateDir: path.join(tmpDir, "state-prep") });
     const spawnedPids: number[] = [];

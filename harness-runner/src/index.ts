@@ -229,6 +229,8 @@ export async function startRunner(
     stateDir: config.stateDir,
     allowInsecureHttp: config.allowInsecureWs,
     deltaFlushMs: config.deltaFlushMs,
+    idleSessionTtlMs: config.idleSessionTtlMs,
+    warmThreadTtlMs: config.warmThreadTtlMs,
     drivers: [codexDriver, claudeDriver, opencodeDriver, antigravityDriver, ...extraDrivers],
     installationGate,
     onActiveWorkChange: (active) => {

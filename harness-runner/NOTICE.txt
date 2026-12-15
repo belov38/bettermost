@@ -5,7 +5,7 @@ NOTICES:
 
 ## T3 Code
 
-This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ c267843e39).
+This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ 7970cede136f and c267843e39ee), including isolated document text extraction (`documentTextWorker.ts`, `documentText.ts`) and multimodal attachment media validation (`mediaAttachments.ts`).
 
 * HOMEPAGE:
   * https://github.com/pingdotgg/t3code

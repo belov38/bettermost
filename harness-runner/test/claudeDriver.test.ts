@@ -2284,4 +2284,56 @@ describe("ClaudeDriver", () => {
       vi.useRealTimers();
     }
   });
+
+  it("protects active turns on idle_timeout unloadThread and releases cleanly once idle", async () => {
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((r) => {
+      releaseTurn = r;
+    });
+    const mockQuery: ClaudeQueryFn = () => {
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_idle_sess" };
+        await turnGate;
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_idle_sess",
+          result: "done",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-idle"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_c_idle",
+      threadId: "th_c_idle",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Long running turn",
+    });
+    await waitForEvent(events, (e) => e.kind === "run.started");
+
+    // Idle unload must NOT interrupt an active turn, and releaseIdleSession returns false while active
+    expect(driver.hasActiveTurns()).toBe(true);
+    await driver.unloadThread({ threadId: "th_c_idle", reason: "idle_timeout" });
+    expect(await driver.releaseIdleSession()).toBe(false);
+    expect(events.some((e) => e.kind === "run.interrupted")).toBe(false);
+
+    // Finish turn -> driver is now idle and releaseIdleSession returns true
+    releaseTurn();
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+    expect(driver.hasActiveTurns()).toBe(false);
+    expect(await driver.hasPendingBackgroundWork()).toBe(false);
+    expect(await driver.releaseIdleSession()).toBe(true);
+  });
 });

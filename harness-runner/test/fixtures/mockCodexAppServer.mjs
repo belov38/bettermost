@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as readline from "node:readline";
 
 // Mock `codex` CLI supporting:
@@ -41,6 +43,12 @@ runAppServer();
 }
 
 function runAppServer() {
+if (process.env.MOCK_CODEX_PID_LOG) {
+  fs.appendFileSync(process.env.MOCK_CODEX_PID_LOG, `${process.pid}\n`, "utf8");
+}
+
+const stateFile = process.env.MOCK_CODEX_STATE_FILE;
+const delayedClose = process.env.MOCK_CODEX_DELAYED_CLOSE === "1";
 
 const rl = readline.createInterface({ input: process.stdin });
 let initialized = false;
@@ -49,6 +57,28 @@ let turnSeq = 0;
 let serverReqSeq = 0;
 
 const knownThreads = new Set();
+const closingThreads = new Set();
+if (stateFile && fs.existsSync(stateFile)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    if (Array.isArray(saved.knownThreads)) {
+      for (const id of saved.knownThreads) knownThreads.add(id);
+    }
+    if (typeof saved.threadSeq === "number") {
+      threadSeq = saved.threadSeq;
+    }
+  } catch {
+    // ignore corrupt mock state
+  }
+}
+function persistState() {
+  if (!stateFile) return;
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({ knownThreads: [...knownThreads], threadSeq }),
+    "utf8",
+  );
+}
 const threadConfigs = new Map();
 const threadModels = new Map();
 const pendingServerRequests = new Map();
@@ -182,6 +212,7 @@ rl.on("line", (line) => {
     case "thread/start": {
       const threadId = `codex_th_${++threadSeq}`;
       knownThreads.add(threadId);
+      persistState();
       if (params.config) {
         threadConfigs.set(threadId, params.config);
       } else {
@@ -212,6 +243,13 @@ rl.on("line", (line) => {
         send({
           id,
           error: { code: -32029, message: "Rate limit exceeded, retry later" },
+        });
+        return;
+      }
+      if (closingThreads.has(params.threadId)) {
+        send({
+          id,
+          error: { code: -32000, message: `thread ${params.threadId} is closing` },
         });
         return;
       }
@@ -255,7 +293,20 @@ rl.on("line", (line) => {
     }
 
     case "thread/unsubscribe": {
-      knownThreads.delete(params.threadId);
+      if (delayedClose && knownThreads.has(params.threadId)) {
+        const tid = params.threadId;
+        closingThreads.add(tid);
+        send({ id, result: { status: "unsubscribed" } });
+        setTimeout(() => {
+          closingThreads.delete(tid);
+          send({ method: "thread/closed", params: { threadId: tid } });
+        }, 50);
+        return;
+      }
+      // Real codex app-server unloads the thread from memory without deleting persisted rollouts on disk.
+      if (!stateFile) {
+        knownThreads.delete(params.threadId);
+      }
       send({ id, result: { unsubscribed: true } });
       return;
     }
@@ -488,45 +539,52 @@ rl.on("line", (line) => {
         }
 
         if (promptText.includes("[SCENARIO:APPROVAL_AND_INPUT]")) {
-          const execRes = await sendServerRequest("execCommandApproval", {
-            conversationId: threadId,
-            callId: "call_exec_1",
-            command: ["rm", "-rf", "tmp"],
-            reason: "Clean temporary build dir",
-            cwd: params.cwd,
-          });
-          const patchRes = await sendServerRequest("applyPatchApproval", {
-            conversationId: threadId,
-            callId: "call_patch_1",
-            reason: "Update README.md",
-            fileChanges: { "README.md": { type: "update" } },
-          });
-          const inputRes = await sendServerRequest("item/tool/requestUserInput", {
-            threadId,
-            turnId,
-            itemId: "ask_1",
-            questions: [
-              {
-                id: "env",
-                question: "Target environment?",
-                options: [{ label: "staging" }, { label: "prod" }],
-              },
-            ],
-          });
-          send({
-            method: "item/agentMessage/delta",
-            params: {
+          try {
+            const execRes = await sendServerRequest("execCommandApproval", {
+              conversationId: threadId,
+              callId: "call_exec_1",
+              command: ["rm", "-rf", "tmp"],
+              reason: "Clean temporary build dir",
+              cwd: params.cwd,
+            });
+            if (state.interrupted) return;
+            const patchRes = await sendServerRequest("applyPatchApproval", {
+              conversationId: threadId,
+              callId: "call_patch_1",
+              reason: "Update README.md",
+              fileChanges: { "README.md": { type: "update" } },
+            });
+            if (state.interrupted) return;
+            const inputRes = await sendServerRequest("item/tool/requestUserInput", {
               threadId,
               turnId,
-              itemId: "msg_2",
-              delta: `decision=${JSON.stringify(execRes.decision)} patch=${JSON.stringify(patchRes.decision)} answers=${JSON.stringify(inputRes.answers)}`,
-            },
-          });
-          send({
-            method: "turn/completed",
-            params: { threadId, turn: { id: turnId, status: "completed" } },
-          });
-          activeTurns.delete(turnId);
+              itemId: "ask_1",
+              questions: [
+                {
+                  id: "env",
+                  question: "Target environment?",
+                  options: [{ label: "staging" }, { label: "prod" }],
+                },
+              ],
+            });
+            if (state.interrupted) return;
+            send({
+              method: "item/agentMessage/delta",
+              params: {
+                threadId,
+                turnId,
+                itemId: "msg_2",
+                delta: `decision=${JSON.stringify(execRes.decision)} patch=${JSON.stringify(patchRes.decision)} answers=${JSON.stringify(inputRes.answers)}`,
+              },
+            });
+            send({
+              method: "turn/completed",
+              params: { threadId, turn: { id: turnId, status: "completed" } },
+            });
+            activeTurns.delete(turnId);
+          } catch {
+            // Turn was interrupted or client rejected the pending approval/input request.
+          }
           return;
         }
 
@@ -838,6 +896,55 @@ rl.on("line", (line) => {
           send({
             method: "item/agentMessage/delta",
             params: { threadId, turnId, itemId: "msg_m2", delta: `TURN_MODEL:${params.model || "NONE"}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (
+          promptText.includes("[SCENARIO:SPAWN_DEV_SERVER]") ||
+          promptText.includes("[SCENARIO:SPAWN_DETACHED_DEV_SERVER]")
+        ) {
+          const isDetached = promptText.includes("[SCENARIO:SPAWN_DETACHED_DEV_SERVER]");
+          const devScript = [
+            "const net = require('node:net');",
+            "const srv = net.createServer();",
+            "srv.listen(0, '127.0.0.1', () => {",
+            "  process.stdout.write(JSON.stringify({ pid: process.pid, port: srv.address().port }) + '\\n');",
+            "});",
+            "setInterval(() => {}, 60_000);",
+          ].join(" ");
+          const devChild = spawn(process.execPath, ["-e", devScript], {
+            detached: isDetached,
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          const info = await new Promise((resolve, reject) => {
+            let buf = "";
+            devChild.stdout.setEncoding("utf8");
+            devChild.stdout.on("data", (chunk) => {
+              buf += chunk;
+              const nl = buf.indexOf("\n");
+              if (nl !== -1) {
+                resolve(JSON.parse(buf.slice(0, nl)));
+              }
+            });
+            devChild.once("error", reject);
+          });
+          if (isDetached) {
+            devChild.unref();
+          }
+          send({
+            method: "item/agentMessage/delta",
+            params: {
+              threadId,
+              turnId,
+              itemId: "msg_dev",
+              delta: `DEV_SERVER:${JSON.stringify(info)}`,
+            },
           });
           send({
             method: "turn/completed",

@@ -821,3 +821,18 @@ func TestDockerProvisioner_EnsureRunning_DoesNotRecreateRunningContainer(t *test
 	}
 	assert.Equal(t, "old", daemon.containers[name].req.Image)
 }
+
+func TestDockerProvisioner_Wake_HardRecreateRecreatesRunningContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+
+	require.NoError(t, prov.Wake(context.Background(), env, WithHardRecreate()))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	c := daemon.containers[name]
+	require.NotNil(t, c)
+	assert.Equal(t, "new", c.req.Image)
+	assert.True(t, c.running)
+	_, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
+	assert.Equal(t, "bar", secrets["FOO"])
+}

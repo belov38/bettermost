@@ -21,7 +21,7 @@ import type { AgentDriverKind, RunnerEventPayload } from "../src/protocol/types.
 
 class FakeDriver implements HarnessDriver {
   readonly driverKind: AgentDriverKind;
-  readonly capabilities: DriverCapabilities = {
+  capabilities: DriverCapabilities = {
     supportsMultipleProviderThreadsPerSession: true,
     supportsSteer: true,
     supportsInterrupt: true,
@@ -39,11 +39,14 @@ class FakeDriver implements HarnessDriver {
   public ensureSessionCalls = 0;
   public probeCalls = 0;
   public shutdownCalls = 0;
+  public releaseIdleSessionCalls = 0;
+  public bgWorkResult = false;
   public lastStartTurn: StartTurnParams | undefined;
   public steered: SteerTurnParams[] = [];
   public interrupted: InterruptTurnParams[] = [];
   public responded: RespondRequestParams[] = [];
   public unloaded: UnloadThreadParams[] = [];
+  public orderLog: string[] = [];
 
   constructor(kind: AgentDriverKind = "codex") {
     this.driverKind = kind;
@@ -75,11 +78,13 @@ class FakeDriver implements HarnessDriver {
 
   async ensureSession(): Promise<void> {
     this.ensureSessionCalls++;
+    this.orderLog.push("ensureSession");
   }
 
   async startTurn(params: StartTurnParams) {
     this.lastStartTurn = params;
-    return { nativeThreadId: "nth_1", nativeTurnId: "nturn_1" };
+    this.orderLog.push(`startTurn:${params.runId}`);
+    return { nativeThreadId: params.nativeThreadId ?? `nth_${params.threadId}`, nativeTurnId: `nturn_${params.runId}` };
   }
 
   async steerTurn(params: SteerTurnParams): Promise<void> {
@@ -96,6 +101,17 @@ class FakeDriver implements HarnessDriver {
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
     this.unloaded.push(params);
+    this.orderLog.push(`unloadThread:${params.threadId}`);
+  }
+
+  async hasPendingBackgroundWork(): Promise<boolean> {
+    return this.bgWorkResult;
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    this.releaseIdleSessionCalls++;
+    this.orderLog.push("releaseIdleSession");
+    return !this.bgWorkResult;
   }
 
   async generateTitle(params: GenerateTitleParams): Promise<string> {
@@ -841,6 +857,486 @@ describe("SessionManager", () => {
     const completed = runEvents.find((e) => e.run_id === "run_ft" && e.kind === "run.completed");
     expect(completed?.data.final_text).toBe("Hello world!");
     await sm.shutdown();
+  });
+
+  it("releases idle resumable threads after idleSessionTtlMs, updates heartbeat loadedThreadIds, releases idle driver, and resumes seamlessly", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_idle",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 10,
+      idleSessionTtlMs: 40,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "idle_1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_idle_1",
+        thread_id: "th_idle_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Turn 1",
+      },
+    });
+
+    expect(sm.getHeartbeatState()).toEqual({
+      activeRunIds: ["run_idle_1"],
+      loadedThreadIds: ["th_idle_1"],
+    });
+
+    // While run is active, idle timer must NEVER unload the thread
+    await new Promise((r) => setTimeout(r, 90));
+    expect(driver.unloaded).toHaveLength(0);
+    expect(driver.releaseIdleSessionCalls).toBe(0);
+    expect(sm.getHeartbeatState().loadedThreadIds).toEqual(["th_idle_1"]);
+
+    // Complete turn -> idle timer starts
+    driver.emit({
+      kind: "run.completed",
+      thread_id: "th_idle_1",
+      run_id: "run_idle_1",
+      native_thread_id: "nth_th_idle_1",
+      data: {},
+    });
+    expect(sm.getHeartbeatState().activeRunIds).toEqual([]);
+    expect(sm.getHeartbeatState().loadedThreadIds).toEqual(["th_idle_1"]);
+
+    // Wait past idleSessionTtlMs
+    await new Promise((r) => setTimeout(r, 90));
+
+    expect(driver.unloaded).toEqual([
+      { threadId: "th_idle_1", nativeThreadId: "nth_th_idle_1", reason: "idle_timeout" },
+    ]);
+    expect(driver.releaseIdleSessionCalls).toBe(1);
+    expect(sm.getHeartbeatState()).toEqual({
+      activeRunIds: [],
+      loadedThreadIds: [],
+    });
+
+    // Next turn resumes seamlessly with the preserved native_thread_id from Control Plane
+    await sm.handleServerFrame({
+      id: "idle_2",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_idle_2",
+        thread_id: "th_idle_1",
+        driver_kind: "codex",
+        native_thread_id: "nth_th_idle_1",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Turn 2 after idle release",
+      },
+    });
+    expect(driver.lastStartTurn?.nativeThreadId).toBe("nth_th_idle_1");
+    expect(sm.getHeartbeatState()).toEqual({
+      activeRunIds: ["run_idle_2"],
+      loadedThreadIds: ["th_idle_1"],
+    });
+
+    await sm.shutdown();
+  });
+
+  it("keeps the most recently active thread warm for warmThreadTtlMs while releasing older threads at idleSessionTtlMs", async () => {
+    const driver = new FakeDriver("codex");
+    const sm = new SessionManager({
+      environmentId: "env_warm",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 10,
+      idleSessionTtlMs: 40,
+      warmThreadTtlMs: 140,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    // Start & complete th_1
+    await sm.handleServerFrame({
+      id: "w1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_w1",
+        thread_id: "th_w1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "One",
+      },
+    });
+    driver.emit({ kind: "run.completed", thread_id: "th_w1", run_id: "run_w1", data: {} });
+
+    // Start & complete th_2 -> demotes th_1 from MRU to standard idleSessionTtlMs
+    await sm.handleServerFrame({
+      id: "w2",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_w2",
+        thread_id: "th_w2",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Two",
+      },
+    });
+    driver.emit({ kind: "run.completed", thread_id: "th_w2", run_id: "run_w2", data: {} });
+
+    // After 75ms (> idleSessionTtlMs=40, < warmThreadTtlMs=140): th_w1 unloaded, th_w2 still warm, driver NOT stopped yet
+    await new Promise((r) => setTimeout(r, 75));
+    expect(driver.unloaded.map((u) => u.threadId)).toEqual(["th_w1"]);
+    expect(sm.getHeartbeatState().loadedThreadIds).toEqual(["th_w2"]);
+    expect(driver.releaseIdleSessionCalls).toBe(0);
+
+    // After another 100ms (> warmThreadTtlMs=140): th_w2 unloaded and driver released
+    await new Promise((r) => setTimeout(r, 100));
+    expect(driver.unloaded.map((u) => u.threadId)).toEqual(["th_w1", "th_w2"]);
+    expect(sm.getHeartbeatState().loadedThreadIds).toEqual([]);
+    expect(driver.releaseIdleSessionCalls).toBe(1);
+
+    await sm.shutdown();
+  });
+
+  it("protects threads with pending approval/input requests or active background servers, and respects idleSessionTtlMs=0 and supportsResume=false", async () => {
+    const codex = new FakeDriver("codex");
+    const nonResumable = new FakeDriver("claude");
+    nonResumable.capabilities = { ...nonResumable.capabilities, supportsResume: false };
+
+    const sm = new SessionManager({
+      environmentId: "env_protect",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 10,
+      idleSessionTtlMs: 35,
+      drivers: [codex, nonResumable],
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    // 1. Non-resumable driver is NOT evicted on idle timeout
+    await sm.handleServerFrame({
+      id: "nr1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_nr1",
+        thread_id: "th_nr1",
+        driver_kind: "claude",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Stay warm",
+      },
+    });
+    nonResumable.emit({ kind: "run.completed", thread_id: "th_nr1", run_id: "run_nr1", data: {} });
+
+    // 2. Pending request protects thread until resolved and run completes
+    await sm.handleServerFrame({
+      id: "pr1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_pr1",
+        thread_id: "th_pr1",
+        driver_kind: "codex",
+        runtime_mode: "approval-required",
+        interaction_mode: "default",
+        prompt: "Ask approval",
+      },
+    });
+    codex.emit({
+      kind: "request.opened",
+      thread_id: "th_pr1",
+      run_id: "run_pr1",
+      data: { native_request_id: "req_1", kind: "approval", payload: {} },
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(nonResumable.unloaded).toHaveLength(0);
+    expect(codex.unloaded).toHaveLength(0);
+
+    // Resolve request and enable background dev server -> idle release must defer until dev server stops!
+    codex.bgWorkResult = true;
+    await sm.handleServerFrame({
+      id: "pr_resp",
+      type: "server.respond_request",
+      ts: Date.now(),
+      payload: {
+        request_id: "r1",
+        run_id: "run_pr1",
+        thread_id: "th_pr1",
+        native_request_id: "req_1",
+        status: "approved",
+        response: { decision: "accept" },
+      },
+    });
+    codex.emit({ kind: "run.completed", thread_id: "th_pr1", run_id: "run_pr1", data: {} });
+
+    await new Promise((r) => setTimeout(r, 85));
+    expect(codex.unloaded).toHaveLength(0);
+    expect(codex.releaseIdleSessionCalls).toBe(0);
+    expect(sm.getHeartbeatState().loadedThreadIds).toContain("th_pr1");
+
+    // Once background dev server stops, next idle tick releases thread and driver!
+    codex.bgWorkResult = false;
+    await new Promise((r) => setTimeout(r, 85));
+    expect(codex.unloaded.map((u) => u.threadId)).toEqual(["th_pr1"]);
+    expect(codex.releaseIdleSessionCalls).toBe(1);
+    expect(nonResumable.unloaded).toHaveLength(0);
+
+    await sm.shutdown();
+
+    // 3. idleSessionTtlMs = 0 disables idle release completely
+    const disabledDriver = new FakeDriver("codex");
+    const smDisabled = new SessionManager({
+      environmentId: "env_disabled",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 10,
+      idleSessionTtlMs: 0,
+      drivers: [disabledDriver],
+      sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+    });
+    await smDisabled.handleServerFrame({
+      id: "dis1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_dis1",
+        thread_id: "th_dis1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "No timeout",
+      },
+    });
+    disabledDriver.emit({ kind: "run.completed", thread_id: "th_dis1", run_id: "run_dis1", data: {} });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(disabledDriver.unloaded).toHaveLength(0);
+    expect(disabledDriver.releaseIdleSessionCalls).toBe(0);
+    await smDisabled.shutdown();
+  });
+
+  it("serializes concurrent server.start_turn against in-flight idle unload and idle driver release without races", async () => {
+    // Race A: start_turn arrives while hasPendingBackgroundWork() is awaiting -> aborts unload cleanly
+    {
+      const driver = new FakeDriver("codex");
+      let bgStarted!: () => void;
+      const bgStartedPromise = new Promise<void>((r) => {
+        bgStarted = r;
+      });
+      let releaseBg!: (val: boolean) => void;
+      driver.hasPendingBackgroundWork = () => {
+        bgStarted();
+        return new Promise<boolean>((r) => {
+          releaseBg = r;
+        });
+      };
+
+      const sm = new SessionManager({
+        environmentId: "env_race_a",
+        workspaceRoot: tmpWorkspace,
+        deltaFlushMs: 10,
+        idleSessionTtlMs: 25,
+        drivers: [driver],
+        sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+      });
+
+      await sm.handleServerFrame({
+        id: "ra1",
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: "run_ra1",
+          thread_id: "th_ra",
+          driver_kind: "codex",
+          runtime_mode: "auto",
+          interaction_mode: "default",
+          prompt: "Turn 1",
+        },
+      });
+      driver.emit({ kind: "run.completed", thread_id: "th_ra", run_id: "run_ra1", data: {} });
+
+      await bgStartedPromise;
+      // Concurrent start_turn arrives before hasPendingBackgroundWork resolves!
+      const turn2Promise = sm.handleServerFrame({
+        id: "ra2",
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: "run_ra2",
+          thread_id: "th_ra",
+          driver_kind: "codex",
+          native_thread_id: "nth_th_ra",
+          runtime_mode: "auto",
+          interaction_mode: "default",
+          prompt: "Turn 2",
+        },
+      });
+      releaseBg(false);
+      await turn2Promise;
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(driver.unloaded).toHaveLength(0);
+      expect(driver.releaseIdleSessionCalls).toBe(0);
+      expect(sm.getHeartbeatState()).toEqual({
+        activeRunIds: ["run_ra2"],
+        loadedThreadIds: ["th_ra"],
+      });
+      await sm.shutdown();
+    }
+
+    // Race B: start_turn arrives while driver.unloadThread() is in flight -> waits for unload, skips driver release
+    {
+      const driver = new FakeDriver("codex");
+      let unloadStarted!: () => void;
+      const unloadStartedPromise = new Promise<void>((r) => {
+        unloadStarted = r;
+      });
+      let finishUnload!: () => void;
+      const origUnload = driver.unloadThread.bind(driver);
+      driver.unloadThread = async (params) => {
+        driver.orderLog.push(`unloadThread:start:${params.threadId}`);
+        unloadStarted();
+        await new Promise<void>((r) => {
+          finishUnload = r;
+        });
+        await origUnload(params);
+        driver.orderLog.push(`unloadThread:done:${params.threadId}`);
+      };
+
+      const sm = new SessionManager({
+        environmentId: "env_race_b",
+        workspaceRoot: tmpWorkspace,
+        deltaFlushMs: 10,
+        idleSessionTtlMs: 25,
+        drivers: [driver],
+        sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+      });
+
+      await sm.handleServerFrame({
+        id: "rb1",
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: "run_rb1",
+          thread_id: "th_rb",
+          driver_kind: "codex",
+          runtime_mode: "auto",
+          interaction_mode: "default",
+          prompt: "Turn 1",
+        },
+      });
+      driver.emit({ kind: "run.completed", thread_id: "th_rb", run_id: "run_rb1", data: {} });
+
+      await unloadStartedPromise;
+      driver.orderLog.length = 0;
+
+      // Start turn 2 while unloadThread is mid-flight
+      const turn2Promise = sm.handleServerFrame({
+        id: "rb2",
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: "run_rb2",
+          thread_id: "th_rb",
+          driver_kind: "codex",
+          native_thread_id: "nth_th_rb",
+          runtime_mode: "auto",
+          interaction_mode: "default",
+          prompt: "Turn 2",
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      // ensureSession/startTurn must NOT have started yet!
+      expect(driver.orderLog).toEqual([]);
+
+      finishUnload();
+      await turn2Promise;
+
+      expect(driver.orderLog).toEqual([
+        "unloadThread:th_rb",
+        "unloadThread:done:th_rb",
+        "ensureSession",
+        "startTurn:run_rb2",
+      ]);
+      expect(driver.releaseIdleSessionCalls).toBe(0);
+      expect(sm.getHeartbeatState()).toEqual({
+        activeRunIds: ["run_rb2"],
+        loadedThreadIds: ["th_rb"],
+      });
+      await sm.shutdown();
+    }
+
+    // Race C: start_turn arrives while driver.releaseIdleSession() is stopping the daemon -> waits before ensureSession
+    {
+      const driver = new FakeDriver("codex");
+      let releaseStarted!: () => void;
+      const releaseStartedPromise = new Promise<void>((r) => {
+        releaseStarted = r;
+      });
+      let finishRelease!: () => void;
+      driver.releaseIdleSession = async () => {
+        driver.releaseIdleSessionCalls++;
+        driver.orderLog.push("releaseIdleSession:start");
+        releaseStarted();
+        await new Promise<void>((r) => {
+          finishRelease = r;
+        });
+        driver.orderLog.push("releaseIdleSession:done");
+        return true;
+      };
+
+      const sm = new SessionManager({
+        environmentId: "env_race_c",
+        workspaceRoot: tmpWorkspace,
+        deltaFlushMs: 10,
+        idleSessionTtlMs: 25,
+        drivers: [driver],
+        sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+      });
+
+      // Probe starts idle timer for driver even with zero threads
+      await sm.probeProviders();
+      await releaseStartedPromise;
+      driver.orderLog.length = 0;
+
+      const turnPromise = sm.handleServerFrame({
+        id: "rc1",
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: "run_rc1",
+          thread_id: "th_rc",
+          driver_kind: "codex",
+          runtime_mode: "auto",
+          interaction_mode: "default",
+          prompt: "Turn while stopping",
+        },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(driver.orderLog).toEqual([]);
+
+      finishRelease();
+      await turnPromise;
+
+      expect(driver.orderLog).toEqual([
+        "releaseIdleSession:done",
+        "ensureSession",
+        "startTurn:run_rc1",
+      ]);
+      await sm.shutdown();
+    }
   });
 
   it("drains active turns before installationGate.update, queues new turns, reports installing during probe, and notifies work state", async () => {

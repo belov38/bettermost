@@ -2096,3 +2096,286 @@ func TestK8sProvisioner_Wake_ReturnsErrorWhenGetFails(t *testing.T) {
 	}
 	assert.Equal(t, float64(0), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"])
 }
+
+func TestK8sProvisioner_ExtraReadOnlyMountsAndExtraPATH(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	p, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+		RunnerImage:     "ghcr.io/belov38/bettermost-runner:v1",
+		ExtraReadOnlyMounts: []model.HarnessK8sReadOnlyMount{
+			{
+				Name:          "shared-skills",
+				Source:        model.HarnessK8sMountSourceConfigMap,
+				ConfigMapName: "bettermost-shared-skills",
+				MountPath:     "/etc/codex/skills/company-tools",
+				Optional:      true,
+				Items: []model.HarnessK8sConfigMapKeyToPath{
+					{Key: "skill.md", Path: "SKILL.md"},
+				},
+			},
+			{
+				Name:      "shared-tools",
+				Source:    model.HarnessK8sMountSourcePVC,
+				ClaimName: "bettermost-shared-tools",
+				MountPath: "/opt/shared",
+				SubPath:   "v1",
+			},
+		},
+		ExtraPATH: "/opt/shared/bin:/opt/tools/bin",
+	})
+	require.NoError(t, err)
+
+	env := &model.AgentEnvironment{Id: "envromounts567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "tok-1"))
+
+	mock.mu.Lock()
+	sts := mock.statefulSets[env.K8sStatefulSetName]
+	mock.mu.Unlock()
+	require.NotNil(t, sts)
+
+	tpl := sts["spec"].(map[string]any)["template"].(map[string]any)
+	annotations := tpl["metadata"].(map[string]any)["annotations"].(map[string]any)
+	assert.NotEmpty(t, annotations["bettermost.io/template-hash"])
+	assert.NotEmpty(t, annotations["bettermost.io/secrets-hash"])
+
+	podSpec := tpl["spec"].(map[string]any)
+	containers := podSpec["containers"].([]any)
+	runner := containers[0].(map[string]any)
+
+	// Verify BETTERMOST_EXTRA_PATH is set and PATH is never clobbered.
+	envMap := map[string]any{}
+	for _, rawEnv := range runner["env"].([]any) {
+		e := rawEnv.(map[string]any)
+		envMap[e["name"].(string)] = e["value"]
+	}
+	assert.Equal(t, "/opt/shared/bin:/opt/tools/bin", envMap["BETTERMOST_EXTRA_PATH"])
+	_, hasPath := envMap["PATH"]
+	assert.False(t, hasPath, "K8sProvisioner must not clobber image PATH directly")
+
+	// Verify volumeMounts (every extra mount is strictly readOnly: true).
+	mounts := runner["volumeMounts"].([]any)
+	require.Len(t, mounts, 3)
+
+	wsMount := mounts[0].(map[string]any)
+	assert.Equal(t, "workspace", wsMount["name"])
+	assert.Equal(t, "/workspace", wsMount["mountPath"])
+	assert.Nil(t, wsMount["readOnly"])
+
+	cmMount := mounts[1].(map[string]any)
+	assert.Equal(t, "shared-skills", cmMount["name"])
+	assert.Equal(t, "/etc/codex/skills/company-tools", cmMount["mountPath"])
+	assert.Equal(t, true, cmMount["readOnly"])
+
+	pvcMount := mounts[2].(map[string]any)
+	assert.Equal(t, "shared-tools", pvcMount["name"])
+	assert.Equal(t, "/opt/shared", pvcMount["mountPath"])
+	assert.Equal(t, "v1", pvcMount["subPath"])
+	assert.Equal(t, true, pvcMount["readOnly"])
+
+	// Verify volumes.
+	vols := podSpec["volumes"].([]any)
+	require.Len(t, vols, 3)
+
+	cmVol := vols[1].(map[string]any)["configMap"].(map[string]any)
+	assert.Equal(t, "bettermost-shared-skills", cmVol["name"])
+	assert.Equal(t, true, cmVol["optional"])
+	items := cmVol["items"].([]any)
+	require.Len(t, items, 1)
+	assert.Equal(t, "skill.md", items[0].(map[string]any)["key"])
+	assert.Equal(t, "SKILL.md", items[0].(map[string]any)["path"])
+
+	pvcVol := vols[2].(map[string]any)["persistentVolumeClaim"].(map[string]any)
+	assert.Equal(t, "bettermost-shared-tools", pvcVol["claimName"])
+	assert.Equal(t, true, pvcVol["readOnly"])
+}
+
+func TestK8sProvisioner_NewRejectsInvalidMountsOrExtraPATH(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+
+	_, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+		ExtraReadOnlyMounts: []model.HarnessK8sReadOnlyMount{
+			{
+				Name:          "bad-mount",
+				Source:        model.HarnessK8sMountSourceConfigMap,
+				ConfigMapName: "cm",
+				MountPath:     "/workspace/skills",
+			},
+		},
+	})
+	require.Error(t, err)
+
+	_, err = NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+		ExtraPATH:       "/workspace/bin",
+	})
+	require.Error(t, err)
+}
+
+func TestK8sProvisioner_Wake_ReconcilesMountsAndExtraPATHWhenSuspended(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	baseCfg := K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+		RunnerImage:     "same-image",
+	}
+	baseP, err := NewK8sProvisioner(baseCfg)
+	require.NoError(t, err)
+
+	env := &model.AgentEnvironment{Id: "envwkmounts567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, baseP.EnsureEnvironment(context.Background(), env, "tok-1"))
+	require.NoError(t, baseP.Suspend(context.Background(), env))
+
+	mock.mu.Lock()
+	hashBefore := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)["bettermost.io/secrets-hash"]
+	mock.requests = nil
+	mock.mu.Unlock()
+
+	// Add mounts + ExtraPATH while keeping the exact same RunnerImage.
+	withMountsCfg := baseCfg
+	withMountsCfg.ExtraReadOnlyMounts = []model.HarnessK8sReadOnlyMount{
+		{
+			Name:          "shared-skills",
+			Source:        model.HarnessK8sMountSourceConfigMap,
+			ConfigMapName: "company-skills",
+			MountPath:     "/etc/codex/skills/company",
+		},
+	}
+	withMountsCfg.ExtraPATH = "/opt/shared/bin"
+	withMountsP, err := NewK8sProvisioner(withMountsCfg)
+	require.NoError(t, err)
+
+	require.NoError(t, withMountsP.Wake(context.Background(), env))
+
+	mock.mu.Lock()
+	var patchIdx, scaleIdx = -1, -1
+	for i, req := range mock.requests {
+		if req.Method != http.MethodPatch {
+			continue
+		}
+		if strings.HasSuffix(req.Path, "/scale") {
+			scaleIdx = i
+		} else if strings.HasSuffix(req.Path, "/statefulsets/"+env.K8sStatefulSetName) {
+			patchIdx = i
+		}
+	}
+	sts := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)
+	tpl := sts["template"].(map[string]any)
+	mock.mu.Unlock()
+
+	require.GreaterOrEqual(t, patchIdx, 0, "expected template patch when mounts/ExtraPATH changed")
+	require.Greater(t, scaleIdx, patchIdx, "template patch must precede scale-up")
+	assert.Equal(t, hashBefore, tpl["metadata"].(map[string]any)["annotations"].(map[string]any)["bettermost.io/secrets-hash"])
+	runner := tpl["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	assert.Len(t, runner["volumeMounts"].([]any), 2)
+
+	// Reverse state: suspend, remove all extra mounts & ExtraPATH, wake -> cleanly removed.
+	require.NoError(t, withMountsP.Suspend(context.Background(), env))
+	require.NoError(t, baseP.Wake(context.Background(), env))
+
+	mock.mu.Lock()
+	tplAfterRemove := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)
+	mock.mu.Unlock()
+	runnerAfter := tplAfterRemove["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	assert.Len(t, runnerAfter["volumeMounts"].([]any), 1)
+	assert.Len(t, tplAfterRemove["spec"].(map[string]any)["volumes"].([]any), 1)
+	for _, rawEnv := range runnerAfter["env"].([]any) {
+		assert.NotEqual(t, "BETTERMOST_EXTRA_PATH", rawEnv.(map[string]any)["name"])
+	}
+}
+
+func TestK8sProvisioner_Wake_HardRecreatePatchesRunningStatefulSet(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	oldP := newImageSwapK8sProvisioner(t, "same", mock, caPEM)
+	env := &model.AgentEnvironment{Id: "envhardrec4567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, oldP.EnsureEnvironment(context.Background(), env, "tok-1"))
+	require.NoError(t, oldP.Wake(context.Background(), env)) // running, replicas == 1
+
+	mock.mu.Lock()
+	hashBefore := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)["bettermost.io/secrets-hash"]
+	mock.requests = nil
+	mock.mu.Unlock()
+
+	// HardRecreate on a running StatefulSet with identical config still stamps recreated-at and rolls.
+	require.NoError(t, oldP.Wake(context.Background(), env, WithHardRecreate()))
+
+	mock.mu.Lock()
+	var patched bool
+	for _, req := range mock.requests {
+		if req.Method == http.MethodPatch && strings.HasSuffix(req.Path, "/statefulsets/"+env.K8sStatefulSetName) {
+			patched = true
+		}
+	}
+	annotations := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	mock.mu.Unlock()
+
+	require.True(t, patched, "hard_recreate must patch running StatefulSet even when template hash matches")
+	assert.Equal(t, hashBefore, annotations["bettermost.io/secrets-hash"])
+	assert.NotEmpty(t, annotations["bettermost.io/recreated-at"])
+
+	// HardRecreate with a new image + mounts on a running StatefulSet applies the new spec immediately.
+	newP, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+		RunnerImage:     "new-image",
+		ExtraReadOnlyMounts: []model.HarnessK8sReadOnlyMount{
+			{
+				Name:          "shared-skills",
+				Source:        model.HarnessK8sMountSourceConfigMap,
+				ConfigMapName: "company-skills",
+				MountPath:     "/etc/codex/skills/company",
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, newP.Wake(context.Background(), env, WithHardRecreate()))
+
+	mock.mu.Lock()
+	runner := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	mock.mu.Unlock()
+	assert.Equal(t, "new-image", runner["image"])
+	assert.Len(t, runner["volumeMounts"].([]any), 2)
+}
+
+func TestK8sProvisionerConfigFromModel_CopiesMountsAndExtraPATH(t *testing.T) {
+	hs := model.HarnessSettings{
+		K8s: &model.HarnessK8sSettings{
+			ExtraReadOnlyMounts: []model.HarnessK8sReadOnlyMount{
+				{
+					Name:          "skills",
+					Source:        model.HarnessK8sMountSourceConfigMap,
+					ConfigMapName: "skills-cm",
+					MountPath:     "/etc/codex/skills/company",
+					Items:         []model.HarnessK8sConfigMapKeyToPath{{Key: "skill.md", Path: "SKILL.md"}},
+				},
+			},
+			ExtraPATH: new("  /opt/shared/bin  "),
+		},
+	}
+	cfg := K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	require.Len(t, cfg.ExtraReadOnlyMounts, 1)
+	assert.Equal(t, "skills", cfg.ExtraReadOnlyMounts[0].Name)
+	assert.Equal(t, "/opt/shared/bin", cfg.ExtraPATH)
+
+	// Mutating the source slice must not mutate cfg.
+	hs.K8s.ExtraReadOnlyMounts[0].Items[0].Path = "MUTATED.md"
+	assert.Equal(t, "SKILL.md", cfg.ExtraReadOnlyMounts[0].Items[0].Path)
+}

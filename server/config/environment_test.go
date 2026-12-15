@@ -142,6 +142,36 @@ func TestRemoveEnvOverrides(t *testing.T) {
 			}),
 		},
 		{
+			name: "struct slice setting via JSON (HarnessSettings.K8s.ExtraReadOnlyMounts)",
+			inputConfig: modifiedDefault(func(in *model.Config) {
+			}),
+			env: map[string]string{
+				"MM_HARNESSSETTINGS_K8S_EXTRAREADONLYMOUNTS": `[{"name":"shared-skills","source":"configMap","configMapName":"bettermost-shared-skills","mountPath":"/etc/codex/skills/company","optional":true,"items":[{"key":"skill.md","path":"SKILL.md"}]},{"name":"shared-tools","source":"pvc","claimName":"bettermost-shared-tools","mountPath":"/opt/shared"}]`,
+				"MM_HARNESSSETTINGS_K8S_EXTRAPATH":           "/opt/shared/bin",
+			},
+			expectedConfig: modifiedDefault(func(in *model.Config) {
+				in.HarnessSettings.K8s.ExtraReadOnlyMounts = []model.HarnessK8sReadOnlyMount{
+					{
+						Name:          "shared-skills",
+						Source:        model.HarnessK8sMountSourceConfigMap,
+						ConfigMapName: "bettermost-shared-skills",
+						MountPath:     "/etc/codex/skills/company",
+						Optional:      true,
+						Items: []model.HarnessK8sConfigMapKeyToPath{
+							{Key: "skill.md", Path: "SKILL.md"},
+						},
+					},
+					{
+						Name:      "shared-tools",
+						Source:    model.HarnessK8sMountSourcePVC,
+						ClaimName: "bettermost-shared-tools",
+						MountPath: "/opt/shared",
+					},
+				}
+				*in.HarnessSettings.K8s.ExtraPATH = "/opt/shared/bin"
+			}),
+		},
+		{
 			name: "complex env settings",
 			inputConfig: modifiedDefault(func(in *model.Config) {
 			}),
@@ -199,4 +229,19 @@ func TestRemoveEnvOverrides(t *testing.T) {
 			require.Equal(t, testCase.expectedConfig, applyEnvironmentMap(testCase.inputConfig, testCase.env))
 		})
 	}
+}
+
+func TestRemoveEnvOverridesNestedPointerStruct(t *testing.T) {
+	base := defaultConfig()
+	env := map[string]string{
+		"MM_HARNESSSETTINGS_K8S_EXTRAREADONLYMOUNTS": `[{"name":"shared-skills","source":"configMap","configMapName":"cm","mountPath":"/opt/shared"}]`,
+		"MM_HARNESSSETTINGS_K8S_EXTRAPATH":           "/opt/shared/bin",
+	}
+	applied := applyEnvironmentMap(base, env)
+	require.Len(t, applied.HarnessSettings.K8s.ExtraReadOnlyMounts, 1)
+	require.Equal(t, "/opt/shared/bin", *applied.HarnessSettings.K8s.ExtraPATH)
+
+	envMap := generateEnvironmentMap(env, nil)
+	restored := removeEnvOverrides(applied, base, envMap)
+	require.Equal(t, base, restored)
 }
