@@ -89,6 +89,9 @@ spec:
               value: "true"
             - name: MM_HARNESSSETTINGS_PROVISIONERMODE
               value: "k8s"
+            # v0.3.0 uses this literally (its own default, ghcr.io/bettermost/..., does not exist). Servers
+            # released after v0.3.2 treat this value as "the runner of this server's release" (:v<server version>);
+            # to really pin the moving :latest tag there, use its digest.
             - name: MM_HARNESSSETTINGS_RUNNERIMAGE
               value: "ghcr.io/belov38/bettermost-runner:latest"
             - name: MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL
