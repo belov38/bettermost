@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {useLocalSearchParams} from 'expo-router';
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {useIntl} from 'react-intl';
 import {
@@ -32,6 +33,8 @@ import {
 } from '@agents/actions/remote/harness';
 import AgentProviderIcon from '@agents/components/agent_provider_icon';
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
+import {filterEligibleProviders} from '@agents/provider_eligibility';
+import {consumePendingAgentEnvironmentTab, type AgentEnvironmentTab} from '@agents/screens/navigation';
 import {useHarnessState} from '@agents/store/harness_store';
 import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
@@ -50,10 +53,23 @@ type Props = {
     isHarnessEnabled: boolean;
 };
 
-type TabKey = 'environment' | 'secrets' | 'providers' | 'threads';
+type TabKey = AgentEnvironmentTab;
 
+const VALID_TABS = new Set<TabKey>(['environment', 'secrets', 'providers', 'threads']);
 const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
-const DRIVERS: AgentDriverKind[] = ['codex', 'claude', 'opencode', 'antigravity'];
+
+function useSafeInitialTabParam(): TabKey | null {
+    try {
+        const params = useLocalSearchParams<{tab?: string | string[]}>();
+        const raw = Array.isArray(params?.tab) ? params.tab[0] : params?.tab;
+        if (raw && VALID_TABS.has(raw as TabKey)) {
+            return raw as TabKey;
+        }
+    } catch {
+        // Ignore when rendered outside Expo Router in unit tests.
+    }
+    return null;
+}
 
 function formatDriverLabel(driverKind?: string): string {
     switch ((driverKind || '').toLowerCase()) {
@@ -443,8 +459,12 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
     const styles = getStyleSheet(theme);
 
     const {environment, providers, secretKeys, secretsSupported, threadsById} = useHarnessState(serverUrl);
+    const initialTabParam = useSafeInitialTabParam();
 
-    const [activeTab, setActiveTab] = useState<TabKey>('environment');
+    const [activeTab, setActiveTab] = useState<TabKey>(() => {
+        const pendingTab = consumePendingAgentEnvironmentTab();
+        return initialTabParam || pendingTab || 'environment';
+    });
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -625,12 +645,19 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         }
     }, [runAction, serverUrl, intl]);
 
-    const effectiveNewThreadDriver = newThreadDriver ||
-        providers.find((p) => p.enabled && p.status === 'ready')?.driver_kind ||
-        providers[0]?.driver_kind ||
-        '';
+    const eligibleProviders = useMemo(() => filterEligibleProviders(providers), [providers]);
+
+    const effectiveNewThreadDriver = useMemo(() => {
+        if (newThreadDriver && eligibleProviders.some((p) => p.driver_kind === newThreadDriver)) {
+            return newThreadDriver;
+        }
+        return eligibleProviders[0]?.driver_kind || '';
+    }, [eligibleProviders, newThreadDriver]);
 
     const handleCreateThread = useCallback(async () => {
+        if (!effectiveNewThreadDriver) {
+            return;
+        }
         const title = newThreadTitle.trim();
         const prompt = newThreadPrompt.trim();
         const cwd = newThreadCwd.trim();
@@ -1273,72 +1300,102 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                         defaultMessage='Start New Agent Thread'
                                         style={styles.sectionTitle}
                                     />
-                                    <View style={styles.chipWrap}>
-                                        {(providers.length > 0 ? providers.map((p) => p.driver_kind) : DRIVERS).filter((d, i, arr) => arr.indexOf(d) === i).map((driver) => {
-                                            const active = effectiveNewThreadDriver === driver;
-                                            return (
-                                                <Pressable
-                                                    key={driver}
-                                                    onPress={() => setNewThreadDriver(driver)}
-                                                    style={[styles.chip, active && styles.chipSelected]}
-                                                    testID={`agent_environment.threads.driver.${driver}`}
-                                                >
-                                                    <Text style={[styles.chipText, active && styles.chipTextSelected]}>
-                                                        {formatDriverLabel(driver)}
-                                                    </Text>
-                                                </Pressable>
-                                            );
-                                        })}
-                                    </View>
-                                    <TextInput
-                                        style={styles.input}
-                                        value={newThreadPrompt}
-                                        onChangeText={setNewThreadPrompt}
-                                        placeholder={intl.formatMessage({
-                                            id: 'agents.harness.threads.prompt_placeholder',
-                                            defaultMessage: 'Optional initial prompt...',
-                                        })}
-                                        placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                                        testID='agent_environment.threads.prompt_input'
-                                    />
-                                    <TextInput
-                                        style={styles.input}
-                                        value={newThreadCwd}
-                                        onChangeText={setNewThreadCwd}
-                                        autoCapitalize='none'
-                                        autoCorrect={false}
-                                        placeholder={environment?.workspace_root || '/workspace'}
-                                        placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                                        testID='agent_environment.threads.cwd_input'
-                                    />
-                                    <TextInput
-                                        style={styles.input}
-                                        value={newThreadTitle}
-                                        onChangeText={setNewThreadTitle}
-                                        placeholder={intl.formatMessage({
-                                            id: 'agents.harness.threads.title_placeholder',
-                                            defaultMessage: 'Optional thread title',
-                                        })}
-                                        placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                                        testID='agent_environment.threads.title_input'
-                                    />
-                                    <Pressable
-                                        disabled={busyAction !== null}
-                                        onPress={handleCreateThread}
-                                        style={[styles.primaryButton, busyAction !== null && styles.buttonDisabled]}
-                                        testID='agent_environment.threads.create_button'
-                                    >
-                                        <CompassIcon
-                                            name='plus'
-                                            size={16}
-                                            color={theme.buttonColor}
-                                        />
-                                        <FormattedText
-                                            id='agents.harness.threads.create'
-                                            defaultMessage='New Thread'
-                                            style={styles.primaryButtonText}
-                                        />
-                                    </Pressable>
+                                    {eligibleProviders.length === 0 ? (
+                                        <View
+                                            style={styles.emptyContainer}
+                                            testID='agent_environment.threads.connect_provider_cta'
+                                        >
+                                            <FormattedText
+                                                id='agents.threads_list.connect_provider_description'
+                                                defaultMessage='Connect a provider in Agent Settings to start a new chat.'
+                                                style={styles.emptyText}
+                                            />
+                                            <Pressable
+                                                onPress={() => setActiveTab('providers')}
+                                                style={({pressed}) => [styles.primaryButton, pressed && {opacity: 0.72}]}
+                                                testID='agent_environment.threads.connect_provider_button'
+                                            >
+                                                <FormattedText
+                                                    id='agents.threads_list.connect_provider'
+                                                    defaultMessage='Connect a provider'
+                                                    style={styles.primaryButtonText}
+                                                />
+                                            </Pressable>
+                                        </View>
+                                    ) : (
+                                        <>
+                                            <View style={styles.chipWrap}>
+                                                {eligibleProviders.map((p) => p.driver_kind).filter((d, i, arr) => arr.indexOf(d) === i).map((driver) => {
+                                                    const active = effectiveNewThreadDriver === driver;
+                                                    return (
+                                                        <Pressable
+                                                            key={driver}
+                                                            onPress={() => setNewThreadDriver(driver)}
+                                                            style={({pressed}) => [styles.chip, active && styles.chipSelected, pressed && {opacity: 0.72}]}
+                                                            testID={`agent_environment.threads.driver.${driver}`}
+                                                        >
+                                                            <Text style={[styles.chipText, active && styles.chipTextSelected]}>
+                                                                {formatDriverLabel(driver)}
+                                                            </Text>
+                                                        </Pressable>
+                                                    );
+                                                })}
+                                            </View>
+                                            <TextInput
+                                                style={styles.input}
+                                                value={newThreadPrompt}
+                                                onChangeText={setNewThreadPrompt}
+                                                placeholder={intl.formatMessage({
+                                                    id: 'agents.harness.threads.prompt_placeholder',
+                                                    defaultMessage: 'Optional initial prompt...',
+                                                })}
+                                                placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
+                                                testID='agent_environment.threads.prompt_input'
+                                            />
+                                            <TextInput
+                                                style={styles.input}
+                                                value={newThreadCwd}
+                                                onChangeText={setNewThreadCwd}
+                                                autoCapitalize='none'
+                                                autoCorrect={false}
+                                                placeholder={environment?.workspace_root || '/workspace'}
+                                                placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
+                                                testID='agent_environment.threads.cwd_input'
+                                            />
+                                            <TextInput
+                                                style={styles.input}
+                                                value={newThreadTitle}
+                                                onChangeText={setNewThreadTitle}
+                                                placeholder={intl.formatMessage({
+                                                    id: 'agents.harness.threads.title_placeholder',
+                                                    defaultMessage: 'Optional thread title',
+                                                })}
+                                                placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
+                                                testID='agent_environment.threads.title_input'
+                                            />
+                                            <Pressable
+                                                disabled={busyAction !== null || !effectiveNewThreadDriver}
+                                                onPress={handleCreateThread}
+                                                style={({pressed}) => [
+                                                    styles.primaryButton,
+                                                    (busyAction !== null || !effectiveNewThreadDriver) && styles.buttonDisabled,
+                                                    pressed && {opacity: 0.72},
+                                                ]}
+                                                testID='agent_environment.threads.create_button'
+                                            >
+                                                <CompassIcon
+                                                    name='plus'
+                                                    size={16}
+                                                    color={theme.buttonColor}
+                                                />
+                                                <FormattedText
+                                                    id='agents.harness.threads.create'
+                                                    defaultMessage='New Thread'
+                                                    style={styles.primaryButtonText}
+                                                />
+                                            </Pressable>
+                                        </>
+                                    )}
                                 </View>
 
                                 <View style={styles.filterRow}>

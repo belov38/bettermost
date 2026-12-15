@@ -55,10 +55,42 @@ import {
   readManagedClaudeApiKey,
   resolveClaudeConfigDir,
 } from "./env.js";
+import {
+  spawnClaudeProcessGroup,
+  type ClaudeGroupChildProcess,
+} from "./processGroup.js";
 
 const execFileAsync = promisify(execFile);
 
 const CLI_VERSION_TIMEOUT_MS = 5_000;
+
+/**
+ * Claude Code's own resume prompt. Sending an empty prompt on resume leaves the
+ * request ending on the cut assistant turn, which models without assistant
+ * prefill reject (causing Claude Code to disable tool search for the session).
+ */
+export const CLAUDE_RESUME_PROMPT = "Continue from where you left off.";
+
+/** Claude Code can take ~3s to register a shell/subagent as a movable task. */
+export const STEER_TOOL_GRACE_MS = 3_000;
+export const STEER_MOVE_RETRY_INTERVAL_MS = 1_000;
+export const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
+
+/**
+ * Longest silence allowed after the latest Claude `system/api_retry` event
+ * before failing a stalled turn. Actively arriving retries reset this budget.
+ */
+export const PROVIDER_RETRY_BUDGET_MS = 10 * 60 * 1_000;
+
+const SHUTDOWN_KILL_GRACE_MS = 2_000;
+const MAX_STDERR_TAIL_CHARS = 8_192;
+
+const FOREGROUND_BACKGROUNDABLE_TOOLS = new Set<string>([
+  "Bash",
+  "PowerShell",
+  "Task",
+  "Agent",
+]);
 
 export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
@@ -87,6 +119,7 @@ export type ClaudeQueryHandle = Pick<
 > & {
   interrupt(): Promise<unknown>;
   readonly initializationResult?: () => Promise<unknown>;
+  readonly backgroundTasks?: (toolUseId?: string) => Promise<boolean>;
 };
 
 export type ClaudeQueryFn = (params: ClaudeQueryInvocation) => ClaudeQueryHandle;
@@ -103,6 +136,11 @@ export interface ClaudeDriverOptions {
     binaryPath: string,
     env: NodeJS.ProcessEnv,
   ) => Promise<string | undefined>;
+  readonly spawnClaudeCodeProcess?: ClaudeSdkOptions["spawnClaudeCodeProcess"];
+  readonly steerToolGraceMs?: number;
+  readonly steerMoveRetryIntervalMs?: number;
+  readonly steerMoveRetryWindowMs?: number;
+  readonly apiRetryBudgetMs?: number;
   readonly log?: (
     level: "debug" | "info" | "warn" | "error",
     message: string,
@@ -221,6 +259,22 @@ interface StreamingBlockState {
   jsonInput: string;
 }
 
+interface ActiveClaudeToolCall {
+  readonly toolUseId: string;
+  readonly toolName: string;
+  readonly startedAt: number;
+  backgrounded: boolean;
+  exhaustedSteerGeneration?: number;
+}
+
+interface ActiveClaudeApiRetry {
+  readonly attempt: number;
+  readonly maxRetries?: number;
+  readonly errorStatus?: number;
+  readonly error?: string;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 interface ActiveClaudeTurn {
   readonly runId: string;
   readonly threadId: string;
@@ -228,6 +282,7 @@ interface ActiveClaudeTurn {
   nativeThreadId?: string;
   settled: boolean;
   startedEmitted: boolean;
+  sessionConfirmed: boolean;
   hasStreamedOutput: boolean;
   streamedTextInCurrentMessage: boolean;
   interruptRequested: boolean;
@@ -238,6 +293,18 @@ interface ActiveClaudeTurn {
   assistantMessageSeq: number;
   currentMessageId?: string;
   readonly pendingUserMessageUuids: string[];
+  readonly pendingSteerUuids: Set<string>;
+  steerGeneration: number;
+  readonly activeForegroundTools: Map<string, ActiveClaudeToolCall>;
+  readonly taskToolUseIds: Map<string, string>;
+  readonly steerBackgroundMoves: Map<string, () => void>;
+  activeApiRetry?: ActiveClaudeApiRetry;
+  retryBudgetFailure?: {
+    readonly errorCode: string;
+    readonly errorMessage: string;
+  };
+  lastSyntheticErrorText?: string;
+  activeChild?: ClaudeGroupChildProcess;
   lastQueuedTurnCount: number;
   accumulatedUsage?: AgentTokenUsage;
   accumulatedText: string;
@@ -529,6 +596,7 @@ function makeUserMessage(
   content: SDKUserMessage["message"]["content"],
   sessionId = "",
   uuid: `${string}-${string}-${string}-${string}-${string}` = crypto.randomUUID(),
+  priority?: "now" | "next" | "later",
 ): SDKUserMessage {
   return {
     type: "user",
@@ -539,7 +607,88 @@ function makeUserMessage(
     },
     parent_tool_use_id: null,
     session_id: sessionId,
+    ...(priority ? { priority } : {}),
   };
+}
+
+function resolveTurnPrompt(params: StartTurnParams, attemptResume: boolean): string {
+  const nonEmptyPrompt =
+    params.prompt.trim().length > 0
+      ? params.prompt
+      : attemptResume || Boolean(params.nativeThreadId)
+        ? CLAUDE_RESUME_PROMPT
+        : params.prompt;
+  if (!attemptResume && params.handoff) {
+    return formatHandoffPromptPrefix(params.handoff, nonEmptyPrompt);
+  }
+  return nonEmptyPrompt;
+}
+
+function appendBoundedStderr(current: string, chunk: string): string {
+  if (!chunk) return current;
+  const combined = current + chunk;
+  if (combined.length <= MAX_STDERR_TAIL_CHARS) {
+    return combined;
+  }
+  return combined.slice(combined.length - MAX_STDERR_TAIL_CHARS);
+}
+
+function extractEchoedPromptUuids(rawMessage: Record<string, unknown>): string[] {
+  const uuids = rawMessage.user_message_uuids;
+  if (Array.isArray(uuids)) {
+    return uuids.filter((u): u is string => typeof u === "string" && u.length > 0);
+  }
+  const single = asString(rawMessage.user_message_uuid);
+  return single ? [single] : [];
+}
+
+function isRunInBackgroundInput(input: unknown): boolean {
+  return isRecord(input) && input.run_in_background === true;
+}
+
+function stripToolUseErrorTags(text: string): string {
+  const trimmed = text.trim();
+  const match = /^<tool_use_error>([\s\S]*?)<\/tool_use_error>$/i.exec(trimmed);
+  return match ? match[1]!.trim() : trimmed;
+}
+
+function extractTextFromToolContent(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const stripped = stripToolUseErrorTags(value);
+    return stripped.length > 0 ? stripped : undefined;
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (const entry of value) {
+      if (typeof entry === "string" && entry.trim().length > 0) {
+        parts.push(stripToolUseErrorTags(entry));
+      } else if (
+        isRecord(entry) &&
+        typeof entry.text === "string" &&
+        entry.text.trim().length > 0
+      ) {
+        parts.push(stripToolUseErrorTags(entry.text));
+      }
+    }
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (isRecord(value)) {
+    for (const key of ["error", "error_message", "message", "stderr", "text"]) {
+      const candidate = value[key];
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        return stripToolUseErrorTags(candidate);
+      }
+    }
+  }
+  return undefined;
+}
+
+function isEmptyToolUseResult(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (isRecord(value)) return Object.keys(value).length === 0;
+  return false;
 }
 
 async function hasConfigDirCredentials(configDir: string): Promise<boolean> {
@@ -689,11 +838,17 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly queryFn: ClaudeQueryFn;
   private readonly probeCliVersionFn?: ClaudeDriverOptions["probeCliVersionFn"];
+  private readonly spawnClaudeCodeProcess?: ClaudeDriverOptions["spawnClaudeCodeProcess"];
+  private readonly steerToolGraceMs: number;
+  private readonly steerMoveRetryIntervalMs: number;
+  private readonly steerMoveRetryWindowMs: number;
+  private readonly apiRetryBudgetMs: number;
   private readonly log?: ClaudeDriverOptions["log"];
 
   private listener: DriverEventListener | undefined;
   private readonly activeTurnsByRunId = new Map<string, ActiveClaudeTurn>();
   private readonly pendingRequests = new Map<string, PendingClaudeRequest>();
+  private readonly activeProbeChildren = new Set<ClaudeGroupChildProcess>();
 
   constructor(options: ClaudeDriverOptions) {
     this.binaryPath = options.binaryPath?.trim() || "claude";
@@ -713,6 +868,13 @@ export class ClaudeDriver implements HarnessDriver {
           ...(params.options ? { options: params.options } : {}),
         }));
     this.probeCliVersionFn = options.probeCliVersionFn;
+    this.spawnClaudeCodeProcess = options.spawnClaudeCodeProcess;
+    this.steerToolGraceMs = options.steerToolGraceMs ?? STEER_TOOL_GRACE_MS;
+    this.steerMoveRetryIntervalMs =
+      options.steerMoveRetryIntervalMs ?? STEER_MOVE_RETRY_INTERVAL_MS;
+    this.steerMoveRetryWindowMs =
+      options.steerMoveRetryWindowMs ?? STEER_MOVE_RETRY_WINDOW_MS;
+    this.apiRetryBudgetMs = options.apiRetryBudgetMs ?? PROVIDER_RETRY_BUDGET_MS;
     this.log = options.log;
   }
 
@@ -824,7 +986,19 @@ export class ClaudeDriver implements HarnessDriver {
     };
 
     let handle: ClaudeQueryHandle | undefined;
+    let probeChild: ClaudeGroupChildProcess | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const spawnProcess = this.createSpawnClaudeCodeProcess({
+      onChild: (child) => {
+        probeChild = child;
+        this.activeProbeChildren.add(child);
+      },
+      onExit: () => {
+        if (probeChild) {
+          this.activeProbeChildren.delete(probeChild);
+        }
+      },
+    });
     try {
       handle = this.queryFn({
         prompt: idlePrompt,
@@ -834,6 +1008,7 @@ export class ClaudeDriver implements HarnessDriver {
           permissionMode: "default",
           env: childEnv,
           abortController,
+          ...(spawnProcess ? { spawnClaudeCodeProcess: spawnProcess } : {}),
         },
       });
       if (typeof handle.initializationResult !== "function") {
@@ -871,6 +1046,10 @@ export class ClaudeDriver implements HarnessDriver {
       } catch {
         // ignore close errors
       }
+      if (probeChild) {
+        probeChild.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+        this.activeProbeChildren.delete(probeChild);
+      }
     }
   }
 
@@ -885,6 +1064,7 @@ export class ClaudeDriver implements HarnessDriver {
       ...(params.nativeThreadId ? { nativeThreadId: params.nativeThreadId } : {}),
       settled: false,
       startedEmitted: false,
+      sessionConfirmed: false,
       hasStreamedOutput: false,
       streamedTextInCurrentMessage: false,
       interruptRequested: false,
@@ -892,6 +1072,11 @@ export class ClaudeDriver implements HarnessDriver {
       recoveredFromLostSession: false,
       assistantMessageSeq: 0,
       pendingUserMessageUuids: [],
+      pendingSteerUuids: new Set(),
+      steerGeneration: 0,
+      activeForegroundTools: new Map(),
+      taskToolUseIds: new Map(),
+      steerBackgroundMoves: new Map(),
       lastQueuedTurnCount: 0,
       accumulatedText: "",
       abortController: new AbortController(),
@@ -927,11 +1112,18 @@ export class ClaudeDriver implements HarnessDriver {
       throw new Error(`Claude turn for run "${params.runId}" is not active or cannot accept input`);
     }
     const uuid = crypto.randomUUID();
-    const pushed = ctx.inputQueue.push(makeUserMessage(params.message, ctx.nativeThreadId ?? "", uuid));
+    // Use priority "next" so Claude folds the steer without aborting replies or
+    // non-backgroundable tools; long-running shells/subagents are moved to background below.
+    const pushed = ctx.inputQueue.push(
+      makeUserMessage(params.message, ctx.nativeThreadId ?? "", uuid, "next"),
+    );
     if (!pushed) {
       throw new Error(`Claude input stream for run "${params.runId}" is closed`);
     }
     ctx.pendingUserMessageUuids.push(uuid);
+    ctx.pendingSteerUuids.add(uuid);
+    ctx.steerGeneration += 1;
+    this.scheduleSteerBackgroundMoves(ctx);
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -944,6 +1136,8 @@ export class ClaudeDriver implements HarnessDriver {
 
     // Unblock any pending canUseTool promises immediately so the SDK stream cannot hang
     this.expirePendingRequestsForRun(ctx.runId, ctx.interruptReason);
+    this.clearSteerBackgroundMoves(ctx);
+    this.clearApiRetryTimer(ctx);
     ctx.inputQueue.close();
 
     const handle = ctx.queryHandle;
@@ -1029,6 +1223,8 @@ export class ClaudeDriver implements HarnessDriver {
       ctx.interruptRequested = true;
       ctx.interruptReason = "driver_shutdown";
       this.expirePendingRequestsForRun(ctx.runId, "driver_shutdown");
+      this.clearSteerBackgroundMoves(ctx);
+      this.clearApiRetryTimer(ctx);
       ctx.inputQueue.close();
       if (!ctx.abortController.signal.aborted) {
         ctx.abortController.abort(new Error("Claude driver shutting down"));
@@ -1038,6 +1234,11 @@ export class ClaudeDriver implements HarnessDriver {
       } catch {
         // best effort
       }
+      ctx.activeChild?.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+    }
+    for (const probeChild of [...this.activeProbeChildren]) {
+      probeChild.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+      this.activeProbeChildren.delete(probeChild);
     }
     await Promise.allSettled(activeTurns.map((ctx) => ctx.loopPromise));
     this.activeTurnsByRunId.clear();
@@ -1072,18 +1273,23 @@ export class ClaudeDriver implements HarnessDriver {
         return;
       }
 
-      const isFreshSession = !attemptResume;
-      const effectivePrompt =
-        isFreshSession && params.handoff
-          ? formatHandoffPromptPrefix(params.handoff, params.prompt)
-          : params.prompt;
+      const effectivePrompt = resolveTurnPrompt(params, attemptResume);
 
       if (attempt > 1) {
+        this.clearSteerBackgroundMoves(ctx);
+        this.clearApiRetryTimer(ctx);
         ctx.inputQueue = new AsyncPushQueue<SDKUserMessage>();
         ctx.abortController = new AbortController();
         ctx.streamingBlocks.clear();
+        ctx.activeForegroundTools.clear();
+        ctx.taskToolUseIds.clear();
         ctx.nativeThreadId = undefined;
+        ctx.sessionConfirmed = false;
         ctx.pendingUserMessageUuids.length = 0;
+        ctx.pendingSteerUuids.clear();
+        ctx.steerGeneration = 0;
+        ctx.retryBudgetFailure = undefined;
+        ctx.lastSyntheticErrorText = undefined;
         ctx.lastQueuedTurnCount = 0;
         ctx.lastSuccessResult = undefined;
         ctx.accumulatedUsage = undefined;
@@ -1099,6 +1305,23 @@ export class ClaudeDriver implements HarnessDriver {
       ctx.inputQueue.push(
         makeUserMessage(userContent, attemptResume ? params.nativeThreadId : "", initialUuid),
       );
+
+      let attemptChild: ClaudeGroupChildProcess | undefined;
+      let attemptStderrTail = "";
+      const spawnProcess = this.createSpawnClaudeCodeProcess({
+        onChild: (child) => {
+          attemptChild = child;
+          ctx.activeChild = child;
+        },
+        onStderr: (chunk) => {
+          attemptStderrTail = appendBoundedStderr(attemptStderrTail, chunk);
+        },
+        onExit: () => {
+          if (ctx.activeChild === attemptChild) {
+            ctx.activeChild = undefined;
+          }
+        },
+      });
 
       const sdkOptions: ClaudeSdkOptions = {
         cwd: params.cwd,
@@ -1141,6 +1364,7 @@ export class ClaudeDriver implements HarnessDriver {
               mcpServersDelivery: "initialize" as const,
             }
           : {}),
+        ...(spawnProcess ? { spawnClaudeCodeProcess: spawnProcess } : {}),
         canUseTool: this.createCanUseToolCallback(ctx),
       };
 
@@ -1152,12 +1376,26 @@ export class ClaudeDriver implements HarnessDriver {
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (attemptResume && isSessionNotFoundMessage(message) && attempt === 1) {
+        const stderrSummary = attemptStderrTail.trim();
+        attemptChild?.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+        if (ctx.activeChild === attemptChild) {
+          ctx.activeChild = undefined;
+        }
+        if (
+          attemptResume &&
+          attempt === 1 &&
+          (isSessionNotFoundMessage(message) ||
+            (stderrSummary.length > 0 && isSessionNotFoundMessage(stderrSummary)))
+        ) {
           ctx.recoveredFromLostSession = true;
           ctx.previousNativeThreadId = params.nativeThreadId;
           attemptResume = false;
           continue;
         }
+        const displayMessage =
+          stderrSummary && !message.includes(stderrSummary)
+            ? `${message} (${stderrSummary})`
+            : message;
         this.finalizeTurn(ctx, {
           kind: "run.failed",
           thread_id: ctx.threadId,
@@ -1165,13 +1403,16 @@ export class ClaudeDriver implements HarnessDriver {
           ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
           data: {
             error_code: "claude_start_failed",
-            error_message: redactSecrets(message),
+            error_message: redactSecrets(displayMessage),
           },
         });
         return;
       }
 
       ctx.queryHandle = handle;
+      if (ctx.pendingSteerUuids.size > 0) {
+        this.scheduleSteerBackgroundMoves(ctx);
+      }
 
       // Handle deferred interrupt that arrived before queryHandle was assigned
       if (ctx.interruptRequested) {
@@ -1208,18 +1449,43 @@ export class ClaudeDriver implements HarnessDriver {
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        const stderrSummary = attemptStderrTail.trim();
         if (
           attemptResume &&
+          !ctx.sessionConfirmed &&
           !ctx.hasStreamedOutput &&
           !ctx.interruptRequested &&
-          isSessionNotFoundMessage(message) &&
-          attempt === 1
+          attempt === 1 &&
+          (isSessionNotFoundMessage(message) ||
+            (stderrSummary.length > 0 && isSessionNotFoundMessage(stderrSummary)))
         ) {
           shouldRetryFreshSession = true;
           ctx.recoveredFromLostSession = true;
           ctx.previousNativeThreadId = params.nativeThreadId;
         } else if (!ctx.settled) {
-          if (ctx.interruptRequested || ctx.abortController.signal.aborted) {
+          if (ctx.interruptRequested) {
+            this.finalizeTurn(ctx, {
+              kind: "run.interrupted",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+              data: {
+                ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+              },
+            });
+          } else if (ctx.retryBudgetFailure) {
+            this.finalizeTurn(ctx, {
+              kind: "run.failed",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+              data: {
+                error_code: ctx.retryBudgetFailure.errorCode,
+                error_message: redactSecrets(ctx.retryBudgetFailure.errorMessage),
+                ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+              },
+            });
+          } else if (ctx.abortController.signal.aborted) {
             this.finalizeTurn(ctx, {
               kind: "run.interrupted",
               thread_id: ctx.threadId,
@@ -1230,6 +1496,10 @@ export class ClaudeDriver implements HarnessDriver {
               },
             });
           } else {
+            const displayMessage =
+              stderrSummary && !message.includes(stderrSummary)
+                ? `${message} (${stderrSummary})`
+                : message;
             this.finalizeTurn(ctx, {
               kind: "run.failed",
               thread_id: ctx.threadId,
@@ -1237,13 +1507,15 @@ export class ClaudeDriver implements HarnessDriver {
               ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
               data: {
                 error_code: "claude_stream_error",
-                error_message: redactSecrets(message),
+                error_message: redactSecrets(displayMessage),
               },
             });
           }
           return;
         }
       } finally {
+        this.clearSteerBackgroundMoves(ctx);
+        this.clearApiRetryTimer(ctx);
         ctx.inputQueue.close();
         if (ctx.queryHandle === handle) {
           ctx.queryHandle = undefined;
@@ -1253,6 +1525,12 @@ export class ClaudeDriver implements HarnessDriver {
         } catch {
           // ignore
         }
+        if (attemptChild) {
+          attemptChild.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+          if (ctx.activeChild === attemptChild) {
+            ctx.activeChild = undefined;
+          }
+        }
       }
 
       if (shouldRetryFreshSession && attempt === 1) {
@@ -1261,12 +1539,37 @@ export class ClaudeDriver implements HarnessDriver {
       }
 
       // If stream ended cleanly without reaching final settlement:
-      // - If interrupted -> run.interrupted
+      // - If user interrupted -> run.interrupted
+      // - If provider retry silence budget elapsed -> run.failed (preserving native_thread_id)
+      // - If abortController aborted -> run.interrupted
       // - If any accepted steer remained unanswered (pendingUserMessageUuids or queued_turn_count > 0) -> run.failed (#5)
       // - If a non-error result settled all prompts -> run.completed
       // - Otherwise (unexpected EOF without any result message) -> run.failed (#14)
       if (!ctx.settled) {
-        if (ctx.interruptRequested || ctx.abortController.signal.aborted) {
+        if (ctx.interruptRequested) {
+          this.finalizeTurn(ctx, {
+            kind: "run.interrupted",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+            data: {
+              ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+            },
+          });
+        } else if (ctx.retryBudgetFailure) {
+          this.finalizeTurn(ctx, {
+            kind: "run.failed",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+            data: {
+              error_code: ctx.retryBudgetFailure.errorCode,
+              error_message: redactSecrets(ctx.retryBudgetFailure.errorMessage),
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+            },
+          });
+        } else if (ctx.abortController.signal.aborted) {
           this.finalizeTurn(ctx, {
             kind: "run.interrupted",
             thread_id: ctx.threadId,
@@ -1307,6 +1610,10 @@ export class ClaudeDriver implements HarnessDriver {
             },
           });
         } else {
+          const stderrSummary = attemptStderrTail.trim();
+          const eofMessage = stderrSummary
+            ? `Claude stream ended unexpectedly before producing a final result (${stderrSummary})`
+            : "Claude stream ended unexpectedly before producing a final result";
           this.finalizeTurn(ctx, {
             kind: "run.failed",
             thread_id: ctx.threadId,
@@ -1314,7 +1621,7 @@ export class ClaudeDriver implements HarnessDriver {
             ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
             data: {
               error_code: "claude_unexpected_eof",
-              error_message: "Claude stream ended unexpectedly before producing a final result",
+              error_message: redactSecrets(eofMessage),
               ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
             },
           });
@@ -1340,21 +1647,53 @@ export class ClaudeDriver implements HarnessDriver {
 
     const msgType = asString(rawMessage.type);
 
+    if (msgType === "command_lifecycle") {
+      const commandUuid = asString(rawMessage.command_uuid);
+      const state = asString(rawMessage.state);
+      if (
+        commandUuid &&
+        (state === "started" ||
+          state === "cancelled" ||
+          state === "discarded" ||
+          state === "refused")
+      ) {
+        this.markSteersConsumed(ctx, [commandUuid]);
+      }
+      return "continue";
+    }
+
+    const echoedUuids = extractEchoedPromptUuids(rawMessage);
+    if (echoedUuids.length > 0) {
+      this.markSteersConsumed(ctx, echoedUuids);
+    }
+
     if (msgType === "system") {
+      const subtype = asString(rawMessage.subtype);
       if (sessionId) {
         ctx.nativeThreadId = sessionId;
       }
+      if (subtype === "init") {
+        ctx.sessionConfirmed = true;
+      }
       if (!ctx.startedEmitted) {
         this.emitRunStarted(ctx);
+      }
+      if (subtype === "api_retry") {
+        this.handleApiRetry(ctx, rawMessage);
+      } else if (subtype === "task_started") {
+        this.handleTaskStarted(ctx, rawMessage);
+      } else if (subtype === "task_updated") {
+        this.handleTaskUpdated(ctx, rawMessage);
       }
       return "continue";
     }
 
     if (msgType === "stream_event") {
+      this.clearApiRetryTimer(ctx);
       if (!ctx.startedEmitted) {
         this.emitRunStarted(ctx);
       }
-      this.handleStreamEvent(ctx, rawMessage.event);
+      this.handleStreamEvent(ctx, rawMessage.event, rawMessage.parent_tool_use_id);
       return "continue";
     }
 
@@ -1367,11 +1706,13 @@ export class ClaudeDriver implements HarnessDriver {
     }
 
     if (msgType === "user") {
+      this.clearApiRetryTimer(ctx);
       this.handleUserToolResults(ctx, rawMessage);
       return "continue";
     }
 
     if (msgType === "result") {
+      this.clearApiRetryTimer(ctx);
       const subtype = asString(rawMessage.subtype);
       const terminalReason = asString(rawMessage.terminal_reason);
       const isError = rawMessage.is_error === true || subtype !== "success";
@@ -1382,11 +1723,13 @@ export class ClaudeDriver implements HarnessDriver {
       const errorMessage =
         errors.join("; ") ||
         (isError && resultText ? resultText : undefined) ||
+        (isError && ctx.lastSyntheticErrorText ? ctx.lastSyntheticErrorText : undefined) ||
         (subtype && subtype !== "success" ? `Claude turn ended with ${subtype}` : "Claude turn failed");
 
       if (
         isError &&
         attemptingResume &&
+        !ctx.sessionConfirmed &&
         !ctx.hasStreamedOutput &&
         !ctx.interruptRequested &&
         isSessionNotFoundMessage(errorMessage)
@@ -1452,11 +1795,16 @@ export class ClaudeDriver implements HarnessDriver {
           const idx = ctx.pendingUserMessageUuids.indexOf(consumed);
           if (idx !== -1) ctx.pendingUserMessageUuids.splice(idx, 1);
         }
+        this.markSteersConsumed(ctx, consumedUuids);
       } else if (singleUuid) {
         const idx = ctx.pendingUserMessageUuids.indexOf(singleUuid);
         if (idx !== -1) ctx.pendingUserMessageUuids.splice(idx, 1);
+        this.markSteersConsumed(ctx, [singleUuid]);
       } else if (ctx.pendingUserMessageUuids.length > 0) {
-        ctx.pendingUserMessageUuids.shift();
+        const shifted = ctx.pendingUserMessageUuids.shift();
+        if (shifted) {
+          this.markSteersConsumed(ctx, [shifted]);
+        }
       }
 
       const queuedTurnCount =
@@ -1488,7 +1836,11 @@ export class ClaudeDriver implements HarnessDriver {
     return "continue";
   }
 
-  private handleStreamEvent(ctx: ActiveClaudeTurn, rawEvent: unknown): void {
+  private handleStreamEvent(
+    ctx: ActiveClaudeTurn,
+    rawEvent: unknown,
+    parentToolUseId?: unknown,
+  ): void {
     if (!isRecord(rawEvent)) {
       return;
     }
@@ -1518,6 +1870,7 @@ export class ClaudeDriver implements HarnessDriver {
           const toolId = asString(block.id) ?? `tool_${ctx.runId}_${index}`;
           const toolName = asString(block.name) ?? "tool";
           ctx.seenToolNames.set(toolId, toolName);
+          this.trackForegroundToolCall(ctx, toolId, toolName, block.input, parentToolUseId);
           ctx.streamingBlocks.set(index, {
             type: "tool_use",
             id: toolId,
@@ -1660,6 +2013,13 @@ export class ClaudeDriver implements HarnessDriver {
           } catch {
             parsedArgs = blockState.jsonInput;
           }
+          if (isRunInBackgroundInput(parsedArgs)) {
+            const tracked = ctx.activeForegroundTools.get(blockState.id);
+            if (tracked) {
+              tracked.backgrounded = true;
+            }
+            this.cancelSteerBackgroundMove(ctx, blockState.id);
+          }
           const redactedArgs = redactObject(parsedArgs);
           ctx.seenToolArgs.set(blockState.id, redactedArgs);
           this.emit({
@@ -1692,6 +2052,11 @@ export class ClaudeDriver implements HarnessDriver {
     if (!message || !Array.isArray(message.content)) {
       return;
     }
+    const isSynthetic =
+      asString(message.model) === "<synthetic>" || rawMessage.isSynthetic === true;
+    if (!isSynthetic) {
+      this.clearApiRetryTimer(ctx);
+    }
     const messageId = asString(message.id) ?? asString(rawMessage.uuid);
 
     for (let blockIdx = 0; blockIdx < message.content.length; blockIdx++) {
@@ -1706,6 +2071,13 @@ export class ClaudeDriver implements HarnessDriver {
         const redactedArgs = redactObject(block.input ?? {});
         ctx.seenToolNames.set(toolId, toolName);
         ctx.seenToolArgs.set(toolId, redactedArgs);
+        this.trackForegroundToolCall(
+          ctx,
+          toolId,
+          toolName,
+          block.input,
+          rawMessage.parent_tool_use_id,
+        );
         ctx.hasStreamedOutput = true;
         this.emit({
           kind: "item.upsert",
@@ -1724,6 +2096,15 @@ export class ClaudeDriver implements HarnessDriver {
           },
         });
       } else if (blockType === "text" && typeof block.text === "string" && block.text.length > 0) {
+        if (isSynthetic) {
+          // Synthetic CLI frames (e.g. "API Error: 503") during retries are not model recovery
+          // or normal output; keep the text as fallback failure context only.
+          const trimmed = block.text.trim();
+          if (trimmed.length > 0) {
+            ctx.lastSyntheticErrorText = trimmed;
+          }
+          continue;
+        }
         const textBlockKey = messageId ? `${messageId}:${blockIdx}` : undefined;
         if (
           !ctx.streamedTextInCurrentMessage &&
@@ -1757,12 +2138,36 @@ export class ClaudeDriver implements HarnessDriver {
       if (!isRecord(block) || block.type !== "tool_result") continue;
       const toolUseId = asString(block.tool_use_id);
       if (!toolUseId) continue;
+
+      ctx.activeForegroundTools.delete(toolUseId);
+      this.cancelSteerBackgroundMove(ctx, toolUseId);
+
       const toolName = ctx.seenToolNames.get(toolUseId) ?? "tool";
       const toolArgs = ctx.seenToolArgs.get(toolUseId);
       const isError = block.is_error === true;
       const status: AgentTurnItemStatus = isError ? "failed" : "completed";
-      const resultBody =
-        rawMessage.tool_use_result !== undefined ? rawMessage.tool_use_result : block.content;
+      const rawToolUseResult = rawMessage.tool_use_result;
+      const contentErrorText = isError ? extractTextFromToolContent(block.content) : undefined;
+      const structuredErrorText = isError ? extractTextFromToolContent(rawToolUseResult) : undefined;
+      const errorText = contentErrorText ?? structuredErrorText;
+
+      let resultBody: unknown;
+      if (isError) {
+        if (isEmptyToolUseResult(rawToolUseResult)) {
+          resultBody = block.content;
+        } else if (isRecord(rawToolUseResult) && contentErrorText && !structuredErrorText) {
+          // Preserve structured tool fields (e.g. WebSearch query/results) while retaining
+          // the provider's error text from block.content.
+          resultBody = {
+            ...rawToolUseResult,
+            error: contentErrorText,
+          };
+        } else {
+          resultBody = rawToolUseResult;
+        }
+      } else {
+        resultBody = rawToolUseResult !== undefined ? rawToolUseResult : block.content;
+      }
 
       this.emit({
         kind: "item.upsert",
@@ -1779,6 +2184,7 @@ export class ClaudeDriver implements HarnessDriver {
             ...(toolArgs !== undefined ? { arguments: toolArgs } : {}),
             result: redactObject(resultBody),
             ...(isError ? { is_error: true } : {}),
+            ...(isError && errorText ? { error: redactSecrets(errorText) } : {}),
           },
         },
       });
@@ -2017,10 +2423,358 @@ export class ClaudeDriver implements HarnessDriver {
       return;
     }
     ctx.settled = true;
+    this.clearSteerBackgroundMoves(ctx);
+    this.clearApiRetryTimer(ctx);
     ctx.inputQueue.close();
     this.expirePendingRequestsForRun(ctx.runId, "turn_ended");
     this.activeTurnsByRunId.delete(ctx.runId);
     this.emit(terminalEvent);
+  }
+
+  private createSpawnClaudeCodeProcess(hooks: {
+    readonly onChild?: (child: ClaudeGroupChildProcess) => void;
+    readonly onStderr?: (chunk: string) => void;
+    readonly onExit?: () => void;
+  }): ClaudeSdkOptions["spawnClaudeCodeProcess"] | undefined {
+    if (this.spawnClaudeCodeProcess) {
+      return this.spawnClaudeCodeProcess;
+    }
+    if (process.platform === "win32") {
+      return undefined;
+    }
+    return (spawnOptions) => {
+      const child = spawnClaudeProcessGroup(spawnOptions, {
+        ...(hooks.onStderr ? { onStderr: hooks.onStderr } : {}),
+        ...(hooks.onExit ? { onExit: hooks.onExit } : {}),
+      });
+      hooks.onChild?.(child);
+      return child;
+    };
+  }
+
+  private trackForegroundToolCall(
+    ctx: ActiveClaudeTurn,
+    toolUseId: string,
+    toolName: string,
+    input: unknown,
+    parentToolUseId?: unknown,
+  ): void {
+    if (asString(parentToolUseId)) {
+      return;
+    }
+    if (!FOREGROUND_BACKGROUNDABLE_TOOLS.has(toolName)) {
+      return;
+    }
+    const backgrounded = isRunInBackgroundInput(input);
+    const existing = ctx.activeForegroundTools.get(toolUseId);
+    if (existing) {
+      if (backgrounded) {
+        existing.backgrounded = true;
+        this.cancelSteerBackgroundMove(ctx, toolUseId);
+      }
+      return;
+    }
+    ctx.activeForegroundTools.set(toolUseId, {
+      toolUseId,
+      toolName,
+      startedAt: Date.now(),
+      backgrounded,
+    });
+    if (!backgrounded && ctx.pendingSteerUuids.size > 0) {
+      this.scheduleSteerBackgroundMoves(ctx);
+    }
+  }
+
+  private handleTaskStarted(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    const toolUseId = asString(rawMessage.tool_use_id);
+    const taskId = asString(rawMessage.task_id);
+    if (taskId && toolUseId) {
+      ctx.taskToolUseIds.set(taskId, toolUseId);
+    }
+    if (!toolUseId) {
+      return;
+    }
+    if (rawMessage.is_backgrounded === true) {
+      const existing = ctx.activeForegroundTools.get(toolUseId);
+      if (existing) {
+        existing.backgrounded = true;
+      }
+      this.cancelSteerBackgroundMove(ctx, toolUseId);
+      return;
+    }
+    const parentTaskId = asString(rawMessage.parent_task_id);
+    const spawnDepth =
+      typeof rawMessage.spawn_depth === "number" ? rawMessage.spawn_depth : undefined;
+    if (parentTaskId || (spawnDepth !== undefined && spawnDepth > 1)) {
+      return;
+    }
+    if (!ctx.activeForegroundTools.has(toolUseId)) {
+      const toolName = ctx.seenToolNames.get(toolUseId) ?? "Task";
+      ctx.activeForegroundTools.set(toolUseId, {
+        toolUseId,
+        toolName,
+        startedAt: Date.now(),
+        backgrounded: false,
+      });
+    }
+    if (ctx.pendingSteerUuids.size > 0) {
+      this.scheduleSteerBackgroundMoves(ctx);
+    }
+  }
+
+  private handleTaskUpdated(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    const patch = isRecord(rawMessage.patch) ? rawMessage.patch : undefined;
+    if (patch?.is_backgrounded !== true) {
+      return;
+    }
+    const taskId = asString(rawMessage.task_id);
+    const toolUseId =
+      asString(rawMessage.tool_use_id) ?? (taskId ? ctx.taskToolUseIds.get(taskId) : undefined);
+    if (!toolUseId) {
+      return;
+    }
+    const existing = ctx.activeForegroundTools.get(toolUseId);
+    if (existing) {
+      existing.backgrounded = true;
+    }
+    this.cancelSteerBackgroundMove(ctx, toolUseId);
+  }
+
+  private markSteersConsumed(ctx: ActiveClaudeTurn, uuids: ReadonlyArray<string>): void {
+    let changed = false;
+    for (const uuid of uuids) {
+      if (ctx.pendingSteerUuids.delete(uuid)) {
+        changed = true;
+      }
+    }
+    if (changed && ctx.pendingSteerUuids.size === 0) {
+      this.clearSteerBackgroundMoves(ctx);
+    }
+  }
+
+  /**
+   * When steers are unread and a foreground shell/subagent has been running past
+   * `steerToolGraceMs`, ask Claude Code to background it so it can read the steer.
+   * A `false` return can race CLI task registration, so retry every second up to
+   * `steerMoveRetryWindowMs` while the steer stays unread and the tool stays foreground.
+   */
+  private scheduleSteerBackgroundMoves(ctx: ActiveClaudeTurn): void {
+    if (
+      ctx.settled ||
+      ctx.interruptRequested ||
+      ctx.inputQueue.isClosed() ||
+      ctx.pendingSteerUuids.size === 0
+    ) {
+      return;
+    }
+    const handle = ctx.queryHandle;
+    if (!handle || typeof handle.backgroundTasks !== "function") {
+      return;
+    }
+    const backgroundTasks = handle.backgroundTasks.bind(handle);
+
+    const currentSteerGeneration = ctx.steerGeneration;
+
+    for (const [toolUseId, call] of ctx.activeForegroundTools) {
+      if (
+        call.backgrounded ||
+        ctx.steerBackgroundMoves.has(toolUseId) ||
+        (call.exhaustedSteerGeneration !== undefined &&
+          call.exhaustedSteerGeneration >= currentSteerGeneration)
+      ) {
+        continue;
+      }
+
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let retryDeadline = 0;
+
+      const markWindowExhausted = (): void => {
+        const current = ctx.activeForegroundTools.get(toolUseId);
+        if (current) {
+          current.exhaustedSteerGeneration = currentSteerGeneration;
+        }
+      };
+
+      const cleanup = (): void => {
+        cancelled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (ctx.steerBackgroundMoves.get(toolUseId) === cleanup) {
+          ctx.steerBackgroundMoves.delete(toolUseId);
+        }
+      };
+
+      const isStillEligible = (): boolean => {
+        if (
+          cancelled ||
+          ctx.settled ||
+          ctx.interruptRequested ||
+          ctx.inputQueue.isClosed() ||
+          ctx.queryHandle !== handle ||
+          ctx.pendingSteerUuids.size === 0
+        ) {
+          return false;
+        }
+        const current = ctx.activeForegroundTools.get(toolUseId);
+        return current !== undefined && !current.backgrounded;
+      };
+
+      const attemptMove = async (): Promise<void> => {
+        timer = undefined;
+        if (!isStillEligible()) {
+          cleanup();
+          return;
+        }
+        const now = Date.now();
+        if (retryDeadline === 0) {
+          retryDeadline = now + this.steerMoveRetryWindowMs;
+        } else if (now >= retryDeadline) {
+          markWindowExhausted();
+          cleanup();
+          return;
+        }
+        try {
+          const moved = await backgroundTasks(toolUseId);
+          if (cancelled) {
+            return;
+          }
+          if (moved) {
+            const current = ctx.activeForegroundTools.get(toolUseId);
+            if (current) {
+              current.backgrounded = true;
+            }
+            cleanup();
+            return;
+          }
+        } catch (err) {
+          this.log?.("warn", "Claude backgroundTasks() failed while steering", {
+            runId: ctx.runId,
+            toolUseId,
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+          markWindowExhausted();
+          cleanup();
+          return;
+        }
+
+        if (!isStillEligible()) {
+          cleanup();
+          return;
+        }
+        const remaining = retryDeadline - Date.now();
+        if (remaining <= 0 || this.steerMoveRetryIntervalMs >= remaining) {
+          markWindowExhausted();
+          cleanup();
+          return;
+        }
+        timer = setTimeout(() => {
+          void attemptMove();
+        }, this.steerMoveRetryIntervalMs);
+        timer.unref?.();
+      };
+
+      ctx.steerBackgroundMoves.set(toolUseId, cleanup);
+      const initialDelay = Math.max(0, call.startedAt + this.steerToolGraceMs - Date.now());
+      timer = setTimeout(() => {
+        void attemptMove();
+      }, initialDelay);
+      timer.unref?.();
+    }
+  }
+
+  private cancelSteerBackgroundMove(ctx: ActiveClaudeTurn, toolUseId: string): void {
+    const cancel = ctx.steerBackgroundMoves.get(toolUseId);
+    if (cancel) {
+      cancel();
+    }
+  }
+
+  private clearSteerBackgroundMoves(ctx: ActiveClaudeTurn): void {
+    for (const cancel of [...ctx.steerBackgroundMoves.values()]) {
+      cancel();
+    }
+    ctx.steerBackgroundMoves.clear();
+  }
+
+  private handleApiRetry(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    if (ctx.settled || ctx.interruptRequested) {
+      return;
+    }
+    this.clearApiRetryTimer(ctx);
+
+    const attempt = typeof rawMessage.attempt === "number" ? rawMessage.attempt : 1;
+    const maxRetries = typeof rawMessage.max_retries === "number" ? rawMessage.max_retries : undefined;
+    const errorStatus =
+      typeof rawMessage.error_status === "number" ? rawMessage.error_status : undefined;
+    const error = asString(rawMessage.error);
+
+    // Silence budget resets on every new api_retry attempt so an actively retrying turn
+    // is never killed prematurely while a truly hung request still settles as failed.
+    const timer = setTimeout(() => {
+      if (ctx.settled || ctx.interruptRequested) {
+        return;
+      }
+      ctx.activeApiRetry = undefined;
+      const errorCode =
+        errorStatus !== undefined ? `api_error_${errorStatus}` : "claude_api_retry_timeout";
+      const details = [
+        errorStatus !== undefined ? `HTTP ${errorStatus}` : undefined,
+        error,
+      ]
+        .filter((part): part is string => Boolean(part))
+        .join(": ");
+      const attemptLabel = maxRetries !== undefined ? `${attempt}/${maxRetries}` : String(attempt);
+      const errorMessage = details
+        ? `Claude API retry stalled after attempt ${attemptLabel} (${details})`
+        : `Claude API retry stalled after attempt ${attemptLabel}`;
+      ctx.retryBudgetFailure = { errorCode, errorMessage };
+
+      const handle = ctx.queryHandle;
+      if (handle && typeof handle.interrupt === "function") {
+        void Promise.resolve(handle.interrupt()).catch(() => {});
+      }
+      try {
+        handle?.close();
+      } catch {
+        // ignore
+      }
+      if (!ctx.abortController.signal.aborted) {
+        ctx.abortController.abort(new Error(errorMessage));
+      }
+      ctx.activeChild?.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+
+      // Force settlement even if the SDK stream/close hangs, preserving native_thread_id.
+      this.finalizeTurn(ctx, {
+        kind: "run.failed",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+        data: {
+          error_code: errorCode,
+          error_message: redactSecrets(errorMessage),
+          ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+        },
+      });
+    }, this.apiRetryBudgetMs);
+    timer.unref?.();
+
+    ctx.activeApiRetry = {
+      attempt,
+      ...(maxRetries !== undefined ? { maxRetries } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(error ? { error } : {}),
+      timer,
+    };
+  }
+
+  private clearApiRetryTimer(ctx: ActiveClaudeTurn): void {
+    if (ctx.activeApiRetry) {
+      clearTimeout(ctx.activeApiRetry.timer);
+      ctx.activeApiRetry = undefined;
+    }
   }
 
   private async probeCliVersion(childEnv: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -2036,6 +2790,7 @@ export class ClaudeDriver implements HarnessDriver {
         cwd: this.workspaceRoot,
         env: childEnv,
         timeout: CLI_VERSION_TIMEOUT_MS,
+        killSignal: "SIGKILL",
       });
       const match = /(\d+\.\d+\.\d+[^\s]*)/.exec(stdout.trim());
       return match?.[1] ?? (stdout.trim() || undefined);

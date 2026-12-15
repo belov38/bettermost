@@ -8,11 +8,20 @@ export function goToAgentChat() {
     navigateToScreen(AgentScreens.AGENT_CHAT);
 }
 
+export type AgentEnvironmentTab = 'environment' | 'secrets' | 'providers' | 'threads';
+
 let pendingOpenAgentComposer = false;
+let pendingAgentEnvironmentTab: AgentEnvironmentTab | null = null;
 
 export function consumePendingOpenAgentComposer(): boolean {
     const val = pendingOpenAgentComposer;
     pendingOpenAgentComposer = false;
+    return val;
+}
+
+export function consumePendingAgentEnvironmentTab(): AgentEnvironmentTab | null {
+    const val = pendingAgentEnvironmentTab;
+    pendingAgentEnvironmentTab = null;
     return val;
 }
 
@@ -24,8 +33,13 @@ export function goToAgentThreadsList(options?: {openComposer?: boolean}) {
     );
 }
 
-export function goToAgentEnvironment() {
-    navigateToScreen(AgentScreens.AGENT_ENVIRONMENT);
+export function goToAgentEnvironment(options?: {tab?: AgentEnvironmentTab}) {
+    const tab = options && typeof options.tab === 'string' ? options.tab : undefined;
+    pendingAgentEnvironmentTab = tab ?? null;
+    navigateToScreen(
+        AgentScreens.AGENT_ENVIRONMENT,
+        tab ? {tab} : undefined,
+    );
 }
 
 export function goToAgentSchedules() {
