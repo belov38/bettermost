@@ -198,7 +198,9 @@ agents:
   createNamespace: false
   # Runner image; defaults to runnerRepository with the server image tag, so the runner
   # comes from the same release as the server. A mirror of image.repository does not
-  # move the runner: set runnerRepository (or a full runnerImage) for that too.
+  # move the runner: set runnerRepository (or a full runnerImage) for that too. The runner
+  # tag is image.tag: with a custom server tag that runnerRepository does not have, set
+  # runnerImage explicitly.
   runnerRepository: ghcr.io/belov38/bettermost-runner
   runnerImage: ""
   # Empty uses the cluster's default StorageClass for runner workspaces.
