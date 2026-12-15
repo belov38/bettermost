@@ -6,22 +6,18 @@ const semver = require('semver');
 
 const pkg = require('./package.json');
 
-// Release builds pass the release version (release/lib.sh APP_VERSION) instead of editing
-// package.json, so parallel release jobs in one checkout keep a clean tree.
-const appVersion = process.env.BETTERMOST_APP_VERSION || pkg.version;
-
 function installerBitmap(name) {
     const file = path.resolve(__dirname, 'src/assets/windows', name);
     return process.platform === 'win32' ? file : path.win32.join('Z:', file);
 }
 
 function getMacVersions() {
-    const stableVersion = semver.coerce(appVersion)?.version || appVersion;
+    const stableVersion = semver.coerce(pkg.version)?.version || pkg.version;
     let buildVersion = stableVersion;
     if (process.env.GITHUB_RUN_ID) {
         buildVersion = `${process.env.GITHUB_RUN_ID}${process.env.GITHUB_RUN_ATTEMPT || ''}`;
     } else {
-        const match = appVersion.match(/-[^.]+\.(\d+)$/);
+        const match = pkg.version.match(/-[^.]+\.(\d+)$/);
         if (match) {
             buildVersion = match[1];
         }
@@ -38,7 +34,6 @@ const config = {
     },
     extraMetadata: {
         main: 'index.js',
-        version: appVersion,
     },
     files: [
         '!node_modules/**/*',

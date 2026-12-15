@@ -39,8 +39,9 @@ list and the compare link are always appended unchanged.
 
 The desktop apps and the Android APK carry the release version (`X.Y.Z`, or the nightly's
 `X.Y.Z-nightly.YYYYMMDD.N`): `release/lib.sh` derives `APP_VERSION` from the tag and the build
-scripts pass it to `desktop/electron-builder.ts` (`BETTERMOST_APP_VERSION`) and to the Android
-`versionName`; nothing in the tree is edited.
+scripts pass it to electron-builder on the command line (`-c.extraMetadata.version`, plus the
+macOS bundle versions) and to the Android `versionName`; nothing in the tree is edited, and it
+works with the desktop config of older tags.
 The versions committed there are for local builds. iOS sets its marketing version in `ios.sh`.
 
 ## Stable build in CI

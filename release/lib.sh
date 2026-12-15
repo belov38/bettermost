@@ -25,6 +25,12 @@ if [[ -z ${APP_VERSION:-} && $VERSION =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-
   APP_VERSION=${BASH_REMATCH[1]}
 fi
 APP_VERSION=${APP_VERSION:-}
+# electron-builder flags that stamp APP_VERSION without editing desktop/package.json (release jobs
+# share one checkout) and also work with the electron-builder config of older tags.
+desktop_version_args=()
+if [[ -n $APP_VERSION ]]; then
+  desktop_version_args=("-c.extraMetadata.version=$APP_VERSION")
+fi
 MISE="mise exec --"
 log() { printf '\n==> %s\n' "$*" >&2; }
 # need VAR... : fail with a pointer to local.env when a setting is missing.
