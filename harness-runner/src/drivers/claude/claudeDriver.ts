@@ -255,6 +255,7 @@ interface ActiveClaudeToolCall {
   readonly toolName: string;
   readonly startedAt: number;
   backgrounded: boolean;
+  exhaustedSteerGeneration?: number;
 }
 
 interface ActiveClaudeApiRetry {
@@ -284,6 +285,7 @@ interface ActiveClaudeTurn {
   currentMessageId?: string;
   readonly pendingUserMessageUuids: string[];
   readonly pendingSteerUuids: Set<string>;
+  steerGeneration: number;
   readonly activeForegroundTools: Map<string, ActiveClaudeToolCall>;
   readonly taskToolUseIds: Map<string, string>;
   readonly steerBackgroundMoves: Map<string, () => void>;
@@ -293,7 +295,6 @@ interface ActiveClaudeTurn {
     readonly errorMessage: string;
   };
   lastSyntheticErrorText?: string;
-  stderrTail: string;
   activeChild?: ClaudeGroupChildProcess;
   lastQueuedTurnCount: number;
   accumulatedUsage?: AgentTokenUsage;
@@ -989,10 +990,10 @@ export class ClaudeDriver implements HarnessDriver {
       assistantMessageSeq: 0,
       pendingUserMessageUuids: [],
       pendingSteerUuids: new Set(),
+      steerGeneration: 0,
       activeForegroundTools: new Map(),
       taskToolUseIds: new Map(),
       steerBackgroundMoves: new Map(),
-      stderrTail: "",
       lastQueuedTurnCount: 0,
       accumulatedText: "",
       abortController: new AbortController(),
@@ -1038,6 +1039,7 @@ export class ClaudeDriver implements HarnessDriver {
     }
     ctx.pendingUserMessageUuids.push(uuid);
     ctx.pendingSteerUuids.add(uuid);
+    ctx.steerGeneration += 1;
     this.scheduleSteerBackgroundMoves(ctx);
   }
 
@@ -1202,9 +1204,9 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.sessionConfirmed = false;
         ctx.pendingUserMessageUuids.length = 0;
         ctx.pendingSteerUuids.clear();
+        ctx.steerGeneration = 0;
         ctx.retryBudgetFailure = undefined;
         ctx.lastSyntheticErrorText = undefined;
-        ctx.stderrTail = "";
         ctx.lastQueuedTurnCount = 0;
         ctx.lastSuccessResult = undefined;
         ctx.accumulatedUsage = undefined;
@@ -1218,13 +1220,14 @@ export class ClaudeDriver implements HarnessDriver {
       );
 
       let attemptChild: ClaudeGroupChildProcess | undefined;
+      let attemptStderrTail = "";
       const spawnProcess = this.createSpawnClaudeCodeProcess({
         onChild: (child) => {
           attemptChild = child;
           ctx.activeChild = child;
         },
         onStderr: (chunk) => {
-          ctx.stderrTail = appendBoundedStderr(ctx.stderrTail, chunk);
+          attemptStderrTail = appendBoundedStderr(attemptStderrTail, chunk);
         },
         onExit: () => {
           if (ctx.activeChild === attemptChild) {
@@ -1286,7 +1289,11 @@ export class ClaudeDriver implements HarnessDriver {
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const stderrSummary = ctx.stderrTail.trim();
+        const stderrSummary = attemptStderrTail.trim();
+        attemptChild?.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+        if (ctx.activeChild === attemptChild) {
+          ctx.activeChild = undefined;
+        }
         if (
           attemptResume &&
           attempt === 1 &&
@@ -1355,7 +1362,7 @@ export class ClaudeDriver implements HarnessDriver {
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const stderrSummary = ctx.stderrTail.trim();
+        const stderrSummary = attemptStderrTail.trim();
         if (
           attemptResume &&
           !ctx.sessionConfirmed &&
@@ -1516,7 +1523,7 @@ export class ClaudeDriver implements HarnessDriver {
             },
           });
         } else {
-          const stderrSummary = ctx.stderrTail.trim();
+          const stderrSummary = attemptStderrTail.trim();
           const eofMessage = stderrSummary
             ? `Claude stream ended unexpectedly before producing a final result (${stderrSummary})`
             : "Claude stream ended unexpectedly before producing a final result";
@@ -2479,14 +2486,28 @@ export class ClaudeDriver implements HarnessDriver {
     }
     const backgroundTasks = handle.backgroundTasks.bind(handle);
 
+    const currentSteerGeneration = ctx.steerGeneration;
+
     for (const [toolUseId, call] of ctx.activeForegroundTools) {
-      if (call.backgrounded || ctx.steerBackgroundMoves.has(toolUseId)) {
+      if (
+        call.backgrounded ||
+        ctx.steerBackgroundMoves.has(toolUseId) ||
+        (call.exhaustedSteerGeneration !== undefined &&
+          call.exhaustedSteerGeneration >= currentSteerGeneration)
+      ) {
         continue;
       }
 
       let cancelled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let retryDeadline = 0;
+
+      const markWindowExhausted = (): void => {
+        const current = ctx.activeForegroundTools.get(toolUseId);
+        if (current) {
+          current.exhaustedSteerGeneration = currentSteerGeneration;
+        }
+      };
 
       const cleanup = (): void => {
         cancelled = true;
@@ -2520,8 +2541,13 @@ export class ClaudeDriver implements HarnessDriver {
           cleanup();
           return;
         }
+        const now = Date.now();
         if (retryDeadline === 0) {
-          retryDeadline = Date.now() + this.steerMoveRetryWindowMs;
+          retryDeadline = now + this.steerMoveRetryWindowMs;
+        } else if (now >= retryDeadline) {
+          markWindowExhausted();
+          cleanup();
+          return;
         }
         try {
           const moved = await backgroundTasks(toolUseId);
@@ -2542,6 +2568,7 @@ export class ClaudeDriver implements HarnessDriver {
             toolUseId,
             error: redactSecrets(err instanceof Error ? err.message : String(err)),
           });
+          markWindowExhausted();
           cleanup();
           return;
         }
@@ -2551,14 +2578,14 @@ export class ClaudeDriver implements HarnessDriver {
           return;
         }
         const remaining = retryDeadline - Date.now();
-        if (remaining <= 0) {
+        if (remaining <= 0 || this.steerMoveRetryIntervalMs >= remaining) {
+          markWindowExhausted();
           cleanup();
           return;
         }
-        const nextDelay = Math.min(this.steerMoveRetryIntervalMs, remaining);
         timer = setTimeout(() => {
           void attemptMove();
-        }, nextDelay);
+        }, this.steerMoveRetryIntervalMs);
         timer.unref?.();
       };
 

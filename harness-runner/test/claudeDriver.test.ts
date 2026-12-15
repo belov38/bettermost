@@ -1790,11 +1790,27 @@ describe("ClaudeDriver", () => {
       // Advance 25s (> 15s window): retries must stop once retry window expires
       await vi.advanceTimersByTimeAsync(25_000);
       const countAfterWindow = moves.length;
-      expect(countAfterWindow).toBeGreaterThanOrEqual(15);
-      expect(countAfterWindow).toBeLessThanOrEqual(17);
+      expect(countAfterWindow).toBe(15);
 
       await vi.advanceTimersByTimeAsync(10_000);
       expect(moves.length).toBe(countAfterWindow);
+
+      // A later task_started for a second tool must NOT reopen toolu_agent_1's expired window
+      // for the same unread steer (only the new tool gets scheduled).
+      pushSdkFrame({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task_bash_b",
+        tool_use_id: "toolu_bash_b",
+        description: "Second foreground task",
+        is_backgrounded: false,
+        session_id: "claude_sess_cancel",
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const movesForA = moves.filter((id) => id === "toolu_agent_1");
+      const movesForB = moves.filter((id) => id === "toolu_bash_b");
+      expect(movesForA.length).toBe(countAfterWindow);
+      expect(movesForB.length).toBeGreaterThanOrEqual(2);
 
       // Interrupt cleanly
       await driver.interruptTurn({ runId: "run_steer_cancel", threadId: "th_steer_cancel" });
@@ -1804,6 +1820,86 @@ describe("ClaudeDriver", () => {
       expect(events.some((e) => e.run_id === "run_steer_cancel" && e.kind === "run.interrupted")).toBe(true);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("isolates stderr per attempt and terminates a child acquired before queryFn throws", async () => {
+    const cliPath = path.join(tmpDir, "fake-claude-start-throw.sh");
+    await fs.writeFile(cliPath, "#!/bin/sh\nexec /bin/sleep 60\n", { mode: 0o755 });
+
+    let attempt = 0;
+    let firstAttemptStderr: NodeJS.ReadableStream | null = null;
+    const spawnedPids: number[] = [];
+
+    const mockQuery: ClaudeQueryFn = (params) => {
+      attempt += 1;
+      const spawnFn = params.options?.spawnClaudeCodeProcess;
+      expect(spawnFn).toBeDefined();
+
+      if (attempt === 1) {
+        const child = spawnFn!({
+          command: cliPath,
+          args: [],
+          cwd: tmpDir,
+          env: { ...process.env, PATH: "/usr/bin:/bin" },
+          signal: params.options!.abortController!.signal,
+        }) as unknown as { pid?: number; stderr?: NodeJS.ReadableStream | null };
+        if (child.pid) spawnedPids.push(child.pid);
+        firstAttemptStderr = child.stderr ?? null;
+        throw new Error("No conversation found with session ID: stale_sess_stderr");
+      }
+
+      // Simulate late stderr arriving on attempt 1's stream after attempt 2 started
+      firstAttemptStderr?.emit("data", "STALE_ATTEMPT_1_STDERR_LEAK");
+
+      async function* failFreshStream() {
+        throw new Error("Fresh attempt boom");
+      }
+      return makeMockQueryHandle(failFreshStream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-stderr-isolation"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_stderr_iso",
+      threadId: "th_stderr_iso",
+      nativeThreadId: "stale_sess_stderr",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Continue",
+    });
+
+    const failed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_stderr_iso" && e.kind === "run.failed",
+    );
+    expect(attempt).toBe(2);
+    expect(String(failed.data.error_message)).toContain("Fresh attempt boom");
+    expect(String(failed.data.error_message)).not.toContain("STALE_ATTEMPT_1_STDERR_LEAK");
+
+    // Child acquired by attempt 1 before queryFn threw must have been terminated
+    if (process.platform !== "win32" && spawnedPids.length > 0) {
+      const pid = spawnedPids[0]!;
+      const deadline = Date.now() + 5_000;
+      let alive = true;
+      while (Date.now() < deadline && alive) {
+        try {
+          process.kill(pid, 0);
+          await new Promise((r) => setTimeout(r, 25));
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ESRCH") {
+            alive = false;
+          }
+        }
+      }
+      expect(alive).toBe(false);
     }
   });
 

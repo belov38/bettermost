@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
@@ -16,15 +15,40 @@ import {
   CLAUDE_GROUP_WATCH_SCRIPT,
   signalProcessGroup,
   spawnClaudeProcessGroup,
+  type ClaudeGroupChildProcess,
 } from "../src/drivers/claude/processGroup.js";
 
-function isPidAlive(pid: number): boolean {
+/**
+ * Checks whether a PID is still actively executing.
+ * Treats EPERM as uncertain (alive); only ESRCH or Linux zombie/dead `/proc/<pid>/stat`
+ * state proves the process has stopped executing (handling containers with non-reaping PID 1).
+ */
+function isProcessExecuting(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (err) {
-    return (err as NodeJS.ErrnoException | undefined)?.code !== "ESRCH";
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ESRCH") {
+      return false;
+    }
+    return true;
   }
+  if (process.platform === "linux") {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const closeIdx = stat.lastIndexOf(")");
+      if (closeIdx !== -1) {
+        const state = stat.slice(closeIdx + 2).trim()[0];
+        if (state === "Z" || state === "X") {
+          return false;
+        }
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 8_000): Promise<void> {
@@ -34,6 +58,26 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 8_000): Promise<v
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+}
+
+async function waitForChildExit(
+  child: ClaudeGroupChildProcess,
+  timeoutMs = 5_000,
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      reject(new Error(`Timed out after ${timeoutMs}ms waiting for child exit`));
+    }, timeoutMs);
+    child.once("exit", onExit);
+  });
 }
 
 describe.skipIf(process.platform === "win32")("spawnClaudeProcessGroup", () => {
@@ -57,7 +101,7 @@ describe.skipIf(process.platform === "win32")("spawnClaudeProcessGroup", () => {
 
   it("kills a SIGTERM-ignoring CLI when runner pipes close without invoking a shadowed sleep in PATH", async () => {
     const cliPath = path.join(tmpDir, "fake-claude.sh");
-    const aliveFifo = path.join(tmpDir, "alive");
+    const readyMarker = path.join(tmpDir, "ready");
     const shadowBinDir = path.join(tmpDir, "bin");
     const shadowSleep = path.join(shadowBinDir, "sleep");
     const shadowMarker = path.join(tmpDir, "shadow-slept");
@@ -70,10 +114,9 @@ describe.skipIf(process.platform === "win32")("spawnClaudeProcessGroup", () => {
     );
     await fsp.writeFile(
       cliPath,
-      `#!/bin/sh\ntrap '' TERM\nexec /bin/sleep 600 > '${aliveFifo}'\n`,
+      `#!/bin/sh\ntrap '' TERM\n: > '${readyMarker}'\nexec /bin/sleep 600\n`,
       { mode: 0o755 },
     );
-    execFileSync("mkfifo", [aliveFifo]);
 
     const abortController = new AbortController();
     const child = spawnClaudeProcessGroup(
@@ -91,29 +134,20 @@ describe.skipIf(process.platform === "win32")("spawnClaudeProcessGroup", () => {
     expect(pid).toBeGreaterThan(0);
 
     try {
-      // Opening the FIFO for reading unblocks once the fake CLI has opened it for writing,
-      // and EOF fires once the CLI dies (closing the write end).
-      const fifoStream = fs.createReadStream(aliveFifo);
-      const cliStarted = new Promise<void>((resolve, reject) => {
-        fifoStream.once("open", () => resolve());
-        fifoStream.once("error", reject);
-      });
-      const cliStopped = new Promise<void>((resolve, reject) => {
-        fifoStream.once("end", () => resolve());
-        fifoStream.once("close", () => resolve());
-        fifoStream.once("error", reject);
-      });
-      fifoStream.resume();
-
-      await cliStarted;
+      // Bounded readiness wait: fails promptly if the fake CLI exits before becoming ready.
+      await waitUntil(
+        () => fs.existsSync(readyMarker) || child.exitCode !== null || child.signalCode !== null,
+        5_000,
+      );
+      expect(fs.existsSync(readyMarker)).toBe(true);
 
       // Simulate runner crash: kernel closes all parent-held pipes including fd 3.
       for (const pipe of child.stdio) {
         pipe?.destroy();
       }
 
-      await cliStopped;
-      await waitUntil(() => !isPidAlive(pid), 5_000);
+      await waitForChildExit(child, 5_000);
+      await waitUntil(() => !isProcessExecuting(pid), 5_000);
 
       // The watcher must have used /usr/bin or /bin sleep, never the shadowed PATH entry.
       expect(fs.existsSync(shadowMarker)).toBe(false);
@@ -159,16 +193,22 @@ describe.skipIf(process.platform === "win32")("spawnClaudeProcessGroup", () => {
 
     try {
       await waitUntil(() => {
+        if (child.exitCode !== null || child.signalCode !== null) return true;
         if (!fs.existsSync(grandchildPidFile)) return false;
         const raw = fs.readFileSync(grandchildPidFile, "utf8").trim();
         grandchildPid = Number(raw);
         return Number.isSafeInteger(grandchildPid) && grandchildPid > 0;
-      });
-      expect(isPidAlive(grandchildPid)).toBe(true);
+      }, 5_000);
+      expect(grandchildPid).toBeGreaterThan(0);
+      expect(isProcessExecuting(grandchildPid)).toBe(true);
 
       // Abort signal triggers SIGTERM -> SIGKILL escalation for the whole process group
       abortController.abort(new Error("shutdown"));
-      await waitUntil(() => !isPidAlive(pid) && !isPidAlive(grandchildPid), 5_000);
+      await waitForChildExit(child, 5_000);
+      await waitUntil(
+        () => !isProcessExecuting(pid) && !isProcessExecuting(grandchildPid),
+        5_000,
+      );
       expect(stderrChunks).toBeDefined();
     } finally {
       signalProcessGroup(pid, "SIGKILL");
@@ -179,6 +219,50 @@ describe.skipIf(process.platform === "win32")("spawnClaudeProcessGroup", () => {
           // already gone
         }
       }
+    }
+  });
+
+  it("replaces a longer pending SIGKILL escalation timer when terminateGroup is called with a shorter grace", async () => {
+    const cliPath = path.join(tmpDir, "fake-claude-short-grace.sh");
+    const readyMarker = path.join(tmpDir, "ready-short-grace");
+
+    await fsp.writeFile(
+      cliPath,
+      `#!/bin/sh\ntrap '' TERM\n: > '${readyMarker}'\nexec /bin/sleep 600\n`,
+      { mode: 0o755 },
+    );
+
+    const abortController = new AbortController();
+    const child = spawnClaudeProcessGroup(
+      {
+        command: cliPath,
+        args: [],
+        cwd: tmpDir,
+        env: { ...process.env, PATH: "/usr/bin:/bin" },
+        signal: abortController.signal,
+      },
+      { killGraceSeconds: 10 },
+    );
+
+    const pid = child.pid!;
+    try {
+      await waitUntil(
+        () => fs.existsSync(readyMarker) || child.exitCode !== null || child.signalCode !== null,
+        5_000,
+      );
+      expect(fs.existsSync(readyMarker)).toBe(true);
+
+      const startedAt = Date.now();
+      // Abort arms the default 10s timer; subsequent 400ms shutdown grace must shorten it,
+      // and a later 10s call must not extend the shorter deadline.
+      abortController.abort(new Error("driver_shutdown"));
+      child.terminateGroup(400);
+      child.terminateGroup(10_000);
+
+      await waitForChildExit(child, 3_000);
+      expect(Date.now() - startedAt).toBeLessThan(3_000);
+    } finally {
+      signalProcessGroup(pid, "SIGKILL");
     }
   });
 

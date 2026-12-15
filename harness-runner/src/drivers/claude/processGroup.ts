@@ -121,6 +121,7 @@ export function spawnClaudeProcessGroup(
   const gatePipe = child.stdio[4];
   let forget: (() => void) | undefined;
   let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
+  let forceKillDeadline: number | undefined;
   let exited = false;
 
   if (watchPipe) {
@@ -141,6 +142,7 @@ export function spawnClaudeProcessGroup(
     if (forceKillTimer !== undefined) {
       clearTimeout(forceKillTimer);
       forceKillTimer = undefined;
+      forceKillDeadline = undefined;
     }
   };
 
@@ -159,25 +161,34 @@ export function spawnClaudeProcessGroup(
           // ignore
         }
       }
-      if (forceKillTimer === undefined) {
-        const clampedGrace = Math.max(0, graceMs);
-        if (clampedGrace === 0) {
-          signalProcessGroup(pid, "SIGKILL");
-        } else {
-          forceKillTimer = setTimeout(() => {
-            forceKillTimer = undefined;
-            if (!exited && child.exitCode === null && child.signalCode === null) {
-              if (!signalProcessGroup(pid, "SIGKILL")) {
-                try {
-                  origKill("SIGKILL");
-                } catch {
-                  // ignore
-                }
+      const clampedGrace = Math.max(0, graceMs);
+      const requestedDeadline = Date.now() + clampedGrace;
+      if (clampedGrace === 0) {
+        clearForceKillTimer();
+        if (!signalProcessGroup(pid, "SIGKILL")) {
+          try {
+            origKill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+      } else if (forceKillDeadline === undefined || requestedDeadline < forceKillDeadline) {
+        clearForceKillTimer();
+        forceKillDeadline = requestedDeadline;
+        forceKillTimer = setTimeout(() => {
+          forceKillTimer = undefined;
+          forceKillDeadline = undefined;
+          if (!exited && child.exitCode === null && child.signalCode === null) {
+            if (!signalProcessGroup(pid, "SIGKILL")) {
+              try {
+                origKill("SIGKILL");
+              } catch {
+                // ignore
               }
             }
-          }, clampedGrace);
-          forceKillTimer.unref?.();
-        }
+          }
+        }, clampedGrace);
+        forceKillTimer.unref?.();
       }
     } else {
       try {
