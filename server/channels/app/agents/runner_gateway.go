@@ -428,6 +428,39 @@ func (g *RunnerGateway) logger() mlog.LoggerIFace {
 	return l
 }
 
+// sanitizeProviderUsageLimits drops invalid optional UsageLimits telemetry per provider
+// with a warning log so malformed or oversized usage telemetry can never block runner.hello
+// registration or providers.probed persistence.
+func sanitizeProviderUsageLimits(logger mlog.LoggerIFace, envID, source string, providers []*model.AgentProviderInstance) []*model.AgentProviderInstance {
+	if providers == nil {
+		return nil
+	}
+	sanitized := make([]*model.AgentProviderInstance, len(providers))
+	for i, p := range providers {
+		if p == nil || p.UsageLimits == nil {
+			sanitized[i] = p
+			continue
+		}
+		if appErr := p.UsageLimits.IsValid(); appErr != nil {
+			if logger != nil {
+				logger.Warn("Dropping invalid provider usage_limits telemetry",
+					mlog.String("env_id", envID),
+					mlog.String("source", source),
+					mlog.String("driver_kind", string(p.DriverKind)),
+					mlog.String("instance_key", p.InstanceKey),
+					mlog.Err(appErr),
+				)
+			}
+			cp := p.Clone()
+			cp.UsageLimits = nil
+			sanitized[i] = cp
+			continue
+		}
+		sanitized[i] = p
+	}
+	return sanitized
+}
+
 // WriteLocalizedAppError writes a standard localized JSON model.AppError using the request locale.
 func WriteLocalizedAppError(w http.ResponseWriter, r *http.Request, where, id string, statusCode int) {
 	appErr := model.NewAppError(where, id, nil, "", statusCode)
@@ -1236,7 +1269,8 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	if hello.Providers != nil {
-		if err := g.cfg.Store.UpsertProviderInstancesForEnv(rctx, conn.envID, hello.Providers); err != nil {
+		sanitizedProviders := sanitizeProviderUsageLimits(g.logger(), conn.envID, "runner.hello", hello.Providers)
+		if err := g.cfg.Store.UpsertProviderInstancesForEnv(rctx, conn.envID, sanitizedProviders); err != nil {
 			g.logger().Error("Failed to upsert provider instances on runner.hello", mlog.String("env_id", conn.envID), mlog.Err(err))
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to persist providers"})
 			return

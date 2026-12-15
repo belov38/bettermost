@@ -28,11 +28,13 @@ import type {
 import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
 import type { ProcessLedger } from "../../core/processLedger.js";
 import { redactSecrets, registerKnownSecret } from "../../core/redact.js";
+import { UsageLimitsCache } from "../../core/usageLimits.js";
 import type {
   AgentProviderAuthStatus,
   AgentProviderModel,
   ProviderAuthSource,
   ProviderAuthUpstreamInfo,
+  ProviderUsageLimitsSnapshot,
 } from "../../protocol/types.js";
 import {
   AcpTurnRuntime,
@@ -61,6 +63,12 @@ import {
   watchAntigravityTurnOutcome,
   type AntigravityTurnOutcomeWatcher,
 } from "./turnOutcome.js";
+import {
+  cleanupStaleAntigravityUsageProfiles,
+  DEFAULT_ANTIGRAVITY_USAGE_TIMEOUT_MS,
+  probeAntigravityUsageLimits,
+  type AntigravityUsageExecFn,
+} from "./usageLimits.js";
 
 const MIN_ANTIGRAVITY_VERSION = [1, 5, 1] as const;
 // `agy` 1.5.26 lazy-loads client MCP servers via `call_mcp_tool` unless `_meta` names them eager.
@@ -126,6 +134,9 @@ export interface AntigravityDriverOptions {
   readonly unrequestedCancelGraceMs?: number;
   readonly probeTimeoutMs?: number;
   readonly titleTimeoutMs?: number;
+  readonly usageLimitsTimeoutMs?: number;
+  readonly usageLimitsCacheTtlMs?: number;
+  readonly usageExecFn?: AntigravityUsageExecFn;
   readonly log?: AntigravityLogFn;
 }
 
@@ -208,10 +219,15 @@ export class AntigravityDriver implements HarnessDriver {
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly probeTimeoutMs: number;
+  private readonly usageLimitsTimeoutMs: number;
+  private readonly usageExecFn?: AntigravityUsageExecFn;
+  private readonly usageLimitsCache: UsageLimitsCache;
   private readonly log?: AntigravityLogFn;
   private readonly runtime: AcpTurnRuntime;
 
   private lastResolvedExecutable: string | undefined;
+  private usageAccessDenied = false;
+  private staleUsageProfilesSwept = false;
   private authExclusivePromise: Promise<void> | undefined;
   private readonly authQueuedTurns = new Map<
     string,
@@ -232,6 +248,16 @@ export class AntigravityDriver implements HarnessDriver {
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
     this.probeTimeoutMs = Math.max(50, options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
+    this.usageLimitsTimeoutMs = Math.max(
+      500,
+      options.usageLimitsTimeoutMs ?? DEFAULT_ANTIGRAVITY_USAGE_TIMEOUT_MS,
+    );
+    this.usageExecFn = options.usageExecFn;
+    this.usageLimitsCache = new UsageLimitsCache({
+      ...(options.usageLimitsCacheTtlMs !== undefined
+        ? { ttlMs: options.usageLimitsCacheTtlMs }
+        : {}),
+    });
     this.log = options.log;
     this.runtime = new AcpTurnRuntime({
       label: "Antigravity",
@@ -272,6 +298,10 @@ export class AntigravityDriver implements HarnessDriver {
   async ensureSession(): Promise<void> {
     await fs.mkdir(this.workspaceRoot, { recursive: true });
     await fs.mkdir(this.geminiHome, { recursive: true });
+    if (!this.staleUsageProfilesSwept) {
+      this.staleUsageProfilesSwept = true;
+      await cleanupStaleAntigravityUsageProfiles(this.geminiHome, { maxAgeMs: 0 }).catch(() => {});
+    }
   }
 
   hasActiveTurns(): boolean {
@@ -331,6 +361,9 @@ export class AntigravityDriver implements HarnessDriver {
 
   async refreshAfterAuthChange(): Promise<void> {
     // Connections are scoped per probe/turn, so the next spawn picks up updated auth automatically.
+    // Clear cached usage limits and any prior access-denied suppression so the new login is probed.
+    this.usageAccessDenied = false;
+    this.usageLimitsCache.clear();
   }
 
   getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
@@ -536,6 +569,11 @@ export class AntigravityDriver implements HarnessDriver {
         );
         this.cachedModels = models;
 
+        const usageLimits = await this.probeUsageLimitsBestEffort({
+          executable,
+          ...(version ? { version } : {}),
+          ...(auth ? { auth } : {}),
+        });
         return {
           driverKind: "antigravity",
           instanceKey: "default",
@@ -546,10 +584,13 @@ export class AntigravityDriver implements HarnessDriver {
           authStatus: "authenticated",
           capabilities: this.buildProbeCapabilities(auth, "authenticated"),
           models,
+          ...(usageLimits ? { usageLimits } : {}),
           updatedAt: Date.now(),
         };
       } catch (err) {
         if (isUnauthenticatedAcpError(err)) {
+          this.usageAccessDenied = false;
+          this.usageLimitsCache.clear();
           return {
             driverKind: "antigravity",
             instanceKey: "default",
@@ -931,6 +972,44 @@ export class AntigravityDriver implements HarnessDriver {
       // fall through
     }
     return "agy";
+  }
+
+  private async probeUsageLimitsBestEffort(opts: {
+    readonly executable: string;
+    readonly version?: string;
+    readonly auth?: AntigravityManagedAuth;
+  }): Promise<ProviderUsageLimitsSnapshot | undefined> {
+    if (this.runtime.isShuttingDown()) {
+      return undefined;
+    }
+    const cacheKey = `${opts.auth?.method ?? "oauth"}:${opts.version ?? ""}:${opts.executable}`;
+    // Skip re-probing when a prior probe reported access_denied until auth changes.
+    if (this.usageAccessDenied) {
+      const cached = this.usageLimitsCache.peek();
+      if (cached?.unavailable?.reason === "access_denied") {
+        return cached;
+      }
+      this.usageAccessDenied = false;
+    }
+    const snapshot = await this.usageLimitsCache.getOrProbe(
+      () =>
+        probeAntigravityUsageLimits({
+          executable: opts.executable,
+          ...(opts.version ? { version: opts.version } : {}),
+          geminiHome: this.geminiHome,
+          ...(opts.auth ? { auth: opts.auth } : {}),
+          ...(this.baseEnv ? { baseEnv: this.baseEnv } : {}),
+          ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
+          timeoutMs: this.usageLimitsTimeoutMs,
+          signal: this.runtime.getShutdownSignal(),
+          ...(this.usageExecFn ? { execFn: this.usageExecFn } : {}),
+        }),
+      { key: cacheKey },
+    );
+    if (snapshot?.unavailable?.reason === "access_denied") {
+      this.usageAccessDenied = true;
+    }
+    return snapshot;
   }
 
   private buildChildEnv(auth?: AntigravityManagedAuth): NodeJS.ProcessEnv {

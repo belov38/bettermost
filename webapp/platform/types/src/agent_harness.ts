@@ -208,6 +208,34 @@ export type AgentProviderModel = {
     is_default?: boolean;
 };
 
+export type ProviderUsageWindowKind = 'session' | 'weekly' | 'monthly' | 'other';
+
+export type ProviderUsageWindow = {
+    id: string;
+    kind: ProviderUsageWindowKind;
+    label: string;
+    model_family?: string;
+    model_ids?: string[];
+    used_percent: number;
+    remaining_percent: number;
+    resets_at?: string;
+    window_duration_mins?: number;
+};
+
+export type ProviderUsageLimitsUnavailableReason = 'unsupported' | 'probe_failed' | 'access_denied';
+
+export type ProviderUsageLimitsUnavailable = {
+    reason: ProviderUsageLimitsUnavailableReason;
+    message?: string;
+};
+
+export type ProviderUsageLimitsSnapshot = {
+    checked_at: string;
+    windows: ProviderUsageWindow[];
+    zero_spend_cap?: boolean;
+    unavailable?: ProviderUsageLimitsUnavailable;
+};
+
 export type AgentTokenUsage = {
     input_tokens: number;
     output_tokens: number;
@@ -248,6 +276,7 @@ export type AgentProviderInstance = {
     auth_status: AgentProviderAuthStatus;
     capabilities: ProviderCapabilities;
     models: AgentProviderModel[];
+    usage_limits?: ProviderUsageLimitsSnapshot;
     update_at: number;
 };
 

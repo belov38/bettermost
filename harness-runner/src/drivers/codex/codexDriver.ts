@@ -40,6 +40,7 @@ import {
 } from "../../core/mediaAttachments.js";
 import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
 import { redactSecrets } from "../../core/redact.js";
+import { makeUnavailableUsageLimits, UsageLimitsCache } from "../../core/usageLimits.js";
 import type {
   AgentProviderAuthStatus,
   AgentProviderModel,
@@ -50,6 +51,7 @@ import type {
   ContextHandoff,
   ProviderAuthMethod,
   ProviderAuthSource,
+  ProviderUsageLimitsSnapshot,
   RunnerEventPayload,
   TurnAttachment,
 } from "../../protocol/types.js";
@@ -78,11 +80,18 @@ import {
   makeCodexTurnTokenUsageState,
   type CodexTurnTokenUsageState,
 } from "./turnTokenUsage.js";
+import {
+  CODEX_USAGE_FAILED_MESSAGE,
+  codexAccountSupportsUsageLimits,
+  parseCodexRateLimitsNotification,
+  parseCodexRateLimitsResponse,
+} from "./usageLimits.js";
 
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const CONTROL_RPC_TIMEOUT_MS = 15_000;
+const DEFAULT_USAGE_LIMITS_TIMEOUT_MS = 5_000;
 const THREAD_CLOSE_WAIT_TIMEOUT_MS = 5_000;
 const DEFAULT_PROVIDER_RETRY_TIMEOUT_MS = 6 * 60 * 1000;
 const TITLE_EXEC_TIMEOUT_MS = 10_000;
@@ -124,6 +133,8 @@ export interface CodexDriverOptions {
   readonly runnerVersion?: string;
   readonly defaultModel?: string;
   readonly rpcTimeoutMs?: number;
+  readonly usageLimitsTimeoutMs?: number;
+  readonly usageLimitsCacheTtlMs?: number;
   readonly backgroundCompactionEnabled?: boolean;
   readonly providerRetryTimeoutMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -466,6 +477,8 @@ export class CodexDriver implements HarnessDriver {
   private readonly processLedger: ProcessLedger;
   private readonly runnerVersion: string;
   private readonly rpcTimeoutMs: number;
+  private readonly usageLimitsTimeoutMs: number;
+  private readonly usageLimitsCache: UsageLimitsCache;
   private readonly providerRetryTimeoutMs: number;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
@@ -515,6 +528,15 @@ export class CodexDriver implements HarnessDriver {
     this.runnerVersion = options.runnerVersion ?? "0.1.0";
     this.cachedDefaultModel = options.defaultModel?.trim() || undefined;
     this.rpcTimeoutMs = Math.max(1_000, options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
+    this.usageLimitsTimeoutMs = Math.max(
+      500,
+      options.usageLimitsTimeoutMs ?? DEFAULT_USAGE_LIMITS_TIMEOUT_MS,
+    );
+    this.usageLimitsCache = new UsageLimitsCache({
+      ...(options.usageLimitsCacheTtlMs !== undefined
+        ? { ttlMs: options.usageLimitsCacheTtlMs }
+        : {}),
+    });
     this.backgroundCompactionEnabled = options.backgroundCompactionEnabled ?? false;
     this.providerRetryTimeoutMs = Math.max(
       10,
@@ -686,8 +708,9 @@ export class CodexDriver implements HarnessDriver {
     let authStatus: AgentProviderAuthStatus = "unknown";
     let authRequired: boolean | undefined;
     let accountFailed = false;
+    let accountRes: Record<string, unknown> | undefined;
     try {
-      const accountRes = (await rpc.request(
+      accountRes = (await rpc.request(
         "account/read",
         {},
         CONTROL_RPC_TIMEOUT_MS,
@@ -755,6 +778,13 @@ export class CodexDriver implements HarnessDriver {
       };
     }
 
+    let usageLimits: ProviderUsageLimitsSnapshot | undefined;
+    if (authStatus === "authenticated") {
+      usageLimits = await this.probeUsageLimitsBestEffort(rpc, accountRes, version);
+    } else {
+      this.usageLimitsCache.clear();
+    }
+
     return {
       driverKind: "codex",
       instanceKey: "default",
@@ -765,6 +795,7 @@ export class CodexDriver implements HarnessDriver {
       authStatus,
       capabilities: probeCaps,
       models,
+      ...(usageLimits ? { usageLimits } : {}),
       updatedAt: Date.now(),
     };
   }
@@ -1443,6 +1474,7 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async refreshAfterAuthChange(): Promise<void> {
+    this.usageLimitsCache.clear();
     // Only recycle the long-lived app-server when idle so active turns are never disrupted.
     if (this.activeTurnsByRunId.size > 0) {
       this.pendingAuthRefresh = true;
@@ -1478,6 +1510,7 @@ export class CodexDriver implements HarnessDriver {
 
   private async stopAppServer(): Promise<void> {
     this.pendingAuthRefresh = false;
+    this.usageLimitsCache.clear();
     this.loadedThreadBackgroundCompaction.clear();
     const handle = this.processHandle;
     this.processHandle = undefined;
@@ -1496,6 +1529,50 @@ export class CodexDriver implements HarnessDriver {
       return;
     }
     await this.trackHandleStop(handle, 1_000);
+  }
+
+  private async probeUsageLimitsBestEffort(
+    rpc: JsonRpcClient,
+    accountRes: Record<string, unknown> | undefined,
+    version: string | undefined,
+  ): Promise<ProviderUsageLimitsSnapshot | undefined> {
+    const support = codexAccountSupportsUsageLimits(accountRes);
+    if (!support.supported) {
+      return makeUnavailableUsageLimits({
+        checkedAt: new Date().toISOString(),
+        reason: "unsupported",
+        message: support.message,
+      });
+    }
+    const account = isRecord(accountRes?.account) ? accountRes.account : undefined;
+    const accountId = asString(account?.email) ?? asString(account?.id) ?? "codex";
+    const cacheKey = `${accountId}:${version ?? ""}`;
+    return this.usageLimitsCache.getOrProbe(
+      async () => {
+        const checkedAt = new Date().toISOString();
+        try {
+          const res = await rpc.request("account/rateLimits/read", null, this.usageLimitsTimeoutMs);
+          return parseCodexRateLimitsResponse(res, checkedAt);
+        } catch (err) {
+          if (err instanceof JsonRpcError && err.code === -32601) {
+            return makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "unsupported",
+              message: "Update Codex to view usage limits.",
+            });
+          }
+          this.log?.("debug", "Codex account/rateLimits/read probe failed", {
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probe_failed",
+            message: CODEX_USAGE_FAILED_MESSAGE,
+          });
+        }
+      },
+      { key: cacheKey },
+    );
   }
 
   private resolveCodexHomeDir(): string {
@@ -2149,6 +2226,10 @@ export class CodexDriver implements HarnessDriver {
       case "account/rateLimits/updated": {
         const snapshot = parseCodexRateLimitSnapshot(params.rateLimits);
         this.rateLimitSnapshot = mergeCodexRateLimits(this.rateLimitSnapshot, snapshot);
+        const windows = parseCodexRateLimitsNotification(params);
+        if (windows.length > 0) {
+          this.usageLimitsCache.applyLiveUpdate(windows, "codex");
+        }
         return;
       }
 

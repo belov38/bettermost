@@ -18,6 +18,7 @@ import type {
   ProviderAuthSource,
   ProviderAuthUpstreamInfo,
   ProviderCapabilities,
+  ProviderUsageLimitsSnapshot,
   RunnerEventPayload,
   TurnAttachment,
 } from "../protocol/types.js";
@@ -53,6 +54,7 @@ export interface ProviderSnapshot {
   readonly authStatus: AgentProviderAuthStatus;
   readonly capabilities: DriverCapabilities;
   readonly models: ReadonlyArray<AgentProviderModel>;
+  readonly usageLimits?: ProviderUsageLimitsSnapshot;
   readonly updatedAt: number;
 }
 
@@ -225,6 +227,7 @@ export function toWireProviderInstance(
     auth_status: snapshot.authStatus,
     capabilities: toWireCapabilities(snapshot.capabilities),
     models: snapshot.models,
+    ...(snapshot.usageLimits ? { usage_limits: snapshot.usageLimits } : {}),
     update_at: snapshot.updatedAt,
   };
 }

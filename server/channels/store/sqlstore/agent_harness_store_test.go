@@ -23,6 +23,79 @@ func TestAgentHarnessStore(t *testing.T) {
 	StoreTest(t, storetest.TestAgentHarnessStore)
 }
 
+func TestAgentProviderInstanceRowUsageLimitsRoundTrip(t *testing.T) {
+	// Legacy capabilities JSONB without usage_limits hydrates cleanly with nil UsageLimits.
+	legacyRow := &agentProviderInstanceRow{
+		Id:            model.NewId(),
+		EnvironmentId: model.NewId(),
+		DriverKind:    string(model.AgentDriverCodex),
+		InstanceKey:   "default",
+		DisplayName:   "Codex",
+		Enabled:       true,
+		Status:        "ready",
+		AuthStatus:    string(model.AgentAuthStatusAuthenticated),
+		Capabilities:  []byte(`{"supports_steer":true,"supports_interrupt":true}`),
+		Models:        []byte(`[]`),
+		UpdateAt:      model.GetMillis(),
+	}
+	legacyModel, err := legacyRow.toModel()
+	require.NoError(t, err)
+	assert.True(t, legacyModel.Capabilities.SupportsSteer)
+	assert.Nil(t, legacyModel.UsageLimits)
+
+	// New capabilities JSONB envelope preserves UsageLimits alongside ProviderCapabilities.
+	limits := &model.ProviderUsageLimitsSnapshot{
+		CheckedAt: "2026-12-15T10:00:00Z",
+		Windows: []model.ProviderUsageWindow{
+			{
+				ID:                 "gemini-5h",
+				Kind:               model.ProviderUsageWindowKindSession,
+				Label:              "Session",
+				ModelFamily:        "Gemini",
+				UsedPercent:        40,
+				RemainingPercent:   60,
+				ResetsAt:           "2026-12-15T15:00:00Z",
+				WindowDurationMins: 300,
+			},
+		},
+	}
+	encodedCaps, err := json.Marshal(storedProviderCapabilities{
+		ProviderCapabilities: model.ProviderCapabilities{SupportsSteer: true, SupportsResume: true},
+		UsageLimits:          limits,
+	})
+	require.NoError(t, err)
+
+	row := &agentProviderInstanceRow{
+		Id:            model.NewId(),
+		EnvironmentId: model.NewId(),
+		DriverKind:    string(model.AgentDriverAntigravity),
+		InstanceKey:   "default",
+		DisplayName:   "Antigravity",
+		Enabled:       true,
+		Status:        "ready",
+		AuthStatus:    string(model.AgentAuthStatusAuthenticated),
+		Capabilities:  encodedCaps,
+		Models:        []byte(`[]`),
+		UpdateAt:      model.GetMillis(),
+	}
+	hydrated, err := row.toModel()
+	require.NoError(t, err)
+	assert.True(t, hydrated.Capabilities.SupportsSteer)
+	assert.True(t, hydrated.Capabilities.SupportsResume)
+	require.NotNil(t, hydrated.UsageLimits)
+	assert.Equal(t, limits, hydrated.UsageLimits)
+
+	// Top-level API JSON exposes usage_limits cleanly outside capabilities.
+	apiJSON, err := json.Marshal(hydrated)
+	require.NoError(t, err)
+	var apiMap map[string]any
+	require.NoError(t, json.Unmarshal(apiJSON, &apiMap))
+	assert.Contains(t, apiMap, "usage_limits")
+	capsMap, ok := apiMap["capabilities"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, capsMap, "usage_limits")
+}
+
 // TestAgentHarnessStoreStaleOwnerReclaimRowLock lives in sqlstore (not storetest) because it
 // needs raw transactions to interleave with ReclaimStaleEnvironment's row lock (S23/S24).
 func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {

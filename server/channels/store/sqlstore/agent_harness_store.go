@@ -134,12 +134,23 @@ type agentProviderInstanceRow struct {
 	UpdateAt      int64  `db:"updateat"`
 }
 
+// storedProviderCapabilities embeds usage_limits inside the existing capabilities JSONB column
+// so usage limits persist across HA nodes without a schema migration and older servers safely
+// ignore the unknown JSON field during rolling upgrades.
+type storedProviderCapabilities struct {
+	model.ProviderCapabilities
+	UsageLimits *model.ProviderUsageLimitsSnapshot `json:"usage_limits,omitempty"`
+}
+
 func (r *agentProviderInstanceRow) toModel() (*model.AgentProviderInstance, error) {
-	var caps model.ProviderCapabilities
+	var stored storedProviderCapabilities
 	if len(r.Capabilities) > 0 {
-		if err := json.Unmarshal(r.Capabilities, &caps); err != nil {
+		if err := json.Unmarshal(r.Capabilities, &stored); err != nil {
 			return nil, errors.Wrap(err, "failed to unmarshal provider capabilities")
 		}
+	}
+	if stored.UsageLimits != nil && stored.UsageLimits.Windows == nil {
+		stored.UsageLimits.Windows = []model.ProviderUsageWindow{}
 	}
 	models := []model.AgentProviderModel{}
 	if len(r.Models) > 0 {
@@ -157,8 +168,9 @@ func (r *agentProviderInstanceRow) toModel() (*model.AgentProviderInstance, erro
 		Status:        r.Status,
 		Version:       r.Version,
 		AuthStatus:    model.AgentProviderAuthStatus(r.AuthStatus),
-		Capabilities:  caps,
+		Capabilities:  stored.ProviderCapabilities,
 		Models:        models,
+		UsageLimits:   stored.UsageLimits,
 		UpdateAt:      r.UpdateAt,
 	}, nil
 }
@@ -1288,7 +1300,10 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 
 	keptIDs := make([]string, 0, len(prepared))
 	for _, inst := range prepared {
-		capsJSON, marshalErr := json.Marshal(inst.Capabilities)
+		capsJSON, marshalErr := json.Marshal(storedProviderCapabilities{
+			ProviderCapabilities: inst.Capabilities,
+			UsageLimits:          inst.UsageLimits,
+		})
 		if marshalErr != nil {
 			err = errors.Wrap(marshalErr, "failed to marshal provider capabilities")
 			return err

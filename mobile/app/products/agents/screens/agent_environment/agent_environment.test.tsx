@@ -287,6 +287,73 @@ describe('AgentEnvironmentScreen', () => {
         expect(getByText('Installing…')).toBeTruthy();
     });
 
+    it('renders provider usage limits grouped by model family and unavailable notices', async () => {
+        const antigravityWithLimits: AgentProviderInstance = {
+            ...sampleProvider,
+            id: 'prov-agy',
+            driver_kind: 'antigravity',
+            display_name: 'Antigravity',
+            usage_limits: {
+                checked_at: '2026-12-15T10:00:00.000Z',
+                windows: [
+                    {
+                        id: 'gemini-5h',
+                        kind: 'session',
+                        label: 'Session',
+                        model_family: 'Gemini',
+                        used_percent: 25,
+                        remaining_percent: 75,
+                        window_duration_mins: 300,
+                    },
+                    {
+                        id: '3p-weekly',
+                        kind: 'weekly',
+                        label: 'Claude and GPT weekly',
+                        model_family: 'Claude and GPT',
+                        used_percent: 60,
+                        remaining_percent: 40,
+                        window_duration_mins: 10080,
+                    },
+                ],
+            },
+        };
+        const opencodeUnsupported: AgentProviderInstance = {
+            ...sampleProvider,
+            id: 'prov-oc',
+            driver_kind: 'opencode',
+            display_name: 'OpenCode',
+            usage_limits: {
+                checked_at: '2026-12-15T10:00:00.000Z',
+                windows: [],
+                unavailable: {
+                    reason: 'unsupported',
+                    message: 'OpenCode does not report usage limits for this connection.',
+                },
+            },
+        };
+        jest.mocked(fetchHarnessProviders).mockImplementation(async () => {
+            harnessStore.setProviders(SERVER_URL, [antigravityWithLimits, opencodeUnsupported]);
+            return {data: [antigravityWithLimits, opencodeUnsupported]};
+        });
+
+        const {getByTestId, getByText} = renderWithIntlAndTheme(
+            <AgentEnvironmentScreen isHarnessEnabled={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agent_environment.tab.providers')).toBeTruthy();
+        });
+
+        fireEvent.press(getByTestId('agent_environment.tab.providers'));
+        expect(getByTestId('agent_environment.provider.antigravity.usage_limits')).toBeTruthy();
+        expect(getByText('Gemini')).toBeTruthy();
+        expect(getByText('Claude and GPT')).toBeTruthy();
+        expect(getByText('75% left')).toBeTruthy();
+        expect(getByText('40% left')).toBeTruthy();
+        expect(getByTestId('agent_environment.provider.opencode.usage_notice')).toBeTruthy();
+        expect(getByText('OpenCode does not report usage limits for this connection.')).toBeTruthy();
+    });
+
     it('lists active/archived threads, creates a new thread, and archives/restores', async () => {
         const {getByTestId, getByText, queryByText} = renderWithIntlAndTheme(
             <AgentEnvironmentScreen isHarnessEnabled={true}/>,

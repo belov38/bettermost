@@ -17515,6 +17515,11 @@
     "description": "Validation error when a probed AI agent provider record has a missing or zero update timestamp."
   },
   {
+    "id": "model.agent_provider_instance.is_valid.usage_limits.app_error",
+    "translation": "Invalid agent provider usage limits.",
+    "description": "Validation error when a probed AI agent provider record contains malformed or out-of-range usage limit data."
+  },
+  {
     "id": "model.agent_provider_instance.is_valid.version.app_error",
     "translation": "Invalid agent provider version.",
     "description": "Validation error when a probed AI agent provider version string exceeds the maximum allowed length."

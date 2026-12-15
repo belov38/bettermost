@@ -66,6 +66,7 @@ import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_har
 import type {DispatchFunc} from 'types/store';
 
 import ProviderAuthPanel, {isHttpsOrigin} from './provider_auth_panel';
+import ProviderUsageLimits from './provider_usage_limits';
 import './agent_environment_modal.scss';
 
 export type AgentSettingsContentProps = {
@@ -980,6 +981,12 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                 <span className='AgentSettings__detailValue'>{prov.version}</span>
                             </div>
                         )}
+                        {eligibility.eligible && prov.usage_limits && (
+                            <ProviderUsageLimits
+                                driverKind={prov.driver_kind}
+                                usageLimits={prov.usage_limits}
+                            />
+                        )}
                         {eligibility.eligible && (
                             <div className='AgentSettings__modelsSection'>
                                 <div className='AgentSettings__detailLabel'>
@@ -1058,6 +1065,12 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                 </span>
                                 <span className='AgentSettings__detailValue'>{prov.version}</span>
                             </div>
+                        )}
+                        {prov.usage_limits && (
+                            <ProviderUsageLimits
+                                driverKind={prov.driver_kind}
+                                usageLimits={prov.usage_limits}
+                            />
                         )}
                         <div className='AgentSettings__modelsSection'>
                             <div className='AgentSettings__detailLabel'>
@@ -1353,6 +1366,14 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                             <span>{meta.detailMessage}</span>
                         )}
                     </div>
+                )}
+
+                {eligibility.eligible && !isExpanded && prov.usage_limits && (prov.usage_limits.windows?.length ?? 0) > 0 && (
+                    <ProviderUsageLimits
+                        driverKind={prov.driver_kind}
+                        usageLimits={prov.usage_limits}
+                        compact={true}
+                    />
                 )}
 
                 {isExpanded && (

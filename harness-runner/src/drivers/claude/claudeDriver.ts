@@ -45,6 +45,7 @@ import {
   STANDARD_IMAGE_MIME_TYPES,
 } from "../../core/mediaAttachments.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
+import { makeUnavailableUsageLimits, UsageLimitsCache } from "../../core/usageLimits.js";
 import type {
   AgentInteractionMode,
   AgentProviderAuthStatus,
@@ -55,6 +56,7 @@ import type {
   AgentTurnItemStatus,
   ContextHandoff,
   ProviderAuthSource,
+  ProviderUsageLimitsSnapshot,
   RunnerEventPayload,
   TurnAttachment,
 } from "../../protocol/types.js";
@@ -75,6 +77,13 @@ import {
   spawnClaudeProcessGroup,
   type ClaudeGroupChildProcess,
 } from "./processGroup.js";
+import {
+  CLAUDE_USAGE_API_KEY_MESSAGE,
+  CLAUDE_USAGE_FAILED_MESSAGE,
+  parseClaudeRateLimitEvent,
+  parseClaudeUsageResponse,
+  type ClaudeScopedLimitNames,
+} from "./usageLimits.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -126,6 +135,7 @@ export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
 };
 
 const CLAUDE_PROBE_INIT_TIMEOUT_MS = 8_000;
+const CLAUDE_USAGE_PROBE_TIMEOUT_MS = 5_000;
 
 export interface ClaudeQueryInvocation {
   readonly prompt: string | AsyncIterable<SDKUserMessage>;
@@ -138,6 +148,9 @@ export type ClaudeQueryHandle = Pick<
 > & {
   interrupt(): Promise<unknown>;
   readonly initializationResult?: () => Promise<unknown>;
+  readonly usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (opts?: {
+    readonly skipBehaviors?: boolean;
+  }) => Promise<unknown>;
   readonly getContextUsage?: (opts?: { readonly detail?: "summary" | "full" }) => Promise<unknown>;
   readonly backgroundTasks?: (toolUseId?: string) => Promise<boolean>;
 };
@@ -158,6 +171,8 @@ export interface ClaudeDriverOptions {
   readonly compactionTimeoutMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
+  readonly usageLimitsTimeoutMs?: number;
+  readonly usageLimitsCacheTtlMs?: number;
   readonly queryFn?: ClaudeQueryFn;
   readonly forkSessionFn?: ClaudeForkSessionFn;
   readonly probeCliVersionFn?: (
@@ -947,6 +962,9 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly queryFn: ClaudeQueryFn;
   private readonly forkSessionFn?: ClaudeForkSessionFn;
   private readonly probeCliVersionFn?: ClaudeDriverOptions["probeCliVersionFn"];
+  private readonly usageLimitsTimeoutMs: number;
+  private readonly usageLimitsCache: UsageLimitsCache;
+  private scopedLimitNames: ClaudeScopedLimitNames = { displayNames: [] };
   private readonly spawnClaudeCodeProcess?: ClaudeDriverOptions["spawnClaudeCodeProcess"];
   private readonly steerToolGraceMs: number;
   private readonly steerMoveRetryIntervalMs: number;
@@ -988,6 +1006,15 @@ export class ClaudeDriver implements HarnessDriver {
         }));
     this.forkSessionFn = options.forkSessionFn;
     this.probeCliVersionFn = options.probeCliVersionFn;
+    this.usageLimitsTimeoutMs = Math.max(
+      500,
+      options.usageLimitsTimeoutMs ?? CLAUDE_USAGE_PROBE_TIMEOUT_MS,
+    );
+    this.usageLimitsCache = new UsageLimitsCache({
+      ...(options.usageLimitsCacheTtlMs !== undefined
+        ? { ttlMs: options.usageLimitsCacheTtlMs }
+        : {}),
+    });
     this.spawnClaudeCodeProcess = options.spawnClaudeCodeProcess;
     this.steerToolGraceMs = options.steerToolGraceMs ?? STEER_TOOL_GRACE_MS;
     this.steerMoveRetryIntervalMs =
@@ -1089,6 +1116,22 @@ export class ClaudeDriver implements HarnessDriver {
       authMethods: hasManagedKey ? ["api_key", "sign_out"] : ["api_key"],
       authSource,
     };
+
+    let usageLimits: ProviderUsageLimitsSnapshot | undefined;
+    if (authStatus === "authenticated") {
+      usageLimits = initProbe.usageLimits ?? this.usageLimitsCache.peek();
+      if (!usageLimits && (hasManagedKey || asString(srcEnv.ANTHROPIC_API_KEY))) {
+        usageLimits = makeUnavailableUsageLimits({
+          checkedAt: new Date().toISOString(),
+          reason: "unsupported",
+          message: CLAUDE_USAGE_API_KEY_MESSAGE,
+        });
+      }
+    } else {
+      this.usageLimitsCache.clear();
+      this.scopedLimitNames = { displayNames: [] };
+    }
+
     return {
       driverKind: "claude",
       instanceKey: "default",
@@ -1099,8 +1142,14 @@ export class ClaudeDriver implements HarnessDriver {
       authStatus,
       capabilities: probeCaps,
       models: initProbe.models,
+      ...(usageLimits ? { usageLimits } : {}),
       updatedAt: Date.now(),
     };
+  }
+
+  async refreshAfterAuthChange(): Promise<void> {
+    this.usageLimitsCache.clear();
+    this.scopedLimitNames = { displayNames: [] };
   }
 
   getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
@@ -1119,7 +1168,11 @@ export class ClaudeDriver implements HarnessDriver {
 
   private async probeSdkInitialization(
     childEnv: NodeJS.ProcessEnv,
-  ): Promise<{ readonly models: AgentProviderModel[]; readonly authStatus?: AgentProviderAuthStatus }> {
+  ): Promise<{
+    readonly models: AgentProviderModel[];
+    readonly authStatus?: AgentProviderAuthStatus;
+    readonly usageLimits?: ProviderUsageLimitsSnapshot;
+  }> {
     const abortController = new AbortController();
     const idlePrompt: AsyncIterable<SDKUserMessage> = {
       [Symbol.asyncIterator]() {
@@ -1185,7 +1238,54 @@ export class ClaudeDriver implements HarnessDriver {
       )
         ? "authenticated"
         : undefined;
-      return { models, ...(authStatus ? { authStatus } : {}) };
+
+      let usageLimits: ProviderUsageLimitsSnapshot | undefined;
+      if (
+        authStatus === "authenticated" &&
+        typeof handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET === "function"
+      ) {
+        const usageFn = handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET.bind(handle);
+        const cacheKey = isRecord(initRaw.account)
+          ? `${asString(initRaw.account.email) ?? ""}:${asString(initRaw.account.tokenSource) ?? ""}:${asString(initRaw.account.apiKeySource) ?? ""}`
+          : "claude";
+        usageLimits = await this.usageLimitsCache.getOrProbe(async () => {
+          const checkedAt = new Date().toISOString();
+          let usageTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const rawUsage = await Promise.race([
+              usageFn({ skipBehaviors: true }),
+              new Promise<never>((_, reject) => {
+                usageTimer = setTimeout(
+                  () => reject(new Error("Claude usage probe timed out")),
+                  this.usageLimitsTimeoutMs,
+                );
+              }),
+            ]);
+            const parsed = parseClaudeUsageResponse(rawUsage, checkedAt);
+            this.scopedLimitNames = parsed.names;
+            return parsed.limits;
+          } catch (usageErr) {
+            this.log?.("debug", "Claude usage probe failed", {
+              error: redactSecrets(usageErr instanceof Error ? usageErr.message : String(usageErr)),
+            });
+            return makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "probe_failed",
+              message: CLAUDE_USAGE_FAILED_MESSAGE,
+            });
+          } finally {
+            if (usageTimer) {
+              clearTimeout(usageTimer);
+            }
+          }
+        }, { key: cacheKey });
+      }
+
+      return {
+        models,
+        ...(authStatus ? { authStatus } : {}),
+        ...(usageLimits ? { usageLimits } : {}),
+      };
     } catch (err) {
       this.log?.("debug", "Claude SDK initialization probe did not return models; using provider default", {
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
@@ -2339,6 +2439,14 @@ export class ClaudeDriver implements HarnessDriver {
     if (msgType === "user") {
       this.clearApiRetryTimer(ctx);
       this.handleUserToolResults(ctx, rawMessage);
+      return "continue";
+    }
+
+    if (msgType === "rate_limit_event") {
+      const windows = parseClaudeRateLimitEvent(rawMessage.rate_limit_info, this.scopedLimitNames);
+      if (windows.length > 0) {
+        this.usageLimitsCache.applyLiveUpdate(windows, "claude");
+      }
       return "continue";
     }
 
