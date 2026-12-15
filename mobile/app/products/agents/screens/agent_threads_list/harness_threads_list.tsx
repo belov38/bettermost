@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {FlashList, type ListRenderItem} from '@shopify/flash-list';
-import {useLocalSearchParams} from 'expo-router';
+import {useFocusEffect, useLocalSearchParams} from 'expo-router';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {defineMessages, useIntl} from 'react-intl';
 import {Platform, Pressable, RefreshControl, Text, View} from 'react-native';
@@ -165,7 +165,8 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
     const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState<string>();
     const [loadError, setLoadError] = useState<string>();
-    const opening = useRef(false);
+    const focused = useRef(false);
+    const opening = useRef<AbortController | null>(null);
     const pending = useRef(new Set<string>());
 
     const threads = useMemo(() => Object.values(threadsById).
@@ -201,13 +202,33 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
         }
     }, [composing, refresh]);
 
+    const cancelOpening = useCallback(() => {
+        if (opening.current) {
+            opening.current.abort();
+            opening.current = null;
+
+            // A saved chat belongs in the inbox when returning from a pushed screen.
+            setScreen('list');
+        }
+    }, []);
+
+    useFocusEffect(useCallback(() => {
+        focused.current = true;
+        return () => {
+            focused.current = false;
+            cancelOpening();
+        };
+    }, [cancelOpening]));
+
     const exit = useCallback(() => {
+        cancelOpening();
         if (screen === 'new') {
             setScreen('list');
         } else {
+            focused.current = false;
             navigateBack();
         }
-    }, [screen]);
+    }, [cancelOpening, screen]);
     useAndroidHardwareBackHandler(Screens.AGENT_THREADS_LIST, exit);
 
     const openThread = useCallback(async (thread: AgentThread) => {
@@ -215,14 +236,21 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
             return;
         }
 
-        opening.current = true;
+        const controller = new AbortController();
+        opening.current = controller;
+        setError(undefined);
+        let failure: string | undefined;
         try {
-            const result = await fetchAndSwitchToThread(serverUrl, thread.root_post_id, false);
-            setError(result.error);
+            const result = await fetchAndSwitchToThread(serverUrl, thread.root_post_id, false, undefined, controller.signal);
+            failure = result.error;
         } catch (e) {
-            setError(getFullErrorMessage(e));
-        } finally {
-            opening.current = false;
+            failure = getFullErrorMessage(e);
+        }
+
+        if (opening.current === controller) {
+            opening.current = null;
+            setError(failure);
+            setScreen('list');
         }
     }, [serverUrl]);
 
@@ -246,10 +274,13 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
         />
     ), [latestRuns, openThread, toggleArchive]);
 
-    const onCreated = useCallback(async (thread: AgentThread) => {
-        await openThread(thread);
+    const onCreated = useCallback((thread: AgentThread) => {
         setArchived(false);
-        setScreen('list');
+        if (focused.current) {
+            openThread(thread);
+        } else {
+            setScreen('list');
+        }
     }, [openThread]);
 
     if (composing) {
@@ -281,7 +312,10 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                 <Pressable
                     accessibilityRole='button'
                     accessibilityLabel={intl.formatMessage(messages.settings)}
-                    onPress={() => goToAgentEnvironment()}
+                    onPress={() => {
+                        cancelOpening();
+                        goToAgentEnvironment();
+                    }}
                     style={({pressed}) => [styles.headerButton, pressed && styles.pressed]}
                     testID='agent_threads_list.settings_button'
                 >

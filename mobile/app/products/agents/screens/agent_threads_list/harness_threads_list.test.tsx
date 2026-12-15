@@ -39,6 +39,7 @@ jest.mock('@gorhom/bottom-sheet', () => ({
 
 jest.mock('expo-router', () => ({
     useLocalSearchParams: () => ({}),
+    useFocusEffect: (effect: () => () => void) => require('react').useEffect(effect, [effect]),
 }));
 
 jest.mock('@context/server', () => ({
@@ -166,7 +167,7 @@ describe('HarnessThreadsListView', () => {
         await act(async () => {
             fireEvent.press(send);
         });
-        expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-new', false);
+        expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-new', false, undefined, expect.any(AbortSignal));
         expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
             driver_kind: 'codex',
             provider_instance_id: 'prov-codex',
@@ -305,6 +306,45 @@ describe('HarnessThreadsListView', () => {
         expect(fetchAndSwitchToThread).toHaveBeenCalledTimes(2);
     });
 
+    test('back cancels opening a saved chat without closing a later composer', async () => {
+        harnessStore.setProviders(SERVER_URL, [makeProvider()]);
+        jest.mocked(createHarnessThread).mockResolvedValueOnce({data: makeThread()});
+        let finish!: (result: {error: string}) => void;
+        jest.mocked(fetchAndSwitchToThread).mockImplementationOnce(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const {getByTestId, queryByText} = renderScreen();
+        fireEvent.press(getByTestId('agent_threads_list.new_chat_button'));
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'First');
+        await act(async () => {
+            fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        });
+        const signal = jest.mocked(fetchAndSwitchToThread).mock.calls[0][4];
+        expect(signal?.aborted).toBe(false);
+        fireEvent.press(getByTestId('agent_threads_list.back_button'));
+        expect(signal?.aborted).toBe(true);
+        fireEvent.press(getByTestId('agent_threads_list.new_chat_button'));
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Second');
+        await act(async () => finish({error: 'Stale error'}));
+        expect(getByTestId('agent_threads_list.prompt_input')).toHaveDisplayValue('Second');
+        fireEvent.press(getByTestId('agent_threads_list.back_button'));
+        expect(queryByText('Stale error')).toBeNull();
+    });
+
+    test('leaving the inbox cancels a pending open of an existing chat', async () => {
+        harnessStore.setThreads(SERVER_URL, [makeThread()]);
+        let finish!: () => void;
+        jest.mocked(fetchAndSwitchToThread).mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve({});
+        }));
+        const {getByText, unmount} = renderScreen();
+        fireEvent.press(getByText('Sales Dashboard Example'));
+        const signal = jest.mocked(fetchAndSwitchToThread).mock.calls[0][4];
+        unmount();
+        expect(signal?.aborted).toBe(true);
+        await act(async () => finish());
+    });
+
     test('opens only once during a slow fetch and allows retry after an opening error', async () => {
         harnessStore.setThreads(SERVER_URL, [makeThread()]);
         let finish!: (result: {error: string}) => void;
@@ -330,7 +370,7 @@ describe('HarnessThreadsListView', () => {
         await act(async () => {
             fireEvent.press(getByText('Sales Dashboard Example'));
         });
-        expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-1', false);
+        expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-1', false, undefined, expect.any(AbortSignal));
         fireEvent.press(getByTestId('agent_threads_list.archive.th-1'));
         expect(archiveHarnessThread).toHaveBeenCalledWith(SERVER_URL, 'th-1');
         fireEvent.press(getByTestId('agent_threads_list.filter.archived'));
@@ -344,6 +384,21 @@ describe('HarnessThreadsListView', () => {
         });
         expect(getByText('Older')).toBeOnTheScreen();
         expect(navigateBack).not.toHaveBeenCalled();
+    });
+
+    test('leaving a direct composer prevents a late send from starting navigation during the pop transition', async () => {
+        harnessStore.setProviders(SERVER_URL, [makeProvider()]);
+        let finish!: (result: {data: AgentThread}) => void;
+        jest.mocked(createHarnessThread).mockImplementationOnce(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const {getByTestId} = renderScreen(true);
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Hello');
+        fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        fireEvent.press(getByTestId('agent_threads_list.back_button'));
+        expect(navigateBack).toHaveBeenCalled();
+        await act(async () => finish({data: makeThread()}));
+        expect(fetchAndSwitchToThread).not.toHaveBeenCalled();
     });
 
     test('does not submit twice or reopen a chat after going back during a pending send', async () => {

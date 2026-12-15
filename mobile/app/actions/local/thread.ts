@@ -57,7 +57,7 @@ export const switchToGlobalThreads = async (serverUrl: string, teamId?: string, 
     }
 };
 
-export const switchToThread = async (serverUrl: string, rootId: string, isFromNotification = false) => {
+export const switchToThread = async (serverUrl: string, rootId: string, isFromNotification = false, signal?: AbortSignal) => {
     DeviceEventEmitter.emit(Events.BLUR_AND_DISMISS_KEYBOARD);
     try {
         const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
@@ -78,10 +78,12 @@ export const switchToThread = async (serverUrl: string, rootId: string, isFromNo
         const currentTeamId = await getCurrentTeamId(database);
         const isTabletDevice = isTablet();
         const teamId = channel.teamId || currentTeamId;
-        const currentThreadId = EphemeralStore.getCurrentThreadId();
+        if (signal?.aborted) {
+            return {cancelled: true};
+        }
 
-        EphemeralStore.setCurrentThreadId(rootId);
         if (isFromNotification) {
+            const currentThreadId = EphemeralStore.getCurrentThreadId();
             if (currentThreadId && currentThreadId === rootId && NavigationStore.getScreensInStack().includes(Screens.THREAD)) {
                 await dismissToStackRoot();
                 return {};
@@ -109,11 +111,21 @@ export const switchToThread = async (serverUrl: string, rootId: string, isFromNo
         }
 
         await NavigationStore.waitUntilScreenHasLoaded(Screens.CHANNEL_LIST);
-        navigateToScreen(Screens.THREAD, {rootId, channelName: channel.displayName});
+        if (signal?.aborted) {
+            return {cancelled: true};
+        }
+
+        EphemeralStore.setCurrentThreadId(rootId);
+        if (!navigateToScreen(Screens.THREAD, {rootId, channelName: channel.displayName})) {
+            throw new Error('Failed to open thread');
+        }
         DeviceEventEmitter.emit(Events.CLOSE_INPUT_ACCESSORY_VIEW);
 
         return {};
     } catch (error) {
+        if (signal?.aborted) {
+            return {cancelled: true};
+        }
         logError('Failed switchToThread', error);
         EphemeralStore.setCurrentThreadId('');
         return {error};

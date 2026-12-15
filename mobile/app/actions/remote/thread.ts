@@ -44,7 +44,7 @@ enum Direction {
     Down,
 }
 
-export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, isFromNotification = false, groupLabel?: RequestGroupLabel) => {
+export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, isFromNotification = false, groupLabel?: RequestGroupLabel, signal?: AbortSignal) => {
     const database = DatabaseManager.serverDatabases[serverUrl]?.database;
     if (!database) {
         return {error: `${serverUrl} database not found`};
@@ -62,6 +62,10 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
         }
     }
 
+    if (signal?.aborted) {
+        return {};
+    }
+
     // The thread screen renders the channel banner, and a thread can be opened
     // without ever entering its channel — from a notification, or by restoring the
     // last-viewed thread on launch. switchToChannelById does not run on those
@@ -71,6 +75,9 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
     if (threadPost?.channelId) {
         if (!await getChannelById(database, threadPost.channelId)) {
             const channel = await fetchMyChannel(serverUrl, '', threadPost.channelId, false, groupLabel);
+            if (signal?.aborted) {
+                return {};
+            }
             if (channel.error) {
                 return {error: getFullErrorMessage(channel.error)};
             }
@@ -78,7 +85,18 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
         fetchChannelAttributeValues(serverUrl, threadPost.channelId);
     }
 
-    // Mark thread as read
+    if (signal?.aborted) {
+        return {};
+    }
+    const opened = await switchToThread(serverUrl, rootId, isFromNotification, signal);
+    if (opened.cancelled) {
+        return {};
+    }
+    if (opened.error) {
+        return {error: getFullErrorMessage(opened.error)};
+    }
+
+    // Only mark the thread as read after navigation succeeded.
     const isCRTEnabled = await getIsCRTEnabled(database);
     if (isCRTEnabled) {
         const post = await getPostById(database, rootId);
@@ -88,11 +106,6 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
                 markThreadAsViewed(serverUrl, thread.id);
             }
         }
-    }
-
-    const opened = await switchToThread(serverUrl, rootId, isFromNotification);
-    if (opened.error) {
-        return {error: getFullErrorMessage(opened.error)};
     }
 
     if (await AppsManager.isAppsEnabled(serverUrl)) {

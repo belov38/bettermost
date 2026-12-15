@@ -6,7 +6,9 @@ import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import Preferences from '@constants/preferences';
 import DatabaseManager from '@database/manager';
 import {getThreadById} from '@queries/servers/thread';
+import * as navigation from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
+import {NavigationStore} from '@store/navigation_store';
 import TestHelper from '@test/test_helper';
 import {deleteDownloadedFiles} from '@utils/file';
 
@@ -192,6 +194,58 @@ describe('switchToThread', () => {
 
         const {error} = await switchToThread(serverUrl, post.id, true);
         expect(error).toBeUndefined();
+    });
+
+    async function prepareThread() {
+        await operator.handleUsers({users: [user], prepareRecordsOnly: false});
+        await operator.handleSystem({
+            systems: [
+                {id: SYSTEM_IDENTIFIERS.CURRENT_USER_ID, value: user.id},
+                {id: SYSTEM_IDENTIFIERS.CURRENT_TEAM_ID, value: teamId},
+            ],
+            prepareRecordsOnly: false,
+        });
+        await operator.handleChannel({channels: [channel], prepareRecordsOnly: false});
+        const post = TestHelper.fakePost({channel_id: channelId, user_id: user.id, id: 'chat-root'});
+        await operator.handlePosts({
+            actionType: ActionType.POSTS.RECEIVED_IN_CHANNEL,
+            order: [post.id],
+            posts: [post],
+            prepareRecordsOnly: false,
+        });
+        return post.id;
+    }
+
+    it('reports a rejected route and clears the current thread', async () => {
+        const rootId = await prepareThread();
+        const navigate = jest.spyOn(navigation, 'navigateToScreen').mockReturnValueOnce(false);
+        try {
+            const {error} = await switchToThread(serverUrl, rootId);
+            expect(navigate).toHaveBeenCalled();
+            expect(error).toBeInstanceOf(Error);
+            expect(EphemeralStore.getCurrentThreadId()).toBe('');
+        } finally {
+            navigate.mockRestore();
+        }
+    });
+
+    it('does not push or replace the current thread if cancelled while waiting for navigation', async () => {
+        const rootId = await prepareThread();
+        const controller = new AbortController();
+        const navigate = jest.spyOn(navigation, 'navigateToScreen');
+        jest.mocked(NavigationStore.waitUntilScreenHasLoaded).mockImplementationOnce(async () => {
+            controller.abort();
+            EphemeralStore.setCurrentThreadId('another-chat');
+        });
+        try {
+            await switchToThread(serverUrl, rootId, false, controller.signal);
+            expect(controller.signal.aborted).toBe(true);
+            expect(navigate).not.toHaveBeenCalled();
+            expect(EphemeralStore.getCurrentThreadId()).toBe('another-chat');
+        } finally {
+            navigate.mockRestore();
+            EphemeralStore.setCurrentThreadId('');
+        }
     });
 
     it('base case not from notification', async () => {

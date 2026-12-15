@@ -281,9 +281,32 @@ describe('thread remote actions', () => {
                 await operator.handleChannel({channels: [TestHelper.fakeChannel({id: channelId})], prepareRecordsOnly: false});
                 finishChannel();
                 expect(await opening).toEqual({});
-                expect(open).toHaveBeenCalledWith(serverUrl, post1.id, false);
+                expect(open).toHaveBeenCalledWith(serverUrl, post1.id, false, undefined);
             } finally {
                 load.mockRestore();
+                channel.mockRestore();
+                open.mockRestore();
+            }
+        });
+
+        it('does not switch after the inbox cancels a pending channel load', async () => {
+            await operator.handlePosts({
+                actionType: ActionType.POSTS.RECEIVED_IN_CHANNEL,
+                order: [post1.id],
+                posts: [post1],
+                prepareRecordsOnly: false,
+            });
+            const controller = new AbortController();
+            const channel = jest.spyOn(remoteChannel, 'fetchMyChannel').mockImplementationOnce(async () => {
+                controller.abort();
+                return {channels: [], memberships: []};
+            });
+            const open = jest.spyOn(localThread, 'switchToThread').mockResolvedValueOnce({});
+            try {
+                await fetchAndSwitchToThread(serverUrl, post1.id, false, undefined, controller.signal);
+                expect(channel).toHaveBeenCalled();
+                expect(open).not.toHaveBeenCalled();
+            } finally {
                 channel.mockRestore();
                 open.mockRestore();
             }
