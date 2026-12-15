@@ -16,10 +16,25 @@ import {
   type CliVersionsFile,
 } from "./core/cliInstaller.js";
 import type { HarnessDriver } from "./core/driver.js";
+import {
+  createFileInstallingMarker,
+  ProviderInstallationGate,
+} from "./core/installationGate.js";
 import { ProcessLedger } from "./core/processLedger.js";
+import {
+  createAntigravityUpdater,
+  createNpmCliUpdater,
+  ProviderAutoUpdateCoordinator,
+  resolveExecutableOnPath,
+  RunnerWorkLeaseController,
+  type ProviderUpdater,
+} from "./core/providerAutoUpdate.js";
 import { redactObject, redactSecrets, registerKnownSecret } from "./core/redact.js";
 import { SessionManager } from "./core/sessionManager.js";
-import { AntigravityDriver } from "./drivers/antigravity/antigravityDriver.js";
+import {
+  AntigravityDriver,
+  isSupportedAntigravityVersion,
+} from "./drivers/antigravity/antigravityDriver.js";
 import { buildAntigravityChildEnv, resolveAntigravityHome } from "./drivers/antigravity/env.js";
 import { ClaudeDriver } from "./drivers/claude/claudeDriver.js";
 import { CodexDriver } from "./drivers/codex/codexDriver.js";
@@ -34,6 +49,8 @@ const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
 export interface RunnerHandle {
   readonly wsClient: RunnerWsClient;
   readonly sessionManager: SessionManager;
+  readonly installationGate: ProviderInstallationGate;
+  readonly autoUpdateCoordinator: ProviderAutoUpdateCoordinator;
   readonly shutdown: () => Promise<void>;
 }
 
@@ -166,6 +183,43 @@ export async function startRunner(
 
   let wsClient!: RunnerWsClient;
 
+  const lockDir = path.join(config.stateDir, "locks");
+  const installingMarker = createFileInstallingMarker(lockDir, { log: logJson });
+  const installationGate = new ProviderInstallationGate({ marker: installingMarker });
+  installationGate.setInstallationResolver((driverKey) => {
+    switch (driverKey) {
+      case "antigravity":
+        return {
+          provider: "antigravity",
+          location: config.antigravityBin
+            ? (resolveExecutableOnPath(config.antigravityBin) ?? null)
+            : antigravityInstaller.toolDirectory(),
+        };
+      case "codex":
+        return {
+          provider: "codex",
+          location: resolveExecutableOnPath(config.codexBinaryPath) ?? null,
+        };
+      case "opencode":
+        return {
+          provider: "opencode",
+          location: resolveExecutableOnPath(config.opencodeBin) ?? null,
+        };
+      case "claude":
+        return {
+          provider: "claude",
+          location: resolveExecutableOnPath(config.claudeBin) ?? null,
+        };
+      default:
+        return null;
+    }
+  });
+
+  const workLeaseController = new RunnerWorkLeaseController({
+    lockDir,
+    log: logJson,
+  });
+
   const sessionManager = new SessionManager({
     environmentId: config.envId,
     workspaceRoot: config.workspaceRoot,
@@ -173,6 +227,10 @@ export async function startRunner(
     allowInsecureHttp: config.allowInsecureWs,
     deltaFlushMs: config.deltaFlushMs,
     drivers: [codexDriver, claudeDriver, opencodeDriver, antigravityDriver, ...extraDrivers],
+    installationGate,
+    onActiveWorkChange: (active) => {
+      workLeaseController.setActive(active);
+    },
     sink: {
       sendRunEvent: (payload) => wsClient.sendRunEvent(payload),
       sendRunlessEvent: (payload) => wsClient.sendRunlessEvent(payload),
@@ -211,6 +269,58 @@ export async function startRunner(
 
   let shuttingDown = false;
   const shutdownAbort = new AbortController();
+
+  const agyTarget = !config.antigravityBin
+    ? antigravityTarget(process.platform, process.arch, isLinuxMusl())
+    : undefined;
+
+  const updaters: ProviderUpdater[] = [
+    createNpmCliUpdater({
+      driverKind: "codex",
+      packageName: "@openai/codex",
+      binaryPath: config.codexBinaryPath,
+    }),
+    createNpmCliUpdater({
+      driverKind: "opencode",
+      packageName: "opencode-ai",
+      binaryPath: config.opencodeBin,
+    }),
+    createNpmCliUpdater({
+      driverKind: "claude",
+      packageName: "@anthropic-ai/claude-code",
+      binaryPath: config.claudeBin,
+    }),
+  ];
+  if (agyTarget) {
+    updaters.push(
+      createAntigravityUpdater({
+        installer: antigravityInstaller,
+        target: agyTarget,
+        channel: config.antigravityCliChannel,
+        resolveLatestAsset: (target, signal) =>
+          resolveAntigravityAsset("latest", target, { ...(signal ? { signal } : {}) }),
+        isSupportedVersion: isSupportedAntigravityVersion,
+      }),
+    );
+  }
+
+  const autoUpdateCoordinator = new ProviderAutoUpdateCoordinator({
+    enabled: config.autoUpdateProviders,
+    installationGate,
+    updaters,
+    hasActiveWork: () => sessionManager.hasActiveTurns(),
+    prepareForUpdate: (driverKind) => sessionManager.prepareDriverForUpdate(driverKind),
+    onAfterUpdate: async (driverKind) => {
+      if (shuttingDown) {
+        return;
+      }
+      await sessionManager.probeAndPublish([driverKind]);
+    },
+    lockDir,
+    stateFilePath: path.join(config.stateDir, "provider-auto-update.json"),
+    log: logJson,
+  });
+
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) {
       return;
@@ -218,50 +328,65 @@ export async function startRunner(
     shuttingDown = true;
     shutdownAbort.abort(new Error("runner shutdown"));
     logJson("info", "Shutting down bettermost-runner");
+    await autoUpdateCoordinator.stop();
     await wsClient.stop();
     await sessionManager.shutdown();
+    await workLeaseController.stop();
   };
 
-  if (!config.antigravityBin) {
-    const target = antigravityTarget(process.platform, process.arch, isLinuxMusl());
-    if (target && !shuttingDown && !antigravityDriver.hasActiveTurns()) {
-      const installPromise = antigravityInstaller.ensureFrom(
-        async () => {
-          if (shuttingDown || antigravityDriver.hasActiveTurns()) {
-            throw new Error("Antigravity CLI installation skipped while runner is busy or shutting down");
-          }
-          return resolveAntigravityAsset(config.antigravityCliChannel, target, {
-            signal: shutdownAbort.signal,
-          });
+  if (agyTarget && !shuttingDown && !antigravityDriver.hasActiveTurns()) {
+    const installPromise = installationGate.update(
+      ["antigravity"],
+      () =>
+        antigravityInstaller.ensureFrom(
+          async () => {
+            if (shuttingDown || antigravityDriver.hasActiveTurns()) {
+              throw new Error(
+                "Antigravity CLI installation skipped while runner is busy or shutting down",
+              );
+            }
+            return resolveAntigravityAsset(config.antigravityCliChannel, agyTarget, {
+              signal: shutdownAbort.signal,
+            });
+          },
+          shutdownAbort.signal,
+        ),
+      {
+        installation: {
+          provider: "antigravity",
+          location: antigravityInstaller.toolDirectory(),
         },
-        shutdownAbort.signal,
-      );
-      void installPromise
-        .catch((err) => {
+        signal: shutdownAbort.signal,
+        beforeInstall: () => sessionManager.prepareDriverForUpdate("antigravity"),
+      },
+    );
+    void installPromise
+      .catch((err) => {
+        if (shuttingDown) {
+          return;
+        }
+        logJson("warn", "Background Antigravity CLI installation failed", {
+          channel: config.antigravityCliChannel,
+          target: agyTarget,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      })
+      .finally(() => {
+        if (shuttingDown) {
+          return;
+        }
+        void sessionManager.probeAndPublish(["antigravity"]).catch((err) => {
           if (shuttingDown) {
             return;
           }
-          logJson("warn", "Background Antigravity CLI installation failed", {
-            channel: config.antigravityCliChannel,
-            target,
+          logJson("warn", "Failed to publish Antigravity provider snapshot after CLI install", {
             error: err instanceof Error ? err.message : String(err),
           });
-        })
-        .finally(() => {
-          if (shuttingDown) {
-            return;
-          }
-          void sessionManager.probeAndPublish(["antigravity"]).catch((err) => {
-            if (shuttingDown) {
-              return;
-            }
-            logJson("warn", "Failed to publish Antigravity provider snapshot after CLI install", {
-              error: err instanceof Error ? err.message : String(err),
-            });
-          });
         });
-    }
+      });
   }
+
+  autoUpdateCoordinator.start();
 
   wsClient.start();
   logJson("info", "bettermost-runner started", {
@@ -269,9 +394,10 @@ export async function startRunner(
     envId: config.envId,
     podName: config.podName || undefined,
     workspaceRoot: config.workspaceRoot,
+    autoUpdateProviders: config.autoUpdateProviders,
   });
 
-  return { wsClient, sessionManager, shutdown };
+  return { wsClient, sessionManager, installationGate, autoUpdateCoordinator, shutdown };
 }
 
 async function main(): Promise<void> {

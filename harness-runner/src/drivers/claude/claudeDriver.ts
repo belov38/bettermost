@@ -932,6 +932,14 @@ export class ClaudeDriver implements HarnessDriver {
     return fallbackTitleFromPrompt(params.promptExcerpt);
   }
 
+  hasActiveTurns(): boolean {
+    return this.activeTurnsByRunId.size > 0;
+  }
+
+  async prepareForUpdate(): Promise<void> {
+    // Claude queries are spawned per turn and drained by ProviderInstallationGate before updates.
+  }
+
   async dispose(): Promise<void> {
     await this.shutdown();
   }

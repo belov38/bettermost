@@ -5,7 +5,7 @@ NOTICES:
 
 ## T3 Code
 
-This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ 7970cede136f).
+This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ 7970cede136f, 7df072d205, 994926253a, c267843e39).
 
 * HOMEPAGE:
   * https://github.com/pingdotgg/t3code

@@ -1722,4 +1722,37 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       }
     }
   });
+
+  it("prepareForUpdate stops idle runner-owned opencode serve before binary swap", async () => {
+    const spawnedPids: number[] = [];
+    const origSpawn = ledger.spawn.bind(ledger);
+    ledger.spawn = async (...args) => {
+      const handle = await origSpawn(...args);
+      spawnedPids.push(handle.pgid);
+      return handle;
+    };
+
+    driver = new OpenCodeDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_OPENCODE_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      baseEnv: { ...process.env },
+    });
+
+    await driver.ensureSession();
+    expect(driver.hasActiveTurns()).toBe(false);
+    expect(spawnedPids).toHaveLength(1);
+    const firstPid = spawnedPids[0]!;
+    expect(isPidAlive(firstPid)).toBe(true);
+
+    await driver.prepareForUpdate();
+    expect(isPidAlive(firstPid)).toBe(false);
+
+    // Subsequent probe spawns a fresh server process cleanly.
+    const snap = await driver.probe();
+    expect(snap.status).toBe("ready");
+    expect(spawnedPids).toHaveLength(2);
+    expect(spawnedPids[1]).not.toBe(firstPid);
+  });
 });

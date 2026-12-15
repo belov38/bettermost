@@ -126,6 +126,7 @@ export interface HarnessDriver {
   generateTitle(params: GenerateTitleParams): Promise<string>;
   getAuthRuntimeConfig?(): DriverAuthRuntimeConfig;
   refreshAfterAuthChange?(): Promise<void>;
+  prepareForUpdate?(): Promise<void>;
   hasActiveTurns?(): boolean;
   beginAuthExclusive?(): (() => void) | undefined;
   shutdown(): Promise<void>;

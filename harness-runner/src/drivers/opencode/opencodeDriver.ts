@@ -782,6 +782,14 @@ export class OpenCodeDriver implements HarnessDriver {
     };
   }
 
+  async prepareForUpdate(): Promise<void> {
+    // Stop idle runner-owned `opencode serve` before replacing the CLI binary.
+    if (this.externalServerUrl || this.hasActiveTurns()) {
+      return;
+    }
+    await this.recycleLocalServerForAuth();
+  }
+
   async refreshAfterAuthChange(): Promise<void> {
     if (this.externalServerUrl) {
       return;

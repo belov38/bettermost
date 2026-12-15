@@ -257,4 +257,20 @@ describe("loadConfig", () => {
       }).claudeBin,
     ).toBe("/opt/claude");
   });
+
+  it("parses BM_AUTO_UPDATE_PROVIDERS with conservative default false", () => {
+    const base = {
+      BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+      BETTERMOST_RUNNER_TOKEN: "tok",
+      BM_ENV_ID: "env_1",
+    };
+    expect(loadConfig(base).autoUpdateProviders).toBe(false);
+    expect(loadConfig({ ...base, BM_AUTO_UPDATE_PROVIDERS: "true" }).autoUpdateProviders).toBe(
+      true,
+    );
+    expect(loadConfig({ ...base, BM_AUTO_UPDATE_PROVIDERS: "1" }).autoUpdateProviders).toBe(true);
+    expect(loadConfig({ ...base, BM_AUTO_UPDATE_PROVIDERS: "false" }).autoUpdateProviders).toBe(
+      false,
+    );
+  });
 });

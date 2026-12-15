@@ -22,6 +22,7 @@ export interface RunnerConfig {
   readonly opencodeStartTimeoutMs: number;
   readonly antigravityCliChannel: "pinned" | "latest";
   readonly antigravityBin?: string;
+  readonly autoUpdateProviders: boolean;
   readonly stateDir: string;
   readonly idleTtlMs?: number;
   readonly deltaFlushMs: number;
@@ -168,6 +169,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const antigravityCliChannel: "pinned" | "latest" = rawChannel;
   const rawAntigravityBin = readEnv(env, "ANTIGRAVITY_BIN");
   const antigravityBin = rawAntigravityBin ? expandHomePath(rawAntigravityBin) : undefined;
+  const autoUpdateProviders = parseBool(env, "BM_AUTO_UPDATE_PROVIDERS");
 
   const idleTtlMs = parsePositiveInt(env, "HARNESS_IDLE_TTL_MS");
   const deltaFlushMs = parsePositiveInt(env, "HARNESS_DELTA_FLUSH_MS", 60)!;
@@ -191,6 +193,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     opencodeStartTimeoutMs,
     antigravityCliChannel,
     ...(antigravityBin ? { antigravityBin } : {}),
+    autoUpdateProviders,
     stateDir,
     ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
     deltaFlushMs,

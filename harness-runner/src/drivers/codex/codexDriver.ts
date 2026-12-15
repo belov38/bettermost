@@ -990,16 +990,38 @@ export class CodexDriver implements HarnessDriver {
     };
   }
 
+  hasActiveTurns(): boolean {
+    return this.activeTurnsByRunId.size > 0;
+  }
+
+  async prepareForUpdate(): Promise<void> {
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    const inflightStart = this.sessionPromise;
+    if (inflightStart) {
+      await inflightStart.catch(() => {});
+    }
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    await this.stopAppServer();
+  }
+
   async refreshAfterAuthChange(): Promise<void> {
     // Only recycle the long-lived app-server when idle so active turns are never disrupted.
     if (this.activeTurnsByRunId.size > 0) {
       this.pendingAuthRefresh = true;
       return;
     }
-    await this.recycleAppServerForAuth();
+    await this.stopAppServer();
   }
 
   private async recycleAppServerForAuth(): Promise<void> {
+    await this.stopAppServer();
+  }
+
+  private async stopAppServer(): Promise<void> {
     this.pendingAuthRefresh = false;
     const handle = this.processHandle;
     this.processHandle = undefined;
