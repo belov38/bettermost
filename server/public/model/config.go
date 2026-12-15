@@ -3231,6 +3231,7 @@ type HarnessSettings struct {
 	DockerMemoryLimit             *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultDriver                 *string                   `access:"manage_system_write,cloud_restrictable"`
 	AntigravityCliChannel         *string                   `access:"manage_system_write,cloud_restrictable"`
+	AutoUpdateProviders           *bool                     `access:"manage_system_write,cloud_restrictable"`
 	DefaultRuntimeMode            *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultIdleSuspendMinutes     *int                      `access:"manage_system_write,cloud_restrictable"`
 	RunnerWSEndpointURL           *string                   `access:"manage_system_write,cloud_restrictable"`
@@ -3305,6 +3306,9 @@ func (s *HarnessSettings) SetDefaults() {
 	}
 	if s.AntigravityCliChannel == nil {
 		s.AntigravityCliChannel = new(AntigravityCliChannelPinned)
+	}
+	if s.AutoUpdateProviders == nil {
+		s.AutoUpdateProviders = new(false)
 	}
 	if s.DefaultRuntimeMode == nil {
 		s.DefaultRuntimeMode = new(string(AgentRuntimeModeFullAccess))

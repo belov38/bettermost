@@ -121,7 +121,9 @@ type DockerProvisionerConfig struct {
 	RunnerWSEndpointURL string
 	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
 	AntigravityCliChannel string
-	Logger                mlog.LoggerIFace
+	// AutoUpdateProviders enables opt-in 24h-soaked automatic CLI updates inside runners as BM_AUTO_UPDATE_PROVIDERS.
+	AutoUpdateProviders bool
+	Logger              mlog.LoggerIFace
 }
 
 // DockerProvisionerConfigFromModel builds a DockerProvisionerConfig from model.HarnessSettings and SiteURL.
@@ -136,6 +138,7 @@ func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL str
 		RunnerServerURL:       strings.TrimSpace(siteURL),
 		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
 		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		AutoUpdateProviders:   model.SafeDereference(harness.AutoUpdateProviders),
 		Logger:                logger,
 	}
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerSocketPath)); v != "" {
@@ -525,6 +528,7 @@ func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawTo
 		"BETTERMOST_WORKSPACE_ROOT=" + k8sWorkspaceMountPath,
 		"HARNESS_STATE_DIR=" + stateDir,
 		antigravityCliChannelEnvKey + "=" + effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel),
+		autoUpdateProvidersEnvKey + "=" + strconv.FormatBool(p.cfg.AutoUpdateProviders),
 		"CODEX_HOME=" + codexHome,
 		"CLAUDE_CONFIG_DIR=" + claudeConfigDir,
 		"OPENCODE_HOME=" + opencodeHome,
@@ -933,6 +937,7 @@ func (c *dockerHTTPClient) doJSON(ctx context.Context, method, reqPath string, r
 }
 
 const antigravityCliChannelEnvKey = "BM_ANTIGRAVITY_CLI_CHANNEL"
+const autoUpdateProvidersEnvKey = "BM_AUTO_UPDATE_PROVIDERS"
 
 // effectiveAntigravityCliChannel normalizes the configured channel: anything other than "latest" is "pinned".
 func effectiveAntigravityCliChannel(v string) string {

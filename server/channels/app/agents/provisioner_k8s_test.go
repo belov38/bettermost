@@ -686,6 +686,7 @@ func TestK8sProvisioner_SyncSecrets_RejectsInvalidAndReservedKeys(t *testing.T) 
 		"BETTERMOST_WORKSPACE_ROOT",
 		"HARNESS_STATE_DIR",
 		"BM_ANTIGRAVITY_CLI_CHANNEL",
+		"BM_AUTO_UPDATE_PROVIDERS",
 		"HARNESS_HEARTBEAT_MS",
 		"BM_ENV_ID",
 		"CODEX_BINARY_PATH",
@@ -1882,6 +1883,27 @@ func TestK8sProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "latest", got)
+}
+
+func TestK8sProvisioner_AutoUpdateProvidersEnv(t *testing.T) {
+	hs := model.HarnessSettings{}
+	hs.SetDefaults()
+	assert.False(t, K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil).AutoUpdateProviders)
+
+	hs.AutoUpdateProviders = new(true)
+	cfg := K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.True(t, cfg.AutoUpdateProviders)
+
+	p := &K8sProvisioner{cfg: cfg, wsEndpoint: "wss://chat.example.com/api/v4/harness/runner/ws"}
+	env := &model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}
+	sts := p.buildStatefulSet(env, k8sEnvResourceNames{}, map[string]string{}, "")
+	var got string
+	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "BM_AUTO_UPDATE_PROVIDERS" {
+			got = e.Value
+		}
+	}
+	assert.Equal(t, "true", got)
 }
 
 func newImageSwapK8sProvisioner(t *testing.T, image string, mock *mockK8sServer, caPEM []byte) *K8sProvisioner {

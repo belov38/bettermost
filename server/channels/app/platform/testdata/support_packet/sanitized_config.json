@@ -739,6 +739,7 @@
         "DockerMemoryLimit": null,
         "DefaultDriver": null,
         "AntigravityCliChannel": null,
+        "AutoUpdateProviders": null,
         "DefaultRuntimeMode": null,
         "DefaultIdleSuspendMinutes": null,
         "RunnerWSEndpointURL": null,

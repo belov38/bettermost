@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +211,8 @@ type K8sProvisionerConfig struct {
 
 	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
 	AntigravityCliChannel string
+	// AutoUpdateProviders enables opt-in 24h-soaked automatic CLI updates inside runners as BM_AUTO_UPDATE_PROVIDERS.
+	AutoUpdateProviders bool
 
 	Logger mlog.LoggerIFace
 }
@@ -228,6 +231,7 @@ func K8sProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string
 		RunnerServerURL:       strings.TrimSpace(siteURL),
 		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
 		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		AutoUpdateProviders:   model.SafeDereference(harness.AutoUpdateProviders),
 		Logger:                logger,
 	}
 	if harness.K8s != nil {
@@ -1021,6 +1025,7 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 		{Name: "BETTERMOST_WORKSPACE_ROOT", Value: k8sWorkspaceMountPath},
 		{Name: "HARNESS_STATE_DIR", Value: stateDir},
 		{Name: antigravityCliChannelEnvKey, Value: effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel)},
+		{Name: autoUpdateProvidersEnvKey, Value: strconv.FormatBool(p.cfg.AutoUpdateProviders)},
 		{Name: "CODEX_HOME", Value: codexHome},
 		{Name: "CLAUDE_CONFIG_DIR", Value: claudeConfigDir},
 		{Name: "OPENCODE_HOME", Value: opencodeHome},

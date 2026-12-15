@@ -574,6 +574,22 @@ func TestDockerProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 	require.NoError(t, err)
 	envList, _ := prov.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
 	assert.Contains(t, envList, "BM_ANTIGRAVITY_CLI_CHANNEL=latest")
+	assert.Contains(t, envList, "BM_AUTO_UPDATE_PROVIDERS=false")
+}
+
+func TestDockerProvisioner_AutoUpdateProvidersEnv(t *testing.T) {
+	hs := model.HarnessSettings{}
+	hs.SetDefaults()
+	assert.False(t, DockerProvisionerConfigFromModel(hs, "https://chat.example.com", nil).AutoUpdateProviders)
+
+	hs.AutoUpdateProviders = new(true)
+	cfg := DockerProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.True(t, cfg.AutoUpdateProviders)
+
+	prov, err := NewDockerProvisioner(cfg)
+	require.NoError(t, err)
+	envList, _ := prov.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
+	assert.Contains(t, envList, "BM_AUTO_UPDATE_PROVIDERS=true")
 }
 
 func newImageSwapDockerFixture(t *testing.T, running bool) (*fakeDockerDaemon, *DockerProvisioner, *model.AgentEnvironment, string) {
