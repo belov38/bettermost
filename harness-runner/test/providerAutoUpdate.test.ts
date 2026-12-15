@@ -518,4 +518,101 @@ describe("ProviderAutoUpdateCoordinator", () => {
     });
     expect((await missingUpdater.checkLatest()).canUpdate).toBe(false);
   });
+
+  it("createNpmCliUpdater skips installation if symlink moves to a different prefix after checkLatest", async () => {
+    const makePrefix = async (name: string) => {
+      const prefix = path.join(tmpDir, name);
+      const pkgDir = path.join(prefix, "node_modules", "@openai", "codex");
+      const entry = path.join(pkgDir, "bin", "codex.js");
+      await fs.mkdir(path.dirname(entry), { recursive: true });
+      await fs.writeFile(
+        path.join(pkgDir, "package.json"),
+        JSON.stringify({ name: "@openai/codex", version: "0.174.0" }),
+      );
+      await fs.writeFile(entry, "#!/usr/bin/env node\n", { mode: 0o755 });
+      return entry;
+    };
+
+    const entryA = await makePrefix("prefix-a");
+    const entryB = await makePrefix("prefix-b");
+    const binLink = path.join(tmpDir, "codex-link");
+    await fs.symlink(entryA, binLink);
+
+    let ranNpm = false;
+    const updater = createNpmCliUpdater({
+      driverKind: "codex",
+      packageName: "@openai/codex",
+      binaryPath: binLink,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ version: "0.175.0" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch,
+      runCommand: async () => {
+        ranNpm = true;
+        return { stdout: "", stderr: "" };
+      },
+    });
+
+    const check = await updater.checkLatest();
+    expect(check.canUpdate).toBe(true);
+
+    // Move symlink to prefix B before install runs.
+    await fs.unlink(binLink);
+    await fs.symlink(entryB, binLink);
+
+    const res = await updater.install("0.175.0", {
+      expectedInstallationKey: check.installationKey,
+      ...(check.location ? { expectedLocation: check.location } : {}),
+      canStart: async () => true,
+    });
+    expect(res.status).toBe("skipped");
+    expect(ranNpm).toBe(false);
+  });
+
+  it("skips auto-update when a sibling runner holds an active execution admission lease", async () => {
+    let nowMs = 60_000_000;
+    const lockDir = path.join(tmpDir, "dekker-locks");
+    const marker = createFileInstallingMarker(lockDir, { now: () => nowMs });
+    const runnerA = new ProviderInstallationGate({ marker, pollIntervalMs: 10 });
+    const runnerB = new ProviderInstallationGate({ marker, pollIntervalMs: 10 });
+    runnerB.setInstallationResolver(() => ({ provider: "codex", location: "/opt/bin/codex" }));
+
+    const seen: SeenReleases = new Map([
+      ["codex:/opt/bin/codex", { version: "2.0.0", installAt: nowMs, attempts: 0 }],
+    ]);
+    let installed = false;
+    const coordinator = new ProviderAutoUpdateCoordinator({
+      enabled: true,
+      installationGate: runnerA,
+      seen,
+      updaters: [
+        makeFakeUpdater({
+          driverKind: "codex",
+          getInstalled: () => "1.0.0",
+          getLatest: () => "2.0.0",
+          onInstall: async () => {
+            installed = true;
+            return { status: "installed" };
+          },
+        }),
+      ],
+      hasActiveWork: () => false,
+      lockDir,
+      now: () => nowMs,
+    });
+
+    const releaseSiblingTurn = await runnerB.acquireExecutionPermit("codex");
+    try {
+      const s1 = await coordinator.sweep();
+      expect(s1.updated).toEqual([]);
+      expect(installed).toBe(false);
+    } finally {
+      releaseSiblingTurn();
+    }
+
+    const s2 = await coordinator.sweep();
+    expect(s2.updated).toEqual(["codex"]);
+    expect(installed).toBe(true);
+  });
 });

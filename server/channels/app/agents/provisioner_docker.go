@@ -308,6 +308,9 @@ func (p *DockerProvisioner) EnsureEnvironment(ctx context.Context, env *model.Ag
 }
 
 // EnsureRunning starts the user's container (0 -> 1), preserving its persistent workspace volume.
+// Running containers are left undisturbed so active turns are never interrupted; stopped containers
+// are recreated before starting whenever the runner image or provider policy env vars
+// (BM_AUTO_UPDATE_PROVIDERS, BM_ANTIGRAVITY_CLI_CHANNEL) have changed.
 func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentEnvironment) error {
 	names, err := resolveDockerResourceNames(env)
 	if err != nil {
@@ -316,13 +319,14 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 	unlock := p.lockContainer(names.container)
 	defer unlock()
 
-	// A stopped container keeps the image it was created with; recreate it (preserving token,
-	// user secrets and the volume) so waking applies the currently configured runner image.
+	// A stopped container keeps the image and env it was created with; recreate it (preserving
+	// token, user secrets and the volume) so waking applies the currently configured runner image
+	// and provider update policy.
 	existing, err := p.inspectContainer(ctx, names.container)
 	if err != nil && !isDockerNotFound(err) {
 		return fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
-	if existing != nil && !existing.State.Running && existing.Config.Image != p.cfg.RunnerImage {
+	if existing != nil && !existing.State.Running && p.containerNeedsPolicyReconcile(existing) {
 		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 		if err := p.recreateContainer(ctx, env, names, curToken, userSecrets, true); err != nil {
 			return fmt.Errorf("recreate docker container %s with image %s: %w", names.container, p.cfg.RunnerImage, err)
@@ -330,6 +334,31 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 		return nil
 	}
 	return p.startContainer(ctx, names.container)
+}
+
+func (p *DockerProvisioner) containerNeedsPolicyReconcile(existing *dockerContainerInspect) bool {
+	if existing.Config.Image != p.cfg.RunnerImage {
+		return true
+	}
+	autoUpdate, ok := dockerEnvVarValue(existing.Config.Env, autoUpdateProvidersEnvKey)
+	if !ok || autoUpdate != strconv.FormatBool(p.cfg.AutoUpdateProviders) {
+		return true
+	}
+	channel, ok := dockerEnvVarValue(existing.Config.Env, antigravityCliChannelEnvKey)
+	if !ok || channel != effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel) {
+		return true
+	}
+	return false
+}
+
+func dockerEnvVarValue(envList []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range envList {
+		if strings.HasPrefix(entry, prefix) {
+			return entry[len(prefix):], true
+		}
+	}
+	return "", false
 }
 
 func (p *DockerProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment) error {

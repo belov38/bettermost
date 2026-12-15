@@ -18,7 +18,9 @@ import {
 import type { HarnessDriver } from "./core/driver.js";
 import {
   createFileInstallingMarker,
+  machineHasWork,
   ProviderInstallationGate,
+  withMachineUpdateLock,
 } from "./core/installationGate.js";
 import { ProcessLedger } from "./core/processLedger.js";
 import {
@@ -45,6 +47,7 @@ const execFileAsync = promisify(execFile);
 const RUNNER_VERSION = "0.1.0";
 const CLI_VALIDATE_TIMEOUT_MS = 10_000;
 const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
+const STARTUP_INSTALL_RETRY_MS = 5_000;
 
 export interface RunnerHandle {
   readonly wsClient: RunnerWsClient;
@@ -321,11 +324,17 @@ export async function startRunner(
     log: logJson,
   });
 
+  let startupInstallRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
+    if (startupInstallRetryTimer) {
+      clearTimeout(startupInstallRetryTimer);
+      startupInstallRetryTimer = undefined;
+    }
     shutdownAbort.abort(new Error("runner shutdown"));
     logJson("info", "Shutting down bettermost-runner");
     await autoUpdateCoordinator.stop();
@@ -334,34 +343,82 @@ export async function startRunner(
     await workLeaseController.stop();
   };
 
-  if (agyTarget && !shuttingDown && !antigravityDriver.hasActiveTurns()) {
-    const installPromise = installationGate.update(
-      ["antigravity"],
-      () =>
-        antigravityInstaller.ensureFrom(
-          async () => {
-            if (shuttingDown || antigravityDriver.hasActiveTurns()) {
-              throw new Error(
-                "Antigravity CLI installation skipped while runner is busy or shutting down",
-              );
-            }
-            return resolveAntigravityAsset(config.antigravityCliChannel, agyTarget, {
-              signal: shutdownAbort.signal,
-            });
+  if (agyTarget) {
+    const agyToolDir = antigravityInstaller.toolDirectory();
+    const agyLockKey = `antigravity:${agyToolDir}`;
+
+    const scheduleStartupRetry = () => {
+      if (shuttingDown || startupInstallRetryTimer) {
+        return;
+      }
+      startupInstallRetryTimer = setTimeout(() => {
+        startupInstallRetryTimer = undefined;
+        if (!shuttingDown) {
+          void runStartupAntigravityInstall();
+        }
+      }, STARTUP_INSTALL_RETRY_MS);
+      startupInstallRetryTimer.unref?.();
+    };
+
+    const runStartupAntigravityInstall = async (): Promise<void> => {
+      if (shuttingDown) {
+        return;
+      }
+      // Defer startup install whenever local or sibling runners have active turns (preserving
+      // startup install for pinned configurations, which do not run a scheduled updater).
+      if (sessionManager.hasActiveTurns() || (await machineHasWork(lockDir))) {
+        scheduleStartupRetry();
+        return;
+      }
+      let outcome: "installed" | "deferred" = "deferred";
+      try {
+        outcome = await withMachineUpdateLock(
+          agyLockKey,
+          (lockSignal) =>
+            installationGate.update(
+              ["antigravity"],
+              async () => {
+                // Re-check sibling work AFTER publishing the installing marker (Dekker protocol).
+                if (
+                  shuttingDown ||
+                  lockSignal.aborted ||
+                  sessionManager.hasActiveTurns() ||
+                  (await machineHasWork(lockDir))
+                ) {
+                  return "deferred" as const;
+                }
+                await sessionManager.prepareDriverForUpdate("antigravity");
+                await antigravityInstaller.ensureFrom(
+                  async () => {
+                    if (shuttingDown || lockSignal.aborted || antigravityDriver.hasActiveTurns()) {
+                      throw new Error(
+                        "Antigravity CLI installation skipped while runner is busy or shutting down",
+                      );
+                    }
+                    return resolveAntigravityAsset(config.antigravityCliChannel, agyTarget, {
+                      signal: lockSignal,
+                    });
+                  },
+                  lockSignal,
+                );
+                return "installed" as const;
+              },
+              {
+                installation: {
+                  provider: "antigravity",
+                  location: agyToolDir,
+                },
+                signal: lockSignal,
+                waitForSiblingExecutions: false,
+              },
+            ),
+          {
+            directory: lockDir,
+            signal: shutdownAbort.signal,
+            log: logJson,
           },
-          shutdownAbort.signal,
-        ),
-      {
-        installation: {
-          provider: "antigravity",
-          location: antigravityInstaller.toolDirectory(),
-        },
-        signal: shutdownAbort.signal,
-        beforeInstall: () => sessionManager.prepareDriverForUpdate("antigravity"),
-      },
-    );
-    void installPromise
-      .catch((err) => {
+        );
+      } catch (err) {
         if (shuttingDown) {
           return;
         }
@@ -370,20 +427,35 @@ export async function startRunner(
           target: agyTarget,
           error: err instanceof Error ? err.message : String(err),
         });
-      })
-      .finally(() => {
-        if (shuttingDown) {
-          return;
-        }
-        void sessionManager.probeAndPublish(["antigravity"]).catch((err) => {
+        void sessionManager.probeAndPublish(["antigravity"]).catch((probeErr) => {
           if (shuttingDown) {
             return;
           }
           logJson("warn", "Failed to publish Antigravity provider snapshot after CLI install", {
-            error: err instanceof Error ? err.message : String(err),
+            error: probeErr instanceof Error ? probeErr.message : String(probeErr),
           });
         });
+        return;
+      }
+
+      if (shuttingDown) {
+        return;
+      }
+      if (outcome === "deferred") {
+        scheduleStartupRetry();
+        return;
+      }
+      void sessionManager.probeAndPublish(["antigravity"]).catch((err) => {
+        if (shuttingDown) {
+          return;
+        }
+        logJson("warn", "Failed to publish Antigravity provider snapshot after CLI install", {
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
+    };
+
+    void runStartupAntigravityInstall();
   }
 
   autoUpdateCoordinator.start();

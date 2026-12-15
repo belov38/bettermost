@@ -196,6 +196,60 @@ export class SessionManager {
     await driver.prepareForUpdate?.();
   }
 
+  private buildInstallingSnapshot(driver: HarnessDriver): ProviderSnapshot {
+    const cached = this.cachedSnapshots.get(driver.driverKind);
+    return {
+      driverKind: driver.driverKind,
+      instanceKey: cached?.instanceKey ?? "default",
+      displayName: cached?.displayName ?? driver.driverKind,
+      enabled: cached?.enabled ?? true,
+      status: "installing",
+      ...(cached?.version ? { version: cached.version } : {}),
+      authStatus: cached?.authStatus ?? "unknown",
+      capabilities: cached?.capabilities ?? driver.capabilities,
+      models: cached?.models ?? [],
+      updatedAt: Date.now(),
+    };
+  }
+
+  private async probeSingleDriver(driver: HarnessDriver): Promise<ProviderSnapshot> {
+    let releasePermit: (() => void) | undefined;
+    if (this.installationGate) {
+      releasePermit = await this.installationGate.tryAcquireExecutionPermit(driver.driverKind);
+      if (!releasePermit) {
+        const snapshot = this.buildInstallingSnapshot(driver);
+        this.cachedSnapshots.set(driver.driverKind, snapshot);
+        return snapshot;
+      }
+    }
+
+    try {
+      const snapshot = await driver.probe();
+      this.cachedSnapshots.set(driver.driverKind, snapshot);
+      return snapshot;
+    } catch (err) {
+      this.log?.("warn", "Driver probe failed", {
+        driverKind: driver.driverKind,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      const fallback: ProviderSnapshot = {
+        driverKind: driver.driverKind,
+        instanceKey: "default",
+        displayName: driver.driverKind,
+        enabled: true,
+        status: "error",
+        authStatus: "error",
+        capabilities: driver.capabilities,
+        models: [],
+        updatedAt: Date.now(),
+      };
+      this.cachedSnapshots.set(driver.driverKind, fallback);
+      return fallback;
+    } finally {
+      releasePermit?.();
+    }
+  }
+
   async probeProviders(
     requestedDrivers?: ReadonlyArray<AgentDriverKind>,
   ): Promise<ReadonlyArray<AgentProviderInstance>> {
@@ -206,53 +260,13 @@ export class SessionManager {
             .filter((d): d is HarnessDriver => d !== undefined)
         : [...this.drivers.values()];
 
-    await Promise.all(
-      targets.map(async (driver) => {
-        if (this.installationGate?.isUpdating(driver.driverKind)) {
-          const cached = this.cachedSnapshots.get(driver.driverKind);
-          this.cachedSnapshots.set(driver.driverKind, {
-            driverKind: driver.driverKind,
-            instanceKey: cached?.instanceKey ?? "default",
-            displayName: cached?.displayName ?? driver.driverKind,
-            enabled: cached?.enabled ?? true,
-            status: "installing",
-            ...(cached?.version ? { version: cached.version } : {}),
-            authStatus: cached?.authStatus ?? "unknown",
-            capabilities: cached?.capabilities ?? driver.capabilities,
-            models: cached?.models ?? [],
-            updatedAt: Date.now(),
-          });
-          return;
-        }
-        try {
-          const snapshot = await driver.probe();
-          this.cachedSnapshots.set(driver.driverKind, snapshot);
-        } catch (err) {
-          this.log?.("warn", "Driver probe failed", {
-            driverKind: driver.driverKind,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          this.cachedSnapshots.set(driver.driverKind, {
-            driverKind: driver.driverKind,
-            instanceKey: "default",
-            displayName: driver.driverKind,
-            enabled: true,
-            status: "error",
-            authStatus: "error",
-            capabilities: driver.capabilities,
-            models: [],
-            updatedAt: Date.now(),
-          });
-        }
-      }),
-    );
+    await Promise.all(targets.map((driver) => this.probeSingleDriver(driver)));
 
     const inventory: AgentProviderInstance[] = [];
     for (const driver of this.drivers.values()) {
       let snapshot = this.cachedSnapshots.get(driver.driverKind);
       if (!snapshot) {
-        snapshot = await driver.probe();
-        this.cachedSnapshots.set(driver.driverKind, snapshot);
+        snapshot = await this.probeSingleDriver(driver);
       }
       inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
     }

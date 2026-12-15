@@ -51,6 +51,12 @@ export interface ProviderUpdateCheck {
 export interface ProviderUpdaterInstallContext {
   readonly signal?: AbortSignal;
   /**
+   * Installation identity and resolved path that were checked and locked before the gate wait.
+   * Updaters must verify the target still matches before modifying files on disk.
+   */
+  readonly expectedInstallationKey?: string;
+  readonly expectedLocation?: string;
+  /**
    * Re-evaluated once locks and turn drain are held, with the exact version about to be installed
    * (or `null` if the installer cannot name a version ahead of time). Returning `false` skips the
    * install without consuming a retry attempt.
@@ -470,20 +476,29 @@ export class ProviderAutoUpdateCoordinator {
       try {
         const result = await withMachineUpdateLock(
           lockKey,
-          () =>
+          (lockSignal) =>
             this.installationGate.update(
               [updater.driverKind],
               async () => {
+                // Re-check eligibility AFTER holding the installing marker: any sibling turn that
+                // already passed admission published its exec/work lease before our marker check,
+                // so `canStart` observes it here and defers immediately without disrupting it.
                 if (!(await canStart(check.latestVersion!))) {
                   return { status: "skipped" as const };
                 }
                 await this.prepareForUpdate?.(updater.driverKind);
                 attemptRan = true;
-                return updater.install(check.latestVersion!, { signal, canStart });
+                return updater.install(check.latestVersion!, {
+                  signal: lockSignal,
+                  expectedInstallationKey: check.installationKey,
+                  ...(check.location ? { expectedLocation: check.location } : {}),
+                  canStart,
+                });
               },
               {
                 installation: locatedInstallation,
-                signal,
+                signal: lockSignal,
+                waitForSiblingExecutions: false,
               },
             ),
           {
@@ -846,6 +861,16 @@ export function createNpmCliUpdater(options: NpmCliUpdaterOptions): ProviderUpda
       const target = await inspectTarget();
       if (!target || !target.writable) {
         return { status: "skipped", message: "CLI installation prefix is not writable" };
+      }
+      const currentInstallationKey = `${options.driverKind}:${target.prefix}:${options.packageName}`;
+      if (
+        (ctx.expectedInstallationKey && currentInstallationKey !== ctx.expectedInstallationKey) ||
+        (ctx.expectedLocation && target.resolved !== ctx.expectedLocation)
+      ) {
+        return {
+          status: "skipped",
+          message: "CLI installation prefix changed while waiting to update",
+        };
       }
       if (!(await ctx.canStart(cleanVersion))) {
         return { status: "skipped" };

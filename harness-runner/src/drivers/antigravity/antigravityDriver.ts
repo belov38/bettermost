@@ -521,6 +521,13 @@ export class AntigravityDriver implements HarnessDriver {
     if (this.hasActiveTurns()) {
       return;
     }
+    // Await any tracked turn teardown closes before replacing the CLI binary.
+    while (this.pendingClosePromises.size > 0) {
+      await Promise.allSettled([...this.pendingClosePromises]);
+    }
+    if (this.hasActiveTurns()) {
+      return;
+    }
     // Connections are per-turn/probe; clear cached executable so the next spawn resolves the new symlink.
     this.lastResolvedExecutable = undefined;
   }

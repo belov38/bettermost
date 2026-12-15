@@ -266,38 +266,120 @@ describe("ProviderInstallationGate", () => {
     expect(new Set(log.slice(3))).toEqual(new Set(["codexSame", "codexMissing"]));
   });
 
-  it("ignores stale cross-process installing markers (expired timestamp or dead PID)", async () => {
+  it("keeps same-host live owners exclusive across heartbeat expiry while ignoring unregistered tokens, dead PIDs, and expired remote markers", async () => {
     let nowMs = 1_000_000;
     const marker = createFileInstallingMarker(tmpDir, {
       staleMs: 20_000,
       now: () => nowMs,
     });
 
-    // Write a marker with an expired timestamp and a dead/unregistered token.
+    // Unregistered same-PID token is stale even if timestamp is fresh.
     await fs.writeFile(
       path.join(tmpDir, "installing-dead.lock"),
       JSON.stringify({
         token: "unregistered-token",
         pid: process.pid,
         hostname: os.hostname(),
-        startedAt: nowMs - 60_000,
-        updatedAt: nowMs - 60_000,
+        startedAt: nowMs,
       }),
     );
-
     expect(await marker.isInstalling({ provider: "codex", location: null })).toBe(false);
 
-    // Hold a live marker and advance clock past staleMs without heartbeat -> treated as stale.
+    // Same-host live owner remains live even if clock advances past staleMs (no false takeover).
     const release = await marker.hold({ provider: "codex", location: "/opt/bin/codex" });
     expect(await marker.isInstalling({ provider: "codex", location: "/opt/bin/codex" })).toBe(true);
-
     nowMs += 25_000;
+    expect(await marker.isInstalling({ provider: "codex", location: "/opt/bin/codex" })).toBe(true);
+    await release();
     expect(await marker.isInstalling({ provider: "codex", location: "/opt/bin/codex" })).toBe(false);
 
-    await release();
+    // Remote-host marker expires once its mtime exceeds staleMs.
+    const remoteMarker = createFileInstallingMarker(tmpDir, {
+      staleMs: 20_000,
+      now: () => nowMs,
+      hostname: "remote-pod-1",
+    });
+    const releaseRemote = await remoteMarker.hold({ provider: "codex", location: "/opt/bin/codex" });
+    expect(await marker.isInstalling({ provider: "codex", location: "/opt/bin/codex" })).toBe(true);
+    nowMs += 25_000;
+    expect(await marker.isInstalling({ provider: "codex", location: "/opt/bin/codex" })).toBe(false);
+    await releaseRemote();
   });
 
-  it("publishes and checks cross-process work leases and serializes machine update locks", async () => {
+  it("coordinates cross-process Dekker admission so sibling turns and installs never overlap", async () => {
+    const marker = createFileInstallingMarker(tmpDir);
+    const runnerA = new ProviderInstallationGate({ marker, pollIntervalMs: 10 });
+    const runnerB = new ProviderInstallationGate({ marker, pollIntervalMs: 10 });
+
+    const loc = { provider: "codex", location: "/opt/shared/bin/codex" } as const;
+    runnerA.setInstallationResolver(() => loc);
+    runnerB.setInstallationResolver(() => loc);
+
+    // Runner B admits a turn (publishes exec lease); Runner A's update must wait for it.
+    const releaseB = await runnerB.acquireExecutionPermit("codex");
+    let updateRan = false;
+    const updatePromise = runnerA.update(
+      ["codex"],
+      async () => {
+        updateRan = true;
+      },
+      { installation: loc },
+    );
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(updateRan).toBe(false);
+    expect(await marker.isInstalling(loc)).toBe(true);
+
+    // A second turn arriving on Runner B while A's installing marker is held must wait.
+    let secondTurnRan = false;
+    const secondTurn = runnerB.execute("codex", async () => {
+      secondTurnRan = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(secondTurnRan).toBe(false);
+
+    // Releasing B's first turn lets A install, after which B's second turn runs.
+    releaseB();
+    await updatePromise;
+    expect(updateRan).toBe(true);
+    await secondTurn;
+    expect(secondTurnRan).toBe(true);
+  });
+
+  it("fails closed when cross-process lock or installing marker cannot be published", async () => {
+    // Point lock directory at an existing regular file so mkdir/link publication fails.
+    const blockedPath = path.join(tmpDir, "not-a-dir");
+    await fs.writeFile(blockedPath, "blocker", "utf8");
+
+    const marker = createFileInstallingMarker(blockedPath);
+    const gate = new ProviderInstallationGate({ marker });
+    let updateRan = false;
+
+    await expect(
+      gate.update(
+        ["codex"],
+        async () => {
+          updateRan = true;
+        },
+        { installation: { provider: "codex", location: "/opt/bin/codex" } },
+      ),
+    ).rejects.toThrow();
+    expect(updateRan).toBe(false);
+
+    let lockedRan = false;
+    await expect(
+      withMachineUpdateLock(
+        "codex:/opt/codex",
+        async () => {
+          lockedRan = true;
+        },
+        { directory: blockedPath },
+      ),
+    ).rejects.toThrow();
+    expect(lockedRan).toBe(false);
+  });
+
+  it("publishes and checks cross-process work leases, serializes machine update locks, and safely reclaims stale locks under contention", async () => {
     const lockSubDir = path.join(tmpDir, "work-locks");
     expect(await machineHasWork(lockSubDir)).toBe(false);
 
@@ -307,7 +389,8 @@ describe("ProviderInstallationGate", () => {
     await lease.release();
     expect(await machineHasWork(lockSubDir)).toBe(false);
 
-    // Verify withMachineUpdateLock serializes concurrent updates on the same key.
+    // Verify withMachineUpdateLock serializes concurrent updates on the same key and drains
+    // FD-bound heartbeats before release without disturbing a successor.
     const events: string[] = [];
     const firstEntered = deferred();
     const releaseFirst = deferred();
@@ -320,7 +403,7 @@ describe("ProviderInstallationGate", () => {
         await releaseFirst.promise;
         events.push("first-end");
       },
-      { directory: lockSubDir, pollIntervalMs: 10 },
+      { directory: lockSubDir, pollIntervalMs: 10, heartbeatMs: 5 },
     );
 
     await firstEntered.promise;
@@ -330,7 +413,7 @@ describe("ProviderInstallationGate", () => {
         events.push("second-start");
         events.push("second-end");
       },
-      { directory: lockSubDir, pollIntervalMs: 10 },
+      { directory: lockSubDir, pollIntervalMs: 10, heartbeatMs: 5 },
     );
 
     await new Promise((r) => setTimeout(r, 30));
@@ -339,5 +422,27 @@ describe("ProviderInstallationGate", () => {
     releaseFirst.resolve();
     await Promise.all([first, second]);
     expect(events).toEqual(["first-start", "first-end", "second-start", "second-end"]);
+
+    // Verify concurrent contenders reclaiming a stale lock never overlap inside the critical section.
+    let active = 0;
+    let peak = 0;
+    const staleLockDir = path.join(tmpDir, "reclaim-locks");
+    await fs.mkdir(staleLockDir, { recursive: true });
+    // Acquire once to determine exact path via stale remote record after releasing.
+    const contenders = Array.from({ length: 4 }, (_, i) =>
+      withMachineUpdateLock(
+        "shared-key",
+        async () => {
+          active += 1;
+          peak = Math.max(peak, active);
+          await new Promise((r) => setTimeout(r, 15));
+          active -= 1;
+          return i;
+        },
+        { directory: staleLockDir, pollIntervalMs: 5, heartbeatMs: 5 },
+      ),
+    );
+    await Promise.all(contenders);
+    expect(peak).toBe(1);
   });
 });

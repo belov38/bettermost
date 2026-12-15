@@ -967,4 +967,79 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("puts both partial-probe fallbacks and in-flight probes under installationGate admission", async () => {
+    const codexDriver = new FakeDriver("codex");
+    const agyDriver = new FakeDriver("antigravity");
+    const gate = new ProviderInstallationGate();
+
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 20,
+      drivers: [codexDriver, agyDriver],
+      installationGate: gate,
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    // Hold an active update on antigravity while antigravity is uncached.
+    let releaseAgyUpdate!: () => void;
+    const holdAgyUpdate = new Promise<void>((resolve) => {
+      releaseAgyUpdate = resolve;
+    });
+    let agyUpdateStarted!: () => void;
+    const agyStartedPromise = new Promise<void>((resolve) => {
+      agyUpdateStarted = resolve;
+    });
+    const agyUpdate = gate.update(["antigravity"], async () => {
+      agyUpdateStarted();
+      await holdAgyUpdate;
+    });
+    await agyStartedPromise;
+
+    // A partial probe for ["codex"] must NOT invoke uncached agyDriver.probe() while updating.
+    const inventory = await sm.probeProviders(["codex"]);
+    expect(codexDriver.probeCalls).toBe(1);
+    expect(agyDriver.probeCalls).toBe(0);
+    expect(inventory.find((p) => p.driver_kind === "antigravity")?.status).toBe("installing");
+
+    releaseAgyUpdate();
+    await agyUpdate;
+
+    // An in-flight codex probe holds a shared gate permit so an update drains it before running.
+    let probeEntered!: () => void;
+    const probeEnteredPromise = new Promise<void>((resolve) => {
+      probeEntered = resolve;
+    });
+    let releaseProbe!: () => void;
+    const holdProbe = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    const origProbe = codexDriver.probe.bind(codexDriver);
+    codexDriver.probe = async () => {
+      probeEntered();
+      await holdProbe;
+      return origProbe();
+    };
+
+    const inflightProbe = sm.probeProviders(["codex"]);
+    await probeEnteredPromise;
+
+    let codexUpdateRan = false;
+    const codexUpdate = gate.update(["codex"], async () => {
+      codexUpdateRan = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(codexUpdateRan).toBe(false);
+
+    releaseProbe();
+    await inflightProbe;
+    await codexUpdate;
+    expect(codexUpdateRan).toBe(true);
+
+    await sm.shutdown();
+  });
 });

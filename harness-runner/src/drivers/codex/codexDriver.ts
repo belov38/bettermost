@@ -371,6 +371,7 @@ export class CodexDriver implements HarnessDriver {
   private rpc: JsonRpcClient | undefined;
   private initializeResult: Record<string, unknown> | undefined;
   private sessionPromise: Promise<void> | undefined;
+  private stopPromise: Promise<void> | undefined;
   private cachedDefaultModel: string | undefined;
   private pendingAuthRefresh = false;
 
@@ -1027,9 +1028,28 @@ export class CodexDriver implements HarnessDriver {
     this.processHandle = undefined;
     this.rpc = undefined;
     this.initializeResult = undefined;
-    if (handle) {
-      await handle.stop(1_000).catch(() => {});
+
+    const inflightStop = this.stopPromise;
+    if (!handle) {
+      if (inflightStop) {
+        await inflightStop;
+      }
+      return;
     }
+
+    const stopThisHandle = (async () => {
+      if (inflightStop) {
+        await inflightStop;
+      }
+      await handle.stop(1_000).catch(() => {});
+    })();
+    const tracked = stopThisHandle.finally(() => {
+      if (this.stopPromise === tracked) {
+        this.stopPromise = undefined;
+      }
+    });
+    this.stopPromise = tracked;
+    await tracked;
   }
 
   private resolveCodexHomeDir(): string {
@@ -1063,6 +1083,9 @@ export class CodexDriver implements HarnessDriver {
     this.rpc = undefined;
     this.initializeResult = undefined;
 
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
     if (handle) {
       await handle.stop();
     }

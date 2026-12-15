@@ -2168,7 +2168,7 @@
     "description": "Page name for Environment > Performance Monitoring in the System Console sidebar."
   },
   "admin.aiAgents.autoUpdateProvidersDesc": {
-    "defaultMessage": "When true, runners periodically check for new provider CLI releases and automatically install updates after a 24-hour soak period while no turns are active. Applies to writable CLI installations (including Antigravity on the Latest channel). Existing workspaces pick up changes when their runner container or pod is recreated.",
+    "defaultMessage": "When true, runners periodically check for new provider CLI releases and automatically install updates after a 24-hour soak period while no turns are active. Applies to writable CLI installations (including Antigravity on the Latest channel). Requires a server restart to take effect; running workspaces are not disrupted and pick up the updated setting on their next wake from suspend (when the Docker container is recreated or the Kubernetes StatefulSet pod template is reconciled).",
     "description": "Help text for the HarnessSettings.AutoUpdateProviders toggle under System Console > AI Agents."
   },
   "admin.aiAgents.autoUpdateProvidersTitle": {
