@@ -19,7 +19,7 @@ git checkout -q FETCH_HEAD; if (\$LASTEXITCODE) { exit 1 }
 New-Item -ItemType Directory release | Out-Null"
 scp -q "$ROOT/release/win-sign.js" "$ROOT/release/desktop-win.ps1" "$WIN_HOST:/$src/release/"
 log "windows: build + sign"
-ps "& '$src/release/desktop-win.ps1' -Src '$src' -Kit '$WIN_SIGN_KIT' -Publisher '$WIN_SIGN_PUBLISHER'; if (-not \$?) { exit 1 }"
+ps "& '$src/release/desktop-win.ps1' -Src '$src' -Kit '$WIN_SIGN_KIT' -Publisher '$WIN_SIGN_PUBLISHER' -AppVersion '$APP_VERSION'; if (-not \$?) { exit 1 }"
 log "windows: download artifacts"
 for f in $(ps "Get-ChildItem '$src/desktop/release' -Recurse -Include *.zip,*.msi | % { \$_.FullName.Replace('\\','/') }" | tr -d '\r'); do
   scp -q "$WIN_HOST:/$f" "$OUT/"

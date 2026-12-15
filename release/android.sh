@@ -13,6 +13,8 @@ make setup-mobile setup-android
 cd mobile
 cd android
 log "android: assembleRelease"
+if [[ -n $APP_VERSION ]]; then export ORG_GRADLE_PROJECT_BETTERMOST_ANDROID_VERSION_NAME=$APP_VERSION; fi
+log "android: versionName ${APP_VERSION:-from build.gradle}"
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_STORE_FILE="$ks" \
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS" \
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_PASSWORD="$(cat "$pass_file")" \
@@ -21,4 +23,11 @@ apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
 apksigner=$(ls -d "${ANDROID_HOME:-/nonexistent}"/build-tools/*/apksigner 2>/dev/null | tail -1 || true)
 [[ -z $apksigner ]] && apksigner=$(ls -d "$HOME/Library/Android/sdk"/build-tools/*/apksigner | tail -1)
 $MISE "$apksigner" verify --print-certs "$apk" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+# A tag older than the BETTERMOST_ANDROID_VERSION_NAME property keeps build.gradle's versionName.
+if [[ -n $APP_VERSION ]]; then
+  built=$($MISE "$(dirname "$apksigner")/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+  if [[ $built != "$APP_VERSION" ]]; then
+    echo "::warning::APK versionName is '$built', not $APP_VERSION (build.gradle at this tag ignores BETTERMOST_ANDROID_VERSION_NAME)" >&2
+  fi
+fi
 cp "$apk" "$OUT/bettermost-android-$VERSION.apk"

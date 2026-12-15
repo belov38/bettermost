@@ -10,6 +10,7 @@ param(
   [string]$Dlib,                             # or: Azure.CodeSigning.Dlib.dll, az and .NET on PATH
   [string]$Metadata,                         # with -Dlib: the dlib's metadata.json
   [Parameter(Mandatory)] [string]$Publisher, # expected signer, e.g. 'My Company Ltd'
+  [string]$AppVersion,                       # X.Y.Z[-pre] stamped by electron-builder; empty keeps package.json's
   [switch]$SkipBuild                         # only sign + verify an existing build
 )
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
@@ -45,7 +46,8 @@ function Run { $exe = $args[0]; [string[]]$rest = if ($args.Count -gt 1) { $args
 if (-not $SkipBuild) {
   Run npm.cmd ci
   Run npm.cmd run build-prod
-  Run npx.cmd electron-builder --win zip msi --x64 --arm64 --publish=never "-c.win.signtoolOptions.sign=../release/win-sign.js"
+  $versionArgs = if ($AppVersion) { @("-c.extraMetadata.version=$AppVersion") } else { @() }
+  Run npx.cmd electron-builder --win zip msi --x64 --arm64 --publish=never "-c.win.signtoolOptions.sign=../release/win-sign.js" @versionArgs
 }
 # electron-builder signs the binaries it packs but not the .msi itself.
 foreach ($m in Get-ChildItem release -Recurse -Filter *.msi) {

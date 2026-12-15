@@ -329,7 +329,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $ws = $env:GITHUB_WORKSPACE
-          & "$ws/release/desktop-win.ps1" -Src $ws -SystemNode -Dlib $env:SIGN_DLIB -Metadata $env:SIGN_METADATA -Publisher $env:WIN_SIGN_PUBLISHER
+          & "$ws/release/desktop-win.ps1" -Src $ws -SystemNode -Dlib $env:SIGN_DLIB -Metadata $env:SIGN_METADATA -Publisher $env:WIN_SIGN_PUBLISHER -AppVersion ($env:VERSION -replace '^v', '')
           # desktop-win.ps1 leaves the session in desktop\, so use absolute paths from here on.
           $out = "$ws/release/out/$env:VERSION"
           New-Item -ItemType Directory -Force $out | Out-Null

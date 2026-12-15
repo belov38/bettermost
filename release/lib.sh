@@ -19,6 +19,18 @@ if [[ $VERSION != dev && ${ALLOW_DIRTY:-} != 1 ]]; then
   git -C "$ROOT" diff --quiet "$VERSION" -- . ':!release' ':!.gitignore' ||
     { echo "working tree differs from $VERSION outside release/; build from a checkout of the tag" >&2; exit 1; }
 fi
+# Version stamped into the desktop and Android apps: X.Y.Z, or X.Y.Z-nightly.YYYYMMDD.N (semver).
+# Empty for dev builds, which keep the version in desktop/package.json and build.gradle.
+if [[ -z ${APP_VERSION:-} && $VERSION =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+  APP_VERSION=${BASH_REMATCH[1]}
+fi
+APP_VERSION=${APP_VERSION:-}
+# electron-builder flags that stamp APP_VERSION without editing desktop/package.json (release jobs
+# share one checkout) and also work with the electron-builder config of older tags.
+desktop_version_args=()
+if [[ -n $APP_VERSION ]]; then
+  desktop_version_args=("-c.extraMetadata.version=$APP_VERSION")
+fi
 MISE="mise exec --"
 log() { printf '\n==> %s\n' "$*" >&2; }
 # need VAR... : fail with a pointer to local.env when a setting is missing.

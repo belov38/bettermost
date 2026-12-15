@@ -20,12 +20,19 @@ else
   notary=(--key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
 fi
 cd "$ROOT/desktop"
-log "desktop: webpack production build"
+mac_version_args=()
+if [[ -n $APP_VERSION ]]; then
+  # The bundle versions must be X.Y.Z; CFBundleVersion comes from GITHUB_RUN_ID in Actions.
+  mac_version_args=("-c.mac.bundleShortVersion=${APP_VERSION%%-*}")
+  [[ -n ${GITHUB_RUN_ID:-} ]] || mac_version_args+=("-c.mac.bundleVersion=${APP_VERSION%%-*}")
+fi
+log "desktop: webpack production build ${APP_VERSION:-}"
 $MISE npm run build-prod
 log "desktop: package, sign and notarize macOS"
 rm -rf release/mac* release/*/*.dmg release/*/*mac*.zip
 CSC_NAME="$MAC_SIGN_IDENTITY" \
-  $MISE npx electron-builder --mac zip dmg --x64 --arm64 --universal --publish=never
+  $MISE npx electron-builder --mac zip dmg --x64 --arm64 --universal --publish=never \
+    ${desktop_version_args[@]+"${desktop_version_args[@]}"} ${mac_version_args[@]+"${mac_version_args[@]}"}
 for f in release/*/*.dmg; do
   log "notarize + staple $f"
   codesign -s "Developer ID Application: $MAC_SIGN_IDENTITY" --timestamp -f "$f"

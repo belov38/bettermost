@@ -75,7 +75,8 @@ trap cleanup EXIT
 [[ ! -e $destination ]] || die "A verified artifact for versionCode $code already exists: $destination"
 staging=$(mktemp -d "$OUT/.rustore-$code.XXXXXXXX")
 
-OUT="$staging" VERSION=dev RUSTORE_PROJECT_ID="$RUSTORE_PROJECT_ID" \
+# APP_VERSION (the release, X.Y.Z) passes through to android.sh as the versionName.
+OUT="$staging" VERSION=dev APP_VERSION="${APP_VERSION:-}" RUSTORE_PROJECT_ID="$RUSTORE_PROJECT_ID" \
   ANDROID_KEYSTORE="$ANDROID_KEYSTORE" ANDROID_KEYSTORE_PASS_FILE="$ANDROID_KEYSTORE_PASS_FILE" \
   ANDROID_KEY_ALIAS="$ANDROID_KEY_ALIAS" ORG_GRADLE_PROJECT_BETTERMOST_ANDROID_VERSION_CODE="$code" "$here/android.sh"
 
