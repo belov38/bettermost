@@ -138,6 +138,22 @@ func envMetadataHasProvidersProbed(raw json.RawMessage) bool {
 	return ok && v
 }
 
+func (o *Orchestrator) resolveInstanceKeyForThread(rctx request.CTX, thread *model.AgentThread) string {
+	if thread == nil || thread.ProviderInstanceId == "" || thread.EnvironmentId == "" {
+		return ""
+	}
+	providers, err := o.store.ListProviderInstancesByEnv(store.RequestContextWithMaster(rctx), thread.EnvironmentId)
+	if err != nil {
+		return ""
+	}
+	for _, p := range providers {
+		if p.Id == thread.ProviderInstanceId {
+			return p.InstanceKey
+		}
+	}
+	return ""
+}
+
 func (o *Orchestrator) validateProviderForSelection(
 	rctx request.CTX,
 	envID string,
@@ -1956,8 +1972,16 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 		}
 	}
 	if patch.ProviderInstanceID != nil && *patch.ProviderInstanceID != thread.ProviderInstanceId {
+		previousProviderInstanceID := thread.ProviderInstanceId
 		thread.ProviderInstanceId = *patch.ProviderInstanceID
 		providerChanged = true
+		if previousProviderInstanceID != "" {
+			thread.NativeThreadId = ""
+			driverSwitched = true
+			if patch.ReasoningEffort == nil {
+				thread.ReasoningEffort = ""
+			}
+		}
 	}
 	if providerChanged {
 		if resolvedProv, provErr := o.validateProviderForSelection(masterCtx, thread.EnvironmentId, thread.ProviderInstanceId, thread.DriverKind, false); provErr != nil {
@@ -2123,6 +2147,7 @@ func (o *Orchestrator) archiveThreadLocal(rctx request.CTX, threadID string) (*m
 	_ = o.gateway.SendCommand(thread.EnvironmentId, MsgServerUnloadThread, ServerUnloadThreadPayload{
 		ThreadID:       thread.Id,
 		DriverKind:     thread.DriverKind,
+		InstanceKey:    o.resolveInstanceKeyForThread(masterCtx, thread),
 		NativeThreadID: thread.NativeThreadId,
 	})
 
@@ -2184,6 +2209,7 @@ func (o *Orchestrator) deleteThreadLocal(rctx request.CTX, threadID string) erro
 	_ = o.gateway.SendCommand(thread.EnvironmentId, MsgServerUnloadThread, ServerUnloadThreadPayload{
 		ThreadID:       thread.Id,
 		DriverKind:     thread.DriverKind,
+		InstanceKey:    o.resolveInstanceKeyForThread(masterCtx, thread),
 		NativeThreadID: thread.NativeThreadId,
 	})
 
@@ -3207,6 +3233,7 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		ThreadID:           thread.Id,
 		DriverKind:         run.DriverKind,
 		ProviderInstanceID: thread.ProviderInstanceId,
+		InstanceKey:        o.resolveInstanceKeyForThread(rctx, thread),
 		NativeThreadID:     nativeThreadID,
 		Model:              run.Model,
 		ReasoningEffort:    effectiveEffort,
@@ -4915,6 +4942,7 @@ func (o *Orchestrator) finalizeRun(
 		_ = o.gateway.SendCommand(freshThread.EnvironmentId, MsgServerGenerateTitle, ServerGenerateTitlePayload{
 			ThreadID:        freshThread.Id,
 			DriverKind:      freshThread.DriverKind,
+			InstanceKey:     o.resolveInstanceKeyForThread(masterCtx, freshThread),
 			Model:           freshThread.Model,
 			PromptExcerpt:   promptExcerpt,
 			ResponseExcerpt: truncateRunes(finalText, titleExcerptMaxRunes),

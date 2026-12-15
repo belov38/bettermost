@@ -257,4 +257,31 @@ describe("loadConfig", () => {
       }).claudeBin,
     ).toBe("/opt/claude");
   });
+
+  it("parses optional ACP Registry agent configuration and flags", () => {
+    const config = loadConfig({
+      BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+      BETTERMOST_RUNNER_TOKEN: "tok",
+      BM_ENV_ID: "env_1",
+      BM_ACP_AGENTS: JSON.stringify([
+        {
+          id: "github-copilot-cli",
+          displayName: "GitHub Copilot",
+          source: "local",
+          command: "/usr/local/bin/copilot",
+          args: ["--acp"],
+          allowedEnv: ["GITHUB_TOKEN"],
+        },
+      ]),
+      BM_ACP_REGISTRY_MANIFEST: "~/acp/registry.json",
+      BM_ACP_ALLOW_PACKAGE_RUNNERS: "true",
+      BM_ACP_DISCOVER_PATH: "1",
+    });
+
+    expect(config.acpAgents).toHaveLength(1);
+    expect(config.acpAgents?.[0]?.id).toBe("github-copilot-cli");
+    expect(config.acpRegistryManifestPath).toBe(path.join(os.homedir(), "acp", "registry.json"));
+    expect(config.acpAllowPackageRunners).toBe(true);
+    expect(config.acpDiscoverPath).toBe(true);
+  });
 });

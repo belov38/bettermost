@@ -2167,6 +2167,10 @@
     "defaultMessage": "Performance Monitoring",
     "description": "Page name for Environment > Performance Monitoring in the System Console sidebar."
   },
+  "admin.aiAgents.driver.acp": {
+    "defaultMessage": "ACP",
+    "description": "Dropdown option label for the Agent Client Protocol (ACP) Registry agent driver under System Console > AI Agents > Default Driver."
+  },
   "admin.aiAgents.driver.antigravity": {
     "defaultMessage": "Antigravity",
     "description": "Dropdown option label for the Google Antigravity agent driver under System Console > AI Agents > Default Driver."

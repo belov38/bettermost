@@ -63,6 +63,7 @@ interface ActiveRunEntry {
 interface LoadedThreadEntry {
   readonly threadId: string;
   readonly driverKind: AgentDriverKind;
+  instanceKey?: string;
   nativeThreadId?: string;
 }
 
@@ -85,7 +86,7 @@ export class SessionManager {
   private readonly allowInsecureHttp: boolean;
   private readonly fetchImpl?: typeof fetch;
   private readonly drivers = new Map<AgentDriverKind, HarnessDriver>();
-  private readonly cachedSnapshots = new Map<AgentDriverKind, ProviderSnapshot>();
+  private readonly cachedSnapshots = new Map<AgentDriverKind, ReadonlyArray<ProviderSnapshot>>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly settledRunIds = new Set<string>();
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
@@ -162,6 +163,7 @@ export class SessionManager {
   async probeProviders(
     requestedDrivers?: ReadonlyArray<AgentDriverKind>,
   ): Promise<ReadonlyArray<AgentProviderInstance>> {
+    const force = Boolean(requestedDrivers && requestedDrivers.length > 0);
     const targets: HarnessDriver[] =
       requestedDrivers && requestedDrivers.length > 0
         ? requestedDrivers
@@ -172,36 +174,42 @@ export class SessionManager {
     await Promise.all(
       targets.map(async (driver) => {
         try {
-          const snapshot = await driver.probe();
-          this.cachedSnapshots.set(driver.driverKind, snapshot);
+          const snapshots = driver.probeAll
+            ? await driver.probeAll({ force })
+            : [await driver.probe()];
+          this.cachedSnapshots.set(driver.driverKind, snapshots);
         } catch (err) {
           this.log?.("warn", "Driver probe failed", {
             driverKind: driver.driverKind,
             error: err instanceof Error ? err.message : String(err),
           });
-          this.cachedSnapshots.set(driver.driverKind, {
-            driverKind: driver.driverKind,
-            instanceKey: "default",
-            displayName: driver.driverKind,
-            enabled: true,
-            status: "error",
-            authStatus: "error",
-            capabilities: driver.capabilities,
-            models: [],
-            updatedAt: Date.now(),
-          });
+          this.cachedSnapshots.set(driver.driverKind, [
+            {
+              driverKind: driver.driverKind,
+              instanceKey: "default",
+              displayName: driver.driverKind,
+              enabled: true,
+              status: "error",
+              authStatus: "error",
+              capabilities: driver.capabilities,
+              models: [],
+              updatedAt: Date.now(),
+            },
+          ]);
         }
       }),
     );
 
     const inventory: AgentProviderInstance[] = [];
     for (const driver of this.drivers.values()) {
-      let snapshot = this.cachedSnapshots.get(driver.driverKind);
-      if (!snapshot) {
-        snapshot = await driver.probe();
-        this.cachedSnapshots.set(driver.driverKind, snapshot);
+      let snapshots = this.cachedSnapshots.get(driver.driverKind);
+      if (!snapshots) {
+        snapshots = driver.probeAll ? await driver.probeAll({ force: false }) : [await driver.probe()];
+        this.cachedSnapshots.set(driver.driverKind, snapshots);
       }
-      inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
+      for (const snapshot of snapshots) {
+        inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
+      }
     }
     return inventory;
   }
@@ -253,6 +261,7 @@ export class SessionManager {
         this.loadedThreads.set(p.thread_id, {
           threadId: p.thread_id,
           driverKind: p.driver_kind,
+          ...(p.instance_key ? { instanceKey: p.instance_key } : {}),
           ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
         });
 
@@ -427,6 +436,7 @@ export class SessionManager {
           const started = await driver.startTurn({
             runId: p.run_id,
             threadId: p.thread_id,
+            ...(p.instance_key ? { instanceKey: p.instance_key } : {}),
             ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
             ...(p.model ? { model: p.model } : {}),
             ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
@@ -578,12 +588,14 @@ export class SessionManager {
         const driver = this.drivers.get(p.driver_kind);
         const loaded = this.loadedThreads.get(p.thread_id);
         const nativeThreadId = p.native_thread_id ?? loaded?.nativeThreadId;
+        const instanceKey = p.instance_key ?? loaded?.instanceKey;
         this.loadedThreads.delete(p.thread_id);
         this.mcpProxy.releaseThread(p.thread_id);
         await this.cleanupThreadAttachments(p.thread_id);
         if (driver) {
           await driver.unloadThread({
             threadId: p.thread_id,
+            ...(instanceKey ? { instanceKey } : {}),
             ...(nativeThreadId ? { nativeThreadId } : {}),
           });
         }
@@ -598,6 +610,7 @@ export class SessionManager {
         }
         const title = await driver.generateTitle({
           threadId: p.thread_id,
+          ...(p.instance_key ? { instanceKey: p.instance_key } : {}),
           ...(p.model ? { model: p.model } : {}),
           promptExcerpt: p.prompt_excerpt,
           responseExcerpt: p.response_excerpt,

@@ -22,6 +22,8 @@ export function getAgentDriverDisplayName(driverKind?: string): string {
         return 'OpenCode';
     case 'antigravity':
         return 'Antigravity';
+    case 'acp':
+        return 'ACP';
     default:
         return driverKind || 'Agent';
     }
@@ -115,6 +117,37 @@ export const AgentProviderIcon: React.FC<AgentProviderIconProps> = ({
                     d='M8.6 15.8c2.2-1.4 4.6-1.4 6.8 0l-1.3 2.7c-1.4-.7-2.8-.7-4.2 0l-1.3-2.7Z'
                     fill='currentColor'
                     fillOpacity='0.55'
+                />
+            </svg>
+        );
+    }
+
+    if (normalized === 'acp') {
+        return (
+            <svg
+                width={size}
+                height={size}
+                viewBox='0 0 24 24'
+                fill='none'
+                aria-hidden='true'
+                className={className}
+                data-provider-icon='acp'
+            >
+                <rect
+                    x='3'
+                    y='4'
+                    width='18'
+                    height='16'
+                    rx='3.5'
+                    stroke='currentColor'
+                    strokeWidth='2'
+                />
+                <path
+                    d='M8 9.5 11 12l-3 2.5M13 14.5h3.5'
+                    stroke='currentColor'
+                    strokeWidth='2'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
                 />
             </svg>
         );

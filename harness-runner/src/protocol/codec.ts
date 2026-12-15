@@ -26,7 +26,7 @@ import type {
   WireEnvelope,
 } from "./types.js";
 
-const VALID_DRIVERS = new Set<string>(["codex", "claude", "opencode", "antigravity"]);
+const VALID_DRIVERS = new Set<string>(["codex", "claude", "opencode", "antigravity", "acp"]);
 const VALID_AUTH_METHODS = new Set<string>([
   "device_code",
   "browser_callback",
@@ -254,6 +254,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
         ...(optionalString(payload, "provider_instance_id")
           ? { provider_instance_id: optionalString(payload, "provider_instance_id") }
           : {}),
+        ...(optionalString(payload, "instance_key")
+          ? { instance_key: optionalString(payload, "instance_key") }
+          : {}),
         ...(optionalString(payload, "native_thread_id")
           ? { native_thread_id: optionalString(payload, "native_thread_id") }
           : {}),
@@ -326,6 +329,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
       const unloadPayload: ServerUnloadThreadPayload = {
         thread_id: requireString(payload, "thread_id"),
         driver_kind: requireDriverKind(payload),
+        ...(optionalString(payload, "instance_key")
+          ? { instance_key: optionalString(payload, "instance_key") }
+          : {}),
         ...(optionalString(payload, "native_thread_id")
           ? { native_thread_id: optionalString(payload, "native_thread_id") }
           : {}),
@@ -341,6 +347,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
       const titlePayload: ServerGenerateTitlePayload = {
         thread_id: requireString(payload, "thread_id"),
         driver_kind: requireDriverKind(payload),
+        ...(optionalString(payload, "instance_key")
+          ? { instance_key: optionalString(payload, "instance_key") }
+          : {}),
         ...(optionalString(payload, "model") ? { model: optionalString(payload, "model") } : {}),
         prompt_excerpt: promptExcerpt,
         response_excerpt: responseExcerpt,

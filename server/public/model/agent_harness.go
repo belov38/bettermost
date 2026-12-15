@@ -45,11 +45,12 @@ const (
 	AgentDriverClaude      AgentDriverKind = "claude"
 	AgentDriverOpenCode    AgentDriverKind = "opencode"
 	AgentDriverAntigravity AgentDriverKind = "antigravity"
+	AgentDriverACP         AgentDriverKind = "acp"
 )
 
 func (d AgentDriverKind) IsValid() bool {
 	switch d {
-	case AgentDriverCodex, AgentDriverClaude, AgentDriverOpenCode, AgentDriverAntigravity:
+	case AgentDriverCodex, AgentDriverClaude, AgentDriverOpenCode, AgentDriverAntigravity, AgentDriverACP:
 		return true
 	default:
 		return false

@@ -236,6 +236,7 @@ type ServerStartTurnPayload struct {
 	ThreadID           string                     `json:"thread_id"`
 	DriverKind         model.AgentDriverKind      `json:"driver_kind"`
 	ProviderInstanceID string                     `json:"provider_instance_id,omitempty"`
+	InstanceKey        string                     `json:"instance_key,omitempty"`
 	NativeThreadID     string                     `json:"native_thread_id,omitempty"`
 	Model              string                     `json:"model,omitempty"`
 	ReasoningEffort    string                     `json:"reasoning_effort,omitempty"`
@@ -274,12 +275,14 @@ type ServerRespondRequestPayload struct {
 type ServerUnloadThreadPayload struct {
 	ThreadID       string                `json:"thread_id"`
 	DriverKind     model.AgentDriverKind `json:"driver_kind"`
+	InstanceKey    string                `json:"instance_key,omitempty"`
 	NativeThreadID string                `json:"native_thread_id,omitempty"`
 }
 
 type ServerGenerateTitlePayload struct {
 	ThreadID        string                `json:"thread_id"`
 	DriverKind      model.AgentDriverKind `json:"driver_kind"`
+	InstanceKey     string                `json:"instance_key,omitempty"`
 	Model           string                `json:"model,omitempty"`
 	PromptExcerpt   string                `json:"prompt_excerpt"`
 	ResponseExcerpt string                `json:"response_excerpt"`

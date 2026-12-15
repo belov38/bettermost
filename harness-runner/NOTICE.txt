@@ -5,7 +5,7 @@ NOTICES:
 
 ## T3 Code
 
-This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ 7970cede136f).
+This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ 7970cede136f and c267843e39, including `packages/provider-acp` and `packages/provider-acp-registry`).
 
 * HOMEPAGE:
   * https://github.com/pingdotgg/t3code

@@ -2,6 +2,10 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import {
+  parseAcpAgentsConfig,
+  type AcpRegistryAgentConfig,
+} from "./drivers/acpRegistry/config.js";
 import { resolveBundledClaudeBinary } from "./drivers/claude/env.js";
 
 export interface RunnerConfig {
@@ -22,6 +26,11 @@ export interface RunnerConfig {
   readonly opencodeStartTimeoutMs: number;
   readonly antigravityCliChannel: "pinned" | "latest";
   readonly antigravityBin?: string;
+  readonly acpAgents?: ReadonlyArray<AcpRegistryAgentConfig>;
+  readonly acpAgentsFile?: string;
+  readonly acpRegistryManifestPath?: string;
+  readonly acpAllowPackageRunners?: boolean;
+  readonly acpDiscoverPath?: boolean;
   readonly stateDir: string;
   readonly idleTtlMs?: number;
   readonly deltaFlushMs: number;
@@ -169,6 +178,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const rawAntigravityBin = readEnv(env, "ANTIGRAVITY_BIN");
   const antigravityBin = rawAntigravityBin ? expandHomePath(rawAntigravityBin) : undefined;
 
+  const rawAcpAgents = readEnv(env, "BM_ACP_AGENTS");
+  const acpAgents = rawAcpAgents ? parseAcpAgentsConfig(rawAcpAgents) : undefined;
+  const rawAcpAgentsFile = readEnv(env, "BM_ACP_AGENTS_FILE");
+  const acpAgentsFile = rawAcpAgentsFile
+    ? path.resolve(expandHomePath(rawAcpAgentsFile))
+    : undefined;
+  const rawAcpRegistryManifest = readEnv(env, "BM_ACP_REGISTRY_MANIFEST");
+  const acpRegistryManifestPath = rawAcpRegistryManifest
+    ? path.resolve(expandHomePath(rawAcpRegistryManifest))
+    : undefined;
+  const acpAllowPackageRunners = parseBool(env, "BM_ACP_ALLOW_PACKAGE_RUNNERS");
+  const acpDiscoverPath = parseBool(env, "BM_ACP_DISCOVER_PATH");
+
   const idleTtlMs = parsePositiveInt(env, "HARNESS_IDLE_TTL_MS");
   const deltaFlushMs = parsePositiveInt(env, "HARNESS_DELTA_FLUSH_MS", 60)!;
   const heartbeatMs = parsePositiveInt(env, "HARNESS_HEARTBEAT_MS", 25_000)!;
@@ -191,6 +213,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     opencodeStartTimeoutMs,
     antigravityCliChannel,
     ...(antigravityBin ? { antigravityBin } : {}),
+    ...(acpAgents ? { acpAgents } : {}),
+    ...(acpAgentsFile ? { acpAgentsFile } : {}),
+    ...(acpRegistryManifestPath ? { acpRegistryManifestPath } : {}),
+    ...(acpAllowPackageRunners ? { acpAllowPackageRunners } : {}),
+    ...(acpDiscoverPath ? { acpDiscoverPath } : {}),
     stateDir,
     ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
     deltaFlushMs,

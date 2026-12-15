@@ -19,6 +19,7 @@ import type { HarnessDriver } from "./core/driver.js";
 import { ProcessLedger } from "./core/processLedger.js";
 import { redactObject, redactSecrets, registerKnownSecret } from "./core/redact.js";
 import { SessionManager } from "./core/sessionManager.js";
+import { AcpRegistryDriver } from "./drivers/acpRegistry/acpRegistryDriver.js";
 import { AntigravityDriver } from "./drivers/antigravity/antigravityDriver.js";
 import { buildAntigravityChildEnv, resolveAntigravityHome } from "./drivers/antigravity/env.js";
 import { ClaudeDriver } from "./drivers/claude/claudeDriver.js";
@@ -164,6 +165,21 @@ export async function startRunner(
     log: logJson,
   });
 
+  const acpRegistryDriver = new AcpRegistryDriver({
+    stateDir: config.stateDir,
+    workspaceRoot: config.workspaceRoot,
+    processLedger,
+    ...(config.acpAgents ? { agents: config.acpAgents } : {}),
+    ...(config.acpAgentsFile ? { agentsFilePath: config.acpAgentsFile } : {}),
+    ...(config.acpRegistryManifestPath
+      ? { registryManifestPath: config.acpRegistryManifestPath }
+      : {}),
+    ...(config.acpAllowPackageRunners ? { allowPackageRunners: true } : {}),
+    ...(config.acpDiscoverPath ? { discoverFromPath: true } : {}),
+    clientVersion: RUNNER_VERSION,
+    log: logJson,
+  });
+
   let wsClient!: RunnerWsClient;
 
   const sessionManager = new SessionManager({
@@ -172,7 +188,14 @@ export async function startRunner(
     stateDir: config.stateDir,
     allowInsecureHttp: config.allowInsecureWs,
     deltaFlushMs: config.deltaFlushMs,
-    drivers: [codexDriver, claudeDriver, opencodeDriver, antigravityDriver, ...extraDrivers],
+    drivers: [
+      codexDriver,
+      claudeDriver,
+      opencodeDriver,
+      antigravityDriver,
+      acpRegistryDriver,
+      ...extraDrivers,
+    ],
     sink: {
       sendRunEvent: (payload) => wsClient.sendRunEvent(payload),
       sendRunlessEvent: (payload) => wsClient.sendRunlessEvent(payload),

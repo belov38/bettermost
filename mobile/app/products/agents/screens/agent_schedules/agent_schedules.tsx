@@ -166,6 +166,9 @@ function getDriverLabel(driver?: AgentDriverKind): string {
     if (driver === 'antigravity') {
         return 'Antigravity';
     }
+    if (driver === 'acp') {
+        return 'ACP';
+    }
     return 'Workspace default';
 }
 

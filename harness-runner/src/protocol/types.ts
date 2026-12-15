@@ -1,4 +1,4 @@
-export type AgentDriverKind = "codex" | "claude" | "opencode" | "antigravity";
+export type AgentDriverKind = "codex" | "claude" | "opencode" | "antigravity" | "acp";
 
 export type AgentRuntimeMode =
   | "approval-required"
@@ -247,6 +247,7 @@ export interface ServerStartTurnPayload {
   readonly thread_id: string;
   readonly driver_kind: AgentDriverKind;
   readonly provider_instance_id?: string;
+  readonly instance_key?: string;
   readonly native_thread_id?: string;
   readonly model?: string;
   readonly reasoning_effort?: string;
@@ -285,12 +286,14 @@ export interface ServerRespondRequestPayload {
 export interface ServerUnloadThreadPayload {
   readonly thread_id: string;
   readonly driver_kind: AgentDriverKind;
+  readonly instance_key?: string;
   readonly native_thread_id?: string;
 }
 
 export interface ServerGenerateTitlePayload {
   readonly thread_id: string;
   readonly driver_kind: AgentDriverKind;
+  readonly instance_key?: string;
   readonly model?: string;
   readonly prompt_excerpt: string;
   readonly response_excerpt: string;

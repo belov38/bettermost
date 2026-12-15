@@ -4086,3 +4086,108 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	assert.Equal(t, ToolCallStatusSuccess, foundPreTool.Status, "historical approved request must not overwrite completed tool status")
 	assert.Equal(t, "file-a.txt", foundPreTool.Result, "historical approved request must not wipe completed tool result")
 }
+
+func TestOrchestrator_ACPRegistryInstanceKeyRoutingAndInstanceSwitch(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	ws, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "github-copilot-cli",
+			DisplayName: "GitHub Copilot",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "gpt-5", DisplayName: "GPT-5", IsDefault: true}},
+		},
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "kimi-cli",
+			DisplayName: "Kimi Code",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "kimi-k2", DisplayName: "Kimi K2", IsDefault: true}},
+		},
+	})
+	defer ws.Close()
+
+	providers, err := st.ListProviderInstancesByEnv(rctx, env.Id)
+	require.NoError(t, err)
+	require.Len(t, providers, 2)
+
+	var copilotProv, kimiProv *model.AgentProviderInstance
+	for _, p := range providers {
+		switch p.InstanceKey {
+		case "github-copilot-cli":
+			copilotProv = p
+		case "kimi-cli":
+			kimiProv = p
+		}
+	}
+	require.NotNil(t, copilotProv)
+	require.NotNil(t, kimiProv)
+
+	th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverACP,
+		ProviderInstanceID: copilotProv.Id,
+		InitialPrompt:      "Hello Copilot",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, run1)
+
+	cmd1 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var start1 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd1.Payload, &start1))
+	assert.Equal(t, model.AgentDriverACP, start1.DriverKind)
+	assert.Equal(t, copilotProv.Id, start1.ProviderInstanceID)
+	assert.Equal(t, "github-copilot-cli", start1.InstanceKey)
+
+	// Record a native thread ID and complete run1 over the runner WS so we can switch to kimi-cli on the same thread.
+	doneRaw, err := json.Marshal(RunnerEventPayload{
+		Kind:           EventRunCompleted,
+		ThreadID:       th.Id,
+		RunID:          run1.Id,
+		NativeThreadID: "copilot-native-42",
+		Data:           json.RawMessage(`{"final_text":"Hi from Copilot"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(Envelope{
+		ID:      model.NewId(),
+		Type:    MsgRunnerEvent,
+		TS:      model.GetMillis(),
+		Seq:     1,
+		Payload: doneRaw,
+	}))
+
+	titleCmd := waitForCmd(t, cmds, MsgServerGenerateTitle)
+	var genTitle ServerGenerateTitlePayload
+	require.NoError(t, json.Unmarshal(titleCmd.Payload, &genTitle))
+	assert.Equal(t, model.AgentDriverACP, genTitle.DriverKind)
+	assert.Equal(t, "github-copilot-cli", genTitle.InstanceKey)
+
+	// Switching to a different ACP instance on the same driver_kind clears NativeThreadId.
+	updated, err := orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{
+		ProviderInstanceID: &kimiProv.Id,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, kimiProv.Id, updated.ProviderInstanceId)
+	assert.Empty(t, updated.NativeThreadId)
+
+	// Archiving sends ServerUnloadThreadPayload with the new instance_key.
+	_, err = orch.ArchiveThread(rctx, th.Id)
+	require.NoError(t, err)
+	unloadCmd := waitForCmd(t, cmds, MsgServerUnloadThread)
+	var unloadPayload ServerUnloadThreadPayload
+	require.NoError(t, json.Unmarshal(unloadCmd.Payload, &unloadPayload))
+	assert.Equal(t, model.AgentDriverACP, unloadPayload.DriverKind)
+	assert.Equal(t, "kimi-cli", unloadPayload.InstanceKey)
+}
