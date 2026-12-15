@@ -1,0 +1,248 @@
+name: RuStore
+
+# Builds the signed Android APK with RuStore Push (release/android-rustore.sh) and publishes it
+# to RuStore through the RuStore Public API (release/rustore-publish.mjs).
+#
+# - Stable GitHub release published: build the release commit, upload a new RuStore draft and
+#   send it to moderation with publishType MANUAL, so the version goes live only after someone
+#   presses "Publish" in RuStore Console once moderation passes.
+# - Manual run (Actions -> RuStore -> Run workflow):
+#     check   authenticate and list RuStore versions (no build)
+#     build   build and verify the APK, keep it as a workflow artifact
+#     draft   build, then upload a RuStore draft without sending it to moderation
+#     submit  build, upload and send to moderation
+#
+# Repository secrets:
+#   RUSTORE_KEY_ID, RUSTORE_PRIVATE_KEY      RuStore Console -> API RuStore key
+#   ANDROID_KEYSTORE_BASE64                  base64 of the release .jks
+#   ANDROID_KEYSTORE_PASS, ANDROID_KEY_ALIAS release keystore password and alias
+# Repository variable:
+#   RUSTORE_PROJECT_ID                       RuStore Push project id baked into the APK
+#
+# Pause automatic uploads: gh variable set PAUSE_RUSTORE -b true
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [check, build, draft, submit]
+        default: check
+      version_code:
+        description: Optional versionCode (blank = one above every version RuStore has)
+        type: string
+        default: ""
+      whats_new:
+        description: Optional "What's new" text for the RuStore version
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustore
+  cancel-in-progress: false
+
+env:
+  # Never go below versionCodes already used for RuStore alpha builds outside CI.
+  MIN_VERSION_CODE: "848"
+
+jobs:
+  check:
+    name: Check RuStore API access
+    if: github.repository == 'belov38/bettermost' && github.event_name == 'workflow_dispatch' && inputs.action == 'check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: release
+      - name: List RuStore versions
+        env:
+          RUSTORE_KEY_ID: ${{ secrets.RUSTORE_KEY_ID }}
+          RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}
+        run: node release/rustore-publish.mjs check | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Build and publish to RuStore
+    if: >-
+      github.repository == 'belov38/bettermost' &&
+      (
+        (github.event_name == 'workflow_dispatch' && inputs.action != 'check') ||
+        (github.event_name == 'release' && !github.event.release.prerelease && vars.PAUSE_RUSTORE != 'true')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      checks: read
+    env:
+      # Matches the ANDROID_HOME that mobile/mise.toml exports, so every tool sees one SDK.
+      ANDROID_HOME: /home/runner/Library/Android/sdk
+      MISE_DISABLE_TOOLS: ruby
+    steps:
+      - name: Resolve mode and target commit
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_ACTION: ${{ inputs.action }}
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          HAS_KEY_ID: ${{ secrets.RUSTORE_KEY_ID != '' }}
+          HAS_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY != '' }}
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_PROJECT_ID: ${{ vars.RUSTORE_PROJECT_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [[ $EVENT_NAME == release ]]; then
+            action=submit
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          else
+            action=$INPUT_ACTION
+            sha=$GITHUB_SHA
+            if [[ $action != build && $GITHUB_REF != refs/heads/main && $GITHUB_REF != refs/tags/v* ]]; then
+              echo "::error::RuStore uploads run only from main or a release tag (got $GITHUB_REF). Use action=build elsewhere."
+              exit 1
+            fi
+          fi
+
+          missing=()
+          [[ $HAS_KEYSTORE == true ]] || missing+=(ANDROID_KEYSTORE_BASE64)
+          [[ $HAS_KEYSTORE_PASS == true ]] || missing+=(ANDROID_KEYSTORE_PASS)
+          [[ $HAS_KEY_ALIAS == true ]] || missing+=(ANDROID_KEY_ALIAS)
+          [[ $HAS_PROJECT_ID == true ]] || missing+=("RUSTORE_PROJECT_ID (variable)")
+          [[ $HAS_KEY_ID == true ]] || missing+=(RUSTORE_KEY_ID)
+          [[ $HAS_PRIVATE_KEY == true ]] || missing+=(RUSTORE_PRIVATE_KEY)
+          if ((${#missing[@]} > 0)); then
+            msg="Missing RuStore/Android settings: ${missing[*]}"
+            if [[ $EVENT_NAME == release ]]; then
+              echo "::notice::$msg (skipping RuStore upload until configured)"
+              { echo "### RuStore skipped"; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::$msg"
+            exit 1
+          fi
+
+          if [[ $action != build ]]; then
+            gate=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=CI%20Gate" \
+              --jq '[.check_runs[] | .conclusion] | first // ""')
+            if [[ $gate != success ]]; then
+              echo "::error::Refusing RuStore upload: CI Gate for $sha is '${gate:-missing}' (expected 'success')."
+              exit 1
+            fi
+          fi
+          { echo "skip=false"; echo "action=$action"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.target.outputs.skip != 'true'
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+
+      - name: Pick versionCode
+        id: code
+        if: steps.target.outputs.skip != 'true'
+        env:
+          INPUT_CODE: ${{ inputs.version_code }}
+          RUSTORE_KEY_ID: ${{ secrets.RUSTORE_KEY_ID }}
+          RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n $INPUT_CODE ]]; then
+            code=$INPUT_CODE
+          else
+            code=$(node release/rustore-publish.mjs next-code "$MIN_VERSION_CODE")
+          fi
+          echo "versionCode $code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Write signing keystore
+        if: steps.target.outputs.skip != 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/android-signing"
+          mkdir -m 700 "$dir"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$dir/release.jks"
+          printf '%s' "$KEYSTORE_PASS" > "$dir/release.pass"
+          {
+            echo "ANDROID_KEYSTORE=$dir/release.jks"
+            echo "ANDROID_KEYSTORE_PASS_FILE=$dir/release.pass"
+          } >> "$GITHUB_ENV"
+
+      - name: Put sdkmanager on PATH
+        if: steps.target.outputs.skip != 'true'
+        run: echo "/usr/local/lib/android/sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+      - uses: jdx/mise-action@v2
+        if: steps.target.outputs.skip != 'true'
+        with:
+          working_directory: mobile
+
+      - uses: actions/cache@v4
+        if: steps.target.outputs.skip != 'true'
+        with:
+          path: |
+            ~/.npm
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: rustore-v1-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/android/**/*.gradle', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            rustore-v1-${{ runner.os }}-
+
+      - name: Build and verify signed APK
+        id: build
+        if: steps.target.outputs.skip != 'true'
+        env:
+          RUSTORE_PROJECT_ID: ${{ vars.RUSTORE_PROJECT_ID }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CODE: ${{ steps.code.outputs.code }}
+        run: |
+          set -euo pipefail
+          release/android-rustore.sh build "$CODE"
+          apk="release/out/rustore/$CODE/bettermost-rustore-$CODE.apk"
+          test -f "$apk"
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+          {
+            echo "### RuStore APK"
+            echo '```'
+            cat "$(dirname "$apk")/build-info.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.target.outputs.skip != 'true'
+        with:
+          name: bettermost-rustore-${{ steps.code.outputs.code }}
+          path: release/out/rustore/${{ steps.code.outputs.code }}/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload to RuStore
+        if: steps.target.outputs.skip != 'true' && steps.target.outputs.action != 'build'
+        env:
+          RUSTORE_KEY_ID: ${{ secrets.RUSTORE_KEY_ID }}
+          RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}
+          ACTION: ${{ steps.target.outputs.action }}
+          APK: ${{ steps.build.outputs.apk }}
+          INPUT_WHATS_NEW: ${{ inputs.whats_new }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          whats_new=$INPUT_WHATS_NEW
+          if [[ -z $whats_new && -n $TAG ]]; then
+            whats_new="Bettermost ${TAG#v}: исправления и улучшения."
+          fi
+          args=(upload "$APK")
+          [[ $ACTION == submit ]] && args+=(--submit)
+          [[ -n $whats_new ]] && args+=(--whats-new "$whats_new")
+          node release/rustore-publish.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

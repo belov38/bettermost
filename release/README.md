@@ -71,6 +71,16 @@ to `release/out/rustore/<versionCode>/`. Set the Android signing paths and alias
 as described below. Upload the APK under **Testing → Alpha testing** in the
 [RuStore Console](https://console.rustore.ru/) and submit it for moderation.
 
+### From CI
+
+`.github/workflows/rustore.yml` builds the same APK on GitHub Actions and publishes it
+through the RuStore Public API (`release/rustore-publish.mjs`). Each published stable GitHub
+release uploads a new RuStore version and sends it to moderation with manual publishing:
+press **Publish** in RuStore Console after moderation passes. Run it by hand with
+`action=check` (list versions), `build`, `draft` or `submit`. The versionCode defaults to
+one above every version RuStore already has. Secrets and the `PAUSE_RUSTORE` switch are listed
+in the workflow header. The API creates release and beta versions only; alpha uploads stay manual.
+
 Register the APK signing certificate with the Push project. Keep the RuStore
 service token on the push proxy and verify message delivery on the installed
 alpha build. See [RuStore Push setup](../docs/RUSTORE_PUSH.md).
