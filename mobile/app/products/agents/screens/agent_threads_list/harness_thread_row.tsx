@@ -91,6 +91,9 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     status: {
         color: theme.linkColor,
     },
+    actionPressed: {
+        opacity: 0.72,
+    },
     action: {
         alignItems: 'center',
         justifyContent: 'center',
@@ -160,7 +163,7 @@ const HarnessThreadRow = ({thread, status, onOpen, onArchive}: Props) => {
                     accessibilityRole='button'
                     accessibilityLabel={actionLabel}
                     onPress={handleArchive}
-                    style={styles.action}
+                    style={({pressed}) => [styles.action, pressed && styles.actionPressed]}
                     testID={`agent_threads_list.archive.${thread.id}`}
                 >
                     <CompassIcon

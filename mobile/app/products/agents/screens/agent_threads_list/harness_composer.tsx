@@ -188,9 +188,20 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
     const [sending, setSending] = useState(false);
     const mounted = useRef(true);
     const input = useRef<TextInput>(null);
-    const selected = options.find((p) => p.id === (selectedId ?? savedId)) ?? options[0];
-    const canSelect = options.length > 1;
-    const canSend = Boolean(prompt.trim()) && !sending;
+
+    // A late preference or provider refresh must never redirect an existing draft.
+    const preferred = options.find((p) => p.id === (selectedId ?? savedId));
+    const selected = selectedId === undefined ? (preferred ?? options[0]) : preferred;
+    const hasOptions = options.length > 0;
+    const canSelect = options.length > 1 || (hasOptions && !selected);
+    const canSend = Boolean(selected && prompt.trim()) && !sending;
+
+    const changePrompt = (text: string) => {
+        if (text && selectedId === undefined && selected) {
+            setSelectedId(selected.id);
+        }
+        setPrompt(text);
+    };
 
     const reload = useCallback(async () => {
         setLoading(true);
@@ -298,7 +309,7 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
                 {providerLabel(selected)}
             </Text>
         </>
-    ) : <Text style={styles.title}>{intl.formatMessage(messages.title)}</Text>;
+    ) : <Text style={styles.title}>{intl.formatMessage(canSelect ? messages.select : messages.title)}</Text>;
 
     return (
         <SafeAreaView
@@ -323,7 +334,7 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
                     {canSelect ? (
                         <Pressable
                             accessibilityRole='button'
-                            accessibilityLabel={providerLabel(selected)}
+                            accessibilityLabel={selected ? providerLabel(selected) : intl.formatMessage(messages.select)}
                             accessibilityHint={intl.formatMessage(messages.select)}
                             disabled={sending}
                             onPress={openPicker}
@@ -342,7 +353,7 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
                     )}
                 </View>
             </View>
-            {!selected && loading && (
+            {!hasOptions && loading && (
                 <View
                     style={styles.center}
                     testID='agent_threads_list.providers_loading'
@@ -351,7 +362,7 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
                     <Text style={styles.description}>{intl.formatMessage(messages.loading)}</Text>
                 </View>
             )}
-            {!selected && !loading && (
+            {!hasOptions && !loading && (
                 <View
                     style={styles.center}
                     testID='agent_threads_list.connect_provider_cta'
@@ -367,7 +378,7 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
                     </Pressable>
                 </View>
             )}
-            {selected && (
+            {hasOptions && (
                 <KeyboardAvoidingView
                     behavior='padding'
                     automaticOffset={true}
@@ -378,12 +389,14 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
                         keyboardShouldPersistTaps='never'
                         bounces={false}
                     >
-                        <AgentProviderIcon
-                            driverKind={selected.driver_kind}
-                            size={48}
-                            color={theme.centerChannelColor}
-                        />
-                        <Text style={styles.greeting}>{intl.formatMessage(messages.intro)}</Text>
+                        {selected && (
+                            <AgentProviderIcon
+                                driverKind={selected.driver_kind}
+                                size={48}
+                                color={theme.centerChannelColor}
+                            />
+                        )}
+                        <Text style={styles.greeting}>{intl.formatMessage(selected ? messages.intro : messages.select)}</Text>
                     </ScrollView>
                     {Boolean(error) && (
                         <Text
@@ -399,7 +412,7 @@ const HarnessComposer = ({onBack, onCreated}: Props) => {
                             autoFocus={true}
                             editable={!sending}
                             multiline={true}
-                            onChangeText={setPrompt}
+                            onChangeText={changePrompt}
                             placeholder={intl.formatMessage(messages.placeholder)}
                             placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.6)}
                             style={styles.input}

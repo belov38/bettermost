@@ -7,6 +7,7 @@ import {waitFor} from '@testing-library/react-native';
 import {createIntl} from 'react-intl';
 import {DeviceEventEmitter} from 'react-native';
 
+import * as localChannel from '@actions/local/channel';
 import {ActionType, DeepLink, Events, Navigation, Preferences, Screens, ServerErrors} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
@@ -403,6 +404,16 @@ describe('app/actions/remote/channel', () => {
             expect(channels).toBeDefined();
             expect(memberships).toBeDefined();
             expect(categories).toBeDefined();
+        });
+
+        it('fetchMyChannel reports a failed local save to the caller', async () => {
+            const error = new Error('Channel save failed');
+            const save = jest.spyOn(localChannel, 'storeMyChannelsForTeam').mockResolvedValueOnce({error, models: undefined});
+            try {
+                expect(await fetchMyChannel(serverUrl, teamId, channelId)).toEqual({error});
+            } finally {
+                save.mockRestore();
+            }
         });
 
         it('fetchMyChannel - base case', async () => {

@@ -204,9 +204,10 @@ export async function fetchHarnessThreads(
 ): Promise<{data?: AgentThread[]; error?: string}> {
     try {
         const client = NetworkManager.getClient(serverUrl);
+        const beforeRefresh = harnessStore.getState(serverUrl).threadsById;
         const threads = await client.listHarnessThreads(archived, page, perPage);
         const list = threads ?? [];
-        harnessStore.setThreads(serverUrl, list);
+        harnessStore.setThreads(serverUrl, list, beforeRefresh);
         return {data: list};
     } catch (error) {
         logError('[fetchHarnessThreads]', error);

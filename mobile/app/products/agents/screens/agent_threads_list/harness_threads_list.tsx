@@ -19,6 +19,7 @@ import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {navigateBack} from '@screens/navigation';
+import {getFullErrorMessage} from '@utils/errors';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
 
@@ -164,6 +165,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
     const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState<string>();
     const [loadError, setLoadError] = useState<string>();
+    const opening = useRef(false);
     const pending = useRef(new Set<string>());
 
     const threads = useMemo(() => Object.values(threadsById).
@@ -209,8 +211,19 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
     useAndroidHardwareBackHandler(Screens.AGENT_THREADS_LIST, exit);
 
     const openThread = useCallback(async (thread: AgentThread) => {
-        const result = await fetchAndSwitchToThread(serverUrl, thread.root_post_id, false);
-        setError(result.error);
+        if (opening.current) {
+            return;
+        }
+
+        opening.current = true;
+        try {
+            const result = await fetchAndSwitchToThread(serverUrl, thread.root_post_id, false);
+            setError(result.error);
+        } catch (e) {
+            setError(getFullErrorMessage(e));
+        } finally {
+            opening.current = false;
+        }
     }, [serverUrl]);
 
     const toggleArchive = useCallback(async (thread: AgentThread) => {
@@ -296,7 +309,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                                         setArchived(!archived);
                                     }
                                 }}
-                                style={[styles.segment, selected && styles.selected]}
+                                style={({pressed}) => [styles.segment, selected && styles.selected, pressed && styles.pressed]}
                                 testID={`agent_threads_list.filter.${key}`}
                             >
                                 <Text style={[styles.label, selected && styles.selectedLabel]}>
@@ -349,7 +362,11 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                 <Pressable
                     accessibilityRole='button'
                     accessibilityLabel={intl.formatMessage(messages.newChat)}
-                    onPress={() => setScreen('new')}
+                    onPress={() => {
+                        if (!opening.current) {
+                            setScreen('new');
+                        }
+                    }}
                     style={({pressed}) => [styles.newChat, {bottom: insets.bottom + 16}, pressed && styles.pressed]}
                     testID='agent_threads_list.new_chat_button'
                 >

@@ -90,7 +90,10 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
         }
     }
 
-    await switchToThread(serverUrl, rootId, isFromNotification);
+    const opened = await switchToThread(serverUrl, rootId, isFromNotification);
+    if (opened.error) {
+        return {error: getFullErrorMessage(opened.error)};
+    }
 
     if (await AppsManager.isAppsEnabled(serverUrl)) {
         // Getting the post again in case we didn't had it at the beginning

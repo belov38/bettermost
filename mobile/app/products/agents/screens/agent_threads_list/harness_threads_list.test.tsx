@@ -234,11 +234,102 @@ describe('HarnessThreadsListView', () => {
         expect(getByTestId('agent_threads_list.flat_list')).toBeOnTheScreen();
     });
 
+    test('keeps the draft with its original instance when a saved preference arrives late', async () => {
+        const {database} = DatabaseManager.getServerDatabaseAndOperator(SERVER_URL);
+        let finish!: (id: string) => void;
+        const preference = new Promise<string>((resolve) => {
+            finish = resolve;
+        });
+        const read = jest.spyOn(database.localStorage, 'get').mockReturnValueOnce(preference);
+        harnessStore.setProviders(SERVER_URL, [makeProvider(), makeProvider({id: 'work', display_name: 'Work Codex'})]);
+        const {getByTestId, getByText} = renderScreen(true);
+        expect(read).toHaveBeenCalledWith('agents.last_provider_id');
+        read.mockRestore();
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Private draft');
+        await act(async () => finish('work'));
+        expect(getByText('Codex')).toBeOnTheScreen();
+        jest.mocked(createHarnessThread).mockResolvedValueOnce({data: makeThread()});
+        await act(async () => {
+            fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        });
+        expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, expect.objectContaining({provider_instance_id: 'prov-codex'}));
+    });
+
+    test('requires a new choice if the draft provider disappears, even with one same-driver alternative', async () => {
+        harnessStore.setProviders(SERVER_URL, [makeProvider()]);
+        const {getByTestId, getByLabelText, rerender} = renderScreen(true);
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Keep me');
+        await act(async () => {
+            harnessStore.setProviders(SERVER_URL, [makeProvider({id: 'work', display_name: 'Work Codex'})]);
+        });
+        expect(getByTestId('agent_threads_list.prompt_input')).toHaveDisplayValue('Keep me');
+        const send = getByTestId('agent_threads_list.start_chat_button');
+        expect(send).toBeDisabled();
+        fireEvent.press(send);
+        expect(createHarnessThread).not.toHaveBeenCalled();
+        fireEvent.press(getByLabelText('Select an agent'));
+        const [renderSheet] = jest.mocked(bottomSheet).mock.calls[0];
+        rerender(
+            <>
+                <HarnessThreadsListView initialOpenComposer={true}/>
+                {renderSheet()}
+            </>,
+        );
+        fireEvent.press(getByLabelText('Work Codex'));
+        rerender(<HarnessThreadsListView initialOpenComposer={true}/>);
+        jest.mocked(createHarnessThread).mockResolvedValueOnce({data: makeThread()});
+        await act(async () => {
+            fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        });
+        expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
+            driver_kind: 'codex', provider_instance_id: 'work', initial_prompt: 'Keep me',
+        });
+    });
+
+    test('returns to the saved chat after creation succeeds but navigation fails', async () => {
+        harnessStore.setProviders(SERVER_URL, [makeProvider()]);
+        jest.mocked(createHarnessThread).mockImplementationOnce(async () => {
+            const data = makeThread();
+            harnessStore.upsertThread(SERVER_URL, data);
+            return {data};
+        });
+        jest.mocked(fetchAndSwitchToThread).mockResolvedValueOnce({error: 'Channel save failed'});
+        const {getByTestId, getByText, findByText} = renderScreen(true);
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Build a chart');
+        fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+        expect(await findByText('Channel save failed')).toBeOnTheScreen();
+        await act(async () => {
+            fireEvent.press(getByText('Sales Dashboard Example'));
+        });
+        expect(createHarnessThread).toHaveBeenCalledTimes(1);
+        expect(fetchAndSwitchToThread).toHaveBeenCalledTimes(2);
+    });
+
+    test('opens only once during a slow fetch and allows retry after an opening error', async () => {
+        harnessStore.setThreads(SERVER_URL, [makeThread()]);
+        let finish!: (result: {error: string}) => void;
+        jest.mocked(fetchAndSwitchToThread).mockImplementationOnce(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const {getByText} = renderScreen();
+        fireEvent.press(getByText('Sales Dashboard Example'));
+        fireEvent.press(getByText('Sales Dashboard Example'));
+        expect(fetchAndSwitchToThread).toHaveBeenCalledTimes(1);
+        await act(async () => finish({error: 'Channel not found'}));
+        expect(getByText('Channel not found')).toBeOnTheScreen();
+        await act(async () => {
+            fireEvent.press(getByText('Sales Dashboard Example'));
+        });
+        expect(fetchAndSwitchToThread).toHaveBeenCalledTimes(2);
+    });
+
     test('opens existing chats and supports archive and restore on the matching tabs', async () => {
         harnessStore.setThreads(SERVER_URL, [makeThread(), makeThread({id: 'old', title: 'Older', archived_at: 2000})]);
         const {getByTestId, queryByText, getByText} = renderScreen();
         expect(queryByText('Older')).toBeNull();
-        fireEvent.press(getByText('Sales Dashboard Example'));
+        await act(async () => {
+            fireEvent.press(getByText('Sales Dashboard Example'));
+        });
         expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-1', false);
         fireEvent.press(getByTestId('agent_threads_list.archive.th-1'));
         expect(archiveHarnessThread).toHaveBeenCalledWith(SERVER_URL, 'th-1');

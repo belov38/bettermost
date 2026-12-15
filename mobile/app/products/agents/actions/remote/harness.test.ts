@@ -5,13 +5,16 @@ import harnessStore from '@agents/store/harness_store';
 import NetworkManager from '@managers/network_manager';
 
 import {
+    archiveHarnessThread,
     cancelHarnessTurn,
     fetchHarnessEnvironment,
     fetchHarnessProviders,
     fetchHarnessSecretKeys,
+    fetchHarnessThreads,
     recreateHarnessEnvironment,
     respondHarnessRuntimeRequest,
     syncHarnessSecrets,
+    unarchiveHarnessThread,
 } from './harness';
 
 const SERVER_URL = 'https://test.mattermost.com';
@@ -21,6 +24,9 @@ const mockClient = {
     deleteHarnessEnvironment: jest.fn(),
     syncHarnessEnvironmentSecrets: jest.fn(),
     listHarnessProviders: jest.fn(),
+    listHarnessThreads: jest.fn(),
+    archiveHarnessThread: jest.fn(),
+    unarchiveHarnessThread: jest.fn(),
     interruptHarnessThread: jest.fn(),
     stopGeneration: jest.fn(),
     respondHarnessRuntimeRequest: jest.fn(),
@@ -38,6 +44,28 @@ describe('harness remote actions', () => {
         jest.clearAllMocks();
         harnessStore.removeServer(SERVER_URL);
         (NetworkManager.getClient as jest.Mock).mockReturnValue(mockClient);
+    });
+
+    it.each([true, false])('preserves a confirmed archive change during refresh (archived=%s)', async (archived) => {
+        const original = {id: 'chat', archived_at: archived ? 10 : 0, update_at: 10};
+        const updated = {...original, archived_at: archived ? 0 : 20, update_at: 20};
+        let finish!: () => void;
+        mockClient.listHarnessThreads.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve([original, {...original, id: 'other'}]);
+        }));
+        const refresh = fetchHarnessThreads(SERVER_URL, archived);
+        if (archived) {
+            mockClient.unarchiveHarnessThread.mockResolvedValueOnce(updated);
+            await unarchiveHarnessThread(SERVER_URL, original.id);
+        } else {
+            mockClient.archiveHarnessThread.mockResolvedValueOnce(updated);
+            await archiveHarnessThread(SERVER_URL, original.id);
+        }
+        finish();
+        await refresh;
+        const {threadsById} = harnessStore.getState(SERVER_URL);
+        expect(threadsById.chat).toEqual(updated);
+        expect(threadsById.other.id).toBe('other');
     });
 
     it('fetchHarnessEnvironment stores environment on success', async () => {
