@@ -1,7 +1,6 @@
 // Portions adapted from T3 Code (https://github.com/pingdotgg/t3code, MIT License, Copyright (c) T3 Tools).
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
@@ -23,9 +22,14 @@ const execFileAsync = promisify(execFile);
 /** First Antigravity CLI release with `agy usage --json`. */
 export const ANTIGRAVITY_USAGE_MIN_VERSION = [1, 5, 22] as const;
 export const DEFAULT_ANTIGRAVITY_USAGE_TIMEOUT_MS = 8_000;
+export const ANTIGRAVITY_USAGE_TEMP_DIR_NAME = ".usage-probe-tmp";
+export const ANTIGRAVITY_USAGE_TEMP_PREFIX = "profile-";
+export const DEFAULT_STALE_USAGE_PROFILE_MAX_AGE_MS = 5 * 60_000;
 const MAX_USAGE_STDOUT_BYTES = 256 * 1024;
 const DEFAULT_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
 const DEFAULT_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+
+const activeUsageProfileDirs = new Set<string>();
 
 const LEGACY_TOKEN_FILE = "antigravity-oauth-token";
 const UNIFIED_TOKEN_FILE = `${LEGACY_TOKEN_FILE}-unified`;
@@ -38,7 +42,7 @@ export const ANTIGRAVITY_USAGE_SIGN_IN_MESSAGE =
 export const ANTIGRAVITY_USAGE_API_KEY_MESSAGE =
   "API key connections do not have subscription usage limits.";
 export const ANTIGRAVITY_USAGE_FAILED_MESSAGE =
-  "Could not read Antigravity limits. Refresh provider status to retry.";
+  "Could not read Antigravity limits. Re-probe providers to retry.";
 
 const REMOVED_ENV_KEYS: ReadonlySet<string> = new Set([
   "GEMINI_API_KEY",
@@ -150,7 +154,7 @@ export function parseAntigravityUsageOutput(
       }
 
       const windowKey = asString(rawBucket.window)?.trim() ?? "";
-      const spec = WINDOW_SPECS[windowKey];
+      const spec = Object.hasOwn(WINDOW_SPECS, windowKey) ? WINDOW_SPECS[windowKey] : undefined;
       const family =
         cleanedGroupName ||
         (id.startsWith("gemini-")
@@ -274,9 +278,56 @@ export interface ProbeAntigravityUsageOptions {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly timeoutMs?: number;
+  readonly staleProfileMaxAgeMs?: number;
   readonly signal?: AbortSignal;
   readonly now?: () => number;
   readonly execFn?: AntigravityUsageExecFn;
+}
+
+/**
+ * Reclaims orphaned temporary Antigravity usage-probe profiles left behind by a
+ * previously crashed/SIGKILL'd runner. Skips profiles currently active in this process.
+ */
+export async function cleanupStaleAntigravityUsageProfiles(
+  geminiHome: string,
+  opts?: { readonly maxAgeMs?: number; readonly now?: () => number },
+): Promise<number> {
+  const tempRoot = path.join(geminiHome, ANTIGRAVITY_USAGE_TEMP_DIR_NAME);
+  let entries: string[];
+  try {
+    entries = await fs.readdir(tempRoot);
+  } catch {
+    return 0;
+  }
+  const maxAgeMs = Math.max(0, opts?.maxAgeMs ?? DEFAULT_STALE_USAGE_PROFILE_MAX_AGE_MS);
+  const nowMs = (opts?.now ?? Date.now)();
+  let removed = 0;
+  for (const name of entries) {
+    if (!name.startsWith(ANTIGRAVITY_USAGE_TEMP_PREFIX)) {
+      continue;
+    }
+    const entryPath = path.join(tempRoot, name);
+    if (activeUsageProfileDirs.has(entryPath)) {
+      continue;
+    }
+    if (maxAgeMs > 0) {
+      try {
+        const st = await fs.stat(entryPath);
+        if (nowMs - st.mtimeMs < maxAgeMs) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+    try {
+      await fs.rm(entryPath, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      // best-effort cleanup
+    }
+  }
+  return removed;
 }
 
 export async function probeAntigravityUsageLimits(
@@ -312,8 +363,18 @@ export async function probeAntigravityUsageLimits(
     });
   }
 
-  const usageHome = await fs.mkdtemp(path.join(os.tmpdir(), "bettermost-agy-usage-"));
+  const tempRoot = path.join(opts.geminiHome, ANTIGRAVITY_USAGE_TEMP_DIR_NAME);
+  await fs.mkdir(tempRoot, { recursive: true, mode: 0o700 });
+  await fs.chmod(tempRoot, 0o700).catch(() => {});
+  await cleanupStaleAntigravityUsageProfiles(opts.geminiHome, {
+    maxAgeMs: opts.staleProfileMaxAgeMs ?? DEFAULT_STALE_USAGE_PROFILE_MAX_AGE_MS,
+    ...(opts.now ? { now: opts.now } : {}),
+  });
+
+  const usageHome = await fs.mkdtemp(path.join(tempRoot, ANTIGRAVITY_USAGE_TEMP_PREFIX));
+  activeUsageProfileDirs.add(usageHome);
   try {
+    await fs.chmod(usageHome, 0o700).catch(() => {});
     const cliDir = path.join(usageHome, ".gemini", "antigravity-cli");
     await fs.mkdir(cliDir, { recursive: true, mode: 0o700 });
     const destToken = path.join(cliDir, tokenFile);
@@ -337,6 +398,7 @@ export async function probeAntigravityUsageLimits(
           cwd: execOpts.cwd,
           env: execOpts.env,
           timeout: execOpts.timeout,
+          killSignal: "SIGKILL",
           maxBuffer: execOpts.maxBuffer,
           encoding: "utf8",
           ...(execOpts.signal ? { signal: execOpts.signal } : {}),
@@ -382,6 +444,7 @@ export async function probeAntigravityUsageLimits(
       });
     }
   } finally {
+    activeUsageProfileDirs.delete(usageHome);
     await fs.rm(usageHome, { recursive: true, force: true }).catch(() => {});
   }
 }

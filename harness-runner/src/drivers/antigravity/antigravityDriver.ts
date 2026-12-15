@@ -64,6 +64,7 @@ import {
   type AntigravityTurnOutcomeWatcher,
 } from "./turnOutcome.js";
 import {
+  cleanupStaleAntigravityUsageProfiles,
   DEFAULT_ANTIGRAVITY_USAGE_TIMEOUT_MS,
   probeAntigravityUsageLimits,
   type AntigravityUsageExecFn,
@@ -226,6 +227,7 @@ export class AntigravityDriver implements HarnessDriver {
 
   private lastResolvedExecutable: string | undefined;
   private usageAccessDenied = false;
+  private staleUsageProfilesSwept = false;
   private authExclusivePromise: Promise<void> | undefined;
   private readonly authQueuedTurns = new Map<
     string,
@@ -296,6 +298,10 @@ export class AntigravityDriver implements HarnessDriver {
   async ensureSession(): Promise<void> {
     await fs.mkdir(this.workspaceRoot, { recursive: true });
     await fs.mkdir(this.geminiHome, { recursive: true });
+    if (!this.staleUsageProfilesSwept) {
+      this.staleUsageProfilesSwept = true;
+      await cleanupStaleAntigravityUsageProfiles(this.geminiHome, { maxAgeMs: 0 }).catch(() => {});
+    }
   }
 
   hasActiveTurns(): boolean {

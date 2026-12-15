@@ -4484,7 +4484,8 @@ func (o *Orchestrator) onRunnerEventInternal(_ context.Context, envID string, ev
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			return err
 		}
-		if err := o.store.UpsertProviderInstancesForEnv(rctx, envID, data.Providers); err != nil {
+		sanitizedProviders := sanitizeProviderUsageLimits(o.host.Logger(), envID, string(EventProvidersProbed), data.Providers)
+		if err := o.store.UpsertProviderInstancesForEnv(rctx, envID, sanitizedProviders); err != nil {
 			return err
 		}
 		if data.Providers != nil && o.gateway != nil {

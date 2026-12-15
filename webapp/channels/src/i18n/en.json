@@ -18331,6 +18331,18 @@
     "defaultMessage": "Sign in to view usage limits.",
     "description": "Fallback message in an AI provider card when usage limits require signing in."
   },
+  "agent_harness.usage_limits.duration_days_hours": {
+    "defaultMessage": "{days}d {hours}h",
+    "description": "Compact duration in days and hours until a provider usage limit resets, such as \"2d 5h\"."
+  },
+  "agent_harness.usage_limits.duration_hours_minutes": {
+    "defaultMessage": "{hours}h {minutes}m",
+    "description": "Compact duration in hours and minutes until a provider usage limit resets, such as \"2h 30m\"."
+  },
+  "agent_harness.usage_limits.duration_minutes": {
+    "defaultMessage": "{minutes}m",
+    "description": "Compact duration in minutes until a provider usage limit resets, such as \"15m\"."
+  },
   "agent_harness.usage_limits.heading": {
     "defaultMessage": "Usage limits",
     "description": "Section heading for AI agent provider rate-limit and quota windows."
@@ -18340,7 +18352,7 @@
     "description": "Remaining quota percentage label for a provider usage window. {percent} is a whole number 0-100."
   },
   "agent_harness.usage_limits.probe_failed": {
-    "defaultMessage": "Couldn’t read usage limits. Refresh provider status to retry.",
+    "defaultMessage": "Couldn’t read usage limits. Re-probe providers to retry.",
     "description": "Fallback message in an AI provider card when reading usage limits failed."
   },
   "agent_harness.usage_limits.resets_in": {

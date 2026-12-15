@@ -16,6 +16,111 @@ const WINDOW_KIND_ORDER: Readonly<Record<ProviderUsageWindowKind, number>> = {
 
 export const DEFAULT_USAGE_LIMITS_CACHE_TTL_MS = 60_000;
 
+// Keep runner-emitted telemetry within server model validation bounds
+// (server/public/model/agent_harness.go: AgentUsage*).
+export const USAGE_LIMITS_MAX_WINDOWS = 64;
+export const USAGE_WINDOW_ID_MAX_RUNES = 128;
+export const USAGE_WINDOW_LABEL_MAX_RUNES = 256;
+export const USAGE_WINDOW_FAMILY_MAX_RUNES = 128;
+export const USAGE_TIMESTAMP_MAX_RUNES = 64;
+export const USAGE_MESSAGE_MAX_RUNES = 512;
+export const USAGE_WINDOW_MAX_MODEL_IDS = 64;
+export const USAGE_MODEL_ID_MAX_RUNES = 128;
+
+export function truncateRunes(value: string, maxRunes: number): string {
+  if (maxRunes <= 0 || value.length === 0) {
+    return "";
+  }
+  // UTF-16 length is always >= Unicode code-point (rune) count.
+  if (value.length <= maxRunes) {
+    return value;
+  }
+  const chars = Array.from(value);
+  return chars.length <= maxRunes ? value : chars.slice(0, maxRunes).join("");
+}
+
+function runeLength(value: string): number {
+  return Array.from(value).length;
+}
+
+function boundTimestamp(value: string | undefined): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || runeLength(trimmed) > USAGE_TIMESTAMP_MAX_RUNES) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function boundCheckedAt(value: string): string {
+  return boundTimestamp(value) ?? new Date().toISOString();
+}
+
+function normalizeWindowKind(kind: unknown): ProviderUsageWindowKind {
+  if (typeof kind === "string" && Object.hasOwn(WINDOW_KIND_ORDER, kind)) {
+    return kind as ProviderUsageWindowKind;
+  }
+  return "other";
+}
+
+function boundModelIds(modelIds: ReadonlyArray<string> | undefined): ReadonlyArray<string> | undefined {
+  if (modelIds === undefined) {
+    return undefined;
+  }
+  const out: string[] = [];
+  for (const raw of modelIds) {
+    if (typeof raw !== "string") continue;
+    const trimmed = truncateRunes(raw.trim(), USAGE_MODEL_ID_MAX_RUNES);
+    if (!trimmed) continue;
+    out.push(trimmed);
+    if (out.length >= USAGE_WINDOW_MAX_MODEL_IDS) {
+      break;
+    }
+  }
+  return out;
+}
+
+export function sanitizeUsageWindow(window: ProviderUsageWindow): ProviderUsageWindow | undefined {
+  if (typeof window.id !== "string") {
+    return undefined;
+  }
+  const id = truncateRunes(window.id.trim(), USAGE_WINDOW_ID_MAX_RUNES);
+  if (!id) {
+    return undefined;
+  }
+  const rawLabel = typeof window.label === "string" ? window.label.trim() : "";
+  const label = truncateRunes(rawLabel || id, USAGE_WINDOW_LABEL_MAX_RUNES);
+  const kind = normalizeWindowKind(window.kind);
+  const used_percent = clampPercent(window.used_percent);
+  const remaining_percent = remainingPercentFromUsed(used_percent);
+  const model_family =
+    typeof window.model_family === "string"
+      ? truncateRunes(window.model_family.trim(), USAGE_WINDOW_FAMILY_MAX_RUNES)
+      : "";
+  const model_ids = boundModelIds(window.model_ids);
+  const resets_at = boundTimestamp(window.resets_at);
+  const window_duration_mins =
+    typeof window.window_duration_mins === "number" &&
+    Number.isFinite(window.window_duration_mins) &&
+    window.window_duration_mins > 0
+      ? Math.round(window.window_duration_mins)
+      : undefined;
+
+  return {
+    id,
+    kind,
+    label,
+    ...(model_family ? { model_family } : {}),
+    ...(model_ids !== undefined ? { model_ids } : {}),
+    used_percent,
+    remaining_percent,
+    ...(resets_at ? { resets_at } : {}),
+    ...(window_duration_mins !== undefined ? { window_duration_mins } : {}),
+  };
+}
+
 export function clampPercent(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
@@ -39,20 +144,31 @@ export function makeUsageWindow(input: {
   readonly resetsAt?: string;
   readonly windowDurationMins?: number;
 }): ProviderUsageWindow {
+  const id = truncateRunes(input.id.trim(), USAGE_WINDOW_ID_MAX_RUNES);
+  const label = truncateRunes(input.label.trim() || id, USAGE_WINDOW_LABEL_MAX_RUNES);
+  const modelFamily = input.modelFamily
+    ? truncateRunes(input.modelFamily.trim(), USAGE_WINDOW_FAMILY_MAX_RUNES)
+    : "";
+  const modelIds = boundModelIds(input.modelIds);
+  const resetsAt = boundTimestamp(input.resetsAt);
   const used_percent = clampPercent(input.usedPercent);
   const remaining_percent = remainingPercentFromUsed(used_percent);
+  const windowDurationMins =
+    input.windowDurationMins !== undefined &&
+    Number.isFinite(input.windowDurationMins) &&
+    input.windowDurationMins > 0
+      ? Math.round(input.windowDurationMins)
+      : undefined;
   return {
-    id: input.id,
-    kind: input.kind,
-    label: input.label,
-    ...(input.modelFamily ? { model_family: input.modelFamily } : {}),
-    ...(input.modelIds !== undefined ? { model_ids: [...input.modelIds] } : {}),
+    id,
+    kind: normalizeWindowKind(input.kind),
+    label,
+    ...(modelFamily ? { model_family: modelFamily } : {}),
+    ...(modelIds !== undefined ? { model_ids: modelIds } : {}),
     used_percent,
     remaining_percent,
-    ...(input.resetsAt ? { resets_at: input.resetsAt } : {}),
-    ...(input.windowDurationMins !== undefined && input.windowDurationMins > 0
-      ? { window_duration_mins: Math.round(input.windowDurationMins) }
-      : {}),
+    ...(resetsAt ? { resets_at: resetsAt } : {}),
+    ...(windowDurationMins !== undefined ? { window_duration_mins: windowDurationMins } : {}),
   };
 }
 
@@ -128,9 +244,20 @@ export function makeUsageLimitsSnapshot(input: {
   readonly driverKind?: AgentDriverKind;
   readonly zeroSpendCap?: boolean;
 }): ProviderUsageLimitsSnapshot {
+  const deduped = new Map<string, ProviderUsageWindow>();
+  for (const raw of input.windows) {
+    const clean = sanitizeUsageWindow(raw);
+    if (clean) {
+      deduped.set(clean.id, clean);
+    }
+  }
+  const sorted = sortUsageWindows(input.driverKind, deduped.values()).slice(
+    0,
+    USAGE_LIMITS_MAX_WINDOWS,
+  );
   return {
-    checked_at: input.checkedAt,
-    windows: sortUsageWindows(input.driverKind, input.windows),
+    checked_at: boundCheckedAt(input.checkedAt),
+    windows: sorted,
     ...(input.zeroSpendCap ? { zero_spend_cap: true } : {}),
   };
 }
@@ -140,9 +267,10 @@ export function makeUnavailableUsageLimits(input: {
   readonly reason: ProviderUsageLimitsUnavailableReason;
   readonly message?: string;
 }): ProviderUsageLimitsSnapshot {
-  const message = input.message?.trim();
+  const rawMessage = input.message?.trim();
+  const message = rawMessage ? truncateRunes(rawMessage, USAGE_MESSAGE_MAX_RUNES) : "";
   return {
-    checked_at: input.checkedAt,
+    checked_at: boundCheckedAt(input.checkedAt),
     windows: [],
     unavailable: {
       reason: input.reason,
@@ -188,17 +316,22 @@ export function mergeUsageLimitsUpdate(input: {
   if (windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
     return previous;
   }
-  const merged = new Map<string, ProviderUsageWindow>(
-    previous?.windows.map((window) => [window.id, window] as const),
-  );
+  const merged = new Map<string, ProviderUsageWindow>();
+  for (const prevWin of previous?.windows ?? []) {
+    const cleanPrev = sanitizeUsageWindow(prevWin);
+    if (cleanPrev) {
+      merged.set(cleanPrev.id, cleanPrev);
+    }
+  }
   let changed = false;
-  for (const incoming of windows) {
+  for (const rawIncoming of windows) {
+    const incoming = sanitizeUsageWindow(rawIncoming);
+    if (!incoming) {
+      continue;
+    }
     const existing = merged.get(incoming.id);
-    const used_percent = clampPercent(incoming.used_percent);
     const next: ProviderUsageWindow = {
       ...incoming,
-      used_percent,
-      remaining_percent: remainingPercentFromUsed(used_percent),
       ...(incoming.model_family === undefined && existing?.model_family !== undefined
         ? { model_family: existing.model_family }
         : {}),
@@ -220,9 +353,12 @@ export function mergeUsageLimitsUpdate(input: {
   if (!changed && previous !== undefined) {
     return previous;
   }
+  if (merged.size === 0) {
+    return previous;
+  }
   return {
-    checked_at: checkedAt,
-    windows: sortUsageWindows(driverKind, merged.values()),
+    checked_at: boundCheckedAt(checkedAt),
+    windows: sortUsageWindows(driverKind, merged.values()).slice(0, USAGE_LIMITS_MAX_WINDOWS),
     ...(previous?.zero_spend_cap ? { zero_spend_cap: true } : {}),
   };
 }
@@ -252,10 +388,16 @@ export function resolveUsageLimitsAfterProbe(input: {
     previous.windows.length > 0 &&
     Date.parse(previous.checked_at) > Date.parse(probed.checked_at)
   ) {
+    // Preserve newer live-updated windows while keeping any additional windows from the full probe.
+    const merged = mergeUsageLimitsUpdate({
+      previous: probed,
+      windows: previous.windows,
+      checkedAt: previous.checked_at,
+    });
     return {
       ...probed,
       checked_at: previous.checked_at,
-      windows: previous.windows,
+      windows: merged?.windows ?? previous.windows,
     };
   }
   return probed;
@@ -274,9 +416,18 @@ export class UsageLimitsCache {
   private readonly ttlMs: number;
   private readonly now: () => number;
   private cached: ProviderUsageLimitsSnapshot | undefined;
-  private cachedAtMs = 0;
+  /** Timestamp of the last completed full probe; live updates do not extend probe TTL. */
+  private probedAtMs = 0;
   private cacheKey: string | undefined;
   private inflight: Promise<ProviderUsageLimitsSnapshot | undefined> | undefined;
+  private pendingKey: string | undefined;
+  private inflightLiveUpdates:
+    | Array<{
+        readonly windows: ReadonlyArray<ProviderUsageWindow>;
+        readonly driverKind?: AgentDriverKind;
+        readonly checkedAt: string;
+      }>
+    | undefined;
   private generation = 0;
 
   constructor(options: UsageLimitsCacheOptions = {}) {
@@ -291,9 +442,11 @@ export class UsageLimitsCache {
   clear(): void {
     this.generation += 1;
     this.cached = undefined;
-    this.cachedAtMs = 0;
+    this.probedAtMs = 0;
     this.cacheKey = undefined;
     this.inflight = undefined;
+    this.pendingKey = undefined;
+    this.inflightLiveUpdates = undefined;
   }
 
   applyLiveUpdate(
@@ -302,15 +455,23 @@ export class UsageLimitsCache {
     checkedAt?: string,
   ): ProviderUsageLimitsSnapshot | undefined {
     const nowMs = this.now();
+    const resolvedCheckedAt = checkedAt ?? new Date(nowMs).toISOString();
     const updated = mergeUsageLimitsUpdate({
       previous: this.cached,
       windows,
-      checkedAt: checkedAt ?? new Date(nowMs).toISOString(),
+      checkedAt: resolvedCheckedAt,
       ...(driverKind ? { driverKind } : {}),
     });
     if (updated) {
+      // Update displayed windows without advancing probedAtMs so full probes still run on TTL expiry.
       this.cached = updated;
-      this.cachedAtMs = nowMs;
+      if (this.inflightLiveUpdates && windows.length > 0) {
+        this.inflightLiveUpdates.push({
+          windows,
+          ...(driverKind ? { driverKind } : {}),
+          checkedAt: resolvedCheckedAt,
+        });
+      }
     }
     return updated;
   }
@@ -327,17 +488,31 @@ export class UsageLimitsCache {
     if (
       !opts?.force &&
       this.cached !== undefined &&
-      nowMs - this.cachedAtMs < this.ttlMs &&
+      this.probedAtMs > 0 &&
+      nowMs - this.probedAtMs < this.ttlMs &&
       (key === undefined || key === this.cacheKey)
     ) {
       return this.cached;
     }
-    if (this.inflight && !opts?.force) {
+    if (this.inflight && !opts?.force && this.pendingKey === key) {
       return this.inflight;
+    }
+    if (this.inflight) {
+      // A forced probe or different key supersedes any in-flight probe so it cannot overwrite the cache.
+      this.generation += 1;
+      this.inflight = undefined;
+      this.pendingKey = undefined;
+      this.inflightLiveUpdates = undefined;
     }
 
     const gen = this.generation;
-    const previous = this.cached;
+    const midProbeLiveUpdates: Array<{
+      readonly windows: ReadonlyArray<ProviderUsageWindow>;
+      readonly driverKind?: AgentDriverKind;
+      readonly checkedAt: string;
+    }> = [];
+    this.inflightLiveUpdates = midProbeLiveUpdates;
+
     const run = (async () => {
       let probed: ProviderUsageLimitsSnapshot | undefined;
       try {
@@ -351,18 +526,36 @@ export class UsageLimitsCache {
       if (this.generation !== gen) {
         return this.cached;
       }
-      const resolved = resolveUsageLimitsAfterProbe({ previous, probed });
+      // Resolve against the latest cached snapshot at completion time so mid-probe live updates survive.
+      let resolved: ProviderUsageLimitsSnapshot | undefined;
+      if (probed && !probed.unavailable && midProbeLiveUpdates.length > 0) {
+        resolved = probed;
+        for (const update of midProbeLiveUpdates) {
+          resolved =
+            mergeUsageLimitsUpdate({
+              previous: resolved,
+              windows: update.windows,
+              checkedAt: update.checkedAt,
+              ...(update.driverKind ? { driverKind: update.driverKind } : {}),
+            }) ?? resolved;
+        }
+      } else {
+        resolved = resolveUsageLimitsAfterProbe({ previous: this.cached, probed });
+      }
       this.cached = resolved;
-      this.cachedAtMs = this.now();
+      this.probedAtMs = this.now();
       this.cacheKey = key;
       return resolved;
     })().finally(() => {
       if (this.inflight === run) {
         this.inflight = undefined;
+        this.pendingKey = undefined;
+        this.inflightLiveUpdates = undefined;
       }
     });
 
     this.inflight = run;
+    this.pendingKey = key;
     return run;
   }
 }

@@ -23,18 +23,39 @@ export function getWindowRemainingPercent(window: ProviderUsageWindow): number {
     return Math.round(100 - Math.max(0, Math.min(100, used)));
 }
 
-export function formatUsageDuration(ms: number): string {
+export function formatUsageDuration(ms: number, formatMessage: IntlShape['formatMessage']): string {
     const remaining = Math.max(0, ms);
     const days = Math.floor(remaining / DAY_MS);
     const hours = Math.floor((remaining % DAY_MS) / HOUR_MS);
     const minutes = Math.floor((remaining % HOUR_MS) / MINUTE_MS);
     if (days > 0) {
-        return `${days}d ${hours}h`;
+        return formatMessage(
+            {
+                id: 'agent_harness.usage_limits.duration_days_hours',
+                defaultMessage: '{days}d {hours}h',
+                description: 'Compact duration in days and hours until a provider usage limit resets, such as "2d 5h".',
+            },
+            {days, hours},
+        );
     }
     if (hours > 0) {
-        return `${hours}h ${minutes}m`;
+        return formatMessage(
+            {
+                id: 'agent_harness.usage_limits.duration_hours_minutes',
+                defaultMessage: '{hours}h {minutes}m',
+                description: 'Compact duration in hours and minutes until a provider usage limit resets, such as "2h 30m".',
+            },
+            {hours, minutes},
+        );
     }
-    return `${remaining > 0 ? Math.max(1, minutes) : 0}m`;
+    return formatMessage(
+        {
+            id: 'agent_harness.usage_limits.duration_minutes',
+            defaultMessage: '{minutes}m',
+            description: 'Compact duration in minutes until a provider usage limit resets, such as "15m".',
+        },
+        {minutes: remaining > 0 ? Math.max(1, minutes) : 0},
+    );
 }
 
 export function formatUsageResetText(
@@ -70,7 +91,7 @@ export function formatUsageResetText(
             defaultMessage: 'Resets in {duration}',
             description: 'Shown next to a provider usage limit bar indicating time until the limit resets. {duration} is a compact span such as "2h 15m" or "3d 4h".',
         },
-        {duration: formatUsageDuration(diffMs)},
+        {duration: formatUsageDuration(diffMs, formatMessage)},
     );
 }
 
@@ -137,7 +158,7 @@ const ProviderUsageLimits: React.FC<ProviderUsageLimitsProps> = ({
         } else if (usageLimits.unavailable.reason === 'probe_failed') {
             fallbackMessage = formatMessage({
                 id: 'agent_harness.usage_limits.probe_failed',
-                defaultMessage: 'Couldn’t read usage limits. Refresh provider status to retry.',
+                defaultMessage: 'Couldn’t read usage limits. Re-probe providers to retry.',
                 description: 'Fallback message in an AI provider card when reading usage limits failed.',
             });
         } else {

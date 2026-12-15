@@ -964,7 +964,7 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly probeCliVersionFn?: ClaudeDriverOptions["probeCliVersionFn"];
   private readonly usageLimitsTimeoutMs: number;
   private readonly usageLimitsCache: UsageLimitsCache;
-  private scopedLimitNames: ClaudeScopedLimitNames = { overageIncluded: undefined };
+  private scopedLimitNames: ClaudeScopedLimitNames = { displayNames: [] };
   private readonly spawnClaudeCodeProcess?: ClaudeDriverOptions["spawnClaudeCodeProcess"];
   private readonly steerToolGraceMs: number;
   private readonly steerMoveRetryIntervalMs: number;
@@ -1129,7 +1129,7 @@ export class ClaudeDriver implements HarnessDriver {
       }
     } else {
       this.usageLimitsCache.clear();
-      this.scopedLimitNames = { overageIncluded: undefined };
+      this.scopedLimitNames = { displayNames: [] };
     }
 
     return {
@@ -1149,7 +1149,7 @@ export class ClaudeDriver implements HarnessDriver {
 
   async refreshAfterAuthChange(): Promise<void> {
     this.usageLimitsCache.clear();
-    this.scopedLimitNames = { overageIncluded: undefined };
+    this.scopedLimitNames = { displayNames: [] };
   }
 
   getAuthRuntimeConfig(): DriverAuthRuntimeConfig {

@@ -3,7 +3,7 @@
 
 import {useLocalSearchParams} from 'expo-router';
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {useIntl} from 'react-intl';
+import {type IntlShape, useIntl} from 'react-intl';
 import {
     Platform,
     Pressable,
@@ -124,18 +124,36 @@ function getUsageWindowRemainingPercent(win: ProviderUsageWindow): number {
     return Math.round(100 - Math.max(0, Math.min(100, used)));
 }
 
-function formatUsageDuration(ms: number): string {
+function formatUsageDuration(ms: number, intl: IntlShape): string {
     const remaining = Math.max(0, ms);
     const days = Math.floor(remaining / DAY_MS);
     const hours = Math.floor((remaining % DAY_MS) / HOUR_MS);
     const minutes = Math.floor((remaining % HOUR_MS) / MINUTE_MS);
     if (days > 0) {
-        return `${days}d ${hours}h`;
+        return intl.formatMessage(
+            {
+                id: 'agents.harness.providers.usage_limits.duration_days_hours',
+                defaultMessage: '{days}d {hours}h',
+            },
+            {days, hours},
+        );
     }
     if (hours > 0) {
-        return `${hours}h ${minutes}m`;
+        return intl.formatMessage(
+            {
+                id: 'agents.harness.providers.usage_limits.duration_hours_minutes',
+                defaultMessage: '{hours}h {minutes}m',
+            },
+            {hours, minutes},
+        );
     }
-    return `${remaining > 0 ? Math.max(1, minutes) : 0}m`;
+    return intl.formatMessage(
+        {
+            id: 'agents.harness.providers.usage_limits.duration_minutes',
+            defaultMessage: '{minutes}m',
+        },
+        {minutes: remaining > 0 ? Math.max(1, minutes) : 0},
+    );
 }
 
 function groupUsageWindowsByFamily(windows: ProviderUsageWindow[]): Array<{family: string | null; windows: ProviderUsageWindow[]}> {
@@ -855,7 +873,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
             } else if (usageLimits.unavailable.reason === 'probe_failed') {
                 fallback = intl.formatMessage({
                     id: 'agents.harness.providers.usage_limits.probe_failed',
-                    defaultMessage: 'Couldn’t read usage limits. Refresh to retry.',
+                    defaultMessage: 'Couldn’t read usage limits. Tap Re-probe to retry.',
                 });
             } else {
                 fallback = intl.formatMessage({
@@ -923,7 +941,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             id: 'agents.harness.providers.usage_limits.resets_in',
                                             defaultMessage: 'Resets in {duration}',
                                         },
-                                        {duration: formatUsageDuration(diff)},
+                                        {duration: formatUsageDuration(diff, intl)},
                                     );
                                 }
                             }

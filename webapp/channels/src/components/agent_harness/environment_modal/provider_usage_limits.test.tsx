@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import {createIntl} from 'react-intl';
 
 import type {ProviderUsageLimitsSnapshot} from '@mattermost/types/agent_harness';
 
@@ -13,10 +14,11 @@ describe('components/agent_harness/ProviderUsageLimits', () => {
     const fixedNow = Date.parse('2026-12-15T10:00:00.000Z');
 
     test('formats durations in plain compact words', () => {
-        expect(formatUsageDuration(30_000)).toBe('1m');
-        expect(formatUsageDuration(15 * 60_000)).toBe('15m');
-        expect(formatUsageDuration(((2 * 60) + 30) * 60_000)).toBe('2h 30m');
-        expect(formatUsageDuration(((2 * 24) + 5) * 60 * 60_000)).toBe('2d 5h');
+        const {formatMessage} = createIntl({locale: 'en', messages: {}});
+        expect(formatUsageDuration(30_000, formatMessage)).toBe('1m');
+        expect(formatUsageDuration(15 * 60_000, formatMessage)).toBe('15m');
+        expect(formatUsageDuration(((2 * 60) + 30) * 60_000, formatMessage)).toBe('2h 30m');
+        expect(formatUsageDuration(((2 * 24) + 5) * 60 * 60_000, formatMessage)).toBe('2d 5h');
     });
 
     test('renders grouped Antigravity windows by model family with remaining percent and reset time', () => {
@@ -98,6 +100,25 @@ describe('components/agent_harness/ProviderUsageLimits', () => {
         );
         expect(screen.getByTestId('agent-provider-usage-notice-codex')).toHaveTextContent(
             'API key connections do not have subscription usage limits.',
+        );
+
+        const failed: ProviderUsageLimitsSnapshot = {
+            checked_at: '2026-12-15T10:00:00.000Z',
+            windows: [],
+            unavailable: {
+                reason: 'probe_failed',
+            },
+        };
+        rerender(
+            <ProviderUsageLimits
+                driverKind='codex'
+                usageLimits={failed}
+                compact={false}
+                nowMs={fixedNow}
+            />,
+        );
+        expect(screen.getByTestId('agent-provider-usage-notice-codex')).toHaveTextContent(
+            'Couldn’t read usage limits. Re-probe providers to retry.',
         );
     });
 });

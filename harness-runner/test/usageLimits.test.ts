@@ -16,12 +16,19 @@ import {
   remainingPercentFromUsed,
   resolveUsageLimitsAfterProbe,
   sortUsageWindows,
+  USAGE_LIMITS_MAX_WINDOWS,
+  USAGE_MESSAGE_MAX_RUNES,
+  USAGE_WINDOW_FAMILY_MAX_RUNES,
+  USAGE_WINDOW_ID_MAX_RUNES,
+  USAGE_WINDOW_LABEL_MAX_RUNES,
   UsageLimitsCache,
 } from "../src/core/usageLimits.js";
 import { AntigravityDriver } from "../src/drivers/antigravity/antigravityDriver.js";
 import {
   ANTIGRAVITY_USAGE_API_KEY_MESSAGE,
   ANTIGRAVITY_USAGE_SIGN_IN_MESSAGE,
+  ANTIGRAVITY_USAGE_TEMP_DIR_NAME,
+  ANTIGRAVITY_USAGE_TEMP_PREFIX,
   ANTIGRAVITY_USAGE_UPDATE_MESSAGE,
   isAntigravityUsageVersionSupported,
   parseAntigravityUsageOutput,
@@ -195,6 +202,150 @@ describe("core/usageLimits", () => {
     expect(r6?.windows[0]?.used_percent).toBe(40);
   });
 
+  it("enforces server-compatible bounds on window counts, string lengths, and invalid entries", () => {
+    const oversizedWindows = Array.from({ length: USAGE_LIMITS_MAX_WINDOWS + 15 }, (_, idx) =>
+      makeUsageWindow({
+        id: `win_${idx}_${"x".repeat(USAGE_WINDOW_ID_MAX_RUNES + 20)}`,
+        kind: "session",
+        label: `Label ${idx} ${"y".repeat(USAGE_WINDOW_LABEL_MAX_RUNES + 20)}`,
+        modelFamily: `Family ${"z".repeat(USAGE_WINDOW_FAMILY_MAX_RUNES + 20)}`,
+        usedPercent: idx % 2 === 0 ? 150 : Number.NaN,
+        resetsAt: "x".repeat(100),
+        windowDurationMins: -5,
+      }),
+    );
+    // Include an empty-id invalid entry that should be stripped.
+    oversizedWindows.push(makeUsageWindow({ id: "   ", kind: "other", label: "bad", usedPercent: 10 }));
+
+    const snap = makeUsageLimitsSnapshot({
+      checkedAt: "t".repeat(100),
+      windows: oversizedWindows,
+    });
+    expect(snap.windows).toHaveLength(USAGE_LIMITS_MAX_WINDOWS);
+    expect(Array.from(snap.checked_at).length).toBeLessThanOrEqual(64);
+    for (const w of snap.windows) {
+      expect(w.id.length).toBeGreaterThan(0);
+      expect(Array.from(w.id).length).toBeLessThanOrEqual(USAGE_WINDOW_ID_MAX_RUNES);
+      expect(Array.from(w.label).length).toBeLessThanOrEqual(USAGE_WINDOW_LABEL_MAX_RUNES);
+      expect(Array.from(w.model_family ?? "").length).toBeLessThanOrEqual(USAGE_WINDOW_FAMILY_MAX_RUNES);
+      expect(w.resets_at).toBeUndefined();
+      expect(w.window_duration_mins).toBeUndefined();
+      expect(w.used_percent).toBeGreaterThanOrEqual(0);
+      expect(w.used_percent).toBeLessThanOrEqual(100);
+    }
+
+    const unavail = makeUnavailableUsageLimits({
+      checkedAt: CHECKED_AT,
+      reason: "probe_failed",
+      message: "m".repeat(USAGE_MESSAGE_MAX_RUNES + 50),
+    });
+    expect(Array.from(unavail.unavailable?.message ?? "").length).toBe(USAGE_MESSAGE_MAX_RUNES);
+  });
+
+  it("does not extend full-probe TTL on live updates, preserves mid-probe live updates, and isolates key changes", async () => {
+    let nowMs = 1_000_000;
+    const cache = new UsageLimitsCache({ ttlMs: 60_000, now: () => nowMs });
+
+    // 1. applyLiveUpdate does not extend full-probe TTL.
+    let probeCount = 0;
+    await cache.getOrProbe(
+      async () => {
+        probeCount += 1;
+        return makeUsageLimitsSnapshot({
+          checkedAt: new Date(nowMs).toISOString(),
+          windows: [
+            makeUsageWindow({ id: "primary", kind: "session", label: "Session", usedPercent: 10 }),
+            makeUsageWindow({ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 5 }),
+          ],
+        });
+      },
+      { key: "acct-1" },
+    );
+    expect(probeCount).toBe(1);
+
+    nowMs += 50_000;
+    cache.applyLiveUpdate([
+      makeUsageWindow({ id: "primary", kind: "session", label: "Session", usedPercent: 25 }),
+    ]);
+    expect(cache.peek()?.windows[0]?.used_percent).toBe(25);
+
+    // 11s later => 61s since full probe, even though live update was 11s ago -> must re-probe!
+    nowMs += 11_000;
+    await cache.getOrProbe(
+      async () => {
+        probeCount += 1;
+        return makeUsageLimitsSnapshot({
+          checkedAt: new Date(nowMs).toISOString(),
+          windows: [
+            makeUsageWindow({ id: "primary", kind: "session", label: "Session", usedPercent: 30 }),
+            makeUsageWindow({ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 12 }),
+          ],
+        });
+      },
+      { key: "acct-1" },
+    );
+    expect(probeCount).toBe(2);
+
+    // 2. Live update arriving mid-probe is preserved at probe completion.
+    nowMs += 70_000;
+    let resolveSlowProbe!: (v: ReturnType<typeof makeUsageLimitsSnapshot>) => void;
+    const probeStartedAt = new Date(nowMs).toISOString();
+    const midProbePromise = cache.getOrProbe(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowProbe = resolve;
+        }),
+      { key: "acct-1" },
+    );
+    // Live update arrives while probe is in flight with a newer timestamp.
+    nowMs += 5_000;
+    cache.applyLiveUpdate([
+      makeUsageWindow({ id: "primary", kind: "session", label: "Session", usedPercent: 80 }),
+    ]);
+    resolveSlowProbe(
+      makeUsageLimitsSnapshot({
+        checkedAt: probeStartedAt,
+        windows: [
+          makeUsageWindow({ id: "primary", kind: "session", label: "Session", usedPercent: 40 }),
+          makeUsageWindow({ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 15 }),
+        ],
+      }),
+    );
+    const merged = await midProbePromise;
+    expect(merged?.windows.find((w) => w.id === "primary")?.used_percent).toBe(80);
+    expect(merged?.windows.find((w) => w.id === "secondary")?.used_percent).toBe(15);
+
+    // 3. Different key does NOT join an in-flight probe and supersedes it.
+    cache.clear();
+    let resolveKeyA!: (v: ReturnType<typeof makeUsageLimitsSnapshot>) => void;
+    const pA = cache.getOrProbe(
+      () =>
+        new Promise((resolve) => {
+          resolveKeyA = resolve;
+        }),
+      { key: "key-a" },
+    );
+    const pB = cache.getOrProbe(
+      async () =>
+        makeUsageLimitsSnapshot({
+          checkedAt: new Date(nowMs).toISOString(),
+          windows: [makeUsageWindow({ id: "primary", kind: "session", label: "Session", usedPercent: 99 })],
+        }),
+      { key: "key-b" },
+    );
+    const resB = await pB;
+    expect(resB?.windows[0]?.used_percent).toBe(99);
+    resolveKeyA(
+      makeUsageLimitsSnapshot({
+        checkedAt: new Date(nowMs + 1_000).toISOString(),
+        windows: [makeUsageWindow({ id: "primary", kind: "session", label: "Session", usedPercent: 1 })],
+      }),
+    );
+    await pA;
+    // Superseded key-a must not overwrite key-b in cache.
+    expect(cache.peek()?.windows[0]?.used_percent).toBe(99);
+  });
+
   it("includes usage_limits in toWireProviderInstance when present", () => {
     const usageLimits = makeUsageLimitsSnapshot({
       checkedAt: CHECKED_AT,
@@ -300,6 +451,78 @@ describe("drivers/antigravity/usageLimits", () => {
         resetsAt: "2026-12-22T00:00:00.000Z",
       },
     ]);
+  });
+
+  it("ignores inherited prototype keys on window names cleanly", () => {
+    const stdout = JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Gemini models",
+              buckets: [
+                { id: "gemini-proto", window: "constructor", remaining_fraction: 0.5 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const parsed = parseAntigravityUsageOutput(stdout, CHECKED_AT);
+    expect(parsed.windows).toHaveLength(1);
+    expect(parsed.windows[0]).toMatchObject({
+      id: "gemini-proto",
+      kind: "other",
+      label: "Gemini quota",
+    });
+  });
+
+  it("reclaims stale orphaned temp OAuth probe profiles inside geminiHome", async () => {
+    const geminiHome = await makeTempDir("agy-usage-stale-");
+    const acpDir = path.join(geminiHome, "antigravity-acp");
+    await fs.mkdir(acpDir, { recursive: true });
+    await fs.writeFile(path.join(acpDir, "antigravity-oauth-token"), '{"access_token":"tok"}');
+
+    const tmpRoot = path.join(geminiHome, ANTIGRAVITY_USAGE_TEMP_DIR_NAME);
+    const staleDir = path.join(tmpRoot, `${ANTIGRAVITY_USAGE_TEMP_PREFIX}crashed123`);
+    await fs.mkdir(staleDir, { recursive: true });
+    await fs.writeFile(path.join(staleDir, "leftover-token"), "secret");
+    // Backdate mtime to simulate a previously killed runner's orphaned temp dir.
+    const oldTime = new Date(Date.now() - 10 * 60_000);
+    await fs.utimes(staleDir, oldTime, oldTime);
+
+    let probeHomeUsed = "";
+    await probeAntigravityUsageLimits({
+      executable: "agy",
+      version: "1.5.30",
+      geminiHome,
+      execFn: async (_exe, _args, opts) => {
+        probeHomeUsed = opts.cwd;
+        return {
+          stdout: JSON.stringify({
+            status: "SUCCESS",
+            command: {
+              name: "usage",
+              data: {
+                groups: [
+                  {
+                    name: "Gemini models",
+                    buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.8 }],
+                  },
+                ],
+              },
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(probeHomeUsed.startsWith(tmpRoot)).toBe(true);
+    await expect(fs.access(staleDir)).rejects.toThrow();
+    await expect(fs.access(probeHomeUsed)).rejects.toThrow();
   });
 
   it("checks minimum version 1.5.22 for agy usage", () => {
@@ -563,7 +786,7 @@ describe("drivers/claude/usageLimits", () => {
       CHECKED_AT,
     );
 
-    expect(names.overageIncluded).toBe("Sonnet weekly");
+    expect(names.displayNames).toEqual(["Sonnet weekly"]);
     expect(limits.zero_spend_cap).toBe(true);
     expect(limits.windows.map((w) => ({ id: w.id, label: w.label, used: w.used_percent, rem: w.remaining_percent }))).toEqual([
       { id: "five_hour", label: "Session", used: 42, rem: 58 },
@@ -579,7 +802,7 @@ describe("drivers/claude/usageLimits", () => {
     });
   });
 
-  it("maps streaming rate_limit_event utilization (0-1) into percentage windows", () => {
+  it("maps streaming rate_limit_event utilization (0-1) and refuses ambiguous overage/prototype keys", () => {
     const session = parseClaudeRateLimitEvent({
       rateLimitType: "five_hour",
       utilization: 0.73,
@@ -594,10 +817,25 @@ describe("drivers/claude/usageLimits", () => {
       remaining_percent: 27,
     });
 
+    // Inherited prototype property must not match WINDOW_SPECS.
+    expect(
+      parseClaudeRateLimitEvent({ rateLimitType: "constructor", utilization: 0.5 }),
+    ).toEqual([]);
+
+    // Do not attach seven_day_overage_included to model_scoped[0] by position when event omits model.
+    expect(
+      parseClaudeRateLimitEvent(
+        { rateLimitType: "seven_day_overage_included", utilization: 0.5 },
+        { displayNames: ["Sonnet weekly", "Opus weekly"] },
+      ),
+    ).toEqual([]);
+
+    // Map seven_day_overage_included when the event identifies the model.
     const overage = parseClaudeRateLimitEvent(
-      { rateLimitType: "seven_day_overage_included", utilization: 0.5 },
-      { overageIncluded: "Opus weekly" },
+      { rateLimitType: "seven_day_overage_included", model: "claude-opus-4-5", utilization: 0.5 },
+      { displayNames: ["Sonnet weekly", "Opus weekly"] },
     );
+    expect(overage).toHaveLength(1);
     expect(overage[0]).toMatchObject({
       id: "seven_day_opus_weekly",
       label: "Opus weekly",
@@ -642,6 +880,33 @@ describe("drivers/claude/usageLimits", () => {
       used_percent: 35,
       remaining_percent: 65,
     });
+
+    // Failure path: init returns valid models while usage probe rejects.
+    const failingDriver = new ClaudeDriver({
+      workspaceRoot: dir,
+      claudeConfigDir: path.join(dir, ".claude"),
+      probeCliVersionFn: async () => "2.1.0",
+      queryFn: () => ({
+        initializationResult: async () => ({
+          models: [{ value: "claude-sonnet-4-5", displayName: "Claude Sonnet 4.5" }],
+          account: { email: "dev@example.com", subscriptionType: "max" },
+        }),
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+          throw new Error("usage endpoint unavailable");
+        },
+        interrupt: async () => {},
+        close: () => {},
+        async *[Symbol.asyncIterator]() {
+          // idle
+        },
+      }),
+    });
+
+    const failedSnap = await failingDriver.probe();
+    expect(failedSnap.status).toBe("ready");
+    expect(failedSnap.models).toHaveLength(1);
+    expect(failedSnap.usageLimits?.windows).toEqual([]);
+    expect(failedSnap.usageLimits?.unavailable?.reason).toBe("probe_failed");
   });
 });
 

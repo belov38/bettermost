@@ -28,7 +28,7 @@ const WINDOW_SPECS: Readonly<
 };
 
 export interface ClaudeScopedLimitNames {
-  readonly overageIncluded: string | undefined;
+  readonly displayNames: ReadonlyArray<string>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -117,7 +117,7 @@ export function parseClaudeUsageResponse(
         reason: "probe_failed",
         message: CLAUDE_USAGE_FAILED_MESSAGE,
       }),
-      names: { overageIncluded: undefined },
+      names: { displayNames: [] },
     };
   }
 
@@ -130,7 +130,7 @@ export function parseClaudeUsageResponse(
         reason: "unsupported",
         message: CLAUDE_USAGE_API_KEY_MESSAGE,
       }),
-      names: { overageIncluded: undefined },
+      names: { displayNames: [] },
     };
   }
   if (!rateLimits) {
@@ -140,7 +140,7 @@ export function parseClaudeUsageResponse(
         reason: "probe_failed",
         message: CLAUDE_USAGE_FAILED_MESSAGE,
       }),
-      names: { overageIncluded: undefined },
+      names: { displayNames: [] },
     };
   }
 
@@ -163,7 +163,7 @@ export function parseClaudeUsageResponse(
     );
   }
 
-  let overageIncluded: string | undefined;
+  const scopedDisplayNames: string[] = [];
   const rawScoped = Array.isArray(rateLimits.model_scoped) ? rateLimits.model_scoped : [];
   for (const entry of rawScoped) {
     if (!isRecord(entry) || typeof entry.display_name !== "string") continue;
@@ -181,7 +181,9 @@ export function parseClaudeUsageResponse(
         ...(resetsAt ? { resetsAt } : {}),
       }),
     );
-    overageIncluded ??= displayName;
+    if (!scopedDisplayNames.includes(displayName)) {
+      scopedDisplayNames.push(displayName);
+    }
   }
 
   const spendPercent = readSpendPercent(rateLimits);
@@ -206,8 +208,47 @@ export function parseClaudeUsageResponse(
       driverKind: "claude",
       zeroSpendCap,
     }),
-    names: { overageIncluded },
+    names: { displayNames: scopedDisplayNames },
   };
+}
+
+function readEventModelIdentifier(rawInfo: Record<string, unknown>): {
+  readonly explicitDisplayName?: string;
+  readonly identifier?: string;
+} {
+  for (const key of ["display_name", "displayName"] as const) {
+    const val = rawInfo[key];
+    if (typeof val === "string" && val.trim()) {
+      return { explicitDisplayName: val.trim(), identifier: val.trim() };
+    }
+  }
+  for (const key of ["model_name", "modelName", "model", "scope"] as const) {
+    const val = rawInfo[key];
+    if (typeof val === "string" && val.trim()) {
+      return { identifier: val.trim() };
+    }
+  }
+  return {};
+}
+
+function matchScopedDisplayName(
+  identifier: string,
+  knownDisplayNames: ReadonlyArray<string>,
+): string | undefined {
+  const lower = identifier.toLowerCase();
+  const token = scopeToken(identifier);
+  for (const name of knownDisplayNames) {
+    if (name.toLowerCase() === lower || scopeToken(name) === token) {
+      return name;
+    }
+  }
+  // Match a unique known scoped name whose tokens appear in the model identifier (e.g. "claude-opus-4-5" -> "Opus weekly").
+  const idParts = new Set(token.split("_").filter((p) => p.length > 0));
+  const matches = knownDisplayNames.filter((name) => {
+    const firstWord = scopeToken(name).split("_")[0];
+    return Boolean(firstWord) && (idParts.has(firstWord!) || lower.includes(firstWord!));
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /**
@@ -233,7 +274,7 @@ export function parseClaudeRateLimitEvent(
     isoFromEpochSeconds(rawInfo.resetsAt ?? rawInfo.resets_at) ??
     isoFromString(rawInfo.resetsAt ?? rawInfo.resets_at);
 
-  const spec = WINDOW_SPECS[type];
+  const spec = Object.hasOwn(WINDOW_SPECS, type) ? WINDOW_SPECS[type] : undefined;
   if (spec) {
     return [
       makeUsageWindow({
@@ -246,12 +287,23 @@ export function parseClaudeRateLimitEvent(
       }),
     ];
   }
-  if (type === OVERAGE_INCLUDED_EVENT_TYPE && scopedNames?.overageIncluded) {
+  if (type === OVERAGE_INCLUDED_EVENT_TYPE) {
+    // Only map overage-included events when the event itself identifies the target model/scope;
+    // never guess model_scoped[0] by position.
+    const { explicitDisplayName, identifier } = readEventModelIdentifier(rawInfo);
+    if (!identifier) {
+      return [];
+    }
+    const resolvedName =
+      matchScopedDisplayName(identifier, scopedNames?.displayNames ?? []) ?? explicitDisplayName;
+    if (!resolvedName) {
+      return [];
+    }
     return [
       makeUsageWindow({
-        id: scopedWindowId(scopedNames.overageIncluded),
+        id: scopedWindowId(resolvedName),
         kind: "weekly",
-        label: scopedNames.overageIncluded,
+        label: resolvedName,
         usedPercent,
         windowDurationMins: WEEK_MINS,
         ...(resetsAt ? { resetsAt } : {}),
