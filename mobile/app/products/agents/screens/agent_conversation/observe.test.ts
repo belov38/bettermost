@@ -3,25 +3,26 @@
 
 import {firstValueFrom, of as of$} from 'rxjs';
 
-import {fetchHarnessThread} from '@agents/actions/remote/harness';
 import {observeIsAgentHarnessEnabled, observeSystemAgentBotUserId} from '@agents/queries/harness';
 import harnessStore from '@agents/store/harness_store';
 import {General} from '@constants';
+import NetworkManager from '@managers/network_manager';
 import {queryNewestThreadReplies} from '@queries/servers/post';
 import {observeCurrentUserId} from '@queries/servers/system';
 
 import {observeAgentConversation} from './observe';
 
-import type {AgentThread} from '@agents/types';
+import type {AgentRuntimeRequest, AgentThread} from '@agents/types';
 import type {Database} from '@nozbe/watermelondb';
 import type ChannelModel from '@typings/database/models/servers/channel';
 import type PostModel from '@typings/database/models/servers/post';
 
-jest.mock('@agents/actions/remote/harness', () => ({fetchHarnessThread: jest.fn()}));
+jest.mock('@managers/network_manager', () => ({getClient: jest.fn()}));
 jest.mock('@agents/queries/harness', () => ({observeIsAgentHarnessEnabled: jest.fn(), observeSystemAgentBotUserId: jest.fn()}));
 jest.mock('@queries/servers/post', () => ({queryNewestThreadReplies: jest.fn()}));
 jest.mock('@queries/servers/system', () => ({observeCurrentUserId: jest.fn()}));
 
+const getHarnessThread = jest.fn();
 const serverUrl = 'https://chat.bettermost.org';
 const database = {} as Database;
 const channel = {id: 'dm', type: General.DM_CHANNEL, name: 'owner__bot'} as ChannelModel;
@@ -49,6 +50,8 @@ function mockReplies(userId: string) {
 describe('agent conversation routing', () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.mocked(NetworkManager.getClient).mockReturnValue({getHarnessThread} as unknown as ReturnType<typeof NetworkManager.getClient>);
+        getHarnessThread.mockResolvedValue({thread});
         harnessStore.removeServer(serverUrl);
         jest.mocked(observeCurrentUserId).mockReturnValue(of$('owner'));
         jest.mocked(observeIsAgentHarnessEnabled).mockReturnValue(of$(true));
@@ -70,18 +73,56 @@ describe('agent conversation routing', () => {
         harnessStore.upsertThread(serverUrl, thread);
         jest.mocked(observeIsAgentHarnessEnabled).mockReturnValue(of$(false));
         expect(await firstValueFrom(result)).toBeUndefined();
-        expect(fetchHarnessThread).not.toHaveBeenCalled();
+        expect(getHarnessThread).not.toHaveBeenCalled();
     });
 
-    it('restores a notification-opened conversation from a system bot reply only after the thread is verified', () => {
+    it('restores a verified notification without overwriting a newer approval', async () => {
+        mockReplies('bot');
+        const request = {id: 'approval', run_id: 'run', status: 'pending'} as AgentRuntimeRequest;
+        getHarnessThread.mockResolvedValueOnce({thread, pending_requests: [request]});
+        const updates = jest.fn();
+        const subscription = observeAgentConversation(database, serverUrl, 'root', of$(channel)).subscribe(updates);
+        expect(getHarnessThread).toHaveBeenCalledWith(thread.id);
+        expect(updates).toHaveBeenLastCalledWith(undefined);
+        harnessStore.upsertRuntimeRequest(serverUrl, {...request, status: 'approved'});
+        await new Promise(setImmediate);
+        expect(updates).toHaveBeenLastCalledWith(thread);
+        expect(harnessStore.getState(serverUrl).runtimeRequestsById.approval.status).toBe('approved');
+
+        const renamed = {...thread, title: 'Updated'};
+        harnessStore.upsertThread(serverUrl, renamed);
+        expect(updates).toHaveBeenLastCalledWith(renamed);
+        expect(getHarnessThread).toHaveBeenCalledTimes(1);
+        subscription.unsubscribe();
+    });
+
+    it('drops an in-flight notification lookup when the server session ends', async () => {
         mockReplies('bot');
         const updates = jest.fn();
         const subscription = observeAgentConversation(database, serverUrl, 'root', of$(channel)).subscribe(updates);
-        expect(fetchHarnessThread).toHaveBeenCalledWith(serverUrl, thread.id);
-        expect(updates).toHaveBeenLastCalledWith(undefined);
-        harnessStore.upsertThread(serverUrl, thread);
-        expect(updates).toHaveBeenLastCalledWith(thread);
-        expect(fetchHarnessThread).toHaveBeenCalledTimes(1);
+        expect(getHarnessThread).toHaveBeenCalledTimes(1);
+        harnessStore.removeServer(serverUrl);
+        await new Promise(setImmediate);
+        expect(harnessStore.getState(serverUrl).threadsById).toEqual({});
+        expect(updates).toHaveBeenCalledTimes(1);
+        expect(updates).toHaveBeenCalledWith(undefined);
+        subscription.unsubscribe();
+    });
+
+    it.each([
+        {owner_user_id: 'someone-else'},
+        {channel_id: 'another-dm'},
+        {root_post_id: 'another-root'},
+        {id: 'another-thread'},
+        {delete_at: 1},
+    ])('rejects a notification lookup with mismatched thread data %o', async (change) => {
+        mockReplies('bot');
+        getHarnessThread.mockResolvedValueOnce({thread: {...thread, ...change}});
+        const updates = jest.fn();
+        const subscription = observeAgentConversation(database, serverUrl, 'root', of$(channel)).subscribe(updates);
+        await new Promise(setImmediate);
+        expect(updates).toHaveBeenCalledTimes(1);
+        expect(updates).toHaveBeenCalledWith(undefined);
         subscription.unsubscribe();
     });
 });

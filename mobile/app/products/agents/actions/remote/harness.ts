@@ -230,6 +230,18 @@ export async function createHarnessThread(
     }
 }
 
+// Routing only needs the thread. Never publish a possibly stale approval
+// snapshot or repopulate the server cache after the screen closes.
+export async function lookupHarnessThread(serverUrl: string, threadId: string): Promise<AgentThread | undefined> {
+    try {
+        const detail = await NetworkManager.getClient(serverUrl).getHarnessThread(threadId);
+        return detail?.thread;
+    } catch (error) {
+        logError('[lookupHarnessThread]', getFullErrorMessage(error));
+        return undefined;
+    }
+}
+
 export async function fetchHarnessThread(
     serverUrl: string,
     threadId: string,

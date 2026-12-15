@@ -1,9 +1,9 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {combineLatest, distinctUntilChanged, map, type Observable, of as of$, switchMap, tap} from 'rxjs';
+import {combineLatest, distinctUntilChanged, endWith, from, map, type Observable, of as of$, startWith, switchMap} from 'rxjs';
 
-import {fetchHarnessThread} from '@agents/actions/remote/harness';
+import {lookupHarnessThread} from '@agents/actions/remote/harness';
 import {observeIsAgentHarnessEnabled, observeSystemAgentBotUserId} from '@agents/queries/harness';
 import harnessStore from '@agents/store/harness_store';
 import {isAgentPost, isPostRequester} from '@agents/utils';
@@ -11,6 +11,7 @@ import {General} from '@constants';
 import {queryNewestThreadReplies} from '@queries/servers/post';
 import {observeCurrentUserId} from '@queries/servers/system';
 
+import type {AgentThread} from '@agents/types';
 import type {Database} from '@nozbe/watermelondb';
 import type ChannelModel from '@typings/database/models/servers/channel';
 import type PostModel from '@typings/database/models/servers/post';
@@ -33,26 +34,34 @@ export function observeAgentConversation(database: Database, serverUrl: string, 
 }
 
 function observeOwnedThread(database: Database, serverUrl: string, rootId: string, dm: Pick<ChannelModel, 'id' | 'name'>, userId: string) {
+    const matches = (t: AgentThread) => t.root_post_id === rootId && t.channel_id === dm.id && t.owner_user_id === userId && !t.delete_at;
+
+    const lookup = (id?: string) => {
+        if (!id) {
+            return of$(undefined);
+        }
+
+        return from(lookupHarnessThread(serverUrl, id)).pipe(
+            map((result) => (result?.id === id && matches(result) ? result : undefined)),
+            startWith(undefined),
+        );
+    };
+
     return harnessStore.observeState(serverUrl).pipe(
         map((state) => state.threadsById),
         distinctUntilChanged(),
-        map((threads) => Object.values(threads).find((t) => t.root_post_id === rootId &&
-            t.channel_id === dm.id && t.owner_user_id === userId && !t.delete_at)),
+        map((threads) => Object.values(threads).find(matches)),
         distinctUntilChanged(),
+
+        // Logout completes the server stream. Cancel any inner lookup as well.
+        endWith(null),
         switchMap((thread) => {
-            if (thread) {
-                return of$(thread);
+            if (thread !== undefined) {
+                return of$(thread ?? undefined);
             }
 
             // Notifications can open the thread before the inbox has been loaded.
-            return observeConversationId(database, rootId, dm, userId).pipe(
-                tap((id) => {
-                    if (id) {
-                        fetchHarnessThread(serverUrl, id);
-                    }
-                }),
-                map(() => undefined),
-            );
+            return observeConversationId(database, rootId, dm, userId).pipe(switchMap(lookup));
         }),
     );
 }

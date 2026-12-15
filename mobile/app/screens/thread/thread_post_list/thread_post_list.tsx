@@ -92,14 +92,19 @@ const ThreadPostList = ({
 
     useEffect(() => {
         const raf = requestAnimationFrame(() => {
-            setShowHeader(isFetchingThread && threadPosts.length === 1);
+            setShowHeader(isFetchingThread && posts.length === 0);
         });
         return () => cancelAnimationFrame(raf);
-    }, [isFetchingThread, threadPosts.length, theme.centerChannelColor]);
+    }, [isFetchingThread, posts.length]);
 
     const header = useMemo(() => {
         if (showHeader) {
-            return <ActivityIndicator color={theme.centerChannelColor}/>;
+            return (
+                <ActivityIndicator
+                    color={theme.centerChannelColor}
+                    testID='thread.post_list.loading'
+                />
+            );
         }
         return undefined;
     }, [showHeader, theme.centerChannelColor]);
