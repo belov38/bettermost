@@ -6150,6 +6150,13 @@ const AdminDefinition: AdminDefinitionType = {
                             ],
                         },
                         {
+                            type: 'bool',
+                            key: 'HarnessSettings.AutoUpdateProviders',
+                            label: defineMessage({id: 'admin.aiAgents.autoUpdateProvidersTitle', defaultMessage: 'Automatic Provider CLI Updates:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.autoUpdateProvidersDesc', defaultMessage: 'When true, runners periodically check for new provider CLI releases and automatically install updates after a 24-hour soak period while no turns are active. Applies to writable CLI installations (including Antigravity on the Latest channel). Requires a server restart to take effect; running workspaces are not disrupted and pick up the updated setting on their next wake from suspend (when the Docker container is recreated or the Kubernetes StatefulSet pod template is reconciled).'}),
+                            isDisabled: it.not(it.isSystemAdmin),
+                        },
+                        {
                             type: 'dropdown',
                             key: 'HarnessSettings.DefaultRuntimeMode',
                             label: defineMessage({id: 'admin.aiAgents.defaultRuntimeModeTitle', defaultMessage: 'Default Runtime Permission Mode:'}),

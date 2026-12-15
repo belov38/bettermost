@@ -448,6 +448,7 @@ export class CodexDriver implements HarnessDriver {
   private rpc: JsonRpcClient | undefined;
   private initializeResult: Record<string, unknown> | undefined;
   private sessionPromise: Promise<void> | undefined;
+  private stopPromise: Promise<void> | undefined;
   private idleReleasePromise: Promise<boolean> | undefined;
   private activeProbes = 0;
   private pendingTurnStarts = 0;
@@ -461,6 +462,7 @@ export class CodexDriver implements HarnessDriver {
   private readonly pendingTurnByNativeThread = new Map<string, ActiveTurnContext>();
   private readonly pendingRequests = new Map<string, PendingServerRequest>();
   private readonly activeTitleHandles = new Set<TrackedProcessHandle>();
+  private readonly stoppingHandles = new Set<TrackedProcessHandle>();
   private readonly threadsWithMcp = new Map<string, string>();
   private readonly threadClosings = new Map<
     string,
@@ -1320,16 +1322,67 @@ export class CodexDriver implements HarnessDriver {
     };
   }
 
+  async prepareForUpdate(): Promise<void> {
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    const inflightStart = this.sessionPromise;
+    if (inflightStart) {
+      await inflightStart.catch(() => {});
+    }
+    if (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    await this.stopAppServer();
+    // Confirm every captured Codex process group has exited before allowing binary replacement.
+    for (const handle of [...this.stoppingHandles]) {
+      if (await handle.isAlive()) {
+        throw new Error(
+          `Codex app-server process group ${handle.pgid} is still alive after stop; aborting update`,
+        );
+      }
+      this.stoppingHandles.delete(handle);
+    }
+  }
+
   async refreshAfterAuthChange(): Promise<void> {
     // Only recycle the long-lived app-server when idle so active turns are never disrupted.
     if (this.activeTurnsByRunId.size > 0) {
       this.pendingAuthRefresh = true;
       return;
     }
-    await this.recycleAppServerForAuth();
+    await this.stopAppServer();
   }
 
   private async recycleAppServerForAuth(): Promise<void> {
+    await this.stopAppServer();
+  }
+
+  private trackHandleStop(handle: TrackedProcessHandle, timeoutMs: number): Promise<void> {
+    this.stoppingHandles.add(handle);
+    const prevStop = this.stopPromise;
+    const stopThisHandle = (async () => {
+      if (prevStop) {
+        await prevStop;
+      }
+      await handle.stop(timeoutMs).catch(() => {});
+      if (!(await handle.isAlive())) {
+        this.stoppingHandles.delete(handle);
+      }
+    })();
+    const tracked = stopThisHandle.finally(() => {
+      if (this.stopPromise === tracked) {
+        this.stopPromise = undefined;
+      }
+    });
+    this.stopPromise = tracked;
+    return tracked;
+  }
+
+  private async stopAppServer(): Promise<void> {
     this.pendingAuthRefresh = false;
     const handle = this.processHandle;
     this.processHandle = undefined;
@@ -1340,9 +1393,14 @@ export class CodexDriver implements HarnessDriver {
     this.rateLimitSnapshot = undefined;
     this.tokenUsageByThread.clear();
     this.threadModelByNativeThreadId.clear();
-    if (handle) {
-      await handle.stop(1_000).catch(() => {});
+
+    if (!handle) {
+      if (this.stopPromise) {
+        await this.stopPromise;
+      }
+      return;
     }
+    await this.trackHandleStop(handle, 1_000);
   }
 
   private resolveCodexHomeDir(): string {
@@ -1388,6 +1446,9 @@ export class CodexDriver implements HarnessDriver {
     this.rpc = undefined;
     this.initializeResult = undefined;
 
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
     if (handle) {
       await handle.stop();
     }
@@ -1493,7 +1554,7 @@ export class CodexDriver implements HarnessDriver {
     this.resolveAllThreadClosings();
     this.tokenUsageByThread.clear();
     this.threadModelByNativeThreadId.clear();
-    void exitedHandle.stop(500).catch(() => {});
+    void this.trackHandleStop(exitedHandle, 500);
 
     const orphanedTurns = [...this.activeTurnsByRunId.values()];
     for (const ctx of orphanedTurns) {

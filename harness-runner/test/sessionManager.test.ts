@@ -15,6 +15,7 @@ import type {
   SteerTurnParams,
   UnloadThreadParams,
 } from "../src/core/driver.js";
+import { ProviderInstallationGate } from "../src/core/installationGate.js";
 import { SessionManager } from "../src/core/sessionManager.js";
 import type { AgentDriverKind, RunnerEventPayload } from "../src/protocol/types.js";
 
@@ -1336,5 +1337,205 @@ describe("SessionManager", () => {
       ]);
       await sm.shutdown();
     }
+  });
+
+  it("drains active turns before installationGate.update, queues new turns, reports installing during probe, and notifies work state", async () => {
+    const driver = new FakeDriver("codex");
+    const gate = new ProviderInstallationGate();
+    const runEvents: RunnerEventPayload[] = [];
+    const workStates: boolean[] = [];
+    const log: string[] = [];
+
+    const origStartTurn = driver.startTurn.bind(driver);
+    driver.startTurn = async (params) => {
+      log.push(`start:${params.runId}`);
+      return origStartTurn(params);
+    };
+
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 20,
+      drivers: [driver],
+      installationGate: gate,
+      onActiveWorkChange: (active) => workStates.push(active),
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    // Start run 1 (active turn holds shared room permit until terminal event).
+    await sm.handleServerFrame({
+      id: "g_1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_1",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "first",
+      },
+    });
+    expect(workStates).toEqual([true]);
+    expect(sm.hasActiveTurns("codex")).toBe(true);
+
+    // Begin an update: blocks waiting for run_1 to settle while holding the turnstile.
+    let resolveUpdate!: () => void;
+    const updateStarted = new Promise<void>((resolve) => {
+      resolveUpdate = resolve;
+    });
+    let releaseUpdate!: () => void;
+    const holdUpdate = new Promise<void>((resolve) => {
+      releaseUpdate = resolve;
+    });
+
+    const updatePromise = gate.update(["codex"], async () => {
+      log.push("update:begin");
+      resolveUpdate();
+      await holdUpdate;
+      log.push("update:end");
+    });
+
+    await Promise.resolve();
+
+    // Probe while updating returns non-blocking "installing" status without calling driver.probe().
+    const probeBefore = driver.probeCalls;
+    const probed = await sm.probeProviders(["codex"]);
+    expect(driver.probeCalls).toBe(probeBefore);
+    expect(probed[0]?.status).toBe("installing");
+
+    // Start run 2 while update is waiting -> queues behind update at the turnstile.
+    const run2Start = sm.handleServerFrame({
+      id: "g_2",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_2",
+        thread_id: "th_2",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "second",
+      },
+    });
+
+    // Start run 3 and interrupt it while queued behind the update -> emits run.interrupted cleanly.
+    const run3Start = sm.handleServerFrame({
+      id: "g_3",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_3",
+        thread_id: "th_3",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "third",
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    await sm.handleServerFrame({
+      id: "g_3_int",
+      type: "server.interrupt_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_3", thread_id: "th_3", reason: "cancelled_while_updating" },
+    });
+    await run3Start;
+    expect(runEvents.find((e) => e.run_id === "run_3" && e.kind === "run.interrupted")).toBeTruthy();
+
+    // Complete run 1 -> unblocks the update!
+    driver.emit({ kind: "run.completed", thread_id: "th_1", run_id: "run_1", data: {} });
+    await updateStarted;
+    expect(log).toEqual(["start:run_1", "update:begin"]);
+
+    // Finish update -> run 2 starts!
+    releaseUpdate();
+    await updatePromise;
+    await run2Start;
+    expect(log).toEqual(["start:run_1", "update:begin", "update:end", "start:run_2"]);
+
+    driver.emit({ kind: "run.completed", thread_id: "th_2", run_id: "run_2", data: {} });
+    expect(sm.hasActiveTurns()).toBe(false);
+    expect(workStates).toEqual([true, false]);
+
+    await sm.shutdown();
+  });
+
+  it("puts both partial-probe fallbacks and in-flight probes under installationGate admission", async () => {
+    const codexDriver = new FakeDriver("codex");
+    const agyDriver = new FakeDriver("antigravity");
+    const gate = new ProviderInstallationGate();
+
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 20,
+      drivers: [codexDriver, agyDriver],
+      installationGate: gate,
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    // Hold an active update on antigravity while antigravity is uncached.
+    let releaseAgyUpdate!: () => void;
+    const holdAgyUpdate = new Promise<void>((resolve) => {
+      releaseAgyUpdate = resolve;
+    });
+    let agyUpdateStarted!: () => void;
+    const agyStartedPromise = new Promise<void>((resolve) => {
+      agyUpdateStarted = resolve;
+    });
+    const agyUpdate = gate.update(["antigravity"], async () => {
+      agyUpdateStarted();
+      await holdAgyUpdate;
+    });
+    await agyStartedPromise;
+
+    // A partial probe for ["codex"] must NOT invoke uncached agyDriver.probe() while updating.
+    const inventory = await sm.probeProviders(["codex"]);
+    expect(codexDriver.probeCalls).toBe(1);
+    expect(agyDriver.probeCalls).toBe(0);
+    expect(inventory.find((p) => p.driver_kind === "antigravity")?.status).toBe("installing");
+
+    releaseAgyUpdate();
+    await agyUpdate;
+
+    // An in-flight codex probe holds a shared gate permit so an update drains it before running.
+    let probeEntered!: () => void;
+    const probeEnteredPromise = new Promise<void>((resolve) => {
+      probeEntered = resolve;
+    });
+    let releaseProbe!: () => void;
+    const holdProbe = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    const origProbe = codexDriver.probe.bind(codexDriver);
+    codexDriver.probe = async () => {
+      probeEntered();
+      await holdProbe;
+      return origProbe();
+    };
+
+    const inflightProbe = sm.probeProviders(["codex"]);
+    await probeEnteredPromise;
+
+    let codexUpdateRan = false;
+    const codexUpdate = gate.update(["codex"], async () => {
+      codexUpdateRan = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(codexUpdateRan).toBe(false);
+
+    releaseProbe();
+    await inflightProbe;
+    await codexUpdate;
+    expect(codexUpdateRan).toBe(true);
+
+    await sm.shutdown();
   });
 });

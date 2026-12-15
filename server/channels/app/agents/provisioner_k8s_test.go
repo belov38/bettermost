@@ -686,6 +686,7 @@ func TestK8sProvisioner_SyncSecrets_RejectsInvalidAndReservedKeys(t *testing.T) 
 		"BETTERMOST_WORKSPACE_ROOT",
 		"HARNESS_STATE_DIR",
 		"BM_ANTIGRAVITY_CLI_CHANNEL",
+		"BM_AUTO_UPDATE_PROVIDERS",
 		"HARNESS_HEARTBEAT_MS",
 		"BM_ENV_ID",
 		"CODEX_BINARY_PATH",
@@ -1882,6 +1883,91 @@ func TestK8sProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "latest", got)
+}
+
+func TestK8sProvisioner_AutoUpdateProvidersEnv(t *testing.T) {
+	hs := model.HarnessSettings{}
+	hs.SetDefaults()
+	assert.False(t, K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil).AutoUpdateProviders)
+
+	hs.AutoUpdateProviders = new(true)
+	cfg := K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.True(t, cfg.AutoUpdateProviders)
+
+	p := &K8sProvisioner{cfg: cfg, wsEndpoint: "wss://chat.example.com/api/v4/harness/runner/ws"}
+	env := &model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}
+	sts := p.buildStatefulSet(env, k8sEnvResourceNames{}, map[string]string{}, "")
+	var got string
+	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "BM_AUTO_UPDATE_PROVIDERS" {
+			got = e.Value
+		}
+	}
+	assert.Equal(t, "true", got)
+}
+
+func TestK8sProvisioner_Wake_ReconcilesAutoUpdatePolicyPreservingSecretsHash(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	makeProv := func(autoUpdate bool) *K8sProvisioner {
+		p, err := NewK8sProvisioner(K8sProvisionerConfig{
+			APIServerURL:        mock.srv.URL,
+			BearerToken:         "tok",
+			CAData:              caPEM,
+			Namespace:           "bettermost-runners",
+			RunnerServerURL:     "https://chat.example.com",
+			RunnerImage:         "same-image",
+			AutoUpdateProviders: autoUpdate,
+		})
+		require.NoError(t, err)
+		return p
+	}
+
+	oldP := makeProv(false)
+	env := &model.AgentEnvironment{Id: "envpolicy12345678901234567", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, oldP.EnsureEnvironment(context.Background(), env, "tok-1"))
+	require.NoError(t, oldP.Suspend(context.Background(), env))
+
+	mock.mu.Lock()
+	hashBefore := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)["bettermost.io/secrets-hash"]
+	mock.requests = nil
+	mock.mu.Unlock()
+	require.NotEmpty(t, hashBefore)
+
+	// Same image, AutoUpdateProviders toggled false -> true: Wake must patch template before scaling up.
+	newP := makeProv(true)
+	require.NoError(t, newP.Wake(context.Background(), env))
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	patchIdx, scaleIdx := -1, -1
+	for i, req := range mock.requests {
+		if req.Method != http.MethodPatch {
+			continue
+		}
+		if strings.HasSuffix(req.Path, "/scale") {
+			scaleIdx = i
+		} else if strings.HasSuffix(req.Path, "/statefulsets/"+env.K8sStatefulSetName) {
+			patchIdx = i
+		}
+	}
+	require.GreaterOrEqual(t, patchIdx, 0, "policy change must patch StatefulSet pod template")
+	require.Greater(t, scaleIdx, patchIdx, "template patch must precede scale-up")
+
+	sts := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)
+	tpl := sts["template"].(map[string]any)
+	assert.Equal(t, hashBefore, tpl["metadata"].(map[string]any)["annotations"].(map[string]any)["bettermost.io/secrets-hash"])
+	assert.Equal(t, float64(1), sts["replicas"])
+
+	containers := tpl["spec"].(map[string]any)["containers"].([]any)
+	envList := containers[0].(map[string]any)["env"].([]any)
+	var gotAutoUpdate string
+	for _, item := range envList {
+		m := item.(map[string]any)
+		if m["name"] == "BM_AUTO_UPDATE_PROVIDERS" {
+			gotAutoUpdate, _ = m["value"].(string)
+		}
+	}
+	assert.Equal(t, "true", gotAutoUpdate)
 }
 
 func newImageSwapK8sProvisioner(t *testing.T, image string, mock *mockK8sServer, caPEM []byte) *K8sProvisioner {

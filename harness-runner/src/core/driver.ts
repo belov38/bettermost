@@ -132,6 +132,7 @@ export interface HarnessDriver {
   generateTitle(params: GenerateTitleParams): Promise<string>;
   getAuthRuntimeConfig?(): DriverAuthRuntimeConfig;
   refreshAfterAuthChange?(): Promise<void>;
+  prepareForUpdate?(): Promise<void>;
   hasActiveTurns?(): boolean;
   /**
    * Returns true if this driver currently owns background work (such as an

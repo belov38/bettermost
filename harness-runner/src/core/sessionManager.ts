@@ -11,6 +11,7 @@ import {
   type HarnessDriver,
   type ProviderSnapshot,
 } from "./driver.js";
+import type { ProviderInstallationGate } from "./installationGate.js";
 import { buildTurnMcpConfig, McpConfigError, type TurnMcpConfig } from "./mcp.js";
 import { LocalMcpProxy } from "./mcpProxy.js";
 import { ProviderAuthManager } from "./providerAuthManager.js";
@@ -46,6 +47,8 @@ export interface SessionManagerOptions {
   readonly nowImpl?: () => number;
   readonly drivers: ReadonlyArray<HarnessDriver>;
   readonly sink: RunnerEventSink;
+  readonly installationGate?: ProviderInstallationGate;
+  readonly onActiveWorkChange?: (active: boolean) => void;
   readonly log?: (
     level: "info" | "warn" | "error",
     message: string,
@@ -62,6 +65,7 @@ interface ActiveRunEntry {
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: string[];
   accumulatedText: string;
+  releaseGatePermit?: () => void;
 }
 
 interface LoadedThreadEntry {
@@ -116,6 +120,9 @@ export class SessionManager {
   private readonly coalescer: DeltaCoalescer;
   private readonly providerAuthManager: ProviderAuthManager;
   private readonly mcpProxy: LocalMcpProxy;
+  private readonly installationGate?: ProviderInstallationGate;
+  private readonly onActiveWorkChange?: (active: boolean) => void;
+  private lastReportedWorkActive = false;
   private readonly log?: SessionManagerOptions["log"];
   private shuttingDown = false;
 
@@ -133,6 +140,8 @@ export class SessionManager {
       options.warmThreadTtlMs !== undefined ? Math.max(0, options.warmThreadTtlMs) : 0;
     this.nowImpl = options.nowImpl ?? (() => Date.now());
     this.sink = options.sink;
+    this.installationGate = options.installationGate;
+    this.onActiveWorkChange = options.onActiveWorkChange;
     this.log = options.log;
 
     this.mcpProxy = new LocalMcpProxy({
@@ -186,6 +195,96 @@ export class SessionManager {
     };
   }
 
+  hasActiveTurns(driverKind?: AgentDriverKind): boolean {
+    if (driverKind !== undefined) {
+      for (const active of this.activeRuns.values()) {
+        if (active.driverKind === driverKind) {
+          return true;
+        }
+      }
+      return this.drivers.get(driverKind)?.hasActiveTurns?.() ?? false;
+    }
+    if (this.activeRuns.size > 0) {
+      return true;
+    }
+    for (const driver of this.drivers.values()) {
+      if (driver.hasActiveTurns?.()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async prepareDriverForUpdate(driverKind: AgentDriverKind): Promise<void> {
+    const driver = this.drivers.get(driverKind);
+    if (!driver) {
+      return;
+    }
+    await driver.prepareForUpdate?.();
+  }
+
+  private buildInstallingSnapshot(driver: HarnessDriver): ProviderSnapshot {
+    const cached = this.cachedSnapshots.get(driver.driverKind);
+    return {
+      driverKind: driver.driverKind,
+      instanceKey: cached?.instanceKey ?? "default",
+      displayName: cached?.displayName ?? driver.driverKind,
+      enabled: cached?.enabled ?? true,
+      status: "installing",
+      ...(cached?.version ? { version: cached.version } : {}),
+      authStatus: cached?.authStatus ?? "unknown",
+      capabilities: cached?.capabilities ?? driver.capabilities,
+      models: cached?.models ?? [],
+      updatedAt: Date.now(),
+    };
+  }
+
+  private async probeSingleDriver(driver: HarnessDriver): Promise<ProviderSnapshot> {
+    this.bumpDriverActivity(driver.driverKind);
+    const pendingRelease = this.inFlightDriverReleases.get(driver.driverKind);
+    if (pendingRelease) {
+      await pendingRelease;
+    }
+
+    let releasePermit: (() => Promise<void>) | undefined;
+    if (this.installationGate) {
+      releasePermit = await this.installationGate.tryAcquireExecutionPermit(driver.driverKind);
+      if (!releasePermit) {
+        const snapshot = this.buildInstallingSnapshot(driver);
+        this.cachedSnapshots.set(driver.driverKind, snapshot);
+        this.scheduleDriverIdleRelease(driver.driverKind);
+        return snapshot;
+      }
+    }
+
+    try {
+      const snapshot = await driver.probe();
+      this.cachedSnapshots.set(driver.driverKind, snapshot);
+      return snapshot;
+    } catch (err) {
+      this.log?.("warn", "Driver probe failed", {
+        driverKind: driver.driverKind,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      const fallback: ProviderSnapshot = {
+        driverKind: driver.driverKind,
+        instanceKey: "default",
+        displayName: driver.driverKind,
+        enabled: true,
+        status: "error",
+        authStatus: "error",
+        capabilities: driver.capabilities,
+        models: [],
+        updatedAt: Date.now(),
+      };
+      this.cachedSnapshots.set(driver.driverKind, fallback);
+      return fallback;
+    } finally {
+      await releasePermit?.();
+      this.scheduleDriverIdleRelease(driver.driverKind);
+    }
+  }
+
   async probeProviders(
     requestedDrivers?: ReadonlyArray<AgentDriverKind>,
   ): Promise<ReadonlyArray<AgentProviderInstance>> {
@@ -196,53 +295,13 @@ export class SessionManager {
             .filter((d): d is HarnessDriver => d !== undefined)
         : [...this.drivers.values()];
 
-    await Promise.all(
-      targets.map(async (driver) => {
-        this.bumpDriverActivity(driver.driverKind);
-        const pendingRelease = this.inFlightDriverReleases.get(driver.driverKind);
-        if (pendingRelease) {
-          await pendingRelease;
-        }
-        try {
-          const snapshot = await driver.probe();
-          this.cachedSnapshots.set(driver.driverKind, snapshot);
-        } catch (err) {
-          this.log?.("warn", "Driver probe failed", {
-            driverKind: driver.driverKind,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          this.cachedSnapshots.set(driver.driverKind, {
-            driverKind: driver.driverKind,
-            instanceKey: "default",
-            displayName: driver.driverKind,
-            enabled: true,
-            status: "error",
-            authStatus: "error",
-            capabilities: driver.capabilities,
-            models: [],
-            updatedAt: Date.now(),
-          });
-        } finally {
-          this.scheduleDriverIdleRelease(driver.driverKind);
-        }
-      }),
-    );
+    await Promise.all(targets.map((driver) => this.probeSingleDriver(driver)));
 
     const inventory: AgentProviderInstance[] = [];
     for (const driver of this.drivers.values()) {
       let snapshot = this.cachedSnapshots.get(driver.driverKind);
       if (!snapshot) {
-        this.bumpDriverActivity(driver.driverKind);
-        const pendingRelease = this.inFlightDriverReleases.get(driver.driverKind);
-        if (pendingRelease) {
-          await pendingRelease;
-        }
-        try {
-          snapshot = await driver.probe();
-          this.cachedSnapshots.set(driver.driverKind, snapshot);
-        } finally {
-          this.scheduleDriverIdleRelease(driver.driverKind);
-        }
+        snapshot = await this.probeSingleDriver(driver);
       }
       inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
     }
@@ -293,6 +352,7 @@ export class SessionManager {
           accumulatedText: "",
         };
         this.activeRuns.set(p.run_id, runEntry);
+        this.notifyWorkState();
         this.bumpDriverActivity(p.driver_kind);
 
         const prevLoaded = this.loadedThreads.get(p.thread_id);
@@ -473,6 +533,38 @@ export class SessionManager {
         }
 
         try {
+          if (this.installationGate) {
+            const gateSignal = AbortSignal.any([
+              this.shutdownAbort.signal,
+              runEntry.abortController.signal,
+            ]);
+            try {
+              const releasePermit = await this.installationGate.acquireExecutionPermit(
+                p.driver_kind,
+                { signal: gateSignal },
+              );
+              if (this.settledRunIds.has(p.run_id)) {
+                await releasePermit();
+                return;
+              }
+              runEntry.releaseGatePermit = releasePermit;
+            } catch (err) {
+              const gateInterrupt = this.consumePendingInterrupt(runEntry);
+              if (gateInterrupt) {
+                this.emitTerminalOnce({
+                  kind: "run.interrupted",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  data: {
+                    ...(gateInterrupt.reason ? { reason: gateInterrupt.reason } : {}),
+                  },
+                });
+                return;
+              }
+              throw err;
+            }
+          }
+
           await driver.ensureSession();
 
           const ensureInterrupt = this.consumePendingInterrupt(runEntry);
@@ -695,18 +787,33 @@ export class SessionManager {
         if (pendingRelease) {
           await pendingRelease;
         }
-        const title = await driver.generateTitle({
-          threadId: p.thread_id,
-          ...(p.model ? { model: p.model } : {}),
-          promptExcerpt: p.prompt_excerpt,
-          responseExcerpt: p.response_excerpt,
-        });
+        const runGenerate = () =>
+          driver.generateTitle({
+            threadId: p.thread_id,
+            ...(p.model ? { model: p.model } : {}),
+            promptExcerpt: p.prompt_excerpt,
+            responseExcerpt: p.response_excerpt,
+          });
+        let title: string;
+        try {
+          title = this.installationGate
+            ? await this.installationGate.execute(p.driver_kind, runGenerate, {
+                signal: this.shutdownAbort.signal,
+              })
+            : await runGenerate();
+        } catch (err) {
+          if (this.shutdownAbort.signal.aborted) {
+            return;
+          }
+          throw err;
+        } finally {
+          this.scheduleDriverIdleRelease(p.driver_kind);
+        }
         this.sink.sendRunlessEvent({
           kind: "title.generated",
           thread_id: p.thread_id,
           data: { title },
         });
-        this.scheduleDriverIdleRelease(p.driver_kind);
         return;
       }
 
@@ -803,8 +910,20 @@ export class SessionManager {
         }
       }),
     );
+    const permitReleases: Array<Promise<void>> = [];
+    for (const active of this.activeRuns.values()) {
+      const release = active.releaseGatePermit;
+      active.releaseGatePermit = undefined;
+      if (release) {
+        permitReleases.push(Promise.resolve(release()));
+      }
+    }
     this.activeRuns.clear();
+    this.notifyWorkState();
     this.loadedThreads.clear();
+    if (permitReleases.length > 0) {
+      await Promise.allSettled(permitReleases);
+    }
     this.pendingRequestsByThread.clear();
     this.mruThreadByDriver.clear();
     this.driverActivityGen.clear();
@@ -929,7 +1048,13 @@ export class SessionManager {
       };
     }
     this.markRunSettled(runId);
+    const releasePermit = active?.releaseGatePermit;
+    if (active) {
+      active.releaseGatePermit = undefined;
+    }
     this.activeRuns.delete(runId);
+    releasePermit?.();
+    this.notifyWorkState();
     if (threadId) {
       this.clearPendingRequestsForRun(threadId, runId);
     }
@@ -946,6 +1071,21 @@ export class SessionManager {
         loaded.generation += 1;
         this.scheduleThreadIdleRelease(loaded);
       }
+    }
+  }
+
+  private notifyWorkState(): void {
+    const active = this.activeRuns.size > 0;
+    if (active === this.lastReportedWorkActive) {
+      return;
+    }
+    this.lastReportedWorkActive = active;
+    try {
+      this.onActiveWorkChange?.(active);
+    } catch (err) {
+      this.log?.("warn", "Active work change listener failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 

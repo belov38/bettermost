@@ -755,6 +755,21 @@ export class AntigravityDriver implements HarnessDriver {
     };
   }
 
+  async prepareForUpdate(): Promise<void> {
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    // Await any tracked turn teardown closes before replacing the CLI binary.
+    while (this.pendingClosePromises.size > 0) {
+      await Promise.allSettled([...this.pendingClosePromises]);
+    }
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    // Connections are per-turn/probe; clear cached executable so the next spawn resolves the new symlink.
+    this.lastResolvedExecutable = undefined;
+  }
+
   async refreshAfterAuthChange(): Promise<void> {
     // Connections are scoped per probe/turn, so the next spawn picks up updated auth automatically.
   }

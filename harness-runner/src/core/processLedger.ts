@@ -38,6 +38,7 @@ export interface TrackedProcessHandle {
   readonly pgid: number;
   readonly stop: (timeoutMs?: number) => Promise<void>;
   readonly untrack: () => Promise<void>;
+  readonly isAlive: () => Promise<boolean>;
 }
 
 interface ObservedProcess {
@@ -417,7 +418,14 @@ export class ProcessLedger {
       return stopPromise;
     };
 
-    return { child, pgid, stop, untrack };
+    const isAlive = async (): Promise<boolean> => {
+      if (this.recordable) {
+        return this.verifyGroupStillOwned(pgid, recordedEntry);
+      }
+      return child.exitCode === null && child.signalCode === null;
+    };
+
+    return { child, pgid, stop, untrack, isAlive };
   }
 
   async reapOrphans(): Promise<number> {

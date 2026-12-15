@@ -1355,6 +1355,40 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
       }
     }
   });
+
+  it("prepareForUpdate stops idle codex app-server so subsequent turns launch fresh", async () => {
+    const prepLedger = await ProcessLedger.create({ stateDir: path.join(tmpDir, "state-prep") });
+    const spawnedPids: number[] = [];
+    const origSpawn = prepLedger.spawn.bind(prepLedger);
+    prepLedger.spawn = async (...args) => {
+      const handle = await origSpawn(...args);
+      spawnedPids.push(handle.pgid);
+      return handle;
+    };
+
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: prepLedger,
+      baseEnv: { PATH: process.env.PATH, OPENAI_API_KEY: "sk-test-codex" },
+    });
+
+    await driver.ensureSession();
+    expect(driver.hasActiveTurns()).toBe(false);
+    expect(spawnedPids).toHaveLength(1);
+    const firstPid = spawnedPids[0]!;
+    expect(() => process.kill(firstPid, 0)).not.toThrow();
+
+    await driver.prepareForUpdate();
+    expect(() => process.kill(firstPid, 0)).toThrow();
+
+    // Subsequent probe spawns a fresh app-server process cleanly.
+    const snap = await driver.probe();
+    expect(snap.status).toBe("ready");
+    expect(spawnedPids).toHaveLength(2);
+    expect(spawnedPids[1]).not.toBe(firstPid);
+  });
 });
 
 describe("Codex token usage & ANSI helpers", () => {

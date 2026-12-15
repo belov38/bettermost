@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -212,6 +213,8 @@ type K8sProvisionerConfig struct {
 
 	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
 	AntigravityCliChannel string
+	// AutoUpdateProviders enables opt-in 24h-soaked automatic CLI updates inside runners as BM_AUTO_UPDATE_PROVIDERS.
+	AutoUpdateProviders bool
 
 	// ExtraReadOnlyMounts are optional read-only ConfigMap or PVC volumes mounted into every runner pod.
 	ExtraReadOnlyMounts []model.HarnessK8sReadOnlyMount
@@ -236,6 +239,7 @@ func K8sProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string
 		RunnerServerURL:       strings.TrimSpace(siteURL),
 		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
 		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		AutoUpdateProviders:   model.SafeDereference(harness.AutoUpdateProviders),
 		Logger:                logger,
 	}
 	if harness.K8s != nil {
@@ -410,8 +414,9 @@ func (p *K8sProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment, 
 	wakeOpts := resolveWakeOptions(opts)
 
 	// A suspended StatefulSet keeps its old pod template; reconcile any template drift
-	// (runner image, extra read-only mounts, extra PATH, resources, etc.) before scaling up.
-	// Running StatefulSets (replicas unset or > 0) are left untouched unless HardRecreate is set.
+	// (runner image, provider update policy env vars, extra read-only mounts, extra PATH,
+	// resources, etc.) before scaling up. Running StatefulSets (replicas unset or > 0) are left
+	// untouched unless HardRecreate is set.
 	var sts k8sStatefulSet
 	if err := p.client.doJSON(ctx, http.MethodGet, p.statefulSetPath(names.statefulSet), "", nil, &sts); err != nil {
 		return fmt.Errorf("get k8s statefulset %s: %w", names.statefulSet, err)
@@ -428,7 +433,8 @@ func (p *K8sProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment, 
 	desired := p.buildStatefulSet(env, names, buildResourceLabels(env), secretsHash)
 	desiredTemplateHash := desired.Spec.Template.Metadata.Annotations[k8sTemplateHashAnnotation]
 	imageChanged := len(containers) > 0 && containers[0].Image != p.cfg.RunnerImage
-	templateDrifted := imageChanged || existingTemplateHash != desiredTemplateHash
+	policyDrifted := len(containers) > 0 && p.statefulSetNeedsPolicyReconcile(containers[0])
+	templateDrifted := imageChanged || policyDrifted || existingTemplateHash != desiredTemplateHash
 
 	if wakeOpts.HardRecreate || (isSuspended && templateDrifted) {
 		if wakeOpts.HardRecreate {
@@ -447,6 +453,30 @@ func (p *K8sProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment, 
 		}
 	}
 	return p.scaleStatefulSet(ctx, names.statefulSet, 1)
+}
+
+func (p *K8sProvisioner) statefulSetNeedsPolicyReconcile(container k8sContainer) bool {
+	if container.Image != p.cfg.RunnerImage {
+		return true
+	}
+	autoUpdate, ok := k8sEnvVarValue(container.Env, autoUpdateProvidersEnvKey)
+	if !ok || autoUpdate != strconv.FormatBool(p.cfg.AutoUpdateProviders) {
+		return true
+	}
+	channel, ok := k8sEnvVarValue(container.Env, antigravityCliChannelEnvKey)
+	if !ok || channel != effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel) {
+		return true
+	}
+	return false
+}
+
+func k8sEnvVarValue(envVars []k8sEnvVar, key string) (string, bool) {
+	for _, e := range envVars {
+		if e.Name == key {
+			return e.Value, true
+		}
+	}
+	return "", false
 }
 
 func (p *K8sProvisioner) Suspend(ctx context.Context, env *model.AgentEnvironment) error {
@@ -1070,6 +1100,7 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 		{Name: "BETTERMOST_WORKSPACE_ROOT", Value: k8sWorkspaceMountPath},
 		{Name: "HARNESS_STATE_DIR", Value: stateDir},
 		{Name: antigravityCliChannelEnvKey, Value: effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel)},
+		{Name: autoUpdateProvidersEnvKey, Value: strconv.FormatBool(p.cfg.AutoUpdateProviders)},
 		{Name: "CODEX_HOME", Value: codexHome},
 		{Name: "CLAUDE_CONFIG_DIR", Value: claudeConfigDir},
 		{Name: "OPENCODE_HOME", Value: opencodeHome},
