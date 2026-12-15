@@ -2,12 +2,13 @@
 # Desktop for Linux x64 + arm64 (.deb, .rpm, .AppImage, .tar.gz). Each arch builds in its
 # own container of that platform from the tagged sources, so native modules match.
 # Linux packages are not code-signed; SHA256SUMS on the release covers them.
+# ARCHS limits the build (default "x64 arm64"); CI builds each on a runner of that arch.
 . "$(dirname "$0")/lib.sh"
 node=$(sed 's/^v//' "$ROOT/desktop/.nvmrc")
 src=$(mktemp -t bm-desktop-src).tar
 git -C "$ROOT" archive --format=tar "$VERSION" desktop > "$src"
 trap 'rm -f "$src"' EXIT
-for arch in x64 arm64; do
+for arch in ${ARCHS:-x64 arm64}; do
   platform=linux/$([[ $arch = x64 ]] && echo amd64 || echo arm64)
   log "desktop linux $arch ($platform)"
   docker run --rm --platform "$platform" -v "$src:/src.tar:ro" -v "$OUT:/out" \
