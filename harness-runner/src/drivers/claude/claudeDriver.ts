@@ -882,6 +882,19 @@ export class ClaudeDriver implements HarnessDriver {
     this.listener = listener;
   }
 
+  hasActiveTurns(): boolean {
+    return this.activeTurnsByRunId.size > 0 || this.pendingRequests.size > 0;
+  }
+
+  async hasPendingBackgroundWork(): Promise<boolean> {
+    // Claude queries are per-turn and closed in runTurnLoop's finally block; no idle daemon persists.
+    return false;
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    return !this.hasActiveTurns();
+  }
+
   async ensureSession(): Promise<void> {
     await fs.mkdir(this.workspaceRoot, { recursive: true });
     await fs.mkdir(this.claudeConfigDir, { recursive: true });
@@ -1194,6 +1207,10 @@ export class ClaudeDriver implements HarnessDriver {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.reason === "idle_timeout") {
+      // Idle Claude threads hold no persistent SDK query process; never interrupt active turns on idle timeout.
+      return;
+    }
     const matchingTurns = [...this.activeTurnsByRunId.values()].filter(
       (ctx) =>
         ctx.threadId === params.threadId ||

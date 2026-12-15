@@ -7,7 +7,9 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { readManagedOpenCodeUpstreamIdsSync } from "../../core/authOwnership.js";
+import { hasListeningDescendantServer } from "../../core/backgroundServers.js";
 import type {
+  BackgroundWorkCheckParams,
   DriverAuthRuntimeConfig,
   DriverCapabilities,
   DriverEventListener,
@@ -158,6 +160,7 @@ export interface OpenCodeDriverOptions {
   readonly shellPollIntervalMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
+  readonly hasListeningDescendantServerImpl?: typeof hasListeningDescendantServer;
   readonly onContextUsage?: (update: OpenCodeContextUsageUpdate) => void;
   readonly log?: (
     level: "debug" | "info" | "warn" | "error",
@@ -1138,6 +1141,7 @@ export class OpenCodeDriver implements HarnessDriver {
   private readonly opencodeHome?: string;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
+  private readonly hasListeningDescendantServerImpl: typeof hasListeningDescendantServer;
   private readonly modelSettleTimeoutMs: number;
   private readonly shellPollIntervalMs: number;
   private readonly log?: OpenCodeDriverOptions["log"];
@@ -1146,6 +1150,8 @@ export class OpenCodeDriver implements HarnessDriver {
   private listener: DriverEventListener | undefined;
   private contextUsageListener: ((update: OpenCodeContextUsageUpdate) => void) | undefined;
   private useGlobalSse = false;
+  private activeProbes = 0;
+  private idleReleasePromise: Promise<boolean> | undefined;
   private readonly activeTurnsByRunId = new Map<string, ActiveOpenCodeTurn>();
   private readonly activeTurnsBySessionId = new Map<string, ActiveOpenCodeTurn>();
   private readonly pendingRequests = new Map<string, PendingOpenCodeRequest>();
@@ -1172,6 +1178,8 @@ export class OpenCodeDriver implements HarnessDriver {
     this.opencodeHome = options.opencodeHome;
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
+    this.hasListeningDescendantServerImpl =
+      options.hasListeningDescendantServerImpl ?? hasListeningDescendantServer;
     this.modelSettleTimeoutMs = Math.max(
       50,
       options.modelSettleTimeoutMs ?? DEFAULT_MODEL_SETTLE_TIMEOUT_MS,
@@ -1355,6 +1363,15 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   async probe(): Promise<ProviderSnapshot> {
+    this.activeProbes += 1;
+    try {
+      return await this.probeInternal();
+    } finally {
+      this.activeProbes -= 1;
+    }
+  }
+
+  private async probeInternal(): Promise<ProviderSnapshot> {
     const now = Date.now();
 
     if (this.externalServerUrl) {
@@ -1505,7 +1522,100 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   hasActiveTurns(): boolean {
-    return this.activeTurnsByRunId.size > 0;
+    return this.activeTurnsByRunId.size > 0 || this.pendingRequests.size > 0;
+  }
+
+  async hasPendingBackgroundWork(_params?: BackgroundWorkCheckParams): Promise<boolean> {
+    if (this.externalServerUrl) {
+      return false;
+    }
+    for (const shell of this.backgroundShellsById.values()) {
+      if (shell.running) {
+        return true;
+      }
+    }
+    const handle = this.serverOwner.getActiveHandle();
+    if (!handle) {
+      return false;
+    }
+    const conn = this.serverOwner.getRunningConnection();
+    let excludePorts: Set<number> | undefined;
+    if (conn?.baseUrl) {
+      try {
+        const parsed = new URL(conn.baseUrl);
+        const port = Number.parseInt(parsed.port, 10);
+        if (Number.isInteger(port) && port > 0) {
+          excludePorts = new Set([port]);
+        }
+      } catch {
+        // ignore unparseable URL
+      }
+    }
+    return this.hasListeningDescendantServerImpl(handle.child.pid, handle.pgid, {
+      ...(excludePorts ? { excludePorts } : {}),
+    });
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    if (this.idleReleasePromise) {
+      return this.idleReleasePromise;
+    }
+    if (
+      this.activeTurnsByRunId.size > 0 ||
+      this.pendingRequests.size > 0 ||
+      this.activeProbes > 0 ||
+      this.authExclusivePromise !== undefined ||
+      this.authQueuedTurns.size > 0 ||
+      this.serverOwner.isStarting()
+    ) {
+      return false;
+    }
+    if (this.externalServerUrl) {
+      // Never stop an externally managed OpenCode server; only close idle SSE subscriptions.
+      this.closeAllSseChannels();
+      this.useGlobalSse = false;
+      return true;
+    }
+    const handle = this.serverOwner.getActiveHandle();
+    if (!handle) {
+      this.closeAllSseChannels();
+      this.useGlobalSse = false;
+      return true;
+    }
+
+    const task = (async (): Promise<boolean> => {
+      const hasBgServer = await this.hasPendingBackgroundWork();
+      if (hasBgServer) {
+        this.log?.(
+          "info",
+          "Deferring idle OpenCode server shutdown while background server is listening",
+        );
+        return false;
+      }
+      if (
+        this.activeTurnsByRunId.size > 0 ||
+        this.pendingRequests.size > 0 ||
+        this.activeProbes > 0 ||
+        this.authExclusivePromise !== undefined ||
+        this.authQueuedTurns.size > 0 ||
+        this.serverOwner.isStarting() ||
+        this.serverOwner.getActiveHandle() !== handle
+      ) {
+        return false;
+      }
+      this.closeAllSseChannels();
+      this.stopAllBackgroundShells();
+      this.clearModelCatalogCache();
+      this.useGlobalSse = false;
+      return this.serverOwner.stopIdle(handle);
+    })().finally(() => {
+      if (this.idleReleasePromise === task) {
+        this.idleReleasePromise = undefined;
+      }
+    });
+
+    this.idleReleasePromise = task;
+    return task;
   }
 
   /**
@@ -2151,6 +2261,10 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.reason === "idle_timeout") {
+      this.pruneUnusedSseChannels();
+      return;
+    }
     const matching = [...this.activeTurnsByRunId.values()].filter(
       (ctx) =>
         ctx.threadId === params.threadId ||
@@ -2175,6 +2289,9 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   async shutdown(): Promise<void> {
+    if (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
     // Reject pending requests & abort active sessions on the server (critical for external servers!) BEFORE clearing state (#7)
     const conn = this.serverOwner.getRunningConnection();
     const activeTurns = [...this.activeTurnsByRunId.values()];

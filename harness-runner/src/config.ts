@@ -4,6 +4,9 @@ import * as path from "node:path";
 
 import { resolveBundledClaudeBinary } from "./drivers/claude/env.js";
 
+export const DEFAULT_IDLE_SESSION_TTL_MS = 2 * 60 * 1000;
+export const DEFAULT_WARM_THREAD_TTL_MS = 8 * 60 * 1000;
+
 export interface RunnerConfig {
   readonly bettermostUrl: string;
   readonly runnerToken: string;
@@ -23,7 +26,8 @@ export interface RunnerConfig {
   readonly antigravityCliChannel: "pinned" | "latest";
   readonly antigravityBin?: string;
   readonly stateDir: string;
-  readonly idleTtlMs?: number;
+  readonly idleSessionTtlMs: number;
+  readonly warmThreadTtlMs: number;
   readonly deltaFlushMs: number;
   readonly heartbeatMs: number;
   readonly allowInsecureWs: boolean;
@@ -62,6 +66,24 @@ function isLoopbackHost(hostname: string): boolean {
     normalized === "::1" ||
     (net.isIPv4(normalized) && normalized.startsWith("127."))
   );
+}
+
+function parseNonNegativeInt(
+  env: NodeJS.ProcessEnv,
+  keys: ReadonlyArray<string>,
+): { readonly value: number; readonly key: string } | undefined {
+  for (const key of keys) {
+    const raw = env[key]?.trim();
+    if (!raw) {
+      continue;
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new Error(`${key} must be a non-negative integer, got "${raw}"`);
+    }
+    return { value: parsed, key };
+  }
+  return undefined;
 }
 
 function parsePositiveInt(
@@ -169,7 +191,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const rawAntigravityBin = readEnv(env, "ANTIGRAVITY_BIN");
   const antigravityBin = rawAntigravityBin ? expandHomePath(rawAntigravityBin) : undefined;
 
-  const idleTtlMs = parsePositiveInt(env, "HARNESS_IDLE_TTL_MS");
+  const explicitIdleSessionTtl = parseNonNegativeInt(env, [
+    "RUNNER_IDLE_SESSION_TTL_MS",
+    "HARNESS_IDLE_TTL_MS",
+  ]);
+  const idleSessionTtlMs = explicitIdleSessionTtl?.value ?? DEFAULT_IDLE_SESSION_TTL_MS;
+  const explicitWarmThreadTtl = parseNonNegativeInt(env, ["RUNNER_WARM_THREAD_TTL_MS"]);
+  const warmThreadTtlMs =
+    explicitWarmThreadTtl !== undefined
+      ? explicitWarmThreadTtl.value
+      : explicitIdleSessionTtl === undefined
+        ? DEFAULT_WARM_THREAD_TTL_MS
+        : 0;
   const deltaFlushMs = parsePositiveInt(env, "HARNESS_DELTA_FLUSH_MS", 60)!;
   const heartbeatMs = parsePositiveInt(env, "HARNESS_HEARTBEAT_MS", 25_000)!;
 
@@ -192,7 +225,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     antigravityCliChannel,
     ...(antigravityBin ? { antigravityBin } : {}),
     stateDir,
-    ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
+    idleSessionTtlMs,
+    warmThreadTtlMs,
     deltaFlushMs,
     heartbeatMs,
     allowInsecureWs,

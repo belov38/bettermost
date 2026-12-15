@@ -3273,4 +3273,126 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
+
+  it("stops idle local opencode serve via releaseIdleSession, preserves external servers, defers for agent dev servers, and resumes seamlessly without session_lost", async () => {
+    const pidLogPath = path.join(tmpDir, "opencode-idle-pids.log");
+    const stateFile = path.join(tmpDir, "opencode-idle-state.json");
+
+    driver = new OpenCodeDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_OPENCODE_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      extraAllowedEnv: ["MOCK_OPENCODE_PID_LOG", "MOCK_OPENCODE_STATE_FILE"],
+      baseEnv: {
+        ...process.env,
+        MOCK_OPENCODE_PID_LOG: pidLogPath,
+        MOCK_OPENCODE_STATE_FILE: stateFile,
+      },
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // Turn 1 spawns local opencode serve #1
+    const started1 = await driver.startTurn({
+      runId: "run_oc_idle_1",
+      threadId: "th_oc_idle",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "First opencode turn",
+    });
+    expect(started1.nativeThreadId).toBe("oc_sess_1");
+    await waitForEvent(events, (e) => e.run_id === "run_oc_idle_1" && e.kind === "run.completed");
+
+    const pid1 = Number((await fs.readFile(pidLogPath, "utf8")).trim().split(/\r?\n/)[0]);
+    expect(isPidAlive(pid1)).toBe(true);
+    // OpenCode's own listening HTTP port must NOT be mistaken for an agent-spawned dev server
+    expect(await driver.hasPendingBackgroundWork()).toBe(false);
+
+    // Idle release stops local opencode serve #1
+    expect(await driver.releaseIdleSession()).toBe(true);
+    expect(isPidAlive(pid1)).toBe(false);
+
+    // Turn 2 restarts opencode serve #2 and seamlessly resumes persisted session oc_sess_1 (NO session_lost!)
+    const started2 = await driver.startTurn({
+      runId: "run_oc_idle_2",
+      threadId: "th_oc_idle",
+      nativeThreadId: started1.nativeThreadId,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:SPAWN_DEV_SERVER]",
+    });
+    expect(started2.nativeThreadId).toBe(started1.nativeThreadId);
+    const started2Ev = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_oc_idle_2" && e.kind === "run.started",
+    );
+    expect(started2Ev.data.session_lost).toBeUndefined();
+    await waitForEvent(events, (e) => e.run_id === "run_oc_idle_2" && e.kind === "run.completed");
+
+    const devText = events
+      .filter((e) => e.run_id === "run_oc_idle_2" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    const devInfo = JSON.parse(devText.replace(/^DEV_SERVER:/, "")) as { pid: number; port: number };
+    const pidsAfter = (await fs.readFile(pidLogPath, "utf8")).trim().split(/\r?\n/).map(Number);
+    expect(pidsAfter).toHaveLength(2);
+    const pid2 = pidsAfter[1]!;
+
+    try {
+      // Agent-spawned dev server is listening -> releaseIdleSession MUST defer and keep it alive!
+      expect(await driver.hasPendingBackgroundWork()).toBe(true);
+      expect(await driver.releaseIdleSession()).toBe(false);
+      expect(isPidAlive(devInfo.pid)).toBe(true);
+      expect(isPidAlive(pid2)).toBe(true);
+
+      // Once dev server stops, releaseIdleSession stops opencode serve #2 cleanly
+      process.kill(devInfo.pid, "SIGTERM");
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline && (await driver.hasPendingBackgroundWork())) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(await driver.hasPendingBackgroundWork()).toBe(false);
+      expect(await driver.releaseIdleSession()).toBe(true);
+      expect(isPidAlive(pid2)).toBe(false);
+    } finally {
+      try {
+        process.kill(devInfo.pid, "SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+
+    // External OpenCode server is NEVER stopped by releaseIdleSession
+    const extSrv = http.createServer((req, res) => {
+      if (req.url === "/global/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ healthy: true, version: "1.19.6-ext" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => extSrv.listen(0, "127.0.0.1", () => resolve()));
+    const extPort = (extSrv.address() as { port: number }).port;
+    const extDriver = new OpenCodeDriver({
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      serverUrl: `http://127.0.0.1:${extPort}`,
+    });
+    try {
+      await extDriver.ensureSession();
+      expect(await extDriver.hasPendingBackgroundWork()).toBe(false);
+      expect(await extDriver.releaseIdleSession()).toBe(true);
+      // External server is still healthy and listening
+      const healthRes = await fetch(`http://127.0.0.1:${extPort}/global/health`);
+      expect(healthRes.status).toBe(200);
+    } finally {
+      await extDriver.shutdown();
+      extSrv.closeAllConnections();
+      await new Promise<void>((resolve) => extSrv.close(() => resolve()));
+    }
+  });
 });

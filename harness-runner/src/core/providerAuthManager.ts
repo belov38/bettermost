@@ -688,6 +688,15 @@ export class ProviderAuthManager {
     this.log = options.log;
   }
 
+  hasActiveAttempt(driverKind: AgentDriverKind): boolean {
+    for (const attempt of this.attemptsById.values()) {
+      if (attempt.driverKind === driverKind && (!attempt.terminal || attempt.inFlightOps > 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private releaseLockIfIdle(attempt: ActiveAuthAttempt): void {
     if (!attempt.terminal || attempt.inFlightOps > 0) {
       return;
