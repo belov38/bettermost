@@ -1346,15 +1346,19 @@ func (o *Orchestrator) CanApplySecretsDuringRun(rctx request.CTX, ownerUserID st
 }
 
 func (o *Orchestrator) WakeEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
+	return o.WakeEnvironmentWithOptions(rctx, ownerUserID, false)
+}
+
+func (o *Orchestrator) WakeEnvironmentWithOptions(rctx request.CTX, ownerUserID string, hardRecreate bool) (*model.AgentEnvironment, error) {
 	masterCtx := store.RequestContextWithMaster(rctx)
 	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
-	return o.wakeEnvironmentByID(masterCtx, env.Id)
+	return o.wakeEnvironmentByID(masterCtx, env.Id, hardRecreate)
 }
 
-func (o *Orchestrator) wakeEnvironmentByID(masterCtx request.CTX, envID string) (*model.AgentEnvironment, error) {
+func (o *Orchestrator) wakeEnvironmentByID(masterCtx request.CTX, envID string, hardRecreate bool) (*model.AgentEnvironment, error) {
 	unlockEnv := o.lockEnv(envID)
 	defer unlockEnv()
 
@@ -1367,24 +1371,43 @@ func (o *Orchestrator) wakeEnvironmentByID(masterCtx request.CTX, envID string) 
 	}
 
 	now := model.GetMillis()
-	if env.Status == model.AgentEnvStatusReady && o.isEnvConnected(env) {
-		if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err == nil {
-			env.LastActivityAt = now
+	connectedNodeID := env.ConnectedNodeId
+	if hardRecreate {
+		activeCount, err := o.store.CountActiveRunsByEnv(masterCtx, env.Id)
+		if err != nil {
+			return nil, err
 		}
-		return env, nil
-	}
-	if err := o.provisioner.Wake(masterCtx.Context(), env); err != nil {
-		return nil, err
+		if activeCount > 0 {
+			return nil, ErrActiveRunsExist
+		}
+		if o.isEnvConnected(env) {
+			_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, "")
+		}
+		if err := o.provisioner.Wake(masterCtx.Context(), env, WithHardRecreate()); err != nil {
+			return nil, err
+		}
+		connectedNodeID = ""
+	} else {
+		if env.Status == model.AgentEnvStatusReady && o.isEnvConnected(env) {
+			if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err == nil {
+				env.LastActivityAt = now
+			}
+			return env, nil
+		}
+		if err := o.provisioner.Wake(masterCtx.Context(), env); err != nil {
+			return nil, err
+		}
 	}
 	if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err != nil {
 		o.host.Logger().Warn("Failed to touch environment activity on wake", mlog.String("env_id", env.Id), mlog.Err(err))
 	} else {
 		env.LastActivityAt = now
 	}
-	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusWaking, env.ConnectedNodeId, env.LastHeartbeatAt); err != nil {
+	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusWaking, connectedNodeID, env.LastHeartbeatAt); err != nil {
 		return nil, err
 	}
 	env.Status = model.AgentEnvStatusWaking
+	env.ConnectedNodeId = connectedNodeID
 	o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
 	o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
 	return env, nil
@@ -1394,7 +1417,7 @@ func (o *Orchestrator) autoWakeManagedEnv(masterCtx request.CTX, envID string) b
 	if o.provisioner.Kind() == model.AgentProvisionerExternal {
 		return true
 	}
-	if _, err := o.wakeEnvironmentByID(masterCtx, envID); err != nil {
+	if _, err := o.wakeEnvironmentByID(masterCtx, envID, false); err != nil {
 		o.host.Logger().Warn("Failed to auto-wake managed environment for queued turn",
 			mlog.String("env_id", envID),
 			mlog.Err(err),
@@ -3118,6 +3141,9 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 			opts = CompactFallbackHandoffOptions()
 		}
 		opts.ExcludeRunID = run.Id
+		opts.CurrentPrompt = prompt
+		opts.Attachments = attachments
+		opts.ModelContextWindow = o.resolveTargetModelContextWindow(rctx, thread, run)
 
 		var err error
 		handoff, err = BuildContextHandoffWithRuns(rctx, o.store, o.host, thread, threadRuns, plan.triggerReason, opts)
@@ -5404,7 +5430,9 @@ func (o *Orchestrator) resolveHandoffForDispatch(thread *model.AgentThread, run 
 }
 
 func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.AgentThread, reason string) *ContextHandoff {
-	handoff, err := BuildContextHandoff(rctx, o.store, o.host, thread, reason, DefaultHandoffOptions())
+	opts := DefaultHandoffOptions()
+	opts.ModelContextWindow = o.resolveTargetModelContextWindow(rctx, thread, nil)
+	handoff, err := BuildContextHandoff(rctx, o.store, o.host, thread, reason, opts)
 	if err != nil {
 		o.host.Logger().Warn("Failed to build portable context handoff",
 			mlog.String("thread_id", thread.Id),
@@ -5414,6 +5442,27 @@ func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.Agent
 		return nil
 	}
 	return handoff
+}
+
+func (o *Orchestrator) resolveTargetModelContextWindow(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun) int {
+	if o.store == nil || thread == nil || thread.EnvironmentId == "" {
+		return 0
+	}
+	providers, err := o.store.ListProviderInstancesByEnv(store.RequestContextWithMaster(rctx), thread.EnvironmentId)
+	if err != nil || len(providers) == 0 {
+		return 0
+	}
+	targetDriver := thread.DriverKind
+	targetModel := thread.Model
+	if run != nil {
+		if run.DriverKind != "" {
+			targetDriver = run.DriverKind
+		}
+		if run.Model != "" {
+			targetModel = run.Model
+		}
+	}
+	return ResolveModelContextWindow(providers, thread.ProviderInstanceId, targetDriver, targetModel)
 }
 
 func (o *Orchestrator) providerSupportsSteer(rctx request.CTX, thread *model.AgentThread) bool {

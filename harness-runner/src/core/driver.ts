@@ -95,6 +95,12 @@ export interface RespondRequestParams {
 export interface UnloadThreadParams {
   readonly threadId: string;
   readonly nativeThreadId?: string;
+  readonly reason?: "explicit" | "idle_timeout";
+}
+
+export interface BackgroundWorkCheckParams {
+  readonly threadId?: string;
+  readonly nativeThreadId?: string;
 }
 
 export interface GenerateTitleParams {
@@ -154,7 +160,21 @@ export interface HarnessDriver extends CompactionDriverAdapter {
   generateTitle(params: GenerateTitleParams): Promise<string>;
   getAuthRuntimeConfig?(): DriverAuthRuntimeConfig;
   refreshAfterAuthChange?(): Promise<void>;
+  prepareForUpdate?(): Promise<void>;
   hasActiveTurns?(): boolean;
+  /**
+   * Returns true if this driver currently owns background work (such as an
+   * agent-spawned listening dev server) that would be disrupted by releasing an
+   * idle thread or stopping a long-lived harness process.
+   */
+  hasPendingBackgroundWork?(params?: BackgroundWorkCheckParams): Promise<boolean>;
+  /**
+   * Releases idle driver-level resources (e.g. stopping an idle `codex app-server`
+   * or local `opencode serve`) once zero threads remain loaded and zero turns are
+   * active. Returns true when released (or already stopped), or false if release
+   * was deferred due to concurrent activity or a running agent dev server.
+   */
+  releaseIdleSession?(): Promise<boolean>;
   beginAuthExclusive?(): (() => void) | undefined;
   shutdown(): Promise<void>;
 }

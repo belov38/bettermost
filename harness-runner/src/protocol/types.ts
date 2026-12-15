@@ -228,6 +228,7 @@ export interface TurnAttachment {
   readonly mime_type?: string;
   readonly size?: number;
   readonly path?: string;
+  readonly extracted_text_path?: string;
   readonly url?: string;
 }
 

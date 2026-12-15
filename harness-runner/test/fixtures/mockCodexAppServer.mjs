@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as readline from "node:readline";
 
 // Mock `codex` CLI supporting:
@@ -41,6 +43,12 @@ runAppServer();
 }
 
 function runAppServer() {
+if (process.env.MOCK_CODEX_PID_LOG) {
+  fs.appendFileSync(process.env.MOCK_CODEX_PID_LOG, `${process.pid}\n`, "utf8");
+}
+
+const stateFile = process.env.MOCK_CODEX_STATE_FILE;
+const delayedClose = process.env.MOCK_CODEX_DELAYED_CLOSE === "1";
 
 const rl = readline.createInterface({ input: process.stdin });
 let initialized = false;
@@ -50,7 +58,33 @@ let serverReqSeq = 0;
 
 const knownThreads = new Set();
 const persistedThreads = new Set();
+const closingThreads = new Set();
+if (stateFile && fs.existsSync(stateFile)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    if (Array.isArray(saved.knownThreads)) {
+      for (const id of saved.knownThreads) {
+        knownThreads.add(id);
+        persistedThreads.add(id);
+      }
+    }
+    if (typeof saved.threadSeq === "number") {
+      threadSeq = saved.threadSeq;
+    }
+  } catch {
+    // ignore corrupt mock state
+  }
+}
+function persistState() {
+  if (!stateFile) return;
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({ knownThreads: [...knownThreads], threadSeq }),
+    "utf8",
+  );
+}
 const threadConfigs = new Map();
+const threadModels = new Map();
 const unsubscribeCounts = new Map();
 const pendingServerRequests = new Map();
 const activeTurns = new Map();
@@ -105,13 +139,31 @@ rl.on("line", (line) => {
         });
         return;
       }
+      const version = process.env.MOCK_CODEX_VERSION || "0.99.0-mock";
       send({
         id,
         result: {
-          userAgent: "codex-app-server/0.99.0-mock (test)",
+          userAgent: `codex-app-server/${version} (test)`,
           capabilities: { experimentalApi: Boolean(params?.capabilities?.experimentalApi) },
         },
       });
+      return;
+    }
+
+    case "account/rateLimits/read": {
+      if (process.env.MOCK_CODEX_RATE_LIMIT_MODE === "exhausted") {
+        send({
+          id,
+          result: {
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 100, resetsAt: 2000100000, windowDurationMins: 300 },
+            },
+          },
+        });
+      } else {
+        send({ id, error: { code: -32600, message: "Not signed in." } });
+      }
       return;
     }
 
@@ -166,15 +218,20 @@ rl.on("line", (line) => {
       const threadId = `codex_th_${++threadSeq}`;
       knownThreads.add(threadId);
       persistedThreads.add(threadId);
+      persistState();
       if (params.config) {
         threadConfigs.set(threadId, params.config);
       } else {
         threadConfigs.delete(threadId);
       }
+      if (typeof params.model === "string" && params.model.length > 0) {
+        threadModels.set(threadId, params.model);
+      }
       send({
         id,
         result: {
           thread: { id: threadId, createdAt: 1733270000, updatedAt: 1733270000 },
+          ...(threadModels.has(threadId) ? { model: threadModels.get(threadId) } : {}),
         },
       });
       return;
@@ -195,6 +252,13 @@ rl.on("line", (line) => {
         });
         return;
       }
+      if (closingThreads.has(params.threadId)) {
+        send({
+          id,
+          error: { code: -32000, message: `thread ${params.threadId} is closing` },
+        });
+        return;
+      }
       if (!knownThreads.has(params.threadId) && !persistedThreads.has(params.threadId)) {
         send({
           id,
@@ -208,10 +272,18 @@ rl.on("line", (line) => {
       } else {
         threadConfigs.delete(params.threadId);
       }
+      const resumedModel =
+        process.env.MOCK_CODEX_RESUME_MODEL ||
+        (typeof params.model === "string" && params.model.length > 0 ? params.model : undefined) ||
+        threadModels.get(params.threadId);
+      if (resumedModel) {
+        threadModels.set(params.threadId, resumedModel);
+      }
       send({
         id,
         result: {
           thread: { id: params.threadId, createdAt: 1733270000, updatedAt: 1733270001 },
+          ...(resumedModel ? { model: resumedModel } : {}),
         },
       });
       return;
@@ -230,8 +302,21 @@ rl.on("line", (line) => {
     }
 
     case "thread/unsubscribe": {
-      knownThreads.delete(params.threadId);
       unsubscribeCounts.set(params.threadId, (unsubscribeCounts.get(params.threadId) ?? 0) + 1);
+      if (delayedClose && knownThreads.has(params.threadId)) {
+        const tid = params.threadId;
+        closingThreads.add(tid);
+        send({ id, result: { status: "unsubscribed" } });
+        setTimeout(() => {
+          closingThreads.delete(tid);
+          send({ method: "thread/closed", params: { threadId: tid } });
+        }, 50);
+        return;
+      }
+      // Real codex app-server unloads the thread from memory without deleting persisted rollouts on disk.
+      if (!stateFile) {
+        knownThreads.delete(params.threadId);
+      }
       send({ id, result: { unsubscribed: true } });
       return;
     }
@@ -267,6 +352,15 @@ rl.on("line", (line) => {
         interrupted: false,
         steers: [],
         failInterruptRpc: promptText.includes("[SCENARIO:INTERRUPT_RPC_FAIL]"),
+        steerMode: promptText.includes("[SCENARIO:STEER_RECEIPTS_RECORDED]")
+          ? "record"
+          : promptText.includes("[SCENARIO:STEER_RECEIPTS_UNREAD]")
+            ? "unread"
+            : promptText.includes("[SCENARIO:STEER_RECEIPTS_REJECT]")
+              ? "reject"
+              : promptText.includes("[SCENARIO:STEER_CRASH]")
+                ? "crash"
+                : "legacy",
       };
 
       if (promptText.includes("[SCENARIO:FAST_COMPLETE_BEFORE_RPC_RETURN]")) {
@@ -496,38 +590,133 @@ rl.on("line", (line) => {
         }
 
         if (promptText.includes("[SCENARIO:APPROVAL_AND_INPUT]")) {
-          const execRes = await sendServerRequest("execCommandApproval", {
-            conversationId: threadId,
-            callId: "call_exec_1",
-            command: ["rm", "-rf", "tmp"],
-            reason: "Clean temporary build dir",
-            cwd: params.cwd,
-          });
-          const patchRes = await sendServerRequest("applyPatchApproval", {
-            conversationId: threadId,
-            callId: "call_patch_1",
-            reason: "Update README.md",
-            fileChanges: { "README.md": { type: "update" } },
-          });
-          const inputRes = await sendServerRequest("item/tool/requestUserInput", {
-            threadId,
-            turnId,
-            itemId: "ask_1",
-            questions: [
-              {
-                id: "env",
-                question: "Target environment?",
-                options: [{ label: "staging" }, { label: "prod" }],
+          try {
+            const execRes = await sendServerRequest("execCommandApproval", {
+              conversationId: threadId,
+              callId: "call_exec_1",
+              command: ["rm", "-rf", "tmp"],
+              reason: "Clean temporary build dir",
+              cwd: params.cwd,
+            });
+            if (state.interrupted) return;
+            const patchRes = await sendServerRequest("applyPatchApproval", {
+              conversationId: threadId,
+              callId: "call_patch_1",
+              reason: "Update README.md",
+              fileChanges: { "README.md": { type: "update" } },
+            });
+            if (state.interrupted) return;
+            const inputRes = await sendServerRequest("item/tool/requestUserInput", {
+              threadId,
+              turnId,
+              itemId: "ask_1",
+              questions: [
+                {
+                  id: "env",
+                  question: "Target environment?",
+                  options: [{ label: "staging" }, { label: "prod" }],
+                },
+              ],
+            });
+            if (state.interrupted) return;
+            send({
+              method: "item/agentMessage/delta",
+              params: {
+                threadId,
+                turnId,
+                itemId: "msg_2",
+                delta: `decision=${JSON.stringify(execRes.decision)} patch=${JSON.stringify(patchRes.decision)} answers=${JSON.stringify(inputRes.answers)}`,
               },
-            ],
+            });
+            send({
+              method: "turn/completed",
+              params: { threadId, turn: { id: turnId, status: "completed" } },
+            });
+            activeTurns.delete(turnId);
+          } catch {
+            // Turn was interrupted or client rejected the pending approval/input request.
+          }
+          return;
+        }
+
+        if (
+          promptText.includes("[SCENARIO:STEER_AND_INTERRUPT]") ||
+          promptText.includes("[SCENARIO:STEER_RECEIPTS_UNREAD]") ||
+          promptText.includes("[SCENARIO:STEER_RECEIPTS_RECORDED]") ||
+          promptText.includes("[SCENARIO:STEER_RECEIPTS_REJECT]") ||
+          promptText.includes("[SCENARIO:STEER_CRASH]")
+        ) {
+          // Stay active until steered/interrupted/crashed
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:ECHO_WITH_RECEIPT]")) {
+          if (params.clientUserMessageId) {
+            send({
+              method: "item/started",
+              params: {
+                threadId,
+                turnId,
+                item: {
+                  id: `um_prompt_${turnId}`,
+                  type: "userMessage",
+                  clientId: params.clientUserMessageId,
+                },
+              },
+            });
+          }
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_echo_rcpt", delta: `PROMPT:${promptText}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:PHASELESS_REPLIES]")) {
+          // Non-OpenAI models emit agentMessage items without a `phase` field.
+          send({
+            method: "item/started",
+            params: { threadId, turnId, item: { id: "a", type: "agentMessage" } },
           });
           send({
             method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "a", delta: "Checking the files" },
+          });
+          send({
+            method: "item/completed",
             params: {
               threadId,
               turnId,
-              itemId: "msg_2",
-              delta: `decision=${JSON.stringify(execRes.decision)} patch=${JSON.stringify(patchRes.decision)} answers=${JSON.stringify(inputRes.answers)}`,
+              item: { id: "a", type: "agentMessage", text: "Checking the files" },
+            },
+          });
+          send({
+            method: "item/started",
+            params: { threadId, turnId, item: { id: "b", type: "agentMessage" } },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "b", delta: "Here is the long answer" },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "b", type: "agentMessage", text: "Here is the long answer" },
+            },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "c", type: "agentMessage", text: "Checking the files" },
             },
           });
           send({
@@ -538,8 +727,281 @@ rl.on("line", (line) => {
           return;
         }
 
-        if (promptText.includes("[SCENARIO:STEER_AND_INTERRUPT]")) {
-          // Stay active until steered/interrupted
+        if (promptText.includes("[SCENARIO:FINAL_ANSWER_RETRY_DEDUP]")) {
+          // First tagged final_answer streams and completes.
+          send({
+            method: "item/started",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f1", type: "agentMessage", phase: "final_answer" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "f1", delta: "Done." },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f1", type: "agentMessage", phase: "final_answer", text: "Done." },
+            },
+          });
+          // Duplicate tagged final_answer retry must be suppressed.
+          send({
+            method: "item/started",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f2", type: "agentMessage", phase: "final_answer" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "f2", delta: "Done." },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f2", type: "agentMessage", phase: "final_answer", text: "Done." },
+            },
+          });
+          // Distinct tagged final_answer must be kept and flushed on completion.
+          send({
+            method: "item/started",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f3", type: "agentMessage", phase: "final_answer" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "f3", delta: "Updated." },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "f3", type: "agentMessage", phase: "final_answer", text: "Updated." },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        const stalledMatch = /\[SCENARIO:STALLED_429:([a-z-]+)\]/.exec(promptText);
+        if (stalledMatch) {
+          const variant = stalledMatch[1];
+          if (variant === "expired-snapshot") {
+            send({
+              method: "account/rateLimits/updated",
+              params: {
+                rateLimits: {
+                  limitId: "codex",
+                  primary: { usedPercent: 100, resetsAt: 300, windowDurationMins: 300 },
+                },
+              },
+            });
+          }
+          const code =
+            variant === "retry-exhaustion"
+              ? "responseTooManyFailedAttempts"
+              : "responseStreamDisconnected";
+          const details =
+            variant === "quota-message"
+              ? "You’ve hit your usage limit. Try again later."
+              : "exceeded retry limit, last status: 429 Too Many Requests";
+          send({
+            method: "error",
+            params: {
+              threadId,
+              turnId,
+              willRetry: true,
+              error: {
+                message: "Reconnecting... 1/5",
+                additionalDetails: details,
+                codexErrorInfo: { [code]: { httpStatusCode: 429 } },
+              },
+            },
+          });
+          // Stay stalled until the driver's retry watchdog interrupts and fails the turn.
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:LATE_USAGE_DEDUP]")) {
+          // Restored previous turn seeds baseline.
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId: "prev_turn",
+              tokenUsage: {
+                total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+                last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          // Current turn response 1 -> delta (40, 20, 5)
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId,
+              tokenUsage: {
+                total: { inputTokens: 140, cachedInputTokens: 60, outputTokens: 25, reasoningOutputTokens: 0 },
+                last: { inputTokens: 30, cachedInputTokens: 15, outputTokens: 4, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          // Late duplicate snapshot from previous turn (regressed total) MUST NOT reset baseline!
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId: "prev_turn",
+              tokenUsage: {
+                total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+                last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          // Current turn response 2 -> delta (30, 15, 4); total for turn = (70, 35, 9)
+          send({
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId,
+              turnId,
+              tokenUsage: {
+                total: { inputTokens: 170, cachedInputTokens: 75, outputTokens: 29, reasoningOutputTokens: 0 },
+                last: { inputTokens: 30, cachedInputTokens: 15, outputTokens: 4, reasoningOutputTokens: 0 },
+              },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:HOOK_WARNING_ANSI]")) {
+          send({
+            method: "hook/completed",
+            params: {
+              threadId,
+              turnId,
+              run: {
+                id: "stop:0:/home/me/.codex/hooks.json",
+                eventName: "stop",
+                source: "user",
+                status: "completed",
+                entries: [
+                  {
+                    kind: "warning",
+                    text: "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b[1mmain*\u001b[0m +25 -1 ?3",
+                  },
+                ],
+              },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:MODEL_SETTINGS_UPDATE]")) {
+          send({
+            method: "thread/settings/updated",
+            params: {
+              threadId,
+              threadSettings: { model: "gpt-6-luna", effort: "medium" },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_m1", delta: `TURN_MODEL:${params.model || "NONE"}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:ECHO_TURN_MODEL]")) {
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_m2", delta: `TURN_MODEL:${params.model || "NONE"}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (
+          promptText.includes("[SCENARIO:SPAWN_DEV_SERVER]") ||
+          promptText.includes("[SCENARIO:SPAWN_DETACHED_DEV_SERVER]")
+        ) {
+          const isDetached = promptText.includes("[SCENARIO:SPAWN_DETACHED_DEV_SERVER]");
+          const devScript = [
+            "const net = require('node:net');",
+            "const srv = net.createServer();",
+            "srv.listen(0, '127.0.0.1', () => {",
+            "  process.stdout.write(JSON.stringify({ pid: process.pid, port: srv.address().port }) + '\\n');",
+            "});",
+            "setInterval(() => {}, 60_000);",
+          ].join(" ");
+          const devChild = spawn(process.execPath, ["-e", devScript], {
+            detached: isDetached,
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          const info = await new Promise((resolve, reject) => {
+            let buf = "";
+            devChild.stdout.setEncoding("utf8");
+            devChild.stdout.on("data", (chunk) => {
+              buf += chunk;
+              const nl = buf.indexOf("\n");
+              if (nl !== -1) {
+                resolve(JSON.parse(buf.slice(0, nl)));
+              }
+            });
+            devChild.once("error", reject);
+          });
+          if (isDetached) {
+            devChild.unref();
+          }
+          send({
+            method: "item/agentMessage/delta",
+            params: {
+              threadId,
+              turnId,
+              itemId: "msg_dev",
+              delta: `DEV_SERVER:${JSON.stringify(info)}`,
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
           return;
         }
 
@@ -563,8 +1025,37 @@ rl.on("line", (line) => {
         send({ id, error: { code: -32000, message: "Turn not active" } });
         return;
       }
+      if (state.steerMode === "reject") {
+        send({ id, error: { code: -32000, message: "Steer rejected" } });
+        return;
+      }
       const steeredText = params.input?.[0]?.text || "";
       state.steers.push(steeredText);
+      if (state.steerMode === "record") {
+        send({
+          method: "item/started",
+          params: {
+            threadId: state.threadId,
+            turnId: state.turnId,
+            item: {
+              id: `um_steer_${state.steers.length}`,
+              type: "userMessage",
+              clientId: params.clientUserMessageId,
+            },
+          },
+        });
+        send({ id, result: { ok: true } });
+        return;
+      }
+      if (state.steerMode === "unread") {
+        send({ id, result: { ok: true } });
+        return;
+      }
+      if (state.steerMode === "crash") {
+        send({ id, result: { ok: true } });
+        setTimeout(() => process.exit(1), 20);
+        return;
+      }
       send({ id, result: { ok: true } });
       send({
         method: "item/agentMessage/delta",

@@ -1,0 +1,28 @@
+{{- if and .Values.agents.enabled .Values.agents.extraConfigMaps }}
+{{- range $name, $cm := .Values.agents.extraConfigMaps }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Values.agents.runnersNamespace }}
+  labels:
+    {{- include "bettermost.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: agent-runner-config
+    {{- with $cm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $cm.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- with $cm.data }}
+data:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $cm.binaryData }}
+binaryData:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}

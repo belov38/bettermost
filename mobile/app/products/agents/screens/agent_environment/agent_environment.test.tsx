@@ -19,6 +19,7 @@ import {
     unarchiveHarnessThread,
     wakeHarnessEnvironment,
 } from '@agents/actions/remote/harness';
+import {goToAgentEnvironment} from '@agents/screens/navigation';
 import harnessStore from '@agents/store/harness_store';
 import {fireEvent, renderWithIntlAndTheme} from '@test/intl-test-helper';
 
@@ -36,6 +37,7 @@ jest.mock('@hooks/android_back_handler', () => jest.fn());
 
 jest.mock('@screens/navigation', () => ({
     navigateBack: jest.fn(),
+    navigateToScreen: jest.fn(),
 }));
 
 jest.mock('@actions/remote/thread', () => ({
@@ -324,5 +326,44 @@ describe('AgentEnvironmentScreen', () => {
             fireEvent.press(getByTestId('agent_environment.thread.th-archived.archive_toggle'));
         });
         expect(unarchiveHarnessThread).toHaveBeenCalledWith(SERVER_URL, 'th-archived');
+    });
+
+    it('opens directly on the Providers tab when navigated with tab=providers', async () => {
+        goToAgentEnvironment({tab: 'providers'});
+
+        const {getByText} = renderWithIntlAndTheme(
+            <AgentEnvironmentScreen isHarnessEnabled={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByText('Codex CLI')).toBeTruthy();
+        });
+    });
+
+    it('shows Connect a provider CTA on Threads tab when no providers are eligible', async () => {
+        const unauthProvider: AgentProviderInstance = {
+            ...sampleProvider,
+            id: 'prov-unauth',
+            auth_status: 'unauthenticated',
+        };
+        jest.mocked(fetchHarnessProviders).mockImplementation(async () => {
+            harnessStore.setProviders(SERVER_URL, [unauthProvider]);
+            return {data: [unauthProvider]};
+        });
+
+        const {getByTestId, queryByTestId, getByText} = renderWithIntlAndTheme(
+            <AgentEnvironmentScreen isHarnessEnabled={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agent_environment.tab.threads')).toBeTruthy();
+        });
+
+        fireEvent.press(getByTestId('agent_environment.tab.threads'));
+        expect(getByTestId('agent_environment.threads.connect_provider_cta')).toBeTruthy();
+        expect(queryByTestId('agent_environment.threads.driver.codex')).toBeNull();
+
+        fireEvent.press(getByTestId('agent_environment.threads.connect_provider_button'));
+        expect(getByText('Codex CLI')).toBeTruthy();
     });
 });

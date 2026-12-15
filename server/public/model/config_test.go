@@ -5538,6 +5538,7 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 	require.Equal(t, "4Gi", *c.HarnessSettings.DockerMemoryLimit)
 	require.Equal(t, string(AgentDriverCodex), *c.HarnessSettings.DefaultDriver)
 	require.Equal(t, "pinned", *c.HarnessSettings.AntigravityCliChannel)
+	require.False(t, *c.HarnessSettings.AutoUpdateProviders)
 	require.Equal(t, string(AgentRuntimeModeFullAccess), *c.HarnessSettings.DefaultRuntimeMode)
 	require.Equal(t, AgentEnvDefaultIdleSuspendMinutes, *c.HarnessSettings.DefaultIdleSuspendMinutes)
 	require.Equal(t, 90, *c.HarnessSettings.RunnerHeartbeatTimeoutSeconds)
@@ -5657,6 +5658,50 @@ func TestHarnessSettingsIsValid(t *testing.T) {
 			},
 			expectError: true,
 			errorId:     "model.config.is_valid.harness.k8s.workspace_size_gi.app_error",
+		},
+		{
+			name: "k8s enabled with valid extra read-only mounts and extra path",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.K8s.Enable = new(true)
+				s.K8s.ExtraReadOnlyMounts = []HarnessK8sReadOnlyMount{
+					{
+						Name:          "shared-skills",
+						Source:        HarnessK8sMountSourceConfigMap,
+						ConfigMapName: "bettermost-shared-skills",
+						MountPath:     "/etc/codex/skills/company",
+					},
+				}
+				s.K8s.ExtraPATH = new("/opt/shared/bin")
+			},
+			expectError: false,
+		},
+		{
+			name: "k8s enabled with invalid extra read-only mount",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.K8s.Enable = new(true)
+				s.K8s.ExtraReadOnlyMounts = []HarnessK8sReadOnlyMount{
+					{
+						Name:          "bad-mount",
+						Source:        HarnessK8sMountSourceConfigMap,
+						ConfigMapName: "cm",
+						MountPath:     "/workspace/evil",
+					},
+				}
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.k8s.extra_read_only_mounts.app_error",
+		},
+		{
+			name: "k8s enabled with invalid extra path",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.K8s.Enable = new(true)
+				s.K8s.ExtraPATH = new("/workspace/bin")
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.k8s.extra_path.app_error",
 		},
 		{
 			name: "invalid provisioner mode",

@@ -3232,6 +3232,7 @@ type HarnessSettings struct {
 	DockerMemoryLimit             *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultDriver                 *string                   `access:"manage_system_write,cloud_restrictable"`
 	AntigravityCliChannel         *string                   `access:"manage_system_write,cloud_restrictable"`
+	AutoUpdateProviders           *bool                     `access:"manage_system_write,cloud_restrictable"`
 	DefaultRuntimeMode            *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultIdleSuspendMinutes     *int                      `access:"manage_system_write,cloud_restrictable"`
 	RunnerWSEndpointURL           *string                   `access:"manage_system_write,cloud_restrictable"`
@@ -3259,8 +3260,10 @@ type HarnessK8sSettings struct {
 	CPULimit             *string `access:"manage_system_write,cloud_restrictable"`
 	MemoryRequest        *string `access:"manage_system_write,cloud_restrictable"`
 	MemoryLimit          *string `access:"manage_system_write,cloud_restrictable"`
-	KubeconfigPath       *string `access:"manage_system_write,cloud_restrictable"`
-	NetworkPolicyEnabled *bool   `access:"manage_system_write,cloud_restrictable"`
+	KubeconfigPath       *string                   `access:"manage_system_write,cloud_restrictable"`
+	NetworkPolicyEnabled *bool                     `access:"manage_system_write,cloud_restrictable"`
+	ExtraReadOnlyMounts  []HarnessK8sReadOnlyMount `access:"manage_system_write,cloud_restrictable"`
+	ExtraPATH            *string                   `access:"manage_system_write,cloud_restrictable"`
 }
 
 // HarnessTailscaleSettings configures optional Tailscale (tsnet) connectivity for runners.
@@ -3309,6 +3312,9 @@ func (s *HarnessSettings) SetDefaults() {
 	}
 	if s.AntigravityCliChannel == nil {
 		s.AntigravityCliChannel = new(AntigravityCliChannelPinned)
+	}
+	if s.AutoUpdateProviders == nil {
+		s.AutoUpdateProviders = new(false)
 	}
 	if s.DefaultRuntimeMode == nil {
 		s.DefaultRuntimeMode = new(string(AgentRuntimeModeFullAccess))
@@ -3389,6 +3395,12 @@ func (s *HarnessK8sSettings) SetDefaults() {
 	}
 	if s.NetworkPolicyEnabled == nil {
 		s.NetworkPolicyEnabled = new(true)
+	}
+	if s.ExtraReadOnlyMounts == nil {
+		s.ExtraReadOnlyMounts = []HarnessK8sReadOnlyMount{}
+	}
+	if s.ExtraPATH == nil {
+		s.ExtraPATH = new("")
 	}
 }
 
@@ -5960,7 +5972,9 @@ func (s *HarnessSettings) isValid() *AppError {
 		}
 	}
 
-	if s.K8s != nil && s.K8s.Enable != nil && *s.K8s.Enable {
+	k8sEnabled := (s.K8s != nil && s.K8s.Enable != nil && *s.K8s.Enable) ||
+		(s.ProvisionerMode != nil && AgentProvisionerKind(strings.TrimSpace(*s.ProvisionerMode)) == AgentProvisionerK8s)
+	if s.K8s != nil && k8sEnabled {
 		if s.K8s.Namespace == nil || *s.K8s.Namespace == "" {
 			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.namespace.app_error", nil, "", http.StatusBadRequest)
 		}
@@ -5969,6 +5983,14 @@ func (s *HarnessSettings) isValid() *AppError {
 		}
 		if s.K8s.WorkspaceSizeGi == nil || *s.K8s.WorkspaceSizeGi < 1 {
 			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.workspace_size_gi.app_error", nil, "", http.StatusBadRequest)
+		}
+		if _, err := ValidateHarnessK8sReadOnlyMounts(s.K8s.ExtraReadOnlyMounts); err != nil {
+			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.extra_read_only_mounts.app_error", nil, err.Error(), http.StatusBadRequest)
+		}
+		if s.K8s.ExtraPATH != nil {
+			if _, err := ValidateHarnessK8sExtraPATH(*s.K8s.ExtraPATH); err != nil {
+				return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.extra_path.app_error", nil, err.Error(), http.StatusBadRequest)
+			}
 		}
 	}
 

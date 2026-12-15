@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 
@@ -50,6 +51,32 @@ if (process.env.MOCK_OPENCODE_PID_LOG) {
 let sessionCounter = 0;
 let msgCounter = 0;
 const sessions = new Map();
+const stateFile = process.env.MOCK_OPENCODE_STATE_FILE;
+if (stateFile && fs.existsSync(stateFile)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    if (typeof saved.sessionCounter === "number") {
+      sessionCounter = saved.sessionCounter;
+    }
+    if (Array.isArray(saved.sessions)) {
+      for (const s of saved.sessions) {
+        if (s && typeof s.id === "string") {
+          sessions.set(s.id, s);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt state
+  }
+}
+function persistSessions() {
+  if (!stateFile) return;
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({ sessionCounter, sessions: [...sessions.values()] }),
+    "utf8",
+  );
+}
 const sessionStatuses = new Map(); // sessionId -> { type: "busy" | "idle" | "retry" }
 const sessionMessages = new Map(); // sessionId -> array of { info, parts }
 const sseClients = new Set(); // { res, directory, isGlobal }
@@ -541,6 +568,50 @@ async function runScenario(sessionId, body) {
     return;
   }
 
+  if (prompt.includes("[SCENARIO:SPAWN_DEV_SERVER]")) {
+    const devScript = [
+      "const net = require('node:net');",
+      "const srv = net.createServer();",
+      "srv.listen(0, '127.0.0.1', () => {",
+      "  process.stdout.write(JSON.stringify({ pid: process.pid, port: srv.address().port }) + '\\n');",
+      "});",
+      "setInterval(() => {}, 60_000);",
+    ].join(" ");
+    const devChild = spawn(process.execPath, ["-e", devScript], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const info = await new Promise((resolve, reject) => {
+      let buf = "";
+      devChild.stdout.setEncoding("utf8");
+      devChild.stdout.on("data", (chunk) => {
+        buf += chunk;
+        const nl = buf.indexOf("\n");
+        if (nl !== -1) {
+          resolve(JSON.parse(buf.slice(0, nl)));
+        }
+      });
+      devChild.once("error", reject);
+    });
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: `part_text_${asstMsgId}`,
+            sessionID: sessionId,
+            messageID: asstMsgId,
+            type: "text",
+            text: `DEV_SERVER:${JSON.stringify(info)}`,
+          },
+        },
+      },
+      dir,
+    );
+    sessionStatuses.set(sessionId, { type: "idle" });
+    broadcast({ type: "session.status", properties: { sessionID: sessionId, status: { type: "idle" } } }, dir);
+    return;
+  }
+
   // Default echo scenario — also echoes current session permission policy & directory!
   const modeNote = body.agent ? ` AGENT=${body.agent}` : "";
   const modelNote = body.model ? ` MODEL=${body.model.providerID}/${body.model.modelID}` : "";
@@ -700,6 +771,7 @@ const server = http.createServer(async (req, res) => {
     const sess = { id, directory: dir, permission: body.permission };
     sessions.set(id, sess);
     sessionStatuses.set(id, { type: "idle" });
+    persistSessions();
     sendJson(res, 200, sess);
     return;
   }

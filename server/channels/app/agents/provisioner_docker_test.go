@@ -575,6 +575,7 @@ func TestDockerProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 	envList, _ := prov.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
 	assert.Contains(t, envList, "BM_ANTIGRAVITY_CLI_CHANNEL=latest")
 	assert.Contains(t, envList, "BM_BACKGROUND_COMPACTION_ENABLED=false")
+	assert.Contains(t, envList, "BM_AUTO_UPDATE_PROVIDERS=false")
 
 	hs.EnableBackgroundCompaction = new(true)
 	cfgEnabled := DockerProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
@@ -583,6 +584,66 @@ func TestDockerProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 	require.NoError(t, err)
 	envListEnabled, _ := provEnabled.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
 	assert.Contains(t, envListEnabled, "BM_BACKGROUND_COMPACTION_ENABLED=true")
+}
+
+func TestDockerProvisioner_AutoUpdateProvidersEnv(t *testing.T) {
+	hs := model.HarnessSettings{}
+	hs.SetDefaults()
+	assert.False(t, DockerProvisionerConfigFromModel(hs, "https://chat.example.com", nil).AutoUpdateProviders)
+
+	hs.AutoUpdateProviders = new(true)
+	cfg := DockerProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.True(t, cfg.AutoUpdateProviders)
+
+	prov, err := NewDockerProvisioner(cfg)
+	require.NoError(t, err)
+	envList, _ := prov.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
+	assert.Contains(t, envList, "BM_AUTO_UPDATE_PROVIDERS=true")
+}
+
+func TestDockerProvisioner_EnsureRunning_ReconcilesAutoUpdatePolicyOnStoppedContainer(t *testing.T) {
+	daemon := newFakeDockerDaemon()
+	srv := httptest.NewServer(daemon)
+	t.Cleanup(srv.Close)
+
+	makeProv := func(autoUpdate bool) *DockerProvisioner {
+		prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+			BaseURL:             srv.URL,
+			HTTPClient:          srv.Client(),
+			RunnerImage:         "same-image",
+			RunnerServerURL:     "https://chat.example.com",
+			AutoUpdateProviders: autoUpdate,
+		})
+		require.NoError(t, err)
+		return prov
+	}
+
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerDocker,
+		WorkspaceRoot:   "/workspace",
+	}
+	ctx := context.Background()
+	oldProv := makeProv(false)
+	require.NoError(t, oldProv.EnsureEnvironment(ctx, env, "tok-policy-123"))
+	_, err := oldProv.SyncSecrets(ctx, env, map[string]string{"FOO": "bar"}, nil)
+	require.NoError(t, err)
+	require.NoError(t, oldProv.Suspend(ctx, env))
+
+	// Same image, AutoUpdateProviders toggled false -> true: stopped container must be recreated.
+	newProv := makeProv(true)
+	require.NoError(t, newProv.EnsureRunning(ctx, env))
+
+	name := "bettermost-agent-" + strings.ToLower(env.OwnerUserId)
+	daemon.mu.Lock()
+	ctr := daemon.containers[name]
+	daemon.mu.Unlock()
+	require.NotNil(t, ctr)
+	assert.True(t, ctr.running)
+	assert.Contains(t, ctr.req.Env, "BM_AUTO_UPDATE_PROVIDERS=true")
+	assert.Contains(t, ctr.req.Env, "BETTERMOST_RUNNER_TOKEN=tok-policy-123")
+	assert.Contains(t, ctr.req.Env, "FOO=bar")
 }
 
 func newImageSwapDockerFixture(t *testing.T, running bool) (*fakeDockerDaemon, *DockerProvisioner, *model.AgentEnvironment, string) {
@@ -768,4 +829,19 @@ func TestDockerProvisioner_EnsureRunning_DoesNotRecreateRunningContainer(t *test
 		assert.False(t, strings.Contains(c, "/containers/create"), "unexpected %s", c)
 	}
 	assert.Equal(t, "old", daemon.containers[name].req.Image)
+}
+
+func TestDockerProvisioner_Wake_HardRecreateRecreatesRunningContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+
+	require.NoError(t, prov.Wake(context.Background(), env, WithHardRecreate()))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	c := daemon.containers[name]
+	require.NotNil(t, c)
+	assert.Equal(t, "new", c.req.Image)
+	assert.True(t, c.running)
+	_, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
+	assert.Equal(t, "bar", secrets["FOO"])
 }
