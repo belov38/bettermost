@@ -4,6 +4,10 @@ import * as net from "node:net";
 import * as path from "node:path";
 
 import type { TurnAttachment } from "../protocol/types.js";
+import {
+  extractDocumentTextToSidecar,
+  type DocumentTextExtractOptions,
+} from "./documentText.js";
 import { resolveWorkspaceCwd } from "./workspace.js";
 
 export const DEFAULT_MAX_ATTACHMENT_FILE_BYTES = 25 * 1024 * 1024; // 25 MiB
@@ -29,6 +33,7 @@ export interface MaterializedAttachment {
   readonly mimeType: string;
   readonly size: number;
   readonly localPath: string;
+  readonly extractedTextPath?: string;
 }
 
 export interface MaterializeTurnAttachmentsResult {
@@ -53,6 +58,16 @@ export interface MaterializeTurnAttachmentsOptions {
   readonly maxTotalTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
+  readonly extractDocuments?: boolean;
+  readonly documentExtractor?: (
+    localPath: string,
+    options?: DocumentTextExtractOptions,
+  ) => Promise<string | undefined>;
+  readonly log?: (
+    level: "info" | "warn" | "error",
+    message: string,
+    meta?: Record<string, unknown>,
+  ) => void;
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -384,12 +399,36 @@ export async function materializeTurnAttachments(
           resp.headers.get("content-type")?.split(";")[0]?.trim() ||
           "application/octet-stream";
 
+        let extractedTextPath: string | undefined;
+        if (options.extractDocuments !== false) {
+          const extractor = options.documentExtractor ?? extractDocumentTextToSidecar;
+          try {
+            const candidate = await extractor(localPath, {
+              ...(options.signal ? { signal: options.signal } : {}),
+              knownSecrets: [options.scopedRunToken],
+              ...(options.log ? { log: options.log } : {}),
+            });
+            if (candidate && isWithinDir(runDir, candidate)) {
+              extractedTextPath = candidate;
+            }
+          } catch (err) {
+            if (options.signal?.aborted) {
+              throw new AttachmentError("Attachment download aborted");
+            }
+            options.log?.("warn", "Document text extraction skipped after error", {
+              fileId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+
         materialized.push({
           fileId,
           name: safeName,
           mimeType,
           size: written,
           localPath,
+          ...(extractedTextPath ? { extractedTextPath } : {}),
         });
       } finally {
         clearTimeout(headerTimer);
@@ -411,9 +450,10 @@ export function formatAttachedFilesPromptBlock(
   if (files.length === 0) {
     return "";
   }
-  const lines = files.map(
-    (f) => `- ${f.name} (${f.mimeType}, ${f.size} bytes): ${f.localPath}`,
-  );
+  const lines = files.map((f) => {
+    const extracted = f.extractedTextPath ? ` (text extracted to: ${f.extractedTextPath})` : "";
+    return `- ${f.name} (${f.mimeType}, ${f.size} bytes): ${f.localPath}${extracted}`;
+  });
   return `<attached_files>\n${lines.join("\n")}\n</attached_files>`;
 }
 

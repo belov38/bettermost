@@ -314,6 +314,7 @@ export class SessionManager {
             allowInsecureHttp: this.allowInsecureHttp,
             signal: combinedSignal,
             ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+            ...(this.log ? { log: this.log } : {}),
           });
           this.pendingMaterializations.add(matPromise);
           try {
@@ -329,6 +330,7 @@ export class SessionManager {
               mime_type: f.mimeType,
               size: f.size,
               path: f.localPath,
+              ...(f.extractedTextPath ? { extracted_text_path: f.extractedTextPath } : {}),
             }));
           } catch (err) {
             const abortedInterrupt = this.consumePendingInterrupt(runEntry);

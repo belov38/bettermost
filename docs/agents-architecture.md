@@ -674,7 +674,7 @@ All endpoints require an authenticated user session and enforce `schedule.UserId
 ### 7.3 Protocol & Capabilities
 
 - `AntigravityDriver` communicates with `agy acp --gemini-dir <GEMINI_HOME> --app-data-dir antigravity-acp` over stdio JSON-RPC using `@agentclientprotocol/sdk` (ACP v1), with non-JSON stdout prelude filtering and `AGY_ACP_FORCE_FILE_STORAGE=1` + `SSH_CONNECTION` so credentials stay isolated inside the workspace rather than falling back to an OS keychain.
-- Supported capabilities: streaming text (`agent_message_chunk`), reasoning summaries (`agent_thought_chunk` + `reasoning.done`), tool/command/file-diff items (`tool_call` / `tool_call_update`), plans (`plan`), interactive approvals (`session/request_permission` matched by option `kind`, auto-approved in `full-access`), mid-turn steering (`session/prompt`), interruption (`session/cancel`), and thread resume (`session/load`). Plan mode, attachments, Gemini Enterprise, and Vertex ADC are out of scope for v1.
+- Supported capabilities: streaming text (`agent_message_chunk`), reasoning summaries (`agent_thought_chunk` + `reasoning.done`), tool/command/file-diff items (`tool_call` / `tool_call_update`), plans (`plan`), interactive approvals (`session/request_permission` matched by option `kind`, auto-approved in `full-access`), mid-turn steering (`session/prompt`), interruption (`session/cancel`), thread resume (`session/load`), and multimodal/document attachments (native ACP image/audio/resource blocks when advertised by `promptCapabilities`, with workspace path and extracted-text sidecar fallback). Plan mode, Gemini Enterprise, and Vertex ADC remain out of scope for v1.
 
 ### 7.4 Authentication Methods & Terms-of-Service Boundary
 
