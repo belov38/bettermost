@@ -25,80 +25,87 @@ Bettermost is an independent, 100% open-source fork of [Mattermost](https://gith
 
 ## Highlights
 
-- **Native AI Agents (`harness-runner/`):** Run **Codex**, **Claude Code**, **OpenCode**, and **Google Antigravity** directly inside DMs, `@mention` channel threads, and scheduled jobs. Each user gets an isolated Kubernetes `StatefulSet` (with optional `gVisor` / Kata) or Docker container with automatic `0 ↔ 1` idle suspend and leaderless cross-pod routing. See [`docs/agents-architecture.md`](docs/agents-architecture.md).
-- **Messaging, Voice Messages & Calls v2:** Real-time channels, threads, messenger-style voice messages with waveform playback, interactive HTML widgets, and prepackaged Calls v2 (voice, video, screen sharing) powered by LiveKit.
-- **Leaderless PostgreSQL-Only HA:** Stateless server pods with stdout-only logging and multi-replica clustering over PostgreSQL 18 `LISTEN/NOTIFY` — no Redis or gossip ports required.
-- **Portable Deployment:** Ready-to-run [Docker Compose](deploy/docker/README.md) for single-node setups and a cloud-agnostic [Kubernetes Helm chart](deploy/charts/bettermost/README.md) with built-in `versitygw` S3 (or AWS S3 / R2 / GCS) and built-in or external LiveKit.
-- **Built-In OIDC SSO & QR Onboarding:** OpenID Connect SSO (Keycloak, Google, Microsoft Entra ID, GitLab), reusable server & team invite QR codes, and workstation-to-mobile QR sign-in with an in-app QR scanner — with no commercial license gates.
-- **Privacy First:** Zero default telemetry, crash reporting, or external update pings. Optional mobile push notifications via `https://push.bettermost.org` in ID-Only (`id_loaded`) mode — or self-host `push-proxy/` (APNs, FCM, opt-in RuStore Push & Huawei Push Kit).
+- **AI agents in chat** — Work with Codex, Claude Code, OpenCode, or Google Antigravity in direct messages and channel threads. Mention an agent, steer an active run, review tool requests, or schedule recurring work. Each user gets an [isolated workspace](docs/agents-architecture.md) in Docker or Kubernetes that can suspend when idle.
+- **Messaging and calls** — Share files, play voice messages with waveforms, and interact with HTML widgets in threads. Connect the bundled Calls v2 plugin to [LiveKit](plugins/calls/deploy/compose/README.md) for voice, video, and screen sharing.
+- **PostgreSQL clustering** — Server replicas coordinate over PostgreSQL 18+ with `LISTEN/NOTIFY`. The [Helm chart](deploy/charts/bettermost/README.md) supports a built-in S3 file store or external object storage.
+- **Sign-in and onboarding** — Enable single sign-on with OpenID Connect, share server or team invite QR codes, or scan a single-use sign-in code from a signed-in workstation.
+- **Privacy** — Diagnostics and crash reporting are off by default. You choose the push relay and which AI providers receive prompts and attachments. See the [privacy policy](https://bettermost.org/privacy).
+
+**Added to `main` after v0.3.1** — The runner can extract text from documents, send media to compatible models, and optionally compact long conversations in the background for Codex, Claude Code, and OpenCode 1.x. Admins can configure additional agents through a local ACP Registry manifest. On Kubernetes they can [mount shared tools and skills read-only](deploy/charts/bettermost/README.md#ai-agents). These changes require matching server and runner builds.
 
 ## Quick Start
 
 ### Docker Compose (Single Node)
 
-Runs `ghcr.io/belov38/bettermost` (server, web client, and prepackaged Calls v2 plugin; `linux/amd64` + `linux/arm64`) alongside PostgreSQL 18:
+For a fresh install, these commands generate a database password with OpenSSL and start PostgreSQL 18 and the latest stable Bettermost server. The server includes the web client and Calls v2 plugin.
 
 ```sh
 git clone --depth 1 https://github.com/belov38/bettermost.git
 cd bettermost/deploy/docker
-cp .env.example .env   # set POSTGRES_PASSWORD and BETTERMOST_SITE_URL
-docker compose up -d
+(umask 077 && set -C && printf 'POSTGRES_PASSWORD=%s\nBETTERMOST_IMAGE_TAG=latest\n' \
+  "$(openssl rand -hex 24)" > .env)
+docker compose up -d --pull always
 ```
 
-See [`deploy/docker/README.md`](deploy/docker/README.md) for reverse proxy settings, push relay configuration, LiveKit Calls, and single-host Docker AI Agents.
+Open [localhost:8065](http://localhost:8065) and create the first administrator account. Keep the generated `.env` for subsequent starts. To use a public domain, set `BETTERMOST_SITE_URL` and configure a [reverse proxy](deploy/docker/README.md#reverse-proxy--websockets).
+
+Compose uses `https://push.bettermost.org` by default. Set `BETTERMOST_SEND_PUSH=false` in `.env` to disable it, or set `BETTERMOST_PUSH_SERVER` to your own relay. The default `id_loaded` setting falls back to generic notifications in this build. They omit the message body but can include sender and channel names.
+
+Calls require a LiveKit server. AI agents require a [runner and provisioner](docs/agents-architecture.md#62-docker-provisioner-provisionermode-docker). The [Compose guide](deploy/docker/README.md) covers both.
 
 ### Kubernetes Helm Chart (Single Pod or HA)
 
-Deploy stateless server pods against any PostgreSQL 18+ database with a built-in `versitygw` S3 file store (or external S3) and optional built-in/external LiveKit & AI Agents:
+Use an existing PostgreSQL 18+ database and a cluster with a default StorageClass. Replace the example connection string with a direct or session-pooled connection to the primary.
 
 ```sh
+git clone --depth 1 https://github.com/belov38/bettermost.git
+cd bettermost
 kubectl create namespace chat
 kubectl -n chat create secret generic bettermost-db \
   --from-literal=uri='postgres://mmuser:PASSWORD@postgres.example.internal:5432/bettermost?sslmode=require'
 
-helm install chat deploy/charts/bettermost -n chat \
+helm install chat deploy/charts/bettermost -n chat --wait \
   --set database.existingSecret=bettermost-db \
-  --set siteUrl=https://chat.example.com
+  --set image.tag=latest \
+  --set siteUrl=http://localhost:8065
+kubectl -n chat port-forward svc/chat-bettermost-server 8065:8065
 ```
 
-Scale to multi-replica PostgreSQL-only HA with `--set server.replicas=3`. Full documentation and HA examples are in [`deploy/charts/bettermost/README.md`](deploy/charts/bettermost/README.md).
+Open [localhost:8065](http://localhost:8065) while port forwarding is active. For a public deployment, set `siteUrl` to your HTTPS URL and configure ingress. Set `server.replicas=3` to enable clustering. The built-in S3 store runs on one pod, so use [external S3 for storage HA](deploy/charts/bettermost/README.md#cloud-ha-external-s3-and-postgresql).
 
 ## Downloads & Release Channels
 
-Signed installers, mobile builds, Linux tarballs, and `SHA256SUMS` are published on [GitHub Releases](https://github.com/belov38/bettermost/releases):
+The [latest stable release](https://github.com/belov38/bettermost/releases/latest) includes `SHA256SUMS` and the following downloads.
 
-- **Server container images (GHCR, `linux/amd64` & `linux/arm64`):**
-  - Stable: `ghcr.io/belov38/bettermost:v0.3.0` / `ghcr.io/belov38/bettermost:latest`
-  - Nightly (daily green `main` build): `ghcr.io/belov38/bettermost:nightly`
-- **Desktop:** macOS (`.dmg`, `.zip` — Apple Silicon, Intel, Universal; Developer ID signed & notarized), Windows (`.msi`, `.zip` — x64, ARM64; Authenticode signed), Linux (`.deb`, `.rpm`, `.AppImage`, `.tar.gz` — x64, ARM64).
-- **Mobile:** Signed Android APK on GitHub Releases (plus RuStore alpha builds) and automated iOS TestFlight builds.
-- **Binaries:** `bettermost-server`, `bettermost-push-proxy`, and standalone `com.mattermost.calls` tarballs.
+- **Desktop** — Signed and notarized macOS DMG and ZIP (Apple Silicon, Intel, Universal), signed Windows MSI and ZIP (x64, ARM64), and Linux DEB, RPM, AppImage, and tar.gz (x64, ARM64).
+- **Android** — Signed APK for ARM64 and ARMv7. The GitHub APK ships without push credentials. For push, build with your own [Firebase configuration](mobile/android/app/google-services.json.example), [RuStore Push](docs/RUSTORE_PUSH.md), or [Huawei Push Kit](docs/HUAWEI_PUSH_KIT.md).
+- **Server and plugins** — Linux tarballs for the server and push proxy (amd64, arm64), plus the standalone Calls v2 plugin.
 
-See [`release/README.md`](release/README.md) for details on the nightly and stable release pipelines.
+The [iOS workflow](.github/workflows/ios-testflight.yml) distributes builds separately through TestFlight.
+
+The quick starts use `ghcr.io/belov38/bettermost:latest` (Linux amd64 and arm64). For production, pin a [stable release tag](https://github.com/belov38/bettermost/releases/latest) such as `v0.3.1` in Compose (`BETTERMOST_IMAGE_TAG`) or Helm (`image.tag`). The [nightly workflow](.github/workflows/nightly.yml) checks daily for a new green commit on `main` and publishes server tarballs and the `:nightly` image. See the [release guide](release/README.md) for details.
 
 ## Repository Layout
 
 | Path | Component | Origin / Notes | License |
 |---|---|---|---|
-| `server/`, `webapp/`, `api/`, `e2e-tests/`, … | Server and web client | Forked from [mattermost/mattermost](https://github.com/mattermost/mattermost) (post-v12.1.1) | AGPL v3 (server), Apache 2.0 (webapp, config) |
-| `mobile/` | iOS and Android app (React Native) | Forked from [mattermost/mattermost-mobile](https://github.com/mattermost/mattermost-mobile) (post-v2.46.2) | Apache 2.0 |
-| `desktop/` | Desktop app (Electron) | Forked from [mattermost/desktop](https://github.com/mattermost/desktop) (post-v6.4.0) | Apache 2.0 |
-| `push-proxy/` | Push notification proxy (APNs, FCM, RuStore, Huawei) | Forked from [mattermost/mattermost-push-proxy](https://github.com/mattermost/mattermost-push-proxy) (v6.6.0) | Apache 2.0 |
-| `plugins/calls/` | Calls v2 plugin (LiveKit) | Forked from [mattermost/mattermost-plugin-calls](https://github.com/mattermost/mattermost-plugin-calls) (post-v2.0.16) | AGPL v3 |
+| `server/`, `webapp/`, `api/`, `e2e-tests/`, … | Server and web client | Forked from [mattermost/mattermost](https://github.com/mattermost/mattermost) | AGPL v3 (server), Apache 2.0 (webapp, config) |
+| `mobile/` | iOS and Android app (React Native) | Forked from [mattermost/mattermost-mobile](https://github.com/mattermost/mattermost-mobile) | Apache 2.0 |
+| `desktop/` | Desktop app (Electron) | Forked from [mattermost/desktop](https://github.com/mattermost/desktop) | Apache 2.0 |
+| `push-proxy/` | Push notification proxy (APNs, FCM, RuStore, Huawei) | Forked from [mattermost/mattermost-push-proxy](https://github.com/mattermost/mattermost-push-proxy) | Apache 2.0 |
+| `plugins/calls/` | Calls v2 plugin (LiveKit) | Forked from [mattermost/mattermost-plugin-calls](https://github.com/mattermost/mattermost-plugin-calls) | AGPL v3 |
 | `harness-runner/` | Native AI Agent execution-plane runner | Bettermost (Node 24 / TypeScript) | AGPL v3 (with MIT notices in `harness-runner/NOTICE.txt`) |
 | `deploy/` | Docker Compose, portable Helm chart, and k3s manifests | Bettermost | Apache 2.0 |
 | `website/` | Static landing & legal pages (`bettermost.org`) | Bettermost | Apache 2.0 |
 
-Each component keeps its original `LICENSE.txt` and `NOTICE.txt`.
+See [`UPSTREAM.yaml`](UPSTREAM.yaml) for the upstream commits and backports included in each component.
 
 ## Key Differences from Upstream
 
-- **No Source Available code:** `server/enterprise/` is reduced to an empty AGPL package, and `plugins/calls/server/enterprise/` is replaced by Bettermost's own AGPL license checker enabling all Calls features.
-- **No commercial feature gates:** Built-in OIDC SSO, mobile QR login, PostgreSQL-only HA clustering, and Calls v2 work out of the box without enterprise licenses.
-- **Zero default telemetry:** Diagnostics, Sentry/Rudder analytics, update pings, and Mattermost Cloud URLs are disabled by default across server, webapp, desktop, and mobile.
-- **Cloud-native operations:** Stdout-only logging with in-memory ring buffer, prepackaged slim Calls v2 plugin in server images, and leaderless PostgreSQL `LISTEN/NOTIFY` clustering.
-- **No bundled Firebase config:** `mobile/android/app/google-services.json` is omitted; create your own Firebase project (see `google-services.json.example`) or use opt-in [RuStore Push](docs/RUSTORE_PUSH.md) / [Huawei Push Kit](docs/HUAWEI_PUSH_KIT.md).
-- **Current toolchains & disabled upstream CI:** Includes Xcode 27 / macOS build fixes (`mobile/scripts/ratex-dynamic-ios.sh`), Bettermost GitHub Actions in `.github/workflows/`, and upstream workflows archived in `.github/upstream-disabled/`. The original upstream README is preserved at [`README.upstream.md`](README.upstream.md).
+- **Open-source replacements** — Bettermost [registers its PostgreSQL cluster implementation](server/enterprise/cluster.go) and [enables Calls features](plugins/calls/server/enterprise/license.go) without a commercial license. OIDC sign-in and mobile QR login are also built in.
+- **Telemetry defaults** — Diagnostics and crash reporting are disabled by default.
+- **Cloud-native operations** — Stdout-only logging with in-memory ring buffer, prepackaged slim Calls v2 plugin in server images, and leaderless PostgreSQL `LISTEN/NOTIFY` clustering.
+- **Builds and CI** — [Bettermost workflows](.github/workflows/) replace the [archived upstream workflows](.github/upstream-disabled/). The [original upstream README](README.upstream.md) is preserved.
 
 ## Development
 
@@ -117,7 +124,7 @@ Each component keeps its original `LICENSE.txt` and `NOTICE.txt`.
 
   Go is uniform everywhere. Node versions differ intentionally to match each component's Electron / React Native / ICU test expectations.
 - Docker, for server tests (Postgres, MinIO, Redis, …).
-- Xcode, for iOS builds only.
+- Xcode for iOS builds and the macOS desktop build.
 - Android SDK, for Android builds only: `brew install --cask android-commandlinetools`, then `make setup-android` installs SDK packages into `~/Library/Android/sdk` (Java comes from `mise`).
 
 ### Commands
@@ -184,4 +191,4 @@ Update [`UPSTREAM.yaml`](UPSTREAM.yaml) and include `Upstream: <owner>/<repo>#<n
 
 ## License
 
-Bettermost keeps the upstream open-source licenses: see [`LICENSE.txt`](LICENSE.txt), [`NOTICE.txt`](NOTICE.txt), and the license file in each component directory. Under AGPL v3, the source code of the server (including your modifications) must be made available to its network users.
+See [`LICENSE.txt`](LICENSE.txt), [`NOTICE.txt`](NOTICE.txt), and any component-specific terms. Under AGPL v3, the source code of the server (including your modifications) must be made available to its network users.
