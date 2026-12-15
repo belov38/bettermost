@@ -14,6 +14,7 @@ asset="$OUT/bettermost-helm-chart-$VERSION.tgz"
 case ${1:-} in
   package)
     log "chart: package ${VERSION#v} (appVersion $VERSION)"
+    rm -f "$asset" # a retry must not publish a chart an earlier run left behind
     tmp=$(mktemp -d)
     helm package "$ROOT/deploy/charts/bettermost" --version "${VERSION#v}" --app-version "$VERSION" -d "$tmp"
     # A chart from before the runner followed the server tag (an older commit released with
