@@ -10,12 +10,13 @@ import {
     fetchHarnessProviders,
     fetchHarnessThreads,
 } from '@agents/actions/remote/harness';
+import {goToAgentEnvironment} from '@agents/screens/navigation';
 import harnessStore from '@agents/store/harness_store';
 import {renderWithIntlAndTheme} from '@test/intl-test-helper';
 
 import HarnessThreadsListView from './harness_threads_list';
 
-import type {AgentThread} from '@agents/types';
+import type {AgentProviderInstance, AgentThread} from '@agents/types';
 
 jest.mock('expo-router', () => ({
     useLocalSearchParams: () => ({}),
@@ -45,6 +46,34 @@ jest.mock('@screens/navigation', () => ({
 }));
 
 const SERVER_URL = 'https://chat.bettermost.org';
+
+const BASE_CAPABILITIES = {
+    supports_steer: true,
+    supports_interrupt: true,
+    supports_plan_mode: true,
+    supports_approvals: true,
+    supports_user_input: true,
+    supports_reasoning: true,
+    supports_resume: true,
+    supports_attachments: true,
+};
+
+function makeProvider(overrides: Partial<AgentProviderInstance> = {}): AgentProviderInstance {
+    return {
+        id: 'prov-codex',
+        environment_id: 'env-1',
+        driver_kind: 'codex',
+        instance_key: 'codex',
+        display_name: 'Codex',
+        enabled: true,
+        status: 'ready',
+        auth_status: 'authenticated',
+        capabilities: BASE_CAPABILITIES,
+        models: [{id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol'}],
+        update_at: 1000,
+        ...overrides,
+    };
+}
 
 function makeThread(overrides: Partial<AgentThread> = {}): AgentThread {
     return {
@@ -128,6 +157,135 @@ describe('HarnessThreadsListView', () => {
                 initial_prompt: 'Build a KPI chart',
             });
             expect(fetchAndSwitchToThread).toHaveBeenCalledWith(SERVER_URL, 'root-new', false);
+        });
+    });
+
+    test('selects custom-endpoint Codex (auth_status=unknown, auth_required=false) and hides unauthenticated harnesses', async () => {
+        harnessStore.setProviders(SERVER_URL, [
+            makeProvider({
+                id: 'prov-antigravity',
+                driver_kind: 'antigravity',
+                instance_key: 'antigravity',
+                display_name: 'Antigravity',
+                auth_status: 'unauthenticated',
+                models: [],
+            }),
+            makeProvider({
+                id: 'prov-claude',
+                driver_kind: 'claude',
+                instance_key: 'claude',
+                display_name: 'Claude',
+                auth_status: 'unauthenticated',
+                models: [],
+            }),
+            makeProvider({
+                id: 'prov-codex',
+                driver_kind: 'codex',
+                instance_key: 'codex',
+                display_name: 'Codex',
+                auth_status: 'unknown',
+                capabilities: {
+                    ...BASE_CAPABILITIES,
+                    auth_required: false,
+                },
+                models: [{id: 'custom-gpt', display_name: 'Custom GPT'}],
+            }),
+            makeProvider({
+                id: 'prov-opencode',
+                driver_kind: 'opencode',
+                instance_key: 'opencode',
+                display_name: 'OpenCode',
+                auth_status: 'unauthenticated',
+                models: [],
+            }),
+        ]);
+        (createHarnessThread as jest.Mock).mockResolvedValue({
+            data: makeThread({id: 'th-custom', title: 'Custom Codex Chat', root_post_id: 'root-custom'}),
+        });
+
+        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
+            <HarnessThreadsListView initialOpenComposer={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(fetchHarnessProviders).toHaveBeenCalledWith(SERVER_URL);
+        });
+
+        expect(getByTestId('agent_threads_list.driver.codex')).toBeTruthy();
+        expect(queryByTestId('agent_threads_list.driver.antigravity')).toBeNull();
+        expect(queryByTestId('agent_threads_list.driver.claude')).toBeNull();
+        expect(queryByTestId('agent_threads_list.driver.opencode')).toBeNull();
+
+        fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Run custom endpoint');
+        fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));
+
+        await waitFor(() => {
+            expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
+                driver_kind: 'codex',
+                initial_prompt: 'Run custom endpoint',
+            });
+        });
+    });
+
+    test('shows Connect a provider CTA linking to Agent Settings instead of unauthenticated harnesses when none are eligible', async () => {
+        harnessStore.setProviders(SERVER_URL, [
+            makeProvider({
+                id: 'prov-antigravity',
+                driver_kind: 'antigravity',
+                instance_key: 'antigravity',
+                display_name: 'Antigravity',
+                auth_status: 'unauthenticated',
+            }),
+            makeProvider({
+                id: 'prov-claude',
+                driver_kind: 'claude',
+                instance_key: 'claude',
+                display_name: 'Claude',
+                enabled: false,
+                auth_status: 'authenticated',
+            }),
+            makeProvider({
+                id: 'prov-opencode',
+                driver_kind: 'opencode',
+                instance_key: 'opencode',
+                display_name: 'OpenCode',
+                auth_status: 'authenticated',
+                models: [],
+            }),
+        ]);
+
+        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
+            <HarnessThreadsListView initialOpenComposer={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agent_threads_list.connect_provider_cta')).toBeTruthy();
+        });
+
+        expect(queryByTestId('agent_threads_list.driver.antigravity')).toBeNull();
+        expect(queryByTestId('agent_threads_list.driver.claude')).toBeNull();
+        expect(queryByTestId('agent_threads_list.driver.opencode')).toBeNull();
+        expect(queryByTestId('agent_threads_list.start_chat_button')).toBeNull();
+
+        fireEvent.press(getByTestId('agent_threads_list.connect_provider_button'));
+        expect(goToAgentEnvironment).toHaveBeenCalledWith({tab: 'providers'});
+    });
+
+    test('shows retry CTA when initial provider fetch fails with no cached providers', async () => {
+        (fetchHarnessProviders as jest.Mock).mockResolvedValueOnce({error: 'Network error'});
+
+        const {getByTestId, getByText} = renderWithIntlAndTheme(
+            <HarnessThreadsListView initialOpenComposer={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agent_threads_list.retry_providers_button')).toBeTruthy();
+        });
+        expect(getByText('Network error')).toBeTruthy();
+
+        fireEvent.press(getByTestId('agent_threads_list.retry_providers_button'));
+        await waitFor(() => {
+            expect(fetchHarnessProviders).toHaveBeenCalledTimes(2);
         });
     });
 });
