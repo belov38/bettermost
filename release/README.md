@@ -54,6 +54,11 @@ plus `SHA256SUMS`, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:latest`, publ
 release as latest, and starts the RuStore workflow for the tag (a release created with
 `GITHUB_TOKEN` does not trigger it by itself).
 
+Publishing is serialized across tags (concurrency group `release-publish`). GitHub keeps only
+one waiting job per group, so if three releases reach `publish` at once, the middle one is
+cancelled: its run shows *cancelled* and its release stays a draft. Rerun that run's failed
+jobs (or run Release again with its tag) to publish it.
+
 The Azure app registration needs a federated credential with subject
 `repo:<owner>/<repo>:environment:release` and the role *Artifact Signing Certificate Profile
 Signer* on the signing account. The `release` environment allows only `main` and tags `v*`.

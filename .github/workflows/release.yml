@@ -363,7 +363,8 @@ jobs:
     needs: [resolve, server, android, desktop-linux, desktop-mac, desktop-win]
     runs-on: ubuntu-latest
     # One publish at a time across all tags, so :latest and the GitHub "Latest" release always
-    # move together.
+    # move together. GitHub keeps one pending job per group: a third publish arriving while one
+    # runs and one waits cancels the waiting one, which then needs a rerun (release/README.md).
     concurrency:
       group: release-publish
       cancel-in-progress: false
