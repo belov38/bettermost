@@ -40,6 +40,8 @@ type fakeDockerDaemon struct {
 	// Images the host does not have (every other image is present); pullError fails their pull.
 	missingImages map[string]bool
 	pullError     string
+	// onPull runs (under the daemon lock) while a pull is in flight.
+	onPull func(d *fakeDockerDaemon)
 }
 
 func newFakeDockerDaemon() *fakeDockerDaemon {
@@ -220,6 +222,9 @@ func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		enc := json.NewEncoder(w)
 		_ = enc.Encode(map[string]string{"status": "Pulling from " + image})
+		if d.onPull != nil {
+			d.onPull(d)
+		}
 		if d.pullError != "" {
 			_ = enc.Encode(map[string]string{"error": d.pullError})
 			return
@@ -1018,4 +1023,53 @@ func TestDockerPullPinsLatestForUntaggedImages(t *testing.T) {
 	daemon.mu.Lock()
 	defer daemon.mu.Unlock()
 	assert.Contains(t, daemon.calls, "POST /v1.43/images/create?fromImage=registry.example.com%3A5000%2Frunner&tag=latest")
+}
+
+// Another server node sharing the Docker host rotates the runner token while this node pulls.
+func rotateTokenDuringPull(name, token string) func(d *fakeDockerDaemon) {
+	return func(d *fakeDockerDaemon) {
+		c := d.containers[name]
+		env := make([]string, 0, len(c.req.Env))
+		for _, e := range c.req.Env {
+			if strings.HasPrefix(e, dockerRunnerTokenEnvKey+"=") {
+				e = dockerRunnerTokenEnvKey + "=" + token
+			}
+			env = append(env, e)
+		}
+		c.req.Env = env
+	}
+}
+
+func TestDockerProvisioner_WakeUsesTokenRotatedDuringPull(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.onPull = rotateTokenDuringPull(name, "tok-rotated-elsewhere")
+	daemon.mu.Unlock()
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	token, secrets := parseDockerEnvVarsForContainer(daemon.containers[name].req.Env, daemon.containers[name].req.Labels)
+	assert.Equal(t, "tok-rotated-elsewhere", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+	assert.Equal(t, "new", daemon.containers[name].req.Image)
+}
+
+func TestDockerProvisioner_SyncSecretsUsesTokenRotatedDuringPull(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.onPull = rotateTokenDuringPull(name, "tok-rotated-elsewhere")
+	daemon.mu.Unlock()
+
+	_, err := prov.SyncSecrets(context.Background(), env, map[string]string{"BAZ": "qux"}, nil)
+	require.NoError(t, err)
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	token, secrets := parseDockerEnvVarsForContainer(daemon.containers[name].req.Env, daemon.containers[name].req.Labels)
+	assert.Equal(t, "tok-rotated-elsewhere", token)
+	assert.Equal(t, map[string]string{"FOO": "bar", "BAZ": "qux"}, secrets)
 }

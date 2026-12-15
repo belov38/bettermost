@@ -340,7 +340,20 @@ func (p *DockerProvisioner) ensureRunning(ctx context.Context, env *model.AgentE
 	if err != nil && !isDockerNotFound(err) {
 		return fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
-	if existing != nil && (hardRecreate || (!existing.State.Running && p.containerNeedsPolicyReconcile(existing))) {
+	needsRecreate := func(c *dockerContainerInspect) bool {
+		return c != nil && (hardRecreate || (!c.State.Running && p.containerNeedsPolicyReconcile(c)))
+	}
+	if needsRecreate(existing) {
+		// Pull first, then read the container again: another server node sharing this Docker
+		// host may have rotated its token or secrets during a long pull.
+		if err := p.ensureRunnerImage(ctx); err != nil {
+			return err
+		}
+		if existing, err = p.inspectContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
+			return fmt.Errorf("inspect docker container %s: %w", names.container, err)
+		}
+	}
+	if needsRecreate(existing) {
 		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 		if err := p.recreateContainer(ctx, env, names, curToken, userSecrets, true); err != nil {
 			return fmt.Errorf("recreate docker container %s with image %s: %w", names.container, p.cfg.RunnerImage, err)
@@ -415,6 +428,11 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 	if len(set) > 0 || len(del) > 0 {
 		unlock := p.lockContainer(names.container)
 		defer unlock()
+		// Before reading the token and secrets, so they are current when the container is
+		// replaced even if the pull is long.
+		if err := p.ensureRunnerImage(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	existing, err := p.inspectContainer(ctx, names.container)
