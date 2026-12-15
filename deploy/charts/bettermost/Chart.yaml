@@ -2,8 +2,10 @@ apiVersion: v2
 name: bettermost
 description: Bettermost team chat with stateless, horizontally scalable server pods and a built-in S3 (versitygw) file store.
 type: application
-version: 0.1.0
-appVersion: "v0.3.0"
+# release/chart.sh sets both to the release (chart X.Y.Z, app vX.Y.Z) when it publishes the
+# chart; a git checkout installs the newest stable images.
+version: 0.0.0
+appVersion: "latest"
 home: https://github.com/belov38/bettermost
 sources:
   - https://github.com/belov38/bettermost

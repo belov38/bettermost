@@ -7,7 +7,8 @@ fullnameOverride: ""
 
 image:
   repository: ghcr.io/belov38/bettermost
-  # Defaults to the chart appVersion.
+  # Defaults to the chart appVersion: the release a published chart was packaged
+  # with, or "latest" in a git checkout.
   tag: ""
   # Defaults to Always for the moving "nightly"/"latest" tags, IfNotPresent otherwise.
   pullPolicy: ""
@@ -195,7 +196,9 @@ agents:
   # Must already exist (see deploy/k8s/agents/00-namespace.yaml) unless createNamespace.
   runnersNamespace: bettermost-runners
   createNamespace: false
-  runnerImage: ghcr.io/belov38/bettermost-runner:latest
+  # Defaults to <image.repository>-runner with the server image tag, so the runner
+  # always comes from the same release as the server.
+  runnerImage: ""
   # Empty uses the cluster's default StorageClass for runner workspaces.
   storageClassName: ""
   # Where runners dial the server (must be wss:// or https://; K8sProvisioner refuses

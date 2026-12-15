@@ -2,7 +2,8 @@ name: Nightly
 
 # Daily prerelease from main: every artifact a stable release has (server, Calls, push-proxy,
 # signed desktop for macOS/Windows/Linux, signed Android APK; build-release-artifacts.yml),
-# ghcr images (server, runner, push-proxy, website; :<tag> and :nightly) and a GitHub prerelease tagged
+# ghcr images (server, runner, push-proxy, website; :<tag> and :nightly), the Helm chart and a
+# GitHub prerelease tagged
 # vX.Y.Z-nightly.YYYYMMDD.<run>, where X.Y.Z is the next patch after the last stable tag,
 # with release notes by Claude (plain notes if that fails). Stable releases promote a
 # nightly's commit (make tag-stable), so stable only ships code that has run as a nightly.
@@ -150,6 +151,9 @@ jobs:
           password: ${{ secrets.GHCR_TOKEN || github.token }}
       # Order: tag, draft release with assets, image, then publish. Until the last step the
       # nightly is only a draft, which `resolve` and tag-stable.sh ignore.
+      # Before the draft, so publish.sh uploads the chart as a release asset.
+      - name: Package Helm chart
+        run: release/chart.sh package
       - name: Tag and draft release
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -176,6 +180,12 @@ jobs:
         run: ALIAS=nightly release/docker.sh
       - name: Tag component images
         run: ALIAS=nightly release/images.sh tag
+      - name: Push Helm chart
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || github.token }}
+        run: |
+          helm registry login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin <<< "$REGISTRY_TOKEN"
+          release/chart.sh push
       - name: Publish release
         run: gh release edit "$VERSION" --draft=false
       # Only this attempt's own tag, and only while its release is still a draft (or was never

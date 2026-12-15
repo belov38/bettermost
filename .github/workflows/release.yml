@@ -4,6 +4,7 @@ name: Release
 # from build-release-artifacts.yml (server, Calls, push-proxy, signed desktop for macOS, Windows
 # and Linux, signed Android APK, component images); `publish` then pushes the ghcr image
 # (:<tag> + :latest), points the runner, push-proxy and website images at the same tags,
+# pushes the Helm chart of the release (oci://ghcr.io/<owner>/charts/bettermost),
 # publishes the GitHub release with notes written by Claude (release/notes.py --ai, plain notes
 # if that fails) and starts the RuStore workflow for the same tag.
 #
@@ -145,6 +146,9 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GHCR_TOKEN || github.token }}
       # Order: draft release with every asset, image (:<tag> + :latest), then publish.
+      # Before the draft, so publish.sh uploads the chart as a release asset.
+      - name: Package Helm chart
+        run: release/chart.sh package
       - name: Draft release with assets
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -165,6 +169,12 @@ jobs:
         run: release/docker.sh
       - name: Tag component images
         run: release/images.sh tag
+      - name: Push Helm chart
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || github.token }}
+        run: |
+          helm registry login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin <<< "$REGISTRY_TOKEN"
+          release/chart.sh push
       - name: Publish release
         run: gh release edit "$VERSION" --draft=false --latest
       # A release published with GITHUB_TOKEN does not trigger other workflows, so start the
