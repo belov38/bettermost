@@ -1,9 +1,10 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  CLAUDE_RESUME_PROMPT,
   ClaudeDriver,
   isClaudeAccountAuthenticated,
   mapClaudePermissionMode,
@@ -47,6 +48,7 @@ function makeMockQueryHandle(
   hooks?: {
     onInterrupt?: () => Promise<void> | void;
     onClose?: () => void;
+    onBackgroundTasks?: (toolUseId?: string) => Promise<boolean> | boolean;
   },
 ): ClaudeQueryHandle {
   const handle = generator as unknown as ClaudeQueryHandle;
@@ -57,6 +59,10 @@ function makeMockQueryHandle(
   (handle as unknown as Record<string, unknown>).close = () => {
     hooks?.onClose?.();
   };
+  if (hooks?.onBackgroundTasks) {
+    (handle as unknown as Record<string, unknown>).backgroundTasks = async (toolUseId?: string) =>
+      Boolean(await hooks.onBackgroundTasks!(toolUseId));
+  }
   return handle;
 }
 
@@ -1528,5 +1534,658 @@ describe("ClaudeDriver", () => {
       { toolName: "mcp__bettermost__html_render", behavior: "allow" },
       { toolName: "AskUserQuestion", behavior: "allow" },
     ]);
+  });
+
+  it("backgrounds a foreground Bash command after grace delay with bounded retries so Claude can read a pending steer", async () => {
+    vi.useFakeTimers();
+    try {
+      const moves: Array<string | undefined> = [];
+      const capturedUserMessages: Array<{ content: unknown; priority?: string; uuid?: string }> = [];
+      const yieldQueue: Array<Record<string, unknown>> = [];
+      let notifyYield: (() => void) | undefined;
+      let finishStream = false;
+
+      const pushSdkFrame = (frame: Record<string, unknown>) => {
+        yieldQueue.push(frame);
+        notifyYield?.();
+        notifyYield = undefined;
+      };
+
+      const mockQuery: ClaudeQueryFn = (params) => {
+        // Drain incoming user messages in background to capture priority & uuid
+        if (typeof params.prompt !== "string") {
+          const iter = params.prompt[Symbol.asyncIterator]();
+          void (async () => {
+            while (true) {
+              const next = await iter.next();
+              if (next.done) break;
+              capturedUserMessages.push({
+                content: next.value.message.content,
+                ...(next.value.priority ? { priority: next.value.priority } : {}),
+                ...(next.value.uuid ? { uuid: next.value.uuid } : {}),
+              });
+            }
+          })();
+        }
+
+        async function* stream() {
+          while (!finishStream || yieldQueue.length > 0) {
+            if (yieldQueue.length === 0) {
+              await new Promise<void>((resolve) => {
+                notifyYield = resolve;
+              });
+              continue;
+            }
+            yield yieldQueue.shift()!;
+          }
+        }
+        return makeMockQueryHandle(stream(), {
+          onBackgroundTasks: (toolUseId) => {
+            moves.push(toolUseId);
+            // Simulate first call racing task registration, second call succeeding
+            return moves.length === 2;
+          },
+        });
+      };
+
+      driver = new ClaudeDriver({
+        workspaceRoot: tmpDir,
+        claudeConfigDir: path.join(tmpDir, "cfg-steer-bg"),
+        queryFn: mockQuery,
+      });
+      const events: RunnerEventPayload[] = [];
+      driver.setEventListener((ev) => events.push(ev));
+
+      await driver.startTurn({
+        runId: "run_steer_bg",
+        threadId: "th_steer_bg",
+        runtimeMode: "auto",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Run slow curl",
+      });
+
+      pushSdkFrame({ type: "system", subtype: "init", session_id: "claude_sess_bg" });
+      await vi.advanceTimersByTimeAsync(0);
+
+      pushSdkFrame({
+        type: "assistant",
+        session_id: "claude_sess_bg",
+        parent_tool_use_id: null,
+        message: {
+          id: "msg_bash_1",
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_slow_bash",
+              name: "Bash",
+              input: { command: "curl http://127.0.0.1:9/hang" },
+            },
+            {
+              type: "tool_use",
+              id: "toolu_already_bg",
+              name: "Bash",
+              input: { command: "sleep 60", run_in_background: true },
+            },
+            {
+              type: "tool_use",
+              id: "toolu_read_file",
+              name: "Read",
+              input: { file_path: "README.md" },
+            },
+          ],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(moves).toEqual([]);
+
+      await driver.steerTurn({
+        runId: "run_steer_bg",
+        threadId: "th_steer_bg",
+        message: "Codeword: PELICAN",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capturedUserMessages[1]?.priority).toBe("next");
+
+      // 1ms before the 3s grace period from tool start -> no backgroundTasks call yet
+      await vi.advanceTimersByTimeAsync(999);
+      expect(moves).toEqual([]);
+
+      // At 3s from tool start -> first backgroundTasks attempt fires (returns false)
+      await vi.advanceTimersByTimeAsync(1);
+      expect(moves).toEqual(["toolu_slow_bash"]);
+
+      // 1s later -> retry fires and returns true
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(moves).toEqual(["toolu_slow_bash", "toolu_slow_bash"]);
+
+      // Further time passes -> no additional retries after returning true
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(moves).toEqual(["toolu_slow_bash", "toolu_slow_bash"]);
+
+      // Complete turn cleanly
+      pushSdkFrame({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        session_id: "claude_sess_bg",
+        user_message_uuids: capturedUserMessages.map((m) => m.uuid).filter(Boolean),
+        queued_turn_count: 0,
+        result: "Got PELICAN",
+      });
+      finishStream = true;
+      notifyYield?.();
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(events.some((e) => e.run_id === "run_steer_bg" && e.kind === "run.completed")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips or stops steer backgrounding when Claude already read the steer, when tool finishes, on interrupt, or after retry window", async () => {
+    vi.useFakeTimers();
+    try {
+      const moves: Array<string | undefined> = [];
+      const capturedUuids: string[] = [];
+      const yieldQueue: Array<Record<string, unknown>> = [];
+      let notifyYield: (() => void) | undefined;
+      let finishStream = false;
+
+      const pushSdkFrame = (frame: Record<string, unknown>) => {
+        yieldQueue.push(frame);
+        notifyYield?.();
+        notifyYield = undefined;
+      };
+
+      const mockQuery: ClaudeQueryFn = (params) => {
+        if (typeof params.prompt !== "string") {
+          const iter = params.prompt[Symbol.asyncIterator]();
+          void (async () => {
+            while (true) {
+              const next = await iter.next();
+              if (next.done) break;
+              if (next.value.uuid) capturedUuids.push(next.value.uuid);
+            }
+          })();
+        }
+        async function* stream() {
+          while (!finishStream || yieldQueue.length > 0) {
+            if (yieldQueue.length === 0) {
+              await new Promise<void>((resolve) => {
+                notifyYield = resolve;
+              });
+              continue;
+            }
+            yield yieldQueue.shift()!;
+          }
+        }
+        return makeMockQueryHandle(stream(), {
+          onBackgroundTasks: (toolUseId) => {
+            moves.push(toolUseId);
+            return false;
+          },
+        });
+      };
+
+      driver = new ClaudeDriver({
+        workspaceRoot: tmpDir,
+        claudeConfigDir: path.join(tmpDir, "cfg-steer-cancel"),
+        queryFn: mockQuery,
+      });
+      const events: RunnerEventPayload[] = [];
+      driver.setEventListener((ev) => events.push(ev));
+
+      await driver.startTurn({
+        runId: "run_steer_cancel",
+        threadId: "th_steer_cancel",
+        runtimeMode: "auto",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Start agent",
+      });
+
+      pushSdkFrame({ type: "system", subtype: "init", session_id: "claude_sess_cancel" });
+      pushSdkFrame({
+        type: "assistant",
+        session_id: "claude_sess_cancel",
+        parent_tool_use_id: null,
+        message: {
+          id: "msg_agent_1",
+          role: "assistant",
+          content: [{ type: "tool_use", id: "toolu_agent_1", name: "Agent", input: { prompt: "explore" } }],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      // Steer 1 arrives, but command_lifecycle "started" arrives before the 3s grace expires
+      await driver.steerTurn({
+        runId: "run_steer_cancel",
+        threadId: "th_steer_cancel",
+        message: "Steer read early",
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      const steer1Uuid = capturedUuids[1]!;
+      expect(steer1Uuid).toBeTruthy();
+
+      pushSdkFrame({
+        type: "command_lifecycle",
+        command_uuid: steer1Uuid,
+        state: "started",
+        session_id: "claude_sess_cancel",
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(moves).toEqual([]);
+
+      // Steer 2 arrives while toolu_agent_1 is past grace -> retries bounded to 15s window
+      await driver.steerTurn({
+        runId: "run_steer_cancel",
+        threadId: "th_steer_cancel",
+        message: "Steer bounded retry",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(moves).toEqual(["toolu_agent_1"]);
+
+      // Advance 25s (> 15s window): retries must stop once retry window expires
+      await vi.advanceTimersByTimeAsync(25_000);
+      const countAfterWindow = moves.length;
+      expect(countAfterWindow).toBeGreaterThanOrEqual(15);
+      expect(countAfterWindow).toBeLessThanOrEqual(17);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(moves.length).toBe(countAfterWindow);
+
+      // Interrupt cleanly
+      await driver.interruptTurn({ runId: "run_steer_cancel", threadId: "th_steer_cancel" });
+      finishStream = true;
+      notifyYield?.();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(events.some((e) => e.run_id === "run_steer_cancel" && e.kind === "run.interrupted")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses a non-empty resume prompt when continuing an existing nativeThreadId with an empty prompt", async () => {
+    const seenPrompts: string[] = [];
+    const mockQuery: ClaudeQueryFn = (params) => {
+      async function* stream() {
+        if (typeof params.prompt !== "string") {
+          const iter = params.prompt[Symbol.asyncIterator]();
+          const first = await iter.next();
+          if (!first.done) {
+            seenPrompts.push(String(first.value.message.content));
+          }
+        }
+        yield { type: "system", subtype: "init", session_id: params.options?.resume ?? "fresh_sess" };
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: params.options?.resume ?? "fresh_sess",
+          result: "Resumed ok",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-resume-prompt"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // Empty prompt on resume -> CLAUDE_RESUME_PROMPT
+    await driver.startTurn({
+      runId: "run_resume_empty",
+      threadId: "th_resume_empty",
+      nativeThreadId: "existing_claude_session",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_resume_empty" && e.kind === "run.completed");
+
+    // Whitespace-only prompt on resume -> CLAUDE_RESUME_PROMPT
+    await driver.startTurn({
+      runId: "run_resume_ws",
+      threadId: "th_resume_ws",
+      nativeThreadId: "existing_claude_session",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "   \n\t  ",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_resume_ws" && e.kind === "run.completed");
+
+    // Non-empty prompt on resume -> preserved verbatim
+    await driver.startTurn({
+      runId: "run_resume_text",
+      threadId: "th_resume_text",
+      nativeThreadId: "existing_claude_session",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Check line 42",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_resume_text" && e.kind === "run.completed");
+
+    expect(seenPrompts).toEqual([
+      CLAUDE_RESUME_PROMPT,
+      CLAUDE_RESUME_PROMPT,
+      "Check line 42",
+    ]);
+  });
+
+  it("preserves provider error text on failed WebSearch and tool results even when tool_use_result omits the error", async () => {
+    const webSearchError =
+      "<tool_use_error>Error: Cannot specify both allowed_domains and blocked_domains in the same request</tool_use_error>";
+    const mockQuery: ClaudeQueryFn = () => {
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_ws_err" };
+        yield {
+          type: "assistant",
+          session_id: "claude_sess_ws_err",
+          message: {
+            id: "msg_ws_1",
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_ws_1",
+                name: "WebSearch",
+                input: {
+                  query: "release notes",
+                  allowed_domains: ["github.com"],
+                  blocked_domains: ["example.com"],
+                },
+              },
+              {
+                type: "tool_use",
+                id: "toolu_ws_2",
+                name: "WebSearch",
+                input: { query: "structured empty results" },
+              },
+            ],
+          },
+        };
+        // Case 1: tool_use_result omitted; error lives in block.content
+        yield {
+          type: "user",
+          session_id: "claude_sess_ws_err",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_ws_1",
+                is_error: true,
+                content: webSearchError,
+              },
+            ],
+          },
+        };
+        // Case 2: tool_use_result has structured metadata without error text while block.content carries the error
+        yield {
+          type: "user",
+          session_id: "claude_sess_ws_err",
+          tool_use_result: { query: "structured empty results", results: [] },
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_ws_2",
+                is_error: true,
+                content: [
+                  {
+                    type: "text",
+                    text: "<tool_use_error>Error: WebSearch failed with Bearer sk-ant-leak123</tool_use_error>",
+                  },
+                ],
+              },
+            ],
+          },
+        };
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_ws_err",
+          result: "Done",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-ws-err"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_ws_err",
+      threadId: "th_ws_err",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Search the web",
+    });
+
+    await waitForEvent(events, (e) => e.run_id === "run_ws_err" && e.kind === "run.completed");
+
+    const ws1 = events.find(
+      (e) =>
+        e.kind === "item.upsert" &&
+        e.data.native_item_id === "toolu_ws_1" &&
+        e.data.status === "failed",
+    );
+    expect(ws1).toBeDefined();
+    const ws1Payload = ws1!.data.payload as Record<string, unknown>;
+    expect(ws1Payload.is_error).toBe(true);
+    expect(ws1Payload.error).toBe(
+      "Error: Cannot specify both allowed_domains and blocked_domains in the same request",
+    );
+    expect(JSON.stringify(ws1Payload.result)).toContain(
+      "Cannot specify both allowed_domains and blocked_domains",
+    );
+
+    const ws2 = events.find(
+      (e) =>
+        e.kind === "item.upsert" &&
+        e.data.native_item_id === "toolu_ws_2" &&
+        e.data.status === "failed",
+    );
+    expect(ws2).toBeDefined();
+    const ws2Payload = ws2!.data.payload as Record<string, unknown>;
+    expect(ws2Payload.is_error).toBe(true);
+    expect(String(ws2Payload.error)).toContain("Error: WebSearch failed");
+    expect(String(ws2Payload.error)).not.toContain("sk-ant-leak123");
+    expect(ws2Payload.result).toMatchObject({
+      query: "structured empty results",
+      results: [],
+    });
+    expect(String((ws2Payload.result as Record<string, unknown>).error)).toContain(
+      "Error: WebSearch failed",
+    );
+    expect(JSON.stringify(ws2Payload)).not.toContain("sk-ant-leak123");
+  });
+
+  it("preserves nativeThreadId on failed turn start and confirmed-session errors without wiping the session", async () => {
+    let invocationCount = 0;
+    const mockQuery: ClaudeQueryFn = (params) => {
+      invocationCount += 1;
+      if (params.options?.resume === "large_sess_sync_fail") {
+        throw new Error("connect ECONNREFUSED 127.0.0.1:443");
+      }
+      async function* stream() {
+        // Confirmed resumed session emits system/init, then an unrelated MCP/tool error mentions "session not found"
+        yield { type: "system", subtype: "init", session_id: "large_sess_confirmed" };
+        yield {
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          session_id: "large_sess_confirmed",
+          errors: ["Upstream MCP server error: session not found"],
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-preserve-sess"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // 1. Synchronous start failure preserves native_thread_id and does NOT retry fresh session
+    await driver.startTurn({
+      runId: "run_sync_fail",
+      threadId: "th_sync_fail",
+      nativeThreadId: "large_sess_sync_fail",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Continue",
+    });
+    const syncFailed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_sync_fail" && e.kind === "run.failed",
+    );
+    expect(syncFailed.native_thread_id).toBe("large_sess_sync_fail");
+    expect(syncFailed.data.error_code).toBe("claude_start_failed");
+    expect(invocationCount).toBe(1);
+
+    // 2. Confirmed resumed session error preserves native_thread_id and does NOT wipe/retry fresh session
+    await driver.startTurn({
+      runId: "run_confirmed_fail",
+      threadId: "th_confirmed_fail",
+      nativeThreadId: "large_sess_confirmed",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Run MCP call",
+    });
+    const confirmedFailed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_confirmed_fail" && e.kind === "run.failed",
+    );
+    expect(confirmedFailed.native_thread_id).toBe("large_sess_confirmed");
+    expect(String(confirmedFailed.data.error_message)).toContain("Upstream MCP server error");
+    expect(invocationCount).toBe(2);
+  });
+
+  it("resets api_retry silence budget while retries keep arriving, ignores <synthetic> frames as recovery, and preserves nativeThreadId on stalled retry timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const yieldQueue: Array<Record<string, unknown>> = [];
+      let notifyYield: (() => void) | undefined;
+      let interruptCount = 0;
+      let closeCount = 0;
+
+      const pushSdkFrame = (frame: Record<string, unknown>) => {
+        yieldQueue.push(frame);
+        notifyYield?.();
+        notifyYield = undefined;
+      };
+
+      const mockQuery: ClaudeQueryFn = () => {
+        async function* stream() {
+          while (true) {
+            if (yieldQueue.length === 0) {
+              await new Promise<void>((resolve) => {
+                notifyYield = resolve;
+              });
+              continue;
+            }
+            yield yieldQueue.shift()!;
+          }
+        }
+        return makeMockQueryHandle(stream(), {
+          onInterrupt: () => {
+            interruptCount += 1;
+          },
+          onClose: () => {
+            closeCount += 1;
+          },
+        });
+      };
+
+      driver = new ClaudeDriver({
+        workspaceRoot: tmpDir,
+        claudeConfigDir: path.join(tmpDir, "cfg-api-retry"),
+        queryFn: mockQuery,
+        apiRetryBudgetMs: 10 * 60 * 1_000,
+      });
+      const events: RunnerEventPayload[] = [];
+      driver.setEventListener((ev) => events.push(ev));
+
+      await driver.startTurn({
+        runId: "run_api_retry",
+        threadId: "th_api_retry",
+        nativeThreadId: "large_sess_retrying",
+        runtimeMode: "auto",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Summarize repo",
+      });
+
+      pushSdkFrame({ type: "system", subtype: "init", session_id: "large_sess_retrying" });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 12 consecutive api_retry frames spaced 1 minute apart (> 10 minutes total) must NOT fail the turn
+      for (let attempt = 1; attempt <= 12; attempt++) {
+        pushSdkFrame({
+          type: "system",
+          subtype: "api_retry",
+          attempt,
+          max_retries: 400,
+          retry_delay_ms: 60_000,
+          error_status: 503,
+          error: "server_error",
+          session_id: "large_sess_retrying",
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(events.some((e) => e.kind === "run.failed")).toBe(false);
+      }
+
+      // A <synthetic> assistant notice during retry is NOT recovery and must not clear the silence timer
+      pushSdkFrame({
+        type: "assistant",
+        session_id: "large_sess_retrying",
+        message: {
+          id: "msg_synth_1",
+          model: "<synthetic>",
+          role: "assistant",
+          content: [{ type: "text", text: "API Error: 503" }],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(8 * 60 * 1_000);
+      expect(events.some((e) => e.kind === "run.failed")).toBe(false);
+      expect(events.some((e) => e.kind === "text.delta")).toBe(false);
+
+      // Reaching 10 minutes of silence after attempt 12 fails the stalled turn while preserving native_thread_id
+      await vi.advanceTimersByTimeAsync(60_000);
+      const failed = events.find(
+        (e) => e.run_id === "run_api_retry" && e.kind === "run.failed",
+      );
+      expect(failed).toBeDefined();
+      expect(failed!.native_thread_id).toBe("large_sess_retrying");
+      expect(failed!.data.error_code).toBe("api_error_503");
+      expect(String(failed!.data.error_message)).toContain("attempt 12/400");
+      expect(interruptCount).toBe(1);
+      expect(closeCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
