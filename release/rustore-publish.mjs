@@ -105,14 +105,17 @@ function nextCode(list, floor) {
 async function upload(token, apk, opts) {
     const appPath = `/public/v1/application/${PACKAGE}/version`;
 
-    // RuStore keeps one release draft per app and replaces it when a new one is created.
-    // Delete it explicitly so the log says what was dropped. Alpha and beta drafts are
-    // left alone.
-    for (const v of await versions(token)) {
-        if (v.versionStatus === 'DRAFT' && !v.testingType) {
-            console.log(`Deleting existing draft ${v.versionId} (versionCode ${v.versionCode ?? '-'})`);
-            await call('DELETE', `${appPath}/${v.versionId}`, {token});
-        }
+    // RuStore keeps one draft per app and replaces it when a new one is created. Refuse to
+    // overwrite an alpha or beta draft; delete a stale release draft explicitly so the log
+    // says what was dropped.
+    const drafts = (await versions(token)).filter((v) => v.versionStatus === 'DRAFT');
+    const testing = drafts.find((v) => v.testingType);
+    if (testing) {
+        throw new Error(`A ${testing.testingType} draft ${testing.versionId} exists in RuStore Console; finish or delete it first`);
+    }
+    for (const v of drafts) {
+        console.log(`Deleting existing draft ${v.versionId} (versionCode ${v.versionCode ?? '-'})`);
+        await call('DELETE', `${appPath}/${v.versionId}`, {token});
     }
 
     const draft = {publishType: opts['publish-type']};
