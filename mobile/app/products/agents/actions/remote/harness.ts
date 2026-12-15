@@ -230,6 +230,16 @@ export async function createHarnessThread(
     }
 }
 
+// The routing observer verifies ownership before using a notification lookup.
+export async function lookupHarnessThread(serverUrl: string, threadId: string): Promise<AgentThreadDetail | undefined> {
+    try {
+        return await NetworkManager.getClient(serverUrl).getHarnessThread(threadId);
+    } catch (error) {
+        logError('[lookupHarnessThread]', getFullErrorMessage(error));
+        return undefined;
+    }
+}
+
 export async function fetchHarnessThread(
     serverUrl: string,
     threadId: string,
@@ -374,7 +384,11 @@ export async function fetchHarnessRunDetail(
 ): Promise<{data?: AgentRunDetail; error?: string}> {
     try {
         const client = NetworkManager.getClient(serverUrl);
+        const isCurrentSession = harnessStore.captureSession(serverUrl);
         const detail = await client.getHarnessRun(runId);
+        if (!isCurrentSession()) {
+            return {};
+        }
         harnessStore.setRunDetail(serverUrl, detail);
         return {data: detail};
     } catch (error) {

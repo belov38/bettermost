@@ -1,8 +1,11 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {screen, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, screen, waitFor} from '@testing-library/react-native';
+import {Alert} from 'react-native';
 
+import ControlsBar from '@agents/components/controls_bar';
+import {AgentConversationContext} from '@agents/screens/agent_conversation/context';
 import {ActionType, License, Screens} from '@constants';
 import {RenderPermissionAction} from '@constants/access_control';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
@@ -14,6 +17,7 @@ import TestHelper from '@test/test_helper';
 
 import PostOptions from './index';
 
+import type {AgentThread} from '@agents/types';
 import type ServerDataOperator from '@database/operator/server_data_operator';
 import type {Database} from '@nozbe/watermelondb';
 import type PostModel from '@typings/database/models/servers/post';
@@ -66,6 +70,58 @@ describe('PostOptions', () => {
     afterAll(() => {
         DatabaseManager.destroyServerDatabase(serverUrl);
         jest.restoreAllMocks();
+    });
+
+    it.each([true, false])('checks regenerate eligibility again at confirmation (still eligible: %s)', async (eligible) => {
+        const post = TestHelper.fakePost({channel_id: TestHelper.basicChannel!.id, message: 'Answer'});
+        await operator.handlePosts({posts: [post], order: [post.id], actionType: ActionType.POSTS.RECEIVED_NEW, prepareRecordsOnly: false});
+        const regenerate = jest.fn();
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const thread = {id: 'agent-thread'} as AgentThread;
+        const renderMenu = (fromAgentConversation: boolean, showRegenerateButton: boolean) => (
+            <>
+                <AgentConversationContext.Provider value={thread}>
+                    <ControlsBar
+                        postId={post.id}
+                        currentUserId={TestHelper.basicUser!.id}
+                        onStop={jest.fn()}
+                        onRegenerate={regenerate}
+                        showStopButton={false}
+                        showRegenerateButton={showRegenerateButton}
+                    />
+                </AgentConversationContext.Provider>
+                <PostOptions
+                    postId={post.id}
+                    fromAgentConversation={fromAgentConversation}
+                    serverUrl={serverUrl}
+                    showAddReaction={false}
+                    sourceScreen={Screens.THREAD}
+                />
+            </>
+        );
+        try {
+            const {rerender} = renderWithEverything(renderMenu(false, true), {database, serverUrl});
+            expect(await screen.findByText('Copy Text')).toBeVisible();
+            expect(screen.queryByTestId('post_options.regenerate.option')).toBeNull();
+            expect(screen.queryByTestId('agents.controls_bar.regenerate_button')).toBeNull();
+            rerender(renderMenu(true, true));
+            const option = await screen.findByTestId('post_options.regenerate.option');
+            await act(async () => {
+                fireEvent.press(option);
+            });
+            expect(alert).toHaveBeenCalledTimes(1);
+            expect(regenerate).not.toHaveBeenCalled();
+            if (!eligible) {
+                rerender(renderMenu(true, false));
+                expect(screen.queryByTestId('post_options.regenerate.option')).toBeNull();
+            }
+            const confirm = alert.mock.calls[0][2]?.find((button) => button.style === 'destructive');
+            expect(confirm?.onPress).toBeDefined();
+            confirm?.onPress?.();
+            expect(regenerate).toHaveBeenCalledTimes(eligible ? 1 : 0);
+        } finally {
+            alert.mockRestore();
+        }
     });
 
     it('should show limited options for own BoR post', async () => {

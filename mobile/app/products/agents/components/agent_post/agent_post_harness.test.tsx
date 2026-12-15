@@ -11,9 +11,10 @@ import {
     fetchHarnessRunDetail,
     respondHarnessRuntimeRequest,
 } from '@agents/actions/remote/harness';
+import {AgentConversationContext} from '@agents/screens/agent_conversation/context';
 import harnessStore from '@agents/store/harness_store';
 import streamingStore from '@agents/store/streaming_store';
-import {BlockType, ToolCallStatusString, type AgentRunDetail, type AgentRuntimeRequest} from '@agents/types';
+import {BlockType, ToolCallStatusString, type AgentRunDetail, type AgentRuntimeRequest, type AgentThread} from '@agents/types';
 import {Screens} from '@constants';
 import {fireEvent, renderWithIntlAndTheme, waitFor} from '@test/intl-test-helper';
 import TestHelper from '@test/test_helper';
@@ -177,6 +178,84 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
         harnessStore.removeServer(SERVER_URL);
         streamingStore.removeServer(SERVER_URL);
         clearConversationCacheForServer(SERVER_URL);
+    });
+
+    it('shows the answer and localized steps without repeated metadata or an inline regenerate button', async () => {
+        const thread = {id: 'th1'} as AgentThread;
+        const post = makeHarnessPost({message: 'First.Second.'});
+        harnessStore.setRunDetail(SERVER_URL, {
+            ...sampleRunDetail,
+            run: {...sampleRunDetail.run, status: 'running'},
+            requests: [],
+            items: [
+                {...sampleRunDetail.items[0], id: 'text1', kind: 'text', payload: {text: 'First.'}},
+                ...sampleRunDetail.items,
+                {...sampleRunDetail.items[1], id: 'text2', kind: 'text', payload: {text: 'Second.'}},
+            ],
+        });
+        const {queryByTestId, getByTestId, findByTestId, getByText} = renderWithIntlAndTheme(
+            <AgentConversationContext.Provider value={thread}>
+                <AgentPostNew
+                    post={post}
+                    conversationId='th1'
+                    currentUserId='userA'
+                    location={Screens.THREAD}
+                    isDM={true}
+                    isHarnessEnabled={true}
+                />
+            </AgentConversationContext.Provider>,
+            {locale: 'ru'},
+        );
+        expect(await findByTestId('mock-markdown')).toHaveTextContent('First. Second.');
+        expect(getByText('2 шага')).toBeVisible();
+        expect(queryByTestId('agents.harness.post_header.post1')).toBeNull();
+        expect(queryByTestId('agents.controls_bar.regenerate_button')).toBeNull();
+        const toggle = getByTestId('agents.harness.steps.post1.toggle');
+        expect(toggle).toHaveProp('accessibilityState', expect.objectContaining({expanded: false}));
+        fireEvent.press(toggle);
+        expect(toggle).toHaveProp('accessibilityState', expect.objectContaining({expanded: true}));
+        expect(getByText('Изменение файла')).toBeVisible();
+        expect(getByText('Агент работает…')).toBeVisible();
+        expect(getByTestId('agents.controls_bar.stop_button')).toBeVisible();
+        await act(async () => {
+            harnessStore.setRunDetail(SERVER_URL, {...sampleRunDetail, run: {...sampleRunDetail.run, status: 'completed'}, requests: []});
+        });
+        expect(queryByTestId('agents.controls_bar.stop_button')).toBeNull();
+        expect(queryByTestId('agents.controls_bar.regenerate_button')).toBeNull();
+    });
+
+    it('does not ask for approval again when an older run follows the decision', async () => {
+        harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+        const {getByTestId, queryByTestId, getByText} = renderWithIntlAndTheme(
+            <AgentConversationContext.Provider value={{id: 'th1'} as AgentThread}>
+                <AgentPostNew
+                    post={makeHarnessPost()}
+                    conversationId='th1'
+                    currentUserId='userA'
+                    location={Screens.THREAD}
+                    isDM={true}
+                    isHarnessEnabled={true}
+                />
+            </AgentConversationContext.Provider>,
+        );
+        expect(getByTestId('agents.harness.request.req-approve-1.approve')).toBeVisible();
+        await act(async () => {
+            harnessStore.upsertRuntimeRequest(SERVER_URL, {...approvalRequest, status: 'approved', resolved_at: 4000});
+            harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+        });
+        expect(getByText('approved')).toBeVisible();
+        expect(queryByTestId('agents.harness.request.req-approve-1.approve')).toBeNull();
+        expect(queryByTestId('agents.harness.post_status.post1')).toBeNull();
+
+        await act(async () => {
+            harnessStore.setRunDetail(SERVER_URL, {
+                ...sampleRunDetail,
+                run: {...sampleRunDetail.run, status: 'completed', completed_at: 5000},
+                requests: [{...approvalRequest, status: 'approved', resolved_at: 4000}],
+            });
+            harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+        });
+        expect(queryByTestId('agents.controls_bar.stop_button')).toBeNull();
     });
 
     it('renders zero harness chrome and does not fetch run details when EnableAgentHarness is false', () => {

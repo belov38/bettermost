@@ -4,9 +4,11 @@
 import {BottomSheetScrollView} from '@gorhom/bottom-sheet';
 import {useManagedConfig} from '@mattermost/react-native-emm';
 import React, {useMemo} from 'react';
+import {defineMessages} from 'react-intl';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
-import {CopyPermalinkOption, FollowThreadOption, ReplyOption, SaveOption, ShowTranslationOption} from '@components/common_post_options';
+import {useRegenerateOption} from '@agents/components/controls_bar/regenerate';
+import {BaseOption, CopyPermalinkOption, FollowThreadOption, ReplyOption, SaveOption, ShowTranslationOption} from '@components/common_post_options';
 import CopyTextOption from '@components/copy_text_option';
 import {ITEM_HEIGHT} from '@components/option_item';
 import {Screens} from '@constants';
@@ -30,7 +32,12 @@ import type ThreadModel from '@typings/database/models/servers/thread';
 import type UserModel from '@typings/database/models/servers/user';
 import type {AvailableScreens} from '@typings/screens/navigation';
 
+const messages = defineMessages({
+    regenerate: {id: 'agents.controls.regenerate', defaultMessage: 'Regenerate'},
+});
+
 type PostOptionsProps = {
+    fromAgentConversation?: boolean;
     canAddReaction: boolean;
     canDelete: boolean;
     canEdit: boolean;
@@ -53,13 +60,14 @@ type PostOptionsProps = {
 const PostOptions = ({
     canAddReaction, canDelete, canEdit,
     canMarkAsUnread, canPin, canReply, canViewTranslation,
-    combinedPost, isSaved,
+    combinedPost, isSaved, fromAgentConversation,
     sourceScreen, post, thread, bindings, serverUrl,
     isBoRPost, showBoRReadReceipts, borReceiptData, currentUser,
 }: PostOptionsProps) => {
     const managedConfig = useManagedConfig<ManagedConfig>();
     const {bottom} = useSafeAreaInsets();
     const isSystemPost = isSystemMessage(post);
+    const onRegenerate = useRegenerateOption(serverUrl, post.id, fromAgentConversation && sourceScreen === Screens.THREAD ? currentUser?.id : undefined);
 
     const canCopyBoRPostPermalink = isBoRPost ? post.userId === currentUser?.id : true;
     const canCopyPermalink = !isSystemPost && managedConfig?.copyAndPasteProtection !== 'true' && canCopyBoRPostPermalink;
@@ -75,7 +83,7 @@ const PostOptions = ({
     const snapPoints = useMemo(() => {
         const items: Array<string | number> = [1];
         const optionsCount = [
-            canCopyPermalink, canCopyText, canDelete, canEdit,
+            canCopyPermalink, canCopyText, canDelete, canEdit, Boolean(onRegenerate),
             canMarkAsUnread, canPin, canReply, canSavePost, shouldRenderFollow, canViewTranslation,
         ].reduce((acc, v) => {
             return v ? acc + 1 : acc;
@@ -92,7 +100,7 @@ const PostOptions = ({
         }
 
         return items;
-    }, [canCopyPermalink, canCopyText, canDelete, canEdit, canMarkAsUnread, canPin, canReply, canSavePost, shouldRenderFollow, canViewTranslation, shouldShowBindings, canAddReaction, shouldShowBORReadReceipts, bottom]);
+    }, [onRegenerate, canCopyPermalink, canCopyText, canDelete, canEdit, canMarkAsUnread, canPin, canReply, canSavePost, shouldRenderFollow, canViewTranslation, shouldShowBindings, canAddReaction, shouldShowBORReadReceipts, bottom]);
 
     const renderContent = () => {
         return (
@@ -107,6 +115,14 @@ const PostOptions = ({
                     />
                 }
                 {canAddReaction && <ReactionBar postId={post.id}/>}
+                {onRegenerate && (
+                    <BaseOption
+                        iconName='refresh'
+                        message={messages.regenerate}
+                        onPress={onRegenerate}
+                        testID='post_options.regenerate.option'
+                    />
+                )}
                 {canReply && <ReplyOption post={post}/>}
                 {shouldRenderFollow && <FollowThreadOption thread={thread}/>}
                 {canMarkAsUnread && !isSystemPost &&

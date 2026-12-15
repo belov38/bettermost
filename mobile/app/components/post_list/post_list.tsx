@@ -11,6 +11,7 @@ import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
 
 import {removePost} from '@actions/local/post';
 import {fetchPostThread, refreshPostsForChannel} from '@actions/remote/post';
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
 import CombinedUserActivity from '@components/post_list/combined_user_activity';
 import DateSeparator from '@components/post_list/date_separator';
 import NewMessagesLine from '@components/post_list/new_message_line';
@@ -180,6 +181,7 @@ const PostList = ({
 
     const [progressViewOffset, setProgressViewOffset] = useState(postInputContainerHeight);
     const theme = useTheme();
+    const agentConversation = useAgentConversation();
 
     // Cancel a pending viewport write so it can't re-add the entry the hook below clears on unmount
     useEffect(() => () => {
@@ -213,7 +215,8 @@ const PostList = ({
     const [showAllPosts, setShowAllPosts] = useState(false);
 
     const {orderedPosts, initialIndex} = useMemo(() => {
-        const result = preparePostList(posts, lastViewedAt, showNewMessageLine, currentUserId, currentUsername, shouldShowJoinLeaveMessages, currentTimezone, location === Screens.THREAD, savedPostIds);
+        const prepared = preparePostList(posts, lastViewedAt, showNewMessageLine, currentUserId, currentUsername, shouldShowJoinLeaveMessages, currentTimezone, location === Screens.THREAD, savedPostIds);
+        const result = agentConversation && location === Screens.THREAD ? prepared.filter((item) => item.type !== 'thread-overview') : prepared;
         const unreadIndex = result.findIndex((i) => i.type === 'start-of-new-messages');
 
         let postsToShow = result;
@@ -225,7 +228,7 @@ const PostList = ({
             orderedPosts: postsToShow,
             initialIndex: unreadIndex,
         };
-    }, [posts, lastViewedAt, showNewMessageLine, currentUserId, currentUsername, shouldShowJoinLeaveMessages, currentTimezone, location, savedPostIds, showAllPosts]);
+    }, [posts, lastViewedAt, showNewMessageLine, currentUserId, currentUsername, shouldShowJoinLeaveMessages, currentTimezone, location, savedPostIds, showAllPosts, agentConversation]);
 
     const isNewMessage = lastPostId ? firstIdInPosts !== lastPostId : false;
 

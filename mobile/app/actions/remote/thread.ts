@@ -3,6 +3,7 @@
 
 import {markTeamThreadsAsRead, markThreadAsViewed, processReceivedThreads, switchToThread, updateTeamThreadsSync, updateThread} from '@actions/local/thread';
 import {fetchPostThread} from '@actions/remote/post';
+import {refreshNotifiedAgentRuns} from '@agents/actions/remote/notification';
 import {General} from '@constants';
 import DatabaseManager from '@database/manager';
 import {removeDuplicatesModels} from '@helpers/database';
@@ -94,6 +95,10 @@ export const fetchAndSwitchToThread = async (serverUrl: string, rootId: string, 
     }
     if (opened.error) {
         return {error: getFullErrorMessage(opened.error)};
+    }
+
+    if (isFromNotification && threadPost?.channelId) {
+        refreshNotifiedAgentRuns(serverUrl, database, rootId, threadPost.channelId);
     }
 
     // Only mark the thread as read after navigation succeeded.

@@ -9,6 +9,7 @@ import type {
     AgentEnvironmentStatusUpdatedEventData,
     AgentProviderInstance,
     AgentRunDetail,
+    AgentRunStatus,
     AgentRuntimeRequest,
     AgentSchedule,
     AgentThread,
@@ -30,6 +31,7 @@ export type AgentHarnessServerState = {
     secretKeys: string[];
     secretsSupported: boolean;
     threadsById: Record<string, AgentThread>;
+    deletedThreadIds: ReadonlySet<string>;
     runDetailsByRunId: Record<string, AgentRunDetail>;
     runtimeRequestsById: Record<string, AgentRuntimeRequest>;
     schedulesById: Record<string, AgentSchedule>;
@@ -47,6 +49,7 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     secretKeys: [],
     secretsSupported: true,
     threadsById: {},
+    deletedThreadIds: new Set<string>(),
     runDetailsByRunId: {},
     runtimeRequestsById: {},
     schedulesById: {},
@@ -56,6 +59,16 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     schedulesFetchSeq: 0,
     schedulesMutationGen: 0,
 };
+
+export function isTerminalRun(status: AgentRunStatus) {
+    return status === 'completed' || status === 'failed' || status === 'interrupted';
+}
+
+// A resolved request cannot become pending again, even if an older read
+// completes after the websocket event or the user's decision.
+function isStaleRequest(existing: AgentRuntimeRequest | undefined, incoming: AgentRuntimeRequest) {
+    return existing && existing.status !== 'pending' && incoming.status === 'pending';
+}
 
 class HarnessStoreSingleton {
     private subjects: Record<string, BehaviorSubject<AgentHarnessServerState>> = {};
@@ -67,6 +80,11 @@ class HarnessStoreSingleton {
             this.subjects[serverUrl] = subject;
         }
         return subject;
+    };
+
+    captureSession = (serverUrl: string) => {
+        const session = this.getSubject(serverUrl);
+        return () => this.subjects[serverUrl] === session;
     };
 
     getState = (serverUrl: string): AgentHarnessServerState => {
@@ -150,7 +168,7 @@ class HarnessStoreSingleton {
         const current = subject.value;
         const nextThreads = {...current.threadsById};
         for (const thread of threads) {
-            if (!thread?.id) {
+            if (!thread?.id || current.deletedThreadIds.has(thread.id)) {
                 continue;
             }
 
@@ -174,6 +192,9 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
+        if (current.deletedThreadIds.has(thread.id)) {
+            return;
+        }
         subject.next({
             ...current,
             threadsById: {
@@ -189,13 +210,17 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
-        if (!(threadId in current.threadsById)) {
+
+        // A notification can open a conversation before the inbox has cached it.
+        // Keep only its ID until logout so late responses cannot restore it.
+        if (current.deletedThreadIds.has(threadId)) {
             return;
         }
         const nextThreads = {...current.threadsById};
         delete nextThreads[threadId];
         subject.next({
             ...current,
+            deletedThreadIds: new Set(current.deletedThreadIds).add(threadId),
             threadsById: nextThreads,
         });
     };
@@ -218,18 +243,29 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
-        const nextRequests = {...current.runtimeRequestsById};
-        for (const req of detail.requests ?? []) {
-            if (req?.id) {
-                nextRequests[req.id] = req;
-            }
+
+        // A late notification read must not restore Stop on a finished turn.
+        // Stop interrupts the entire thread, including any newer turn.
+        const existingRun = current.runDetailsByRunId[detail.run.id];
+        if (existingRun && isTerminalRun(existingRun.run.status) && !isTerminalRun(detail.run.status)) {
+            return;
         }
+
+        const nextRequests = {...current.runtimeRequestsById};
+        const requests = (detail.requests ?? []).filter((req) => req?.id).map((req) => {
+            const existing = nextRequests[req.id];
+            if (isStaleRequest(existing, req)) {
+                return existing;
+            }
+            nextRequests[req.id] = req;
+            return req;
+        });
         subject.next({
             ...current,
             runtimeRequestsById: nextRequests,
             runDetailsByRunId: {
                 ...current.runDetailsByRunId,
-                [detail.run.id]: detail,
+                [detail.run.id]: {...detail, requests},
             },
         });
     };
@@ -240,12 +276,16 @@ class HarnessStoreSingleton {
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
+        const existingRun = current.runDetailsByRunId[request.run_id];
+        if ((existingRun && isTerminalRun(existingRun.run.status) && request.status === 'pending') ||
+            isStaleRequest(current.runtimeRequestsById[request.id], request)) {
+            return;
+        }
         const nextRequests = {
             ...current.runtimeRequestsById,
             [request.id]: request,
         };
 
-        const existingRun = current.runDetailsByRunId[request.run_id];
         if (!existingRun) {
             subject.next({
                 ...current,

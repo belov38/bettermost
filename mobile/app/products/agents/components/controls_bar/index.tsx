@@ -3,14 +3,17 @@
 
 import React, {useCallback} from 'react';
 import {useIntl} from 'react-intl';
-import {Alert, Pressable, View} from 'react-native';
+import {Pressable, View} from 'react-native';
 
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
 import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
 import {useTheme} from '@context/theme';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
+
+import {confirmRegenerate, useRegisterRegenerate} from './regenerate';
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     return {
@@ -37,6 +40,8 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
 });
 
 interface ControlsBarProps {
+    postId: string;
+    currentUserId?: string;
     showStopButton: boolean;
     showRegenerateButton: boolean;
     onStop: () => void;
@@ -47,6 +52,8 @@ interface ControlsBarProps {
  * Controls bar for agent posts with stop and regenerate buttons
  */
 const ControlsBar = ({
+    postId,
+    currentUserId,
     showStopButton,
     showRegenerateButton,
     onStop,
@@ -56,37 +63,18 @@ const ControlsBar = ({
     const styles = getStyleSheet(theme);
     const intl = useIntl();
 
+    const conversation = useAgentConversation();
+    useRegisterRegenerate(postId, currentUserId, conversation && showRegenerateButton ? onRegenerate : undefined);
+
     const handleStop = usePreventDoubleTap(onStop);
 
     const handleRegenerate = usePreventDoubleTap(useCallback(() => {
-        Alert.alert(
-            intl.formatMessage({
-                id: 'agents.regenerate.confirm_title',
-                defaultMessage: 'Regenerate Response',
-            }),
-            intl.formatMessage({
-                id: 'agents.regenerate.confirm_message',
-                defaultMessage: 'This will clear the current response and generate a new one. Continue?',
-            }),
-            [
-                {
-                    text: intl.formatMessage({
-                        id: 'agents.regenerate.cancel',
-                        defaultMessage: 'Cancel',
-                    }),
-                    style: 'cancel',
-                },
-                {
-                    text: intl.formatMessage({
-                        id: 'agents.regenerate.confirm',
-                        defaultMessage: 'Regenerate',
-                    }),
-                    onPress: onRegenerate,
-                    style: 'destructive',
-                },
-            ],
-        );
+        confirmRegenerate(intl, onRegenerate);
     }, [intl, onRegenerate]));
+
+    if (conversation && !showStopButton) {
+        return null;
+    }
 
     return (
         <View style={styles.container}>
@@ -108,7 +96,7 @@ const ControlsBar = ({
                     />
                 </Pressable>
             )}
-            {showRegenerateButton && (
+            {showRegenerateButton && !conversation && (
                 <Pressable
                     onPress={handleRegenerate}
                     style={({pressed}) => [styles.button, pressed && {opacity: 0.72}]}

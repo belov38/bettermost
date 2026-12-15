@@ -171,6 +171,46 @@ describe('harnessStore', () => {
         expect(harnessStore.getState(SERVER_A).threadsById.th1).toBeUndefined();
     });
 
+    it('rejects late snapshots of an uncached deleted chat only for its server session', () => {
+        harnessStore.removeThread(SERVER_A, sampleThread.id);
+        harnessStore.setThreads(SERVER_A, [sampleThread]);
+        harnessStore.upsertThread(SERVER_A, sampleThread);
+        expect(harnessStore.getState(SERVER_A).threadsById.th1).toBeUndefined();
+
+        harnessStore.upsertThread(SERVER_B, sampleThread);
+        expect(harnessStore.getState(SERVER_B).threadsById.th1).toBe(sampleThread);
+        harnessStore.removeServer(SERVER_A);
+        harnessStore.setThreads(SERVER_A, [sampleThread]);
+        expect(harnessStore.getState(SERVER_A).threadsById.th1).toBe(sampleThread);
+    });
+
+    it('keeps a resolved decision when a stale run or request arrives late', () => {
+        const approved = {...sampleRequest, status: 'approved' as const, resolved_at: 4000};
+        harnessStore.upsertRuntimeRequest(SERVER_A, approved);
+        harnessStore.setRunDetail(SERVER_A, sampleRunDetail);
+        expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1).toEqual(approved);
+        expect(harnessStore.getState(SERVER_A).runDetailsByRunId.run1.requests).toEqual([approved]);
+
+        harnessStore.upsertRuntimeRequest(SERVER_A, sampleRequest);
+        expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1).toEqual(approved);
+        expect(harnessStore.getState(SERVER_A).runDetailsByRunId.run1.requests).toEqual([approved]);
+    });
+
+    it.each(['completed', 'failed', 'interrupted'] as const)('keeps the %s status when an earlier approval read arrives', (status) => {
+        const finished = {
+            ...sampleRunDetail,
+            run: {...sampleRunDetail.run, status, completed_at: 5000},
+            items: [],
+            requests: [],
+        };
+        harnessStore.setRunDetail(SERVER_A, finished);
+        harnessStore.setRunDetail(SERVER_A, sampleRunDetail);
+        harnessStore.upsertRuntimeRequest(SERVER_A, sampleRequest);
+
+        expect(harnessStore.getState(SERVER_A).runDetailsByRunId.run1).toEqual(finished);
+        expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1).toBeUndefined();
+    });
+
     it('syncs runtime requests between runDetailsByRunId and runtimeRequestsById', () => {
         harnessStore.setRunDetail(SERVER_A, sampleRunDetail);
         expect(harnessStore.getState(SERVER_A).runtimeRequestsById.req1?.status).toBe('pending');

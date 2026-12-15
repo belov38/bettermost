@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {useState} from 'react';
+import {defineMessages, useIntl, type MessageDescriptor} from 'react-intl';
 import {Pressable, ScrollView, Text, View} from 'react-native';
 
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
@@ -11,12 +12,29 @@ import {useTheme} from '@context/theme';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
 
-import type {AgentTurnItem} from '@agents/types';
+import type {AgentTurnItem, AgentTurnItemKind, AgentTurnItemStatus} from '@agents/types';
 
 export interface HarnessTurnItemsProps {
     postId: string;
     items: AgentTurnItem[];
 }
+
+const stepKinds: Partial<Record<AgentTurnItemKind, MessageDescriptor>> = defineMessages({
+    command: {id: 'agents.harness.post.command', defaultMessage: 'Command'},
+    file_change: {id: 'agents.harness.post.file_change', defaultMessage: 'File change'},
+    tool_call: {id: 'agents.harness.post.tool_call', defaultMessage: 'Tool'},
+    plan: {id: 'agents.harness.post.plan', defaultMessage: 'Plan'},
+    annotation: {id: 'agents.harness.post.annotation', defaultMessage: 'Note'},
+    error: {id: 'agents.harness.post.error', defaultMessage: 'Error'},
+});
+
+const stepStatuses: Record<AgentTurnItemStatus, MessageDescriptor> = defineMessages({
+    pending: {id: 'agents.harness.post.pending', defaultMessage: 'Pending'},
+    running: {id: 'agents.harness.post.running', defaultMessage: 'Running'},
+    completed: {id: 'agents.harness.post.completed', defaultMessage: 'Completed'},
+    failed: {id: 'agents.harness.post.failed', defaultMessage: 'Failed'},
+    rejected: {id: 'agents.tool_call.status.rejected', defaultMessage: 'Rejected'},
+});
 
 function formatPayloadPreview(payload: Record<string, unknown> | undefined): string {
     if (!payload || Object.keys(payload).length === 0) {
@@ -31,19 +49,18 @@ function formatPayloadPreview(payload: Record<string, unknown> | undefined): str
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     container: {
-        marginTop: 6,
         marginBottom: 4,
     },
     toggle: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        minHeight: TOUCH_TARGET_SIZE - 8,
+        minHeight: TOUCH_TARGET_SIZE,
         paddingVertical: 4,
     },
     toggleText: {
         color: changeOpacity(theme.centerChannelColor, 0.72),
-        ...typography('Body', 75, 'SemiBold'),
+        ...typography('Body', 75),
     },
     list: {
         marginTop: 4,
@@ -60,6 +77,8 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     itemHeader: {
         flexDirection: 'row',
         alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
         gap: 6,
     },
     kindChip: {
@@ -74,7 +93,6 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         ...typography('Body', 25, 'SemiBold'),
     },
     itemTitle: {
-        flex: 1,
         color: theme.centerChannelColor,
         ...typography('Body', 75, 'SemiBold'),
     },
@@ -109,6 +127,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 }));
 
 const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
+    const intl = useIntl();
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const [expanded, setExpanded] = useState(false);
@@ -123,15 +142,12 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
             testID={`agents.harness.steps.${postId}`}
         >
             <Pressable
+                accessibilityRole='button'
+                accessibilityState={{expanded}}
                 onPress={() => setExpanded((prev) => !prev)}
                 style={({pressed}) => [styles.toggle, pressed && {opacity: 0.72}]}
                 testID={`agents.harness.steps.${postId}.toggle`}
             >
-                <CompassIcon
-                    name={expanded ? 'chevron-down' : 'chevron-right'}
-                    size={16}
-                    color={changeOpacity(theme.centerChannelColor, 0.64)}
-                />
                 <CompassIcon
                     name='console'
                     size={14}
@@ -143,6 +159,11 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                     values={{count: items.length}}
                     style={styles.toggleText}
                 />
+                <CompassIcon
+                    name={expanded ? 'chevron-down' : 'chevron-right'}
+                    size={16}
+                    color={changeOpacity(theme.centerChannelColor, 0.64)}
+                />
             </Pressable>
 
             {expanded && (
@@ -152,6 +173,9 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                 >
                     {items.map((item) => {
                         const preview = formatPayloadPreview(item.payload);
+                        const kind = stepKinds[item.kind];
+                        const kindLabel = kind ? intl.formatMessage(kind) : item.kind.replace(/_/g, ' ');
+                        const status = stepStatuses[item.status];
                         return (
                             <View
                                 key={item.id}
@@ -160,14 +184,8 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                             >
                                 <View style={styles.itemHeader}>
                                     <View style={styles.kindChip}>
-                                        <Text style={styles.kindText}>{item.kind.replace(/_/g, ' ')}</Text>
+                                        <Text style={styles.kindText}>{kindLabel}</Text>
                                     </View>
-                                    <Text
-                                        style={styles.itemTitle}
-                                        numberOfLines={1}
-                                    >
-                                        {item.title || item.native_item_id || item.kind}
-                                    </Text>
                                     <View
                                         style={[
                                             styles.statusChip,
@@ -175,9 +193,12 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                                             (item.status === 'failed' || item.status === 'rejected') && styles.statusFailed,
                                         ]}
                                     >
-                                        <Text style={styles.statusText}>{item.status}</Text>
+                                        <Text style={styles.statusText}>{status ? intl.formatMessage(status) : item.status}</Text>
                                     </View>
                                 </View>
+                                {Boolean(item.title || item.native_item_id) && (
+                                    <Text style={styles.itemTitle}>{item.title || item.native_item_id}</Text>
+                                )}
                                 {Boolean(preview) && (
                                     <ScrollView
                                         style={styles.payloadScroll}

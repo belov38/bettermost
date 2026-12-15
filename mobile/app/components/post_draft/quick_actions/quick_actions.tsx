@@ -18,6 +18,7 @@ import type {AvailableScreens} from '@typings/screens/navigation';
 type Props = {
     testID?: string;
     canUploadFiles: boolean;
+    attachmentOnly?: boolean;
     fileCount: number;
     isAgentsEnabled: boolean;
     isPostPriorityEnabled: boolean;
@@ -43,6 +44,11 @@ type Props = {
 export const QUICK_ACTIONS_HEIGHT = 44;
 
 const style = StyleSheet.create({
+    attachmentContainer: {
+        flexDirection: 'row',
+        height: QUICK_ACTIONS_HEIGHT,
+        paddingLeft: 2,
+    },
     quickActionsContainer: {
         display: 'flex',
         flexDirection: 'row',
@@ -54,6 +60,7 @@ const style = StyleSheet.create({
 export default function QuickActions({
     testID,
     canUploadFiles,
+    attachmentOnly = false,
     value,
     fileCount,
     isAgentsEnabled,
@@ -94,15 +101,30 @@ export default function QuickActions({
         showAttachLogs,
     };
 
+    const attachment = (
+        <AttachmentAction
+            testID={attachmentActionTestID}
+            {...uploadProps}
+        />
+    );
+
+    if (attachmentOnly) {
+        return (
+            <View
+                testID={testID}
+                style={style.attachmentContainer}
+            >
+                {attachment}
+            </View>
+        );
+    }
+
     return (
         <View
             testID={testID}
             style={style.quickActionsContainer}
         >
-            <AttachmentAction
-                testID={attachmentActionTestID}
-                {...uploadProps}
-            />
+            {attachment}
             <InputAction
                 testID={atInputActionTestID}
                 disabled={atDisabled}

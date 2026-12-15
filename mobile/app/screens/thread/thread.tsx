@@ -3,13 +3,13 @@
 
 import {useIsFocused} from '@react-navigation/native';
 import {useNavigation} from 'expo-router';
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useState} from 'react';
 import {type LayoutChangeEvent, StyleSheet} from 'react-native';
 import {type Edge, SafeAreaView} from 'react-native-safe-area-context';
 
 import {storeLastViewedThreadIdAndServer, removeLastViewedThreadIdAndServer} from '@actions/app/global';
+import AgentConversationScreen from '@agents/screens/agent_conversation';
 import FloatingCallContainer from '@calls/components/floating_call_container';
-import RoundedHeaderContext from '@components/rounded_header_context';
 import {Screens} from '@constants';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import useDidUpdate from '@hooks/did_update';
@@ -19,9 +19,11 @@ import {NavigationStore} from '@store/navigation_store';
 import ThreadContent from './thread_content';
 import ThreadFollowButton from './thread_follow_button';
 
+import type {AgentThread} from '@agents/types';
 import type PostModel from '@typings/database/models/servers/post';
 
 type ThreadProps = {
+    agentThread?: AgentThread;
     isCRTEnabled: boolean;
     includeChannelBanner: boolean;
     showJoinCallBanner: boolean;
@@ -38,7 +40,10 @@ const styles = StyleSheet.create({
 
 const safeAreaViewEdges: Edge[] = ['left', 'right', 'bottom'];
 
+const agentInsets: Edge[] = ['top', 'left', 'right', 'bottom'];
+
 const Thread = ({
+    agentThread,
     isCRTEnabled,
     includeChannelBanner,
     rootId,
@@ -54,19 +59,13 @@ const Thread = ({
 
     useAndroidHardwareBackHandler(Screens.THREAD, navigation.goBack);
 
-    useEffect(() => {
-        if (isCRTEnabled && rootId) {
-            navigation.setOptions({
-                headerRight: () => (
-                    <ThreadFollowButton threadId={rootId}/>
-                ),
-            });
-        } else {
-            navigation.setOptions({
-                headerRight: undefined,
-            });
-        }
-    }, [rootId, isCRTEnabled, navigation]);
+    const isAgentConversation = Boolean(agentThread);
+    useLayoutEffect(() => {
+        navigation.setOptions({
+            headerShown: !isAgentConversation,
+            headerRight: !isAgentConversation && isCRTEnabled && rootId ? () => <ThreadFollowButton threadId={rootId}/> : undefined,
+        });
+    }, [rootId, isCRTEnabled, isAgentConversation, navigation]);
 
     useEffect(() => {
         // when opened from notification, first screen in stack is HOME
@@ -83,11 +82,8 @@ const Thread = ({
             if (rootId === EphemeralStore.getCurrentThreadId()) {
                 EphemeralStore.setCurrentThreadId('');
             }
-            navigation.setOptions({
-                headerRight: undefined,
-            });
         };
-    }, [isCRTEnabled, navigation, rootId]);
+    }, [isCRTEnabled, rootId]);
 
     useDidUpdate(() => {
         if (!rootPost) {
@@ -104,21 +100,25 @@ const Thread = ({
     return (
         <SafeAreaView
             style={styles.flex}
-            edges={safeAreaViewEdges}
+            edges={agentThread ? agentInsets : safeAreaViewEdges}
             testID='thread.screen'
             onLayout={onLayout}
         >
-            <RoundedHeaderContext/>
-            {Boolean(rootPost) && (
-                <ThreadContent
-                    rootId={rootId}
-                    rootPost={rootPost!}
-                    scheduledPostCount={scheduledPostCount}
-                    containerHeight={containerHeight}
-                    enabled={isVisible}
-                    includeChannelBanner={includeChannelBanner}
-                />
-            )}
+            <AgentConversationScreen
+                thread={agentThread}
+                onBack={navigation.goBack}
+            >
+                {rootPost && (
+                    <ThreadContent
+                        rootId={rootId}
+                        rootPost={rootPost}
+                        scheduledPostCount={scheduledPostCount}
+                        containerHeight={containerHeight}
+                        enabled={isVisible}
+                        includeChannelBanner={includeChannelBanner}
+                    />
+                )}
+            </AgentConversationScreen>
             {showFloatingCallContainer &&
             <FloatingCallContainer
                 channelId={rootPost?.channelId}

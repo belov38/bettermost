@@ -311,6 +311,8 @@ const AgentPostLegacy = ({post, currentUserId, location, isDM}: AgentPostLegacyP
             )}
             {(showStopButton || showRegenerateButton) && (
                 <ControlsBar
+                    postId={post.id}
+                    currentUserId={currentUserId}
                     showStopButton={showStopButton}
                     showRegenerateButton={showRegenerateButton}
                     onStop={handleStop}

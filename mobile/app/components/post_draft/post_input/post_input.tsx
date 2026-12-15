@@ -25,12 +25,14 @@ import {useCurrentScreen} from '@store/navigation_store';
 import {handleDraftUpdate} from '@utils/draft';
 import {extractFileInfo} from '@utils/file';
 import {changeOpacity, makeStyleSheetFromTheme, getKeyboardAppearanceFromTheme} from '@utils/theme';
+import {typography} from '@utils/typography';
 
 import type {AvailableScreens} from '@typings/screens/navigation';
 
 type Props = {
     testID?: string;
     channelDisplayName?: string;
+    isAgentConversation?: boolean;
     channelId: string;
     maxMessageLength: number;
     rootId: string;
@@ -68,7 +70,11 @@ const showPasteFilesErrorDialog = (intl: IntlShape) => {
     );
 };
 
-const getPlaceHolder = (rootId?: string) => {
+const getPlaceHolder = (rootId: string, isAgentConversation: boolean) => {
+    if (isAgentConversation) {
+        return defineMessage({id: 'agents.threads_list.message', defaultMessage: 'Write a message…'});
+    }
+
     let placeholder;
 
     if (rootId) {
@@ -81,6 +87,14 @@ const getPlaceHolder = (rootId?: string) => {
 };
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
+    agentInput: {
+        color: theme.centerChannelColor,
+        minHeight: 44,
+        maxHeight: 144,
+        paddingVertical: 10,
+        paddingHorizontal: 0,
+        ...typography('Body', 100),
+    },
     input: {
         color: theme.centerChannelColor,
         fontSize: 15,
@@ -101,6 +115,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 export default function PostInput({
     testID,
     channelDisplayName,
+    isAgentConversation = false,
     channelId,
     maxMessageLength,
     rootId,
@@ -170,8 +185,8 @@ export default function PostInput({
     const disableCopyAndPaste = managedConfig.copyAndPasteProtection === 'true';
     const maxHeight = isTablet ? 150 : 88;
     const pasteInputStyle = useMemo(() => {
-        return {...style.input, maxHeight};
-    }, [maxHeight, style.input]);
+        return isAgentConversation ? style.agentInput : {...style.input, maxHeight};
+    }, [maxHeight, style, isAgentConversation]);
 
     // Pulsing animation for when AI rewrite is processing
     const pulseOpacity = useSharedValue(1);
@@ -391,8 +406,8 @@ export default function PostInput({
                 onFocus={onFocus}
                 onPaste={onPaste}
                 onSelectionChange={handlePostDraftSelectionChanged}
-                placeholder={intl.formatMessage(getPlaceHolder(rootId), {channelDisplayName})}
-                placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.5)}
+                placeholder={intl.formatMessage(getPlaceHolder(rootId, isAgentConversation), {channelDisplayName})}
+                placeholderTextColor={changeOpacity(theme.centerChannelColor, isAgentConversation ? 0.6 : 0.5)}
                 ref={inputRef}
                 smartPunctuation='disable'
                 submitBehavior='newline'
