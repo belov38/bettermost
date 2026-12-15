@@ -151,12 +151,16 @@ func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL str
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerNetwork)); v != "" {
 		cfg.Network = v
 	}
-	if v := configuredRunnerImage(harness.RunnerImage); v != "" {
-		cfg.RunnerImage = v
+	// The K8s image is a fallback only when the Docker setting is blank, as before; the stored
+	// default means "this server's release runner" and must not pick up a custom K8s image.
+	image := ""
+	if strings.TrimSpace(model.SafeDereference(harness.RunnerImage)) != "" {
+		image = configuredRunnerImage(harness.RunnerImage)
 	} else if harness.K8s != nil {
-		if kv := configuredRunnerImage(harness.K8s.RunnerImage); kv != "" {
-			cfg.RunnerImage = kv
-		}
+		image = configuredRunnerImage(harness.K8s.RunnerImage)
+	}
+	if image != "" {
+		cfg.RunnerImage = image
 	}
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerCPULimit)); v != "" {
 		cfg.CPULimit = v

@@ -51,3 +51,20 @@ func TestProvisionersUseReleaseRunnerImageForLegacyConfig(t *testing.T) {
 	k8sCfg := K8sProvisionerConfigFromModel(harness, "https://chat.example.com", nil)
 	assert.Equal(t, "ghcr.io/belov38/bettermost-runner:v0.3.2", k8sCfg.RunnerImage)
 }
+
+func TestDockerRunnerImageFallsBackToK8sOnlyWhenBlank(t *testing.T) {
+	orig := model.BuildNumber
+	t.Cleanup(func() { model.BuildNumber = orig })
+	model.BuildNumber = "0.3.2"
+
+	harness := model.HarnessSettings{}
+	harness.SetDefaults()
+	harness.K8s.RunnerImage = model.NewPointer("registry.example.com/k8s-runner:1")
+
+	// The stored Docker default means this release's runner, not "defer to K8s".
+	assert.Equal(t, "ghcr.io/belov38/bettermost-runner:v0.3.2", DockerProvisionerConfigFromModel(harness, "https://chat.example.com", nil).RunnerImage)
+	harness.RunnerImage = model.NewPointer(legacyDefaultRunnerImage)
+	assert.Equal(t, "ghcr.io/belov38/bettermost-runner:v0.3.2", DockerProvisionerConfigFromModel(harness, "https://chat.example.com", nil).RunnerImage)
+	harness.RunnerImage = model.NewPointer(" ")
+	assert.Equal(t, "registry.example.com/k8s-runner:1", DockerProvisionerConfigFromModel(harness, "https://chat.example.com", nil).RunnerImage)
+}
