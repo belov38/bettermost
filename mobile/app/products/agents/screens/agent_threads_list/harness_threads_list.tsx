@@ -446,6 +446,12 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
         refreshData(true);
     }, [refreshData]);
 
+    const handleRetryProviders = useCallback(() => {
+        setProvidersError(null);
+        setProvidersFetchSettled(false);
+        refreshData(false);
+    }, [refreshData]);
+
     const handleOpenThread = useCallback(async (thread: AgentThread) => {
         if (thread.root_post_id) {
             await fetchAndSwitchToThread(serverUrl, thread.root_post_id, false);
@@ -616,7 +622,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                         </Pressable>
                         {showRetry ? (
                             <Pressable
-                                onPress={() => refreshData(false)}
+                                onPress={handleRetryProviders}
                                 style={({pressed}) => [styles.primaryButton, pressed && {opacity: 0.72}]}
                                 testID='agent_threads_list.retry_providers_button'
                             >

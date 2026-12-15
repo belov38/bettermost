@@ -461,7 +461,10 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
     const {environment, providers, secretKeys, secretsSupported, threadsById} = useHarnessState(serverUrl);
     const initialTabParam = useSafeInitialTabParam();
 
-    const [activeTab, setActiveTab] = useState<TabKey>(() => initialTabParam || consumePendingAgentEnvironmentTab() || 'environment');
+    const [activeTab, setActiveTab] = useState<TabKey>(() => {
+        const pendingTab = consumePendingAgentEnvironmentTab();
+        return initialTabParam || pendingTab || 'environment';
+    });
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -1309,7 +1312,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             />
                                             <Pressable
                                                 onPress={() => setActiveTab('providers')}
-                                                style={styles.primaryButton}
+                                                style={({pressed}) => [styles.primaryButton, pressed && {opacity: 0.72}]}
                                                 testID='agent_environment.threads.connect_provider_button'
                                             >
                                                 <FormattedText
@@ -1328,7 +1331,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                                         <Pressable
                                                             key={driver}
                                                             onPress={() => setNewThreadDriver(driver)}
-                                                            style={[styles.chip, active && styles.chipSelected]}
+                                                            style={({pressed}) => [styles.chip, active && styles.chipSelected, pressed && {opacity: 0.72}]}
                                                             testID={`agent_environment.threads.driver.${driver}`}
                                                         >
                                                             <Text style={[styles.chipText, active && styles.chipTextSelected]}>
@@ -1373,7 +1376,11 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             <Pressable
                                                 disabled={busyAction !== null || !effectiveNewThreadDriver}
                                                 onPress={handleCreateThread}
-                                                style={[styles.primaryButton, (busyAction !== null || !effectiveNewThreadDriver) && styles.buttonDisabled]}
+                                                style={({pressed}) => [
+                                                    styles.primaryButton,
+                                                    (busyAction !== null || !effectiveNewThreadDriver) && styles.buttonDisabled,
+                                                    pressed && {opacity: 0.72},
+                                                ]}
                                                 testID='agent_environment.threads.create_button'
                                             >
                                                 <CompassIcon

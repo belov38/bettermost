@@ -271,10 +271,15 @@ describe('HarnessThreadsListView', () => {
         expect(goToAgentEnvironment).toHaveBeenCalledWith({tab: 'providers'});
     });
 
-    test('shows retry CTA when initial provider fetch fails with no cached providers', async () => {
-        (fetchHarnessProviders as jest.Mock).mockResolvedValueOnce({error: 'Network error'});
+    test('shows retry CTA when initial provider fetch fails with no cached providers and shows loading while retrying', async () => {
+        let resolveRetry!: (value: {data: []}) => void;
+        (fetchHarnessProviders as jest.Mock).
+            mockResolvedValueOnce({error: 'Network error'}).
+            mockImplementationOnce(() => new Promise((resolve) => {
+                resolveRetry = resolve;
+            }));
 
-        const {getByTestId, getByText} = renderWithIntlAndTheme(
+        const {getByTestId, getByText, queryByTestId} = renderWithIntlAndTheme(
             <HarnessThreadsListView initialOpenComposer={true}/>,
         );
 
@@ -284,8 +289,13 @@ describe('HarnessThreadsListView', () => {
         expect(getByText('Network error')).toBeTruthy();
 
         fireEvent.press(getByTestId('agent_threads_list.retry_providers_button'));
+        expect(getByTestId('agent_threads_list.providers_loading')).toBeTruthy();
+        expect(queryByTestId('agent_threads_list.retry_providers_button')).toBeNull();
+
+        resolveRetry({data: []});
         await waitFor(() => {
             expect(fetchHarnessProviders).toHaveBeenCalledTimes(2);
+            expect(getByTestId('agent_threads_list.connect_provider_button')).toBeTruthy();
         });
     });
 });
