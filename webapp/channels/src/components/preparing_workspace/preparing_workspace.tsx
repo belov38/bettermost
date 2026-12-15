@@ -105,17 +105,21 @@ const PreparingWorkspace = ({
     const isConfigSiteUrlUnset = !configSiteUrl || isConfigSiteUrlDefault;
     const [showSiteUrlStep, setShowSiteUrlStep] = useState(false);
 
-    const stepOrder = [
+    // Set together with showSiteUrlStep, so that callbacks that run before the next render see it too.
+    const showSiteUrlStepRef = useRef(false);
+
+    const getStepOrder = (withSiteUrl: boolean) => [
         isSelfHosted && WizardSteps.Organization,
-        showSiteUrlStep && WizardSteps.SiteUrl,
+        withSiteUrl && WizardSteps.SiteUrl,
         pluginsEnabled && WizardSteps.Plugins,
         WizardSteps.InviteMembers,
         WizardSteps.LaunchingWorkspace,
     ].filter((x) => Boolean(x)) as WizardStep[];
+    const stepOrder = getStepOrder(showSiteUrlStep);
 
-    // Read by step callbacks that run after an await, when the order may have gained the Site URL step.
-    const stepOrderRef = useRef(stepOrder);
-    stepOrderRef.current = stepOrder;
+    // Step callbacks can run after an await, when the order may have gained the Site URL step.
+    const getStepOrderRef = useRef(getStepOrder);
+    getStepOrderRef.current = getStepOrder;
 
     // first steporder that is not false
     const firstShowablePage = stepOrder[0];
@@ -150,7 +154,8 @@ const PreparingWorkspace = ({
             }
             const setByEnv = Boolean(envConfig.data?.ServiceSettings?.SiteURL);
             const restricted = Boolean(adminConfig.data?.ExperimentalSettings?.RestrictSystemAdmin);
-            setShowSiteUrlStep(!setByEnv && !restricted);
+            showSiteUrlStepRef.current = !setByEnv && !restricted;
+            setShowSiteUrlStep(showSiteUrlStepRef.current);
         });
     }, []);
 
@@ -208,7 +213,7 @@ const PreparingWorkspace = ({
     };
     const makeNext = useCallback((currentStep: WizardStep) => {
         return function innerMakeNext() {
-            const currentOrder = stepOrderRef.current;
+            const currentOrder = getStepOrderRef.current(showSiteUrlStepRef.current);
             const stepIndex = currentOrder.indexOf(currentStep);
             if (stepIndex === -1 || stepIndex >= currentOrder.length) {
                 return;

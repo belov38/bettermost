@@ -362,4 +362,27 @@ describe('components/preparing_workspace/preparing_workspace', () => {
 
         expect(await screen.findByText(siteUrlTitle)).toBeInTheDocument();
     });
+    test('shows the step when the team is created before the configs render', async () => {
+        let resolveEnvConfig: (result: ConfigResult) => void = () => {};
+        mockConfigs(new Promise((resolve) => {
+            resolveEnvConfig = resolve;
+        }));
+        let resolveCreateTeam: (result: unknown) => void = () => {};
+        const createTeam = jest.fn(() => new Promise((resolve) => {
+            resolveCreateTeam = resolve;
+        }));
+        renderWizard(noTeamsState(), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+        expect(createTeam).toHaveBeenCalled();
+
+        // Both responses land before React renders the Site URL eligibility.
+        await act(async () => {
+            resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}});
+            resolveEnvConfig({data: {}});
+        });
+
+        expect(await screen.findByText(siteUrlTitle)).toBeInTheDocument();
+    });
 });
