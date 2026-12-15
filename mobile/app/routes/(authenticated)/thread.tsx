@@ -42,7 +42,6 @@ export default function ThreadRoute() {
 
     useEffect(() => {
         navigation.setOptions({
-            headerShown: true,
             presentation: 'card',
             header: ({options}: NativeStackHeaderProps) => (
                 <Header

@@ -4,6 +4,7 @@
 import {act, fireEvent} from '@testing-library/react-native';
 import React from 'react';
 
+import {AgentConversationContext} from '@agents/screens/agent_conversation/context';
 import {License, Screens} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import {PostPriorityType} from '@constants/post';
@@ -16,6 +17,7 @@ import {persistentNotificationsConfirmation} from '@utils/post';
 
 import DraftInput from './draft_input';
 
+import type {AgentThread} from '@agents/types';
 import type ServerDataOperator from '@database/operator/server_data_operator';
 import type {Database} from '@nozbe/watermelondb';
 
@@ -131,6 +133,70 @@ describe('DraftInput', () => {
             // Error should be within uploads section
             const uploadsSection = getByTestId('uploads');
             expect(uploadsSection).toContainElement(error);
+        });
+    });
+
+    describe('Agent conversations', () => {
+        const threadProps = {...baseProps, location: Screens.THREAD, rootId: 'root', canUploadFiles: true};
+        const agentThread = {root_post_id: threadProps.rootId} as AgentThread;
+
+        it('keeps only attachments and send around the agent input and sends through the existing draft handler', () => {
+            const {getByPlaceholderText, getByLabelText, queryByTestId} = render(
+                <AgentConversationContext.Provider value={agentThread}>
+                    <DraftInput
+                        {...threadProps}
+                        value='Draft'
+                    />
+                </AgentConversationContext.Provider>,
+                {database},
+            );
+            const input = getByPlaceholderText('Write a message…');
+            expect(input).toHaveDisplayValue('Draft');
+            fireEvent.changeText(input, 'Updated draft');
+            expect(baseProps.updateValue).toHaveBeenCalledWith('Updated draft');
+            expect(getByLabelText('Files and media')).toBeEnabled();
+            expect(queryByTestId('draft_input.quick_actions.at_input_action')).toBeNull();
+            expect(queryByTestId('draft_input.quick_actions.slash_input_action.disabled')).toBeNull();
+            expect(queryByTestId('draft_input.quick_actions.emoji_action')).toBeNull();
+            expect(queryByTestId('draft_input.quick_actions.ai_rewrite_action')).toBeNull();
+
+            const send = getByLabelText('Send');
+            fireEvent.press(send);
+            fireEvent.press(send);
+            expect(baseProps.sendMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps a disabled send button for empty agent replies and displays upload errors', async () => {
+            await operator.handleConfigs({
+                configs: [{id: 'EnableFileAttachments', value: 'false'}],
+                configsToDelete: [],
+                prepareRecordsOnly: false,
+            });
+            const {getByTestId, getByLabelText, queryByTestId} = render(
+                <AgentConversationContext.Provider value={agentThread}>
+                    <DraftInput
+                        {...threadProps}
+                        canSend={false}
+                        uploadFileError='Upload failed'
+                    />
+                </AgentConversationContext.Provider>,
+                {database},
+            );
+            expect(getByTestId('uploads')).toHaveTextContent('Upload failed');
+            expect(getByLabelText('Files and media')).toBeDisabled();
+            expect(queryByTestId('draft_input.voice_record_action')).toBeNull();
+            const send = getByLabelText('Send');
+            expect(send).toBeDisabled();
+            fireEvent.press(send);
+            expect(baseProps.sendMessage).not.toHaveBeenCalled();
+        });
+
+        it('preserves the standard composer and shortcuts for other threads', () => {
+            const {getByPlaceholderText, getByTestId} = render(<DraftInput {...threadProps}/>, {database});
+            expect(getByPlaceholderText('Reply to this thread...')).toBeVisible();
+            expect(getByTestId('draft_input.quick_actions.at_input_action')).toBeVisible();
+            expect(getByTestId('draft_input.quick_actions.slash_input_action')).toBeVisible();
+            expect(getByTestId('draft_input.quick_actions.emoji_action')).toBeVisible();
         });
     });
 

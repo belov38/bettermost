@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback} from 'react';
+import {useIntl} from 'react-intl';
 
 import CompassIcon from '@components/compass_icon';
 import TouchableWithFeedback from '@components/touchable_with_feedback';
@@ -42,6 +43,7 @@ export default function AttachmentQuickAction({
     testID = '',
 }: QuickActionAttachmentProps) {
     const theme = useTheme();
+    const intl = useIntl();
     const {blurAndDismissKeyboard} = useKeyboardState();
     const style = getStyleSheet(theme);
     const iconColor = disabled ? changeOpacity(theme.centerChannelColor, 0.16) : changeOpacity(theme.centerChannelColor, 0.64);
@@ -64,6 +66,8 @@ export default function AttachmentQuickAction({
 
     return (
         <TouchableWithFeedback
+            accessibilityLabel={intl.formatMessage({id: 'mobile.file_attachment.title', defaultMessage: 'Files and media'})}
+            accessibilityRole='button'
             testID={actionTestID}
             disabled={disabled}
             onPress={openFileAttachmentOptions}

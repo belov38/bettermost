@@ -13,6 +13,8 @@ import {
     respondHarnessRuntimeRequest,
 } from '@agents/actions/remote/harness';
 import {isConversationRequester} from '@agents/requester';
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
+import {separateAgentMessages} from '@agents/screens/agent_conversation/paragraphs';
 import {useConversation} from '@agents/store/conversation_store';
 import {useHarnessRunDetail, useHarnessRuntimeRequests} from '@agents/store/harness_store';
 import streamingStore, {useStreamingState} from '@agents/store/streaming_store';
@@ -48,6 +50,7 @@ import ControlsBar from '../controls_bar';
 import ReasoningDisplay from '../reasoning_display';
 import ToolApprovalSet from '../tool_approval_set';
 
+import HarnessPostStatus from './harness_post_status';
 import HarnessRuntimeRequestCard from './harness_runtime_request_card';
 import HarnessTurnItems from './harness_turn_items';
 import {extractHtmlArtifacts, stripHtmlArtifactFences} from './html_artifact_parser';
@@ -149,6 +152,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
 
 interface RoundViewProps {
     round: Round;
+    turnItems?: AgentTurnItem[];
     postId: string;
     conversationId: string;
     location: AvailableScreens;
@@ -171,6 +175,7 @@ interface RoundViewProps {
 // reproducing the true text/tool interleaving of a multi-step agent response.
 const RoundView = ({
     round,
+    turnItems,
     postId,
     conversationId,
     location,
@@ -197,7 +202,8 @@ const RoundView = ({
     // arguments/results were redacted for this viewer.
     const showArguments = isDM || anyToolHasArguments(toolCalls);
     const showResults = isDM || anyToolHasResult(toolCalls);
-    const rawDisplayText = stripInlineCitations ? stripOpenAICitations(round.text) : round.text;
+    const text = turnItems ? separateAgentMessages(round.text, turnItems) : round.text;
+    const rawDisplayText = stripInlineCitations ? stripOpenAICitations(text) : text;
     const displayText = stripHtmlArtifactFences(rawDisplayText).cleanedText;
 
     return (
@@ -252,6 +258,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const serverUrl = useServerUrl();
+    const agentConversation = useAgentConversation();
 
     const serverHarnessEnabled = Boolean(isHarnessServerEnabled || isHarnessEnabled);
     const postProps = (post.props ?? {}) as Record<string, unknown>;
@@ -574,7 +581,13 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
 
     return (
         <View style={styles.container}>
-            {isHarnessPost && (
+            {isHarnessPost && agentConversation && !isPrecontent && !hasPendingHarnessRequest && (
+                <HarnessPostStatus
+                    status={harnessEffectiveStatus}
+                    postId={post.id}
+                />
+            )}
+            {isHarnessPost && !agentConversation && (
                 <View
                     style={styles.harnessHeader}
                     testID={`agents.harness.post_header.${post.id}`}
@@ -669,6 +682,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                     <RoundView
                         key={round.id}
                         round={round}
+                        turnItems={agentConversation ? harnessRunDetail?.items : undefined}
                         postId={post.id}
                         conversationId={conversationId}
                         location={location}
@@ -699,6 +713,8 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
             )}
             {(showStopButton || showRegenerateButton) && (
                 <ControlsBar
+                    postId={post.id}
+                    currentUserId={currentUserId}
                     showStopButton={showStopButton}
                     showRegenerateButton={showRegenerateButton}
                     onStop={handleStop}

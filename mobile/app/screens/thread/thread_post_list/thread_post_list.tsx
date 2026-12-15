@@ -6,6 +6,7 @@ import {ActivityIndicator, StyleSheet, View} from 'react-native';
 
 import {fetchPostThread} from '@actions/remote/post';
 import {markThreadAsRead} from '@actions/remote/thread';
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
 import {PER_PAGE_DEFAULT} from '@client/rest/constants';
 import PostList from '@components/post_list';
 import {Screens} from '@constants';
@@ -41,6 +42,7 @@ const ThreadPostList = ({
     posts, rootPost, teamId, thread, version,
 }: Props) => {
     const appState = useAppState();
+    const conversation = useAgentConversation();
     const serverUrl = useServerUrl();
     const theme = useTheme();
     const isFetchingThread = useFetchingThreadState(rootPost.id);
@@ -67,8 +69,8 @@ const ThreadPostList = ({
     }, [version, isFetchingThread, posts, serverUrl, rootPost.id]), 500);
 
     const threadPosts = useMemo(() => {
-        return [...posts, rootPost];
-    }, [posts, rootPost]);
+        return conversation && rootPost.props?.harness_synthetic_root ? posts : [...posts, rootPost];
+    }, [conversation, posts, rootPost]);
 
     // If CRT is enabled, mark the thread as read on mount.
     useDidMount(() => {

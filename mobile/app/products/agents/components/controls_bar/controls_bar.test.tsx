@@ -12,6 +12,7 @@ jest.spyOn(Alert, 'alert');
 
 describe('ControlsBar', () => {
     const getBaseProps = (): ComponentProps<typeof ControlsBar> => ({
+        postId: 'post1',
         showStopButton: false,
         showRegenerateButton: false,
         onStop: jest.fn(),

@@ -9,6 +9,7 @@ import {type Edge, SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area
 import {scheduleOnRN} from 'react-native-worklets';
 
 import RewritingIndicator from '@agents/components/rewriting_indicator';
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
 import {useCurrentCall} from '@calls/state';
 import {Screens} from '@constants';
 import {useKeyboardState} from '@context/keyboard_state';
@@ -82,6 +83,20 @@ const SAFE_AREA_VIEW_EDGES: Edge[] = ['left', 'right'];
 
 const getStyleSheet = makeStyleSheetFromTheme((theme) => {
     return {
+        agentWrapper: {
+            backgroundColor: theme.centerChannelBg,
+            paddingHorizontal: 16,
+            paddingVertical: 12,
+            flexDirection: 'row',
+        },
+        agentBar: {
+            flexDirection: 'row',
+            alignItems: 'flex-end',
+            backgroundColor: changeOpacity(theme.centerChannelColor, 0.07),
+            borderRadius: 26,
+            padding: 4,
+            gap: 4,
+        },
         actionsContainer: {
             display: 'flex',
             flexDirection: 'row',
@@ -176,6 +191,7 @@ function DraftInput({
 }: Props) {
     const intl = useIntl();
     const serverUrl = useServerUrl();
+    const isAgentConversation = Boolean(useAgentConversation());
     const theme = useTheme();
     const isTablet = useIsTablet();
     const currentScreen = useCurrentScreen();
@@ -254,6 +270,7 @@ function DraftInput({
     const sendActionDisabled = !canSend || noMentionsError;
     const isDraftEmptyForVoice = value.trim().length === 0 && files.length === 0;
     const showVoiceRecordButton = Boolean(
+        !isAgentConversation &&
         canUploadFiles &&
         canUploadFilesByPolicy &&
         !postBoRConfig?.enabled &&
@@ -269,6 +286,23 @@ function DraftInput({
             }
         },
         [layoutHeight, updatePostInputTop, bottom, stateContext.postInputTranslateY],
+    );
+
+    const postInput = (
+        <PostInput
+            testID={postInputTestID}
+            isAgentConversation={isAgentConversation}
+            channelId={channelId}
+            maxMessageLength={maxMessageLength}
+            rootId={rootId}
+            cursorPosition={cursorPosition}
+            updateCursorPosition={updateCursorPosition}
+            updateValue={updateValue}
+            value={value}
+            addFiles={addFiles}
+            sendMessage={handleSendMessage}
+            setIsFocused={setIsFocused}
+        />
     );
 
     return (
@@ -291,12 +325,12 @@ function DraftInput({
             <SafeAreaView
                 edges={edges}
                 onLayout={handleLayout}
-                style={style.inputWrapper}
+                style={isAgentConversation ? style.agentWrapper : style.inputWrapper}
                 testID={testID}
             >
                 <ScrollView
                     style={style.inputContainer}
-                    contentContainerStyle={style.inputContentContainer}
+                    contentContainerStyle={isAgentConversation ? undefined : style.inputContentContainer}
                     keyboardShouldPersistTaps={'always'}
                     scrollEnabled={false}
                     showsVerticalScrollIndicator={false}
@@ -310,19 +344,7 @@ function DraftInput({
                         postPriority={postPriority}
                         postBoRConfig={postBoRConfig}
                     />
-                    <PostInput
-                        testID={postInputTestID}
-                        channelId={channelId}
-                        maxMessageLength={maxMessageLength}
-                        rootId={rootId}
-                        cursorPosition={cursorPosition}
-                        updateCursorPosition={updateCursorPosition}
-                        updateValue={updateValue}
-                        value={value}
-                        addFiles={addFiles}
-                        sendMessage={handleSendMessage}
-                        setIsFocused={setIsFocused}
-                    />
+                    {!isAgentConversation && postInput}
                     <Uploads
                         currentUserId={currentUserId}
                         files={files}
@@ -330,7 +352,7 @@ function DraftInput({
                         channelId={channelId}
                         rootId={rootId}
                     />
-                    <View style={style.actionsContainer}>
+                    <View style={isAgentConversation ? style.agentBar : style.actionsContainer}>
                         {voiceRecorder.isActive ? (
                             <VoiceRecordingBar
                                 testID={voiceBarTestID}
@@ -347,6 +369,7 @@ function DraftInput({
                         ) : (
                             <QuickActions
                                 testID={quickActionsTestID}
+                                attachmentOnly={isAgentConversation}
                                 channelId={channelId}
                                 fileCount={files.length}
                                 addFiles={addFiles}
@@ -360,6 +383,9 @@ function DraftInput({
                                 focus={focus}
                                 location={location}
                             />
+                        )}
+                        {isAgentConversation && (
+                            <View style={style.inputContainer}>{postInput}</View>
                         )}
                         {(!voiceRecorder.isActive || voiceRecorder.phase === 'holding') && (
                             showVoiceRecordButton ? (
@@ -378,6 +404,7 @@ function DraftInput({
                             ) : (
                                 <SendAction
                                     testID={sendActionTestID}
+                                    compact={isAgentConversation}
                                     disabled={sendActionDisabled}
                                     sendMessage={handleSendMessage}
                                     showScheduledPostOptions={handleShowScheduledPostOptions}

@@ -4,6 +4,7 @@
 import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 import {distinctUntilChanged, switchMap, of as of$} from 'rxjs';
 
+import {observeAgentConversation} from '@agents/screens/agent_conversation/observe';
 import {observeCallStateInChannel} from '@calls/observers';
 import {withServerUrl} from '@context/server';
 import {observeChannel} from '@queries/servers/channel';
@@ -44,6 +45,7 @@ const enhanced = withObservables(['rootId'], ({database, serverUrl, rootId}: Enh
     const scheduledPostCount = observeScheduledPostCountForThread(database, rId);
 
     return {
+        agentThread: observeAgentConversation(database, serverUrl, rId, channel),
         isCRTEnabled: observeIsCRTEnabled(database),
         ...observeCallStateInChannel(serverUrl, database, channelId),
         rootId: of$(rId),

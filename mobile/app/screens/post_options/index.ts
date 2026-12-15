@@ -37,6 +37,7 @@ import type UserModel from '@typings/database/models/servers/user';
 import type {AvailableScreens} from '@typings/screens/navigation';
 
 export type PostOptionsProps = {
+    fromAgentConversation?: boolean;
     postId?: string;
     post?: Post;
     sourceScreen: AvailableScreens;

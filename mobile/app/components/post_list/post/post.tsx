@@ -9,7 +9,8 @@ import {removePost} from '@actions/local/post';
 import {showPermalink} from '@actions/remote/permalink';
 import {fetchAndSwitchToThread} from '@actions/remote/thread';
 import AgentMentionReminderPost from '@agents/components/agent_mention_reminder_post';
-import {isAgentMentionReminderPost} from '@agents/utils';
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
+import {isAgentMentionReminderPost, isAgentPost} from '@agents/utils';
 import CallsCustomMessage from '@calls/components/calls_custom_message';
 import PhoneCallCustomMessage from '@calls/components/phone_call_custom_message';
 import {getPhoneCallPropsFromPost, isCallsCustomMessage} from '@calls/utils';
@@ -94,6 +95,17 @@ type PostProps = {
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     return {
+        agentAnswer: {paddingVertical: 8},
+        userMessage: {
+            alignSelf: 'flex-end',
+            maxWidth: '88%',
+            marginVertical: 8,
+            paddingVertical: 8,
+            paddingHorizontal: 14,
+            backgroundColor: changeOpacity(theme.buttonBg, 0.14),
+            borderRadius: 18,
+            borderBottomRightRadius: 6,
+        },
         consecutive: {marginTop: 0},
         consecutivePostContainer: {
             marginBottom: 10,
@@ -186,9 +198,15 @@ const Post = ({
     const borPost = isBoRPost(post);
     const isUnrevealedPost = isUnrevealedBoRPost(post);
     const isOwnPost = Boolean(currentUser && post.userId === currentUser.id);
+    const isWebHook = isFromWebhook(post);
+    const conversation = useAgentConversation();
+    const inConversation = Boolean(conversation && location === Screens.THREAD &&
+        conversation.root_post_id === (post.rootId || post.id) && conversation.channel_id === post.channelId);
+    const isAnswer = inConversation && post.userId === conversation?.bot_user_id && isAgentPost(post);
+    const isPrompt = inConversation && isOwnPost && !isSystemPost && !isWebHook && !borPost && !isEphemeral;
+    const isConversationMessage = isAnswer || isPrompt;
     const isAgentMentionReminderPostType = isAgentMentionReminderPost(post);
     const hasBeenDeleted = (post.deleteAt !== 0);
-    const isWebHook = isFromWebhook(post);
     const showEphemeralAuthor = isEphemeral && Boolean(post.userId);
     const [layoutWidth, setLayoutWidth] = useState(0);
     const shimmerAnimationProps = useShimmerAnimation(post, isChannelAutotranslated, intl.locale, layoutWidth, theme);
@@ -264,9 +282,9 @@ const Post = ({
         }
 
         await blurAndDismissKeyboard();
-        const passProps = {sourceScreen: location, postId: post.id, showAddReaction};
+        const passProps = {sourceScreen: location, postId: post.id, showAddReaction, ...(isAnswer && {fromAgentConversation: true})};
         navigateToScreen(Screens.POST_OPTIONS, passProps);
-    }, [post, isSystemPost, canDelete, hasBeenDeleted, isPendingOrFailed, isEphemeral, blurAndDismissKeyboard, location, showAddReaction]);
+    }, [post, isSystemPost, canDelete, hasBeenDeleted, isPendingOrFailed, isEphemeral, blurAndDismissKeyboard, location, showAddReaction, isAnswer]);
 
     const [, rerender] = useState(false);
     useEffect(() => {
@@ -325,7 +343,9 @@ const Post = ({
     const showPostPriority = Boolean(postConfig.isPostPriorityEnabled && post.metadata?.priority?.priority) && (location !== Screens.THREAD || !post.rootId);
 
     const sameSequence = hasReplies ? (hasReplies && post.rootId) : !post.rootId;
-    if (!showPostPriority && hasSameRoot && isConsecutivePost && sameSequence) {
+    if (isConversationMessage) {
+        consecutiveStyle = isPrompt ? styles.userMessage : styles.agentAnswer;
+    } else if (!showPostPriority && hasSameRoot && isConsecutivePost && sameSequence) {
         consecutiveStyle = styles.consecutive;
         postAvatar = <View style={styles.consecutivePostContainer}/>;
     } else {
@@ -471,6 +491,15 @@ const Post = ({
                 testID={itemTestID}
                 onPress={handlePress}
                 onLongPress={showPostOptions}
+                accessibilityActions={isConversationMessage && !isPendingOrFailed ? [{
+                    name: 'showActions',
+                    label: intl.formatMessage({id: 'scheduled_post.option.header', defaultMessage: 'Message actions'}),
+                }] : undefined}
+                onAccessibilityAction={isConversationMessage ? (event) => {
+                    if (event.nativeEvent.actionName === 'showActions') {
+                        showPostOptions();
+                    }
+                } : undefined}
                 delayLongPress={200}
                 underlayColor={changeOpacity(theme.centerChannelColor, 0.1)}
                 style={styles.postContent}
@@ -483,7 +512,10 @@ const Post = ({
                         skipSavedHeader={skipSavedHeader}
                         skipPinnedHeader={skipPinnedHeader}
                     />
-                    <View style={[styles.container, consecutiveStyle]}>
+                    <View
+                        style={[styles.container, consecutiveStyle]}
+                        testID={isConversationMessage ? `agent_conversation.${isPrompt ? 'prompt' : 'answer'}.${post.id}` : undefined}
+                    >
                         {postAvatar}
                         <View style={rightColumnStyle}>
                             {header}
