@@ -157,7 +157,7 @@ def ai_notes(title, items):
     # reference definitions [x]: dest. Only the given PR URLs may appear.
     urls |= set(re.findall(r"\]\(\s*<?([^\s)>]*)", text))
     urls |= set(re.findall(r"<([a-zA-Z][\w+.-]*:[^\s>]*)>", text))
-    urls |= set(re.findall(r"^\s*\[[^\]]+\]:\s*<?(\S+?)>?\s*$", text, re.M))
+    urls |= set(re.findall(r"^\s*\[[^\]]+\]:\s*<?([^\s>]+)", text, re.M))
     urls |= set(re.findall(r"""(?:href|src)\s*=\s*["']?([^"'\s>]+)""", text, re.I))
     problems = []
     if not text.startswith("## Highlights") or "## Changes" not in text:
