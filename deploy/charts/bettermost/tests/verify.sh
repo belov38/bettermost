@@ -151,6 +151,23 @@ has "runner NetworkPolicy blocks metadata CIDR" "$rbac" "169.254.0.0/16"
 has "runner NetworkPolicy allows server port" "$rbac" "port: 8065"
 server_off="$(only quickstart-values.yaml server-deployment.yaml)"
 lacks "harness off when agents disabled" "$server_off" "MM_HARNESSSETTINGS_K8S_ENABLE"
+lacks "omits extra mounts env when unset" "$server" "MM_HARNESSSETTINGS_K8S_EXTRAREADONLYMOUNTS"
+lacks "omits extra path env when unset" "$server" "MM_HARNESSSETTINGS_K8S_EXTRAPATH"
+renders_nothing "no extra agent ConfigMaps by default" agents-values.yaml agents-configmaps.yaml
+server_ro="$(only agents-values.yaml server-deployment.yaml \
+	--set 'agents.extraReadOnlyMounts[0].name=shared-skills' \
+	--set 'agents.extraReadOnlyMounts[0].source=configMap' \
+	--set 'agents.extraReadOnlyMounts[0].configMapName=bettermost-shared-skills' \
+	--set 'agents.extraReadOnlyMounts[0].mountPath=/etc/codex/skills/company' \
+	--set 'agents.extraPath=/opt/shared/bin')"
+has "extra read-only mounts env serialized" "$server_ro" "MM_HARNESSSETTINGS_K8S_EXTRAREADONLYMOUNTS"
+has "extra read-only mounts env contains configMapName" "$server_ro" "bettermost-shared-skills"
+[[ "$(env_value "$server_ro" MM_HARNESSSETTINGS_K8S_EXTRAPATH)" == 'value: "/opt/shared/bin"' ]] && ok "extra path env wired" || bad "extra path env wired"
+agent_cms="$(only agents-values.yaml agents-configmaps.yaml \
+	--set 'agents.extraConfigMaps.bettermost-shared-skills.data.skill\.md=hello')"
+has "extra agent ConfigMap rendered in runners namespace" "$agent_cms" "namespace: bettermost-runners"
+has "extra agent ConfigMap name" "$agent_cms" "name: bettermost-shared-skills"
+has "extra agent ConfigMap data" "$agent_cms" "skill.md: hello"
 
 echo "== Calls (built-in HA LiveKit + Redis)"
 server="$(only calls-builtin-ha-values.yaml server-deployment.yaml)"
@@ -219,6 +236,23 @@ fails_with "cluster cannot be off with replicas" "cluster.enabled cannot be fals
 fails_with "ingress needs host" "ingress.host is required" quickstart-values.yaml --set ingress.enabled=true
 fails_with "agents refuses plaintext ws://" "must use wss:// or https://" agents-values.yaml --set agents.runnerWsEndpointUrl=ws://plain.local:8065/ws
 fails_with "agents requires https siteUrl or explicit wss" "requires either an https:// siteUrl" agents-values.yaml --set siteUrl=http://insecure.local
+fails_with "agents extra mounts rejects invalid source" 'source must be "configMap" or "pvc"' agents-values.yaml \
+	--set 'agents.extraReadOnlyMounts[0].name=bad' \
+	--set 'agents.extraReadOnlyMounts[0].source=hostPath' \
+	--set 'agents.extraReadOnlyMounts[0].mountPath=/opt/shared'
+fails_with "agents extra mounts rejects workspace name" 'cannot be "workspace"' agents-values.yaml \
+	--set 'agents.extraReadOnlyMounts[0].name=workspace' \
+	--set 'agents.extraReadOnlyMounts[0].source=configMap' \
+	--set 'agents.extraReadOnlyMounts[0].configMapName=cm' \
+	--set 'agents.extraReadOnlyMounts[0].mountPath=/opt/shared'
+fails_with "agents extra mounts requires configMapName" 'configMapName is required' agents-values.yaml \
+	--set 'agents.extraReadOnlyMounts[0].name=skills' \
+	--set 'agents.extraReadOnlyMounts[0].source=configMap' \
+	--set 'agents.extraReadOnlyMounts[0].mountPath=/opt/shared'
+fails_with "agents extra mounts requires claimName" 'claimName is required' agents-values.yaml \
+	--set 'agents.extraReadOnlyMounts[0].name=tools' \
+	--set 'agents.extraReadOnlyMounts[0].source=pvc' \
+	--set 'agents.extraReadOnlyMounts[0].mountPath=/opt/shared'
 fails_with "calls requires publicUrl or ingress host" "calls.enabled requires calls.livekit.publicUrl" quickstart-values.yaml --set calls.enabled=true
 fails_with "calls validates mode" 'calls.livekit.mode must be either "builtin" or "external"' calls-external-values.yaml --set calls.livekit.mode=invalid
 fails_with "calls external requires existingSecret" "calls.livekit.existingSecret is required" calls-external-values.yaml --set calls.livekit.existingSecret=

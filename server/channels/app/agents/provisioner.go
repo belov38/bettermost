@@ -13,11 +13,37 @@ import (
 // ErrSecretsNotSupported is returned when the active provisioner does not manage secrets server-side.
 var ErrSecretsNotSupported = errors.New("secret sync is not supported by the external BYO provisioner")
 
+// WakeOptions controls optional behavior of EnvironmentProvisioner.Wake.
+type WakeOptions struct {
+	HardRecreate bool
+}
+
+// WakeOption configures EnvironmentProvisioner.Wake.
+type WakeOption func(*WakeOptions)
+
+// WithHardRecreate forces the provisioner to reconcile and recreate the runner pod/container
+// even if it is already running or its spec template hash already matches.
+func WithHardRecreate() WakeOption {
+	return func(o *WakeOptions) {
+		o.HardRecreate = true
+	}
+}
+
+func resolveWakeOptions(opts []WakeOption) WakeOptions {
+	var resolved WakeOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&resolved)
+		}
+	}
+	return resolved
+}
+
 // EnvironmentProvisioner manages the underlying execution sandbox lifecycle for an AgentEnvironment.
 type EnvironmentProvisioner interface {
 	Kind() model.AgentProvisionerKind
 	EnsureEnvironment(ctx context.Context, env *model.AgentEnvironment, rawToken string) error
-	Wake(ctx context.Context, env *model.AgentEnvironment) error
+	Wake(ctx context.Context, env *model.AgentEnvironment, opts ...WakeOption) error
 	Suspend(ctx context.Context, env *model.AgentEnvironment) error
 	SyncSecrets(ctx context.Context, env *model.AgentEnvironment, set map[string]string, del []string) ([]string, error)
 	Destroy(ctx context.Context, env *model.AgentEnvironment) error
@@ -47,7 +73,7 @@ func (p *BYOProvisioner) EnsureEnvironment(_ context.Context, _ *model.AgentEnvi
 	return nil
 }
 
-func (p *BYOProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment) error {
+func (p *BYOProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment, _ ...WakeOption) error {
 	return nil
 }
 

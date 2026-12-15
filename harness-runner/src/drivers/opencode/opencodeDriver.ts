@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { readManagedOpenCodeUpstreamIdsSync } from "../../core/authOwnership.js";
@@ -21,6 +23,14 @@ import type {
   UnloadThreadParams,
 } from "../../core/driver.js";
 import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
+import {
+  MAX_OPENCODE_FILE_PART_BYTES,
+  normalizeMimeType,
+  readFilePrefix,
+  resolveImageMimeType,
+  sniffImageMimeTypeFromBytes,
+  STANDARD_IMAGE_MIME_TYPES,
+} from "../../core/mediaAttachments.js";
 import type { ProcessLedger } from "../../core/processLedger.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
 import type {
@@ -34,6 +44,7 @@ import type {
   ProviderAuthSource,
   ProviderAuthUpstreamInfo,
   RunnerEventPayload,
+  TurnAttachment,
 } from "../../protocol/types.js";
 import {
   OpenCodeClient,
@@ -132,7 +143,7 @@ export const OPENCODE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsUserInput: true,
   supportsReasoning: true,
   supportsResume: true,
-  supportsAttachments: false,
+  supportsAttachments: true,
   runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   interactionModes: ["default", "plan"],
 };
@@ -306,6 +317,65 @@ function parseModelSlug(
     providerID: trimmed.slice(0, idx),
     modelID: trimmed.slice(idx + 1),
   };
+}
+
+async function buildOpenCodePromptParts(
+  text: string,
+  attachments: ReadonlyArray<TurnAttachment> | undefined,
+): Promise<Array<Record<string, unknown>>> {
+  const parts: Array<Record<string, unknown>> = [{ type: "text", text }];
+  if (!attachments || attachments.length === 0) {
+    return parts;
+  }
+
+  for (const attachment of attachments) {
+    const localPath = attachment.path?.trim();
+    if (!localPath) {
+      continue;
+    }
+
+    let size: number;
+    try {
+      const stat = await fsPromises.stat(localPath);
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_OPENCODE_FILE_PART_BYTES) {
+        continue;
+      }
+      size = stat.size;
+    } catch {
+      continue;
+    }
+    if (size > MAX_OPENCODE_FILE_PART_BYTES) {
+      continue;
+    }
+
+    const declaredImage = resolveImageMimeType(attachment, STANDARD_IMAGE_MIME_TYPES);
+    if (declaredImage !== null) {
+      const prefix = await readFilePrefix(localPath, 16);
+      const sniffed = prefix ? sniffImageMimeTypeFromBytes(prefix) : null;
+      if (!sniffed || !STANDARD_IMAGE_MIME_TYPES.has(sniffed)) {
+        continue;
+      }
+      parts.push({
+        type: "file",
+        mime: sniffed,
+        filename: attachment.name?.trim() || path.basename(localPath),
+        url: pathToFileURL(localPath).href,
+      });
+      continue;
+    }
+
+    const normalized = normalizeMimeType(attachment.mime_type);
+    if (normalized === "text/plain" || normalized === "application/pdf") {
+      parts.push({
+        type: "file",
+        mime: normalized,
+        filename: attachment.name?.trim() || path.basename(localPath),
+        url: pathToFileURL(localPath).href,
+      });
+    }
+  }
+
+  return parts;
 }
 
 function formatHandoffPromptPrefix(handoff: ContextHandoff, prompt: string): string {
@@ -1841,8 +1911,13 @@ export class OpenCodeDriver implements HarnessDriver {
           ? formatHandoffPromptPrefix(params.handoff, params.prompt)
           : params.prompt;
 
+      const promptParts =
+        params.attachments && params.attachments.length > 0
+          ? await buildOpenCodePromptParts(effectivePrompt, params.attachments)
+          : [{ type: "text", text: effectivePrompt }];
+
       const body: OpenCodePromptBody = {
-        parts: [{ type: "text", text: effectivePrompt }],
+        parts: promptParts,
         ...(parsedModel ? { model: parsedModel } : {}),
         ...(params.interactionMode === "plan" ? { agent: "plan" } : {}),
         ...(params.mcp ? { system: BETTERMOST_COWORK_INSTRUCTIONS } : {}),

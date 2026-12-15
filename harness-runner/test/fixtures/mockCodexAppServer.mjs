@@ -539,45 +539,52 @@ rl.on("line", (line) => {
         }
 
         if (promptText.includes("[SCENARIO:APPROVAL_AND_INPUT]")) {
-          const execRes = await sendServerRequest("execCommandApproval", {
-            conversationId: threadId,
-            callId: "call_exec_1",
-            command: ["rm", "-rf", "tmp"],
-            reason: "Clean temporary build dir",
-            cwd: params.cwd,
-          });
-          const patchRes = await sendServerRequest("applyPatchApproval", {
-            conversationId: threadId,
-            callId: "call_patch_1",
-            reason: "Update README.md",
-            fileChanges: { "README.md": { type: "update" } },
-          });
-          const inputRes = await sendServerRequest("item/tool/requestUserInput", {
-            threadId,
-            turnId,
-            itemId: "ask_1",
-            questions: [
-              {
-                id: "env",
-                question: "Target environment?",
-                options: [{ label: "staging" }, { label: "prod" }],
-              },
-            ],
-          });
-          send({
-            method: "item/agentMessage/delta",
-            params: {
+          try {
+            const execRes = await sendServerRequest("execCommandApproval", {
+              conversationId: threadId,
+              callId: "call_exec_1",
+              command: ["rm", "-rf", "tmp"],
+              reason: "Clean temporary build dir",
+              cwd: params.cwd,
+            });
+            if (state.interrupted) return;
+            const patchRes = await sendServerRequest("applyPatchApproval", {
+              conversationId: threadId,
+              callId: "call_patch_1",
+              reason: "Update README.md",
+              fileChanges: { "README.md": { type: "update" } },
+            });
+            if (state.interrupted) return;
+            const inputRes = await sendServerRequest("item/tool/requestUserInput", {
               threadId,
               turnId,
-              itemId: "msg_2",
-              delta: `decision=${JSON.stringify(execRes.decision)} patch=${JSON.stringify(patchRes.decision)} answers=${JSON.stringify(inputRes.answers)}`,
-            },
-          });
-          send({
-            method: "turn/completed",
-            params: { threadId, turn: { id: turnId, status: "completed" } },
-          });
-          activeTurns.delete(turnId);
+              itemId: "ask_1",
+              questions: [
+                {
+                  id: "env",
+                  question: "Target environment?",
+                  options: [{ label: "staging" }, { label: "prod" }],
+                },
+              ],
+            });
+            if (state.interrupted) return;
+            send({
+              method: "item/agentMessage/delta",
+              params: {
+                threadId,
+                turnId,
+                itemId: "msg_2",
+                delta: `decision=${JSON.stringify(execRes.decision)} patch=${JSON.stringify(patchRes.decision)} answers=${JSON.stringify(inputRes.answers)}`,
+              },
+            });
+            send({
+              method: "turn/completed",
+              params: { threadId, turn: { id: turnId, status: "completed" } },
+            });
+            activeTurns.delete(turnId);
+          } catch {
+            // Turn was interrupted or client rejected the pending approval/input request.
+          }
           return;
         }
 

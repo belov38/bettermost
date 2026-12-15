@@ -28,6 +28,14 @@ import type {
   UnloadThreadParams,
 } from "../../core/driver.js";
 import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
+import {
+  MAX_CLAUDE_MEDIA_PAYLOAD_BYTES,
+  MAX_NATIVE_IMAGE_BYTES,
+  readBoundedFileBytes,
+  resolveImageMimeType,
+  sniffImageMimeTypeFromBytes,
+  STANDARD_IMAGE_MIME_TYPES,
+} from "../../core/mediaAttachments.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
 import type {
   AgentInteractionMode,
@@ -40,6 +48,7 @@ import type {
   ContextHandoff,
   ProviderAuthSource,
   RunnerEventPayload,
+  TurnAttachment,
 } from "../../protocol/types.js";
 import {
   buildClaudeChildEnv,
@@ -92,7 +101,7 @@ export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsUserInput: true,
   supportsReasoning: true,
   supportsResume: true,
-  supportsAttachments: false,
+  supportsAttachments: true,
   runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   interactionModes: ["default", "plan"],
 };
@@ -509,8 +518,82 @@ function isFailureTerminalReason(reason: string | undefined): boolean {
   return !SUCCESS_TERMINAL_REASONS.has(reason) && !isAbortedTerminalReason(reason);
 }
 
-function makeUserMessage(
+type ClaudeSupportedImageMime = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
+function isClaudeSupportedImageMime(mime: string): mime is ClaudeSupportedImageMime {
+  return (
+    mime === "image/png" ||
+    mime === "image/jpeg" ||
+    mime === "image/gif" ||
+    mime === "image/webp"
+  );
+}
+
+async function buildClaudeUserMessageContent(
   text: string,
+  attachments: ReadonlyArray<TurnAttachment> | undefined,
+): Promise<SDKUserMessage["message"]["content"]> {
+  if (!attachments || attachments.length === 0) {
+    return text;
+  }
+
+  let remainingBytes = MAX_CLAUDE_MEDIA_PAYLOAD_BYTES - Buffer.byteLength(text, "utf8");
+  const imageBlocks: Array<{
+    type: "image";
+    source: {
+      type: "base64";
+      media_type: ClaudeSupportedImageMime;
+      data: string;
+    };
+  }> = [];
+
+  for (const attachment of attachments) {
+    const localPath = attachment.path?.trim();
+    if (!localPath) {
+      continue;
+    }
+    const declaredImage = resolveImageMimeType(attachment, STANDARD_IMAGE_MIME_TYPES);
+    if (declaredImage === null) {
+      continue;
+    }
+    const maxRawBytes = Math.min(
+      MAX_NATIVE_IMAGE_BYTES,
+      Math.floor(((remainingBytes - 128) * 3) / 4),
+    );
+    if (maxRawBytes <= 0) {
+      continue;
+    }
+    const bytes = await readBoundedFileBytes(localPath, maxRawBytes);
+    if (!bytes) {
+      continue;
+    }
+    const sniffed = sniffImageMimeTypeFromBytes(bytes);
+    if (!sniffed || !isClaudeSupportedImageMime(sniffed)) {
+      continue;
+    }
+    const encodedBytes = 4 * Math.ceil(bytes.length / 3) + 128;
+    if (encodedBytes > remainingBytes) {
+      continue;
+    }
+    remainingBytes -= encodedBytes;
+    imageBlocks.push({
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: sniffed,
+        data: bytes.toString("base64"),
+      },
+    });
+  }
+
+  if (imageBlocks.length === 0) {
+    return text;
+  }
+  return [...imageBlocks, { type: "text", text }];
+}
+
+function makeUserMessage(
+  content: SDKUserMessage["message"]["content"],
   sessionId = "",
   uuid: `${string}-${string}-${string}-${string}-${string}` = crypto.randomUUID(),
   priority?: "now" | "next" | "later",
@@ -520,7 +603,7 @@ function makeUserMessage(
     uuid,
     message: {
       role: "user",
-      content: text,
+      content,
     },
     parent_tool_use_id: null,
     session_id: sessionId,
@@ -1232,8 +1315,12 @@ export class ClaudeDriver implements HarnessDriver {
 
       const initialUuid = crypto.randomUUID();
       ctx.pendingUserMessageUuids.push(initialUuid);
+      const userContent =
+        params.attachments && params.attachments.length > 0
+          ? await buildClaudeUserMessageContent(effectivePrompt, params.attachments)
+          : effectivePrompt;
       ctx.inputQueue.push(
-        makeUserMessage(effectivePrompt, attemptResume ? params.nativeThreadId : "", initialUuid),
+        makeUserMessage(userContent, attemptResume ? params.nativeThreadId : "", initialUuid),
       );
 
       let attemptChild: ClaudeGroupChildProcess | undefined;
