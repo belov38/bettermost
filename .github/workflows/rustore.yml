@@ -88,6 +88,8 @@ jobs:
     env:
       # Matches the ANDROID_HOME that mobile/mise.toml exports, so every tool sees one SDK.
       ANDROID_HOME: /home/runner/Library/Android/sdk
+      # The runner presets ANDROID_SDK_ROOT to its own SDK; AGP refuses two different paths.
+      ANDROID_SDK_ROOT: /home/runner/Library/Android/sdk
       MISE_DISABLE_TOOLS: ruby
     steps:
       - name: Resolve mode and target commit
