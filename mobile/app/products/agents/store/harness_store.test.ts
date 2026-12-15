@@ -144,6 +144,19 @@ describe('harnessStore', () => {
         expect(harnessStore.getState(SERVER_A).secretsSupported).toBe(false);
     });
 
+    it('preserves concurrent changes on a timestamp tie and accepts a newer snapshot', () => {
+        harnessStore.setThreads(SERVER_A, [sampleThread]);
+        const beforeRefresh = harnessStore.getState(SERVER_A).threadsById;
+        const archived = {...sampleThread, archived_at: sampleThread.update_at};
+        harnessStore.upsertThread(SERVER_A, archived);
+        harnessStore.setThreads(SERVER_A, [sampleThread], beforeRefresh);
+        expect(harnessStore.getState(SERVER_A).threadsById.th1).toEqual(archived);
+
+        const restored = {...sampleThread, update_at: sampleThread.update_at + 1};
+        harnessStore.setThreads(SERVER_A, [restored], beforeRefresh);
+        expect(harnessStore.getState(SERVER_A).threadsById.th1).toEqual(restored);
+    });
+
     it('upserts and deletes threads via handleThreadUpdated', () => {
         harnessStore.handleThreadUpdated(SERVER_A, {thread: sampleThread, action: 'created'});
         expect(harnessStore.getState(SERVER_A).threadsById.th1?.title).toBe('Debug CI');

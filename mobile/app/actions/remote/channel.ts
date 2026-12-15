@@ -554,7 +554,10 @@ export async function fetchMyChannel(serverUrl: string, teamId: string, channelI
         ]);
 
         if (!fetchOnly) {
-            await storeMyChannelsForTeam(serverUrl, channel.team_id || teamId, [channel], [member]);
+            const {error} = await storeMyChannelsForTeam(serverUrl, channel.team_id || teamId, [channel], [member]);
+            if (error) {
+                return {error};
+            }
         }
 
         return {

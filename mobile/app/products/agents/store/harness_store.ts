@@ -145,14 +145,22 @@ class HarnessStoreSingleton {
         });
     };
 
-    setThreads = (serverUrl: string, threads: AgentThread[]): void => {
+    setThreads = (serverUrl: string, threads: AgentThread[], beforeRefresh?: Record<string, AgentThread>): void => {
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
         const nextThreads = {...current.threadsById};
         for (const thread of threads) {
-            if (thread?.id) {
-                nextThreads[thread.id] = thread;
+            if (!thread?.id) {
+                continue;
             }
+
+            // Preserve changes confirmed while this list request was in flight, even on a timestamp tie.
+            const existing = current.threadsById[thread.id];
+            const changed = beforeRefresh && beforeRefresh[thread.id] !== existing;
+            if (existing?.update_at > thread.update_at || (changed && (!existing || existing.update_at === thread.update_at))) {
+                continue;
+            }
+            nextThreads[thread.id] = thread;
         }
         subject.next({
             ...current,

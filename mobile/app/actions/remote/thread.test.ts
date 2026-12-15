@@ -1,6 +1,11 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {waitFor} from '@testing-library/react-native';
+
+import * as localThread from '@actions/local/thread';
+import * as remoteChannel from '@actions/remote/channel';
+import * as remotePost from '@actions/remote/post';
 import {ActionType} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
@@ -243,7 +248,85 @@ describe('thread remote actions', () => {
             expect(result.error).toBeTruthy();
         });
 
+        it('waits for an uncached root and its channel before opening a newly created chat', async () => {
+            let finishRoot!: () => void;
+            let finishChannel!: () => void;
+            const load = jest.spyOn(remotePost, 'fetchPostThread').mockImplementationOnce(async () => {
+                await new Promise<void>((resolve) => {
+                    finishRoot = resolve;
+                });
+                return {posts: [post1], redactionVerifiedEpoch: 0};
+            });
+            const channel = jest.spyOn(remoteChannel, 'fetchMyChannel').mockImplementationOnce(async () => {
+                await new Promise<void>((resolve) => {
+                    finishChannel = resolve;
+                });
+                return {channels: [], memberships: []};
+            });
+            const open = jest.spyOn(localThread, 'switchToThread').mockResolvedValueOnce({});
+            try {
+                const opening = fetchAndSwitchToThread(serverUrl, post1.id);
+                await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+                expect(channel).not.toHaveBeenCalled();
+                expect(open).not.toHaveBeenCalled();
+                await operator.handlePosts({
+                    actionType: ActionType.POSTS.RECEIVED_IN_THREAD,
+                    order: [post1.id],
+                    posts: [post1],
+                    prepareRecordsOnly: false,
+                });
+                finishRoot();
+                await waitFor(() => expect(channel).toHaveBeenCalledWith(serverUrl, '', channelId, false, undefined));
+                expect(open).not.toHaveBeenCalled();
+                await operator.handleChannel({channels: [TestHelper.fakeChannel({id: channelId})], prepareRecordsOnly: false});
+                finishChannel();
+                expect(await opening).toEqual({});
+                expect(open).toHaveBeenCalledWith(serverUrl, post1.id, false, undefined);
+            } finally {
+                load.mockRestore();
+                channel.mockRestore();
+                open.mockRestore();
+            }
+        });
+
+        it('does not switch after the inbox cancels a pending channel load', async () => {
+            await operator.handlePosts({
+                actionType: ActionType.POSTS.RECEIVED_IN_CHANNEL,
+                order: [post1.id],
+                posts: [post1],
+                prepareRecordsOnly: false,
+            });
+            const controller = new AbortController();
+            const channel = jest.spyOn(remoteChannel, 'fetchMyChannel').mockImplementationOnce(async () => {
+                controller.abort();
+                return {channels: [], memberships: []};
+            });
+            const open = jest.spyOn(localThread, 'switchToThread').mockResolvedValueOnce({});
+            try {
+                await fetchAndSwitchToThread(serverUrl, post1.id, false, undefined, controller.signal);
+                expect(channel).toHaveBeenCalled();
+                expect(open).not.toHaveBeenCalled();
+            } finally {
+                channel.mockRestore();
+                open.mockRestore();
+            }
+        });
+
+        it('returns the local navigation error when the current user is missing', async () => {
+            await operator.handleChannel({channels: [TestHelper.fakeChannel({id: channelId})], prepareRecordsOnly: false});
+            await operator.handlePosts({
+                actionType: ActionType.POSTS.RECEIVED_IN_CHANNEL,
+                order: [post1.id],
+                posts: [post1],
+                prepareRecordsOnly: false,
+            });
+            expect(await fetchAndSwitchToThread(serverUrl, post1.id)).toEqual({error: 'User not found'});
+        });
+
         it('fetchAndSwitchToThread - base case', async () => {
+            await operator.handleSystem({systems: [{id: SYSTEM_IDENTIFIERS.CURRENT_USER_ID, value: user1.id}], prepareRecordsOnly: false});
+            await operator.handleUsers({users: [user1], prepareRecordsOnly: false});
+            await operator.handleChannel({channels: [TestHelper.fakeChannel({id: channelId})], prepareRecordsOnly: false});
             await operator.handlePosts({
                 actionType: ActionType.POSTS.RECEIVED_IN_CHANNEL,
                 order: [post1.id],

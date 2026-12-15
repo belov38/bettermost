@@ -5,13 +5,16 @@ import harnessStore from '@agents/store/harness_store';
 import NetworkManager from '@managers/network_manager';
 
 import {
+    archiveHarnessThread,
     cancelHarnessTurn,
     fetchHarnessEnvironment,
     fetchHarnessProviders,
     fetchHarnessSecretKeys,
+    fetchHarnessThreads,
     recreateHarnessEnvironment,
     respondHarnessRuntimeRequest,
     syncHarnessSecrets,
+    unarchiveHarnessThread,
 } from './harness';
 
 const SERVER_URL = 'https://test.mattermost.com';
@@ -21,6 +24,10 @@ const mockClient = {
     deleteHarnessEnvironment: jest.fn(),
     syncHarnessEnvironmentSecrets: jest.fn(),
     listHarnessProviders: jest.fn(),
+    listHarnessThreads: jest.fn(),
+    getHarnessThread: jest.fn(),
+    archiveHarnessThread: jest.fn(),
+    unarchiveHarnessThread: jest.fn(),
     interruptHarnessThread: jest.fn(),
     stopGeneration: jest.fn(),
     respondHarnessRuntimeRequest: jest.fn(),
@@ -35,9 +42,91 @@ jest.mock('@managers/network_manager', () => ({
 
 describe('harness remote actions', () => {
     beforeEach(() => {
-        jest.clearAllMocks();
+        jest.resetAllMocks();
         harnessStore.removeServer(SERVER_URL);
         (NetworkManager.getClient as jest.Mock).mockReturnValue(mockClient);
+    });
+
+    it.each([true, false])('preserves a confirmed archive change during refresh (archived=%s)', async (archived) => {
+        const original = {id: 'chat', archived_at: archived ? 10 : 0, update_at: 10};
+        const updated = {...original, archived_at: archived ? 0 : 20, update_at: 20};
+        let finish!: () => void;
+        mockClient.listHarnessThreads.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve([original, {...original, id: 'other'}]);
+        }));
+        const refresh = fetchHarnessThreads(SERVER_URL, archived);
+        if (archived) {
+            mockClient.unarchiveHarnessThread.mockResolvedValueOnce(updated);
+            await unarchiveHarnessThread(SERVER_URL, original.id);
+        } else {
+            mockClient.archiveHarnessThread.mockResolvedValueOnce(updated);
+            await archiveHarnessThread(SERVER_URL, original.id);
+        }
+        finish();
+        await refresh;
+        const {threadsById} = harnessStore.getState(SERVER_URL);
+        expect(threadsById.chat).toEqual(updated);
+        expect(threadsById.other.id).toBe('other');
+    });
+
+    it('moves a partially archived chat out of Active while reporting the cleanup failure', async () => {
+        const active = {id: 'chat', archived_at: 0, update_at: 10};
+        const archived = {...active, archived_at: 20, update_at: 20};
+        mockClient.listHarnessThreads.mockResolvedValueOnce([active]);
+        await fetchHarnessThreads(SERVER_URL);
+        mockClient.archiveHarnessThread.mockRejectedValueOnce(new Error('Run cleanup failed'));
+        mockClient.getHarnessThread.mockResolvedValueOnce({thread: archived});
+
+        const result = await archiveHarnessThread(SERVER_URL, active.id);
+
+        expect(result).toEqual({error: 'Run cleanup failed'});
+        expect(mockClient.archiveHarnessThread).toHaveBeenCalledTimes(1);
+        expect(mockClient.getHarnessThread).toHaveBeenCalledWith(active.id);
+        expect(harnessStore.getState(SERVER_URL).threadsById.chat).toEqual(archived);
+    });
+
+    it('checks the archive list when the detail request cannot read the runs either', async () => {
+        const archived = {id: 'chat', archived_at: 20, update_at: 20};
+        mockClient.archiveHarnessThread.mockRejectedValueOnce(new Error('Cannot cancel runs'));
+        mockClient.getHarnessThread.mockRejectedValueOnce(new Error('Cannot list runs'));
+        mockClient.listHarnessThreads.mockResolvedValueOnce([archived]);
+
+        const result = await archiveHarnessThread(SERVER_URL, archived.id);
+
+        expect(result).toEqual({error: 'Cannot cancel runs'});
+        expect(mockClient.listHarnessThreads).toHaveBeenCalledWith(true, 0, 60);
+        expect(harnessStore.getState(SERVER_URL).threadsById.chat).toEqual(archived);
+    });
+
+    it('keeps the last confirmed state and original error when reconciliation is offline', async () => {
+        const active = {id: 'chat', archived_at: 0, update_at: 10};
+        mockClient.listHarnessThreads.mockResolvedValueOnce([active]);
+        await fetchHarnessThreads(SERVER_URL);
+        mockClient.archiveHarnessThread.mockRejectedValueOnce(new Error('Archive failed'));
+        mockClient.getHarnessThread.mockRejectedValueOnce(new Error('Offline'));
+        mockClient.listHarnessThreads.mockRejectedValueOnce(new Error('Offline'));
+
+        const result = await archiveHarnessThread(SERVER_URL, active.id);
+
+        expect(result).toEqual({error: 'Archive failed'});
+        expect(harnessStore.getState(SERVER_URL).threadsById.chat).toEqual(active);
+    });
+
+    it('ignores a stale recovery read when a newer archive snapshot follows a lost restore response', async () => {
+        const restored = {id: 'chat', archived_at: 0, update_at: 20};
+        const archived = {...restored, archived_at: 30, update_at: 30};
+        mockClient.unarchiveHarnessThread.mockRejectedValueOnce(new Error('Timeout'));
+        mockClient.getHarnessThread.mockImplementationOnce(async () => {
+            mockClient.listHarnessThreads.mockResolvedValueOnce([archived]);
+            await fetchHarnessThreads(SERVER_URL, true);
+            return {thread: restored};
+        });
+
+        const result = await unarchiveHarnessThread(SERVER_URL, restored.id);
+
+        expect(result).toEqual({error: 'Timeout'});
+        expect(mockClient.unarchiveHarnessThread).toHaveBeenCalledTimes(1);
+        expect(harnessStore.getState(SERVER_URL).threadsById.chat).toEqual(archived);
     });
 
     it('fetchHarnessEnvironment stores environment on success', async () => {
