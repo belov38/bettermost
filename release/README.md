@@ -2,11 +2,12 @@
 
 ## Channels
 
-- **nightly** — `.github/workflows/nightly.yml`, daily at 02:17 UTC or on demand. Takes the newest
+- **nightly** — `.github/workflows/nightly.yml`, daily at 02:17 UTC or on demand (run it from `main`; other refs are refused). Takes the newest
   commit on `main` with a green `CI Gate`; if it has no nightly yet, tags it
-  `vX.Y.Z-nightly.YYYYMMDD.<run>` (next patch after the last stable tag), builds the server
-  tarballs, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:nightly`, and publishes a GitHub
-  prerelease. Keeps the 10 newest. Pause: `gh variable set PAUSE_NIGHTLY -b true`.
+  `vX.Y.Z-nightly.YYYYMMDD.<run>` (next patch after the last stable tag), builds every
+  artifact a stable release has (same `build-release-artifacts.yml`: server, Calls, push-proxy,
+  signed desktop and Android), pushes `ghcr.io/<owner>/bettermost:<tag>` and `:nightly`, and
+  publishes a GitHub prerelease. Nightlies are not uploaded to RuStore. Keeps the 10 newest. Pause: `gh variable set PAUSE_NIGHTLY -b true`.
 - **iOS TestFlight** — `.github/workflows/ios-testflight.yml`, runs after `CI` passes on `main` when `mobile/**` or the iOS release scripts change (or on demand; `upload=false` archives any ref with no Apple secrets). Uses Apple Cloud-Managed Distribution signing via App Store Connect API key (no `.p12` or keychain setup), auto-increments `CFBundleVersion` via `release/asc-next-build-number.mjs`, and uploads directly to TestFlight. Skips automatic runs until the four Apple credentials are configured. Pause: `gh variable set PAUSE_IOS_TESTFLIGHT -b true`.
 - **stable** — promotes a nightly's commit, never `main` HEAD:
 
@@ -25,15 +26,20 @@ from the promoted commit; it does not reuse the nightly image. Hotfix without wa
 pending gate makes Nightly pick an older green commit), run **Nightly** from the Actions tab,
 check that the new nightly's commit contains the fix, then promote it with `FROM`.
 
-The nightly covers the server, webapp, and bundled Calls plugin. Desktop, Android, and push-proxy are built for
-the first time by the stable release.
+The nightly builds the same desktop, Android and push-proxy artifacts as stable, so smoke-test
+those from the nightly you plan to promote.
 
-Release notes (`release/notes.py`) list the `release-note` blocks of every PR since the previous
-stable tag (since the previous tag of any kind for a nightly), then the full PR list.
+Release notes (`release/notes.py`) cover every PR since the previous stable tag (since the
+previous published nightly for a nightly). In CI, `--ai` has Claude (`ANTHROPIC_API_KEY`
+secret) write the Highlights and Changes sections from the PRs' titles, `release-note` blocks
+and summaries; the output is checked (only PR numbers and links from the range) and on any
+failure the plain notes are used: the `release-note` blocks, then the PR list. The full PR
+list and the compare link are always appended unchanged.
 
 ## Stable build in CI
 
-`.github/workflows/release.yml` runs on a pushed `vX.Y.Z` tag, or from Actions → Release →
+The build jobs live in `.github/workflows/build-release-artifacts.yml`, shared with the
+nightly. `.github/workflows/release.yml` runs on a pushed `vX.Y.Z` tag, or from Actions → Release →
 Run workflow with the tag (to retry; it refuses a tag whose release is already published).
 A tag push starts it only when the tagged commit already contains `release.yml`; for a tag on
 an older commit (a nightly from before the workflow existed), run it from `main` with the tag:
@@ -47,7 +53,7 @@ from the workflow's commit, then builds in parallel:
 | Android APK | `ubuntu-latest` | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_ALIAS` |
 | desktop Linux | `ubuntu-latest` (x64), `ubuntu-24.04-arm` (arm64) | — |
 | desktop macOS | `macos-latest` | `MAC_CERT_P12_BASE64` + `MAC_CERT_PASSWORD` (Developer ID .p12, imported into a temporary keychain); notarization with the App Store Connect key `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` |
-| desktop Windows | `windows-latest`, environment `release` | Azure Artifact Signing through OIDC: `azure/login` with variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then signtool with the `Microsoft.ArtifactSigning.Client` dlib (version and SHA-256 pinned in the workflow) and variables `WIN_SIGN_ENDPOINT`, `WIN_SIGN_ACCOUNT`, `WIN_SIGN_PROFILE`, `WIN_SIGN_PUBLISHER` |
+| desktop Windows | `windows-2022` (node-gyp does not detect the Visual Studio 2026 on `windows-latest`), environment `release` | Azure Artifact Signing through OIDC: `azure/login` with variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then signtool with the `Microsoft.ArtifactSigning.Client` dlib (version and SHA-256 pinned in the workflow) and variables `WIN_SIGN_ENDPOINT`, `WIN_SIGN_ACCOUNT`, `WIN_SIGN_PROFILE`, `WIN_SIGN_PUBLISHER` |
 
 Only when every build succeeds, `publish` drafts the GitHub release with notes and all assets
 plus `SHA256SUMS`, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:latest`, publishes the
@@ -110,8 +116,9 @@ as described below. Upload the APK under **Testing → Alpha testing** in the
 
 `.github/workflows/rustore.yml` builds the same APK on GitHub Actions and publishes it
 through the RuStore Public API (`release/rustore-publish.mjs`). Each published stable GitHub
-release uploads a new RuStore version and sends it to moderation with manual publishing:
-press **Publish** in RuStore Console after moderation passes. Run it by hand with
+release uploads a new RuStore version and sends it to moderation with publishType `INSTANTLY`:
+it goes live as soon as moderation passes. Set `gh variable set RUSTORE_PUBLISH_TYPE -b MANUAL`
+to press **Publish** in RuStore Console yourself instead. Run it by hand with
 `action=check` (list versions), `build`, `draft` or `submit`. The versionCode defaults to
 one above every version RuStore already has. Secrets and the `PAUSE_RUSTORE` switch are listed
 in the workflow header. The API creates release and beta versions only; alpha uploads stay manual. It also needs a release

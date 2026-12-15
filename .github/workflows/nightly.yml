@@ -1,9 +1,12 @@
 name: Nightly
 
-# Daily prerelease from main: server tarballs, ghcr image (:<tag> and :nightly) and a GitHub
-# prerelease tagged vX.Y.Z-nightly.YYYYMMDD.<run>, where X.Y.Z is the next patch after the
-# last stable tag. Stable releases promote a nightly's commit (make tag-stable), so stable
-# only ships code that has run as a nightly. See AGENTS.md "Releases" and release/README.md.
+# Daily prerelease from main: every artifact a stable release has (server, Calls, push-proxy,
+# signed desktop for macOS/Windows/Linux, signed Android APK; build-release-artifacts.yml),
+# ghcr image (:<tag> and :nightly) and a GitHub prerelease tagged
+# vX.Y.Z-nightly.YYYYMMDD.<run>, where X.Y.Z is the next patch after the last stable tag,
+# with release notes by Claude (plain notes if that fails). Stable releases promote a
+# nightly's commit (make tag-stable), so stable only ships code that has run as a nightly.
+# See AGENTS.md "Releases" and release/README.md.
 #
 # Pause the schedule: gh variable set PAUSE_NIGHTLY -b true
 # Resume:             gh variable delete PAUSE_NIGHTLY
@@ -55,6 +58,12 @@ jobs:
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
+          # The signing environment `release` only admits main and v* tags, so a run started
+          # from another branch would fail at Desktop Windows after every other build.
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo "::error::Run Nightly from main (Actions -> Nightly -> Run workflow, branch main)"
+            exit 1
+          fi
           # Newest first-parent commit of main whose CI Gate passed. Never ship red or pending CI.
           sha=
           for c in $(git rev-list --first-parent --max-count=20 HEAD); do
@@ -81,39 +90,17 @@ jobs:
           { echo "due=true"; echo "sha=$sha"; echo "version=$version"; echo "last=$last"; } >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build server
+    name: Build
     needs: resolve
     if: needs.resolve.outputs.due == 'true'
-    runs-on: boat-large
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.resolve.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-      - uses: jdx/mise-action@v2
-        with:
-          working_directory: server
-      # boat mounts /tmp on a separate filesystem; Parcel renames temp files into
-      # .parcel-cache and fails with EXDEV, so keep temp files on the work disk.
-      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      # Run this workflow's release scripts, not the ones in the commit being built: an older
-      # commit's scripts may not know about nightlies (its docker.sh pushed :latest).
-      # release/lib.sh ignores release/ when it compares the tree with the tag.
-      - name: Use current release scripts
-        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
-      # release/lib.sh only builds a tree that matches its tag. The tag is pushed by `publish`.
-      - run: git tag "$VERSION" HEAD
-      - run: make setup-server setup-webapp setup-calls
-      - run: release/calls.sh
-      - run: release/server.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: server-${{ needs.resolve.outputs.version }}
-          path: release/out/${{ needs.resolve.outputs.version }}/
-          retention-days: 7
-          if-no-files-found: error
+    uses: ./.github/workflows/build-release-artifacts.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      sha: ${{ needs.resolve.outputs.sha }}
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
 
   publish:
     name: Publish nightly
@@ -141,8 +128,17 @@ jobs:
       - run: git tag "$VERSION" HEAD
       - uses: actions/download-artifact@v4
         with:
-          name: server-${{ needs.resolve.outputs.version }}
+          pattern: release-*
           path: release/out/${{ needs.resolve.outputs.version }}
+          merge-multiple: true
+      # Optional: if this fails, notes.py writes the plain notes with the runner's python3.
+      - uses: actions/setup-python@v5
+        continue-on-error: true
+        with:
+          python-version: "3.13"
+      - name: Install the Claude SDK for release notes
+        continue-on-error: true
+        run: python3 -m pip install --quiet "anthropic>=0.125,<2"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/login-action@v3
         with:
@@ -154,6 +150,8 @@ jobs:
       # Order: tag, draft release with assets, image, then publish. Until the last step the
       # nightly is only a draft, which `resolve` and tag-stable.sh ignore.
       - name: Tag and draft release
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -euo pipefail
           git push origin "refs/tags/$VERSION"
@@ -162,7 +160,7 @@ jobs:
           # Compare with the last *published* nightly, not an orphan tag from a failed run.
           # The first nightly compares with the last stable tag.
           base=${LAST:-$(git describe --tags --abbrev=0 --exclude '*-*' "$VERSION^" 2>/dev/null || true)}
-          python3 release/notes.py "$VERSION" ${base:+--from "$base"} > "$RUNNER_TEMP/notes.md"
+          python3 release/notes.py "$VERSION" ${base:+--from "$base"} --ai > "$RUNNER_TEMP/notes.md"
           {
             echo
             echo "**Image:** \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bettermost:$VERSION\` (also \`:nightly\`)"
