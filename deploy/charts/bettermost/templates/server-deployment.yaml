@@ -208,6 +208,14 @@ spec:
             - name: MM_HARNESSSETTINGS_K8S_STORAGECLASSNAME
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.agents.extraReadOnlyMounts }}
+            - name: MM_HARNESSSETTINGS_K8S_EXTRAREADONLYMOUNTS
+              value: {{ . | toJson | quote }}
+            {{- end }}
+            {{- with .Values.agents.extraPath }}
+            - name: MM_HARNESSSETTINGS_K8S_EXTRAPATH
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.plugins.enableUploads }}
             - name: MM_PLUGINSETTINGS_ENABLEUPLOADS

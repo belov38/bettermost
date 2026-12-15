@@ -22,10 +22,11 @@ import (
 )
 
 type countingTestProvisioner struct {
-	kind         model.AgentProvisionerKind
-	wakeCalls    atomic.Int32
-	suspendCalls atomic.Int32
-	destroyCalls atomic.Int32
+	kind              model.AgentProvisionerKind
+	wakeCalls         atomic.Int32
+	hardRecreateCalls atomic.Int32
+	suspendCalls      atomic.Int32
+	destroyCalls      atomic.Int32
 }
 
 func (p *countingTestProvisioner) Kind() model.AgentProvisionerKind {
@@ -39,8 +40,11 @@ func (p *countingTestProvisioner) EnsureEnvironment(_ context.Context, _ *model.
 	return nil
 }
 
-func (p *countingTestProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment) error {
+func (p *countingTestProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment, opts ...WakeOption) error {
 	p.wakeCalls.Add(1)
+	if resolveWakeOptions(opts).HardRecreate {
+		p.hardRecreateCalls.Add(1)
+	}
 	return nil
 }
 
@@ -644,4 +648,43 @@ func TestClusterRouting_HardeningInvariants(t *testing.T) {
 	_, err = h.store.ClaimEnvironmentOwnership(h.rctx, h.env.Id, "pod-a", oldHash, model.AgentEnvStatusReady, model.GetMillis())
 	require.Error(t, err, "claim with revoked token hash must fail")
 	assert.True(t, isStoreNotFound(err))
+}
+
+func TestOrchestrator_WakeEnvironmentHardRecreate(t *testing.T) {
+	h := newTwoPodHarness(t, 5*time.Second)
+	connB := h.connectRunnerTo(h.wsSrvB, h.token, true)
+
+	// Normal wake on a ready+connected environment is a no-op (no provisioner Wake).
+	got, err := h.podA.WakeEnvironment(h.rctx, h.owner)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusReady, got.Status)
+	assert.Equal(t, int32(0), h.provA.wakeCalls.Load())
+
+	// Active run blocks hard_recreate with ErrActiveRunsExist.
+	th, _, err := h.podA.CreateThread(h.rctx, h.owner, CreateThreadRequest{
+		Title:      "busy",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := h.podA.StartTurn(h.rctx, th.Id, StartTurnRequest{Prompt: "working"})
+	require.NoError(t, err)
+	cmd := readRunnerEnvelope(t, connB)
+	require.Equal(t, MsgServerStartTurn, cmd.Type)
+	sendRunnerEvent(t, connB, 1, RunnerEventPayload{RunID: run.Id, ThreadID: th.Id, Kind: EventRunStarted})
+
+	_, err = h.podA.WakeEnvironmentWithOptions(h.rctx, h.owner, true)
+	require.ErrorIs(t, err, ErrActiveRunsExist)
+	assert.Equal(t, int32(0), h.provA.hardRecreateCalls.Load())
+
+	// Finish the active run -> hard_recreate succeeds, closes the live runner socket, and calls Wake(WithHardRecreate()).
+	sendRunnerEvent(t, connB, 2, RunnerEventPayload{RunID: run.Id, ThreadID: th.Id, Kind: EventRunCompleted})
+
+	recreated, err := h.podA.WakeEnvironmentWithOptions(h.rctx, h.owner, true)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusWaking, recreated.Status)
+	assert.Empty(t, recreated.ConnectedNodeId)
+	assert.Equal(t, int32(1), h.provA.hardRecreateCalls.Load())
+	require.Eventually(t, func() bool {
+		return !h.podB.Gateway().IsConnected(h.env.Id)
+	}, 2*time.Second, 20*time.Millisecond, "hard_recreate must close existing runner socket")
 }

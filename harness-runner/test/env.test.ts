@@ -67,6 +67,34 @@ describe("shared child env sanitizer (src/core/env.ts)", () => {
       "qux quux",
     ]);
   });
+
+  it("appends sanitized BETTERMOST_EXTRA_PATH entries after image PATH while stripping BETTERMOST_EXTRA_PATH", () => {
+    const env = buildSanitizedChildEnv({
+      sourceEnv: {
+        PATH: "/opt/harness-clis/node_modules/.bin:/usr/bin:/bin",
+        BETTERMOST_WORKSPACE_ROOT: "/workspace",
+        BETTERMOST_EXTRA_PATH:
+          "/opt/shared/bin:/workspace/evil:/tmp/bad:/opt/tools/bin:/usr/bin:relative:/opt/shared/../escape",
+      },
+    });
+
+    expect(env.PATH).toBe(
+      "/opt/harness-clis/node_modules/.bin:/usr/bin:/bin:/opt/shared/bin:/opt/tools/bin",
+    );
+    expect(env.BETTERMOST_EXTRA_PATH).toBeUndefined();
+  });
+
+  it("propagates BETTERMOST_EXTRA_PATH to all harness driver child envs", () => {
+    const sourceEnv = {
+      PATH: "/usr/bin:/bin",
+      BETTERMOST_EXTRA_PATH: "/opt/shared/bin",
+    };
+    expect(buildCodexChildEnv({ sourceEnv }).PATH).toBe("/usr/bin:/bin:/opt/shared/bin");
+    expect(buildClaudeChildEnv({ sourceEnv }).PATH).toBe("/usr/bin:/bin:/opt/shared/bin");
+    expect(buildOpenCodeChildEnv({ sourceEnv, opencodeHome: "/workspace/.opencode" }).PATH).toBe(
+      "/usr/bin:/bin:/opt/shared/bin",
+    );
+  });
 });
 
 describe("Claude child env (src/drivers/claude/env.ts)", () => {
