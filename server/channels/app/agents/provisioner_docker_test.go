@@ -998,7 +998,7 @@ func TestDockerPullPinsLatestForUntaggedImages(t *testing.T) {
 		"registry.example.com:5000/runner":                   false,
 		"registry.example.com:5000/runner:1":                 true,
 		"ghcr.io/belov38/bettermost-runner@sha256:" + "ab12": true,
-		"runner":                                             false,
+		"runner": false,
 	} {
 		assert.Equal(t, tagged, imageRefHasTagOrDigest(image), image)
 	}
