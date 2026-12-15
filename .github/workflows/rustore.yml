@@ -24,6 +24,8 @@ name: RuStore
 #   RUSTORE_PUBLISH_TYPE (optional)          INSTANTLY (default) or MANUAL
 #
 # Pause automatic uploads: gh variable set PAUSE_RUSTORE -b true
+# (also stops runs the Release workflow already dispatched but that have not started yet;
+# manual runs by a person ignore it)
 
 on:
   release:
@@ -85,7 +87,8 @@ jobs:
       github.repository == 'belov38/bettermost' &&
       (
         (github.event_name == 'workflow_dispatch' && inputs.action != 'check' &&
-          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+          (github.actor != 'github-actions[bot]' || vars.PAUSE_RUSTORE != 'true')) ||
         (github.event_name == 'release' && !github.event.release.prerelease && vars.PAUSE_RUSTORE != 'true')
       )
     runs-on: ubuntu-latest
