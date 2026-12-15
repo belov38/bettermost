@@ -40,6 +40,7 @@ export interface JsonRpcClientOptions {
   readonly onExit?: (error: Error) => void;
   readonly maxStderrBytes?: number;
   readonly maxLineBytes?: number;
+  readonly maxConsecutiveStrayLines?: number;
   readonly log?: (
     level: "debug" | "warn" | "error",
     message: string,
@@ -55,6 +56,7 @@ interface PendingRequest {
 }
 
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
+export const MAX_CONSECUTIVE_STRAY_LINES = 100;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -69,11 +71,13 @@ export class JsonRpcClient {
   private readonly options: JsonRpcClientOptions;
   private readonly maxStderrBytes: number;
   private readonly maxLineBytes: number;
+  private readonly maxConsecutiveStrayLines: number;
   private readonly pending = new Map<string, PendingRequest>();
 
   private nextId = 1;
   private stdoutRemainder = "";
   private stdoutRemainderBytes = 0;
+  private consecutiveStrayLines = 0;
   private stderrBuffer = "";
   private terminatedError: Error | undefined;
 
@@ -82,6 +86,10 @@ export class JsonRpcClient {
     this.options = options;
     this.maxStderrBytes = options.maxStderrBytes ?? 8_192;
     this.maxLineBytes = Math.max(128, options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES);
+    this.maxConsecutiveStrayLines = Math.max(
+      0,
+      options.maxConsecutiveStrayLines ?? MAX_CONSECUTIVE_STRAY_LINES,
+    );
 
     const stdout = this.child.stdout;
     const stderr = this.child.stderr;
@@ -148,6 +156,7 @@ export class JsonRpcClient {
         this.handleLine(this.stdoutRemainder.trim());
         this.stdoutRemainder = "";
         this.stdoutRemainderBytes = 0;
+        if (this.terminatedError) return;
       }
       if (!eofTimer) {
         // Give child 'close' a brief window so real process exits report exit code + flushed stderr;
@@ -336,18 +345,51 @@ export class JsonRpcClient {
     );
   }
 
+  private recordStrayLine(reason: string, line: string): void {
+    this.consecutiveStrayLines += 1;
+    if (this.consecutiveStrayLines > this.maxConsecutiveStrayLines) {
+      this.abortStrayStdout(reason);
+      return;
+    }
+    this.options.log?.("warn", "Skipped non-JSON-RPC line from child stdout", {
+      reason,
+      consecutiveStrayLines: this.consecutiveStrayLines,
+      line: redactSecrets(line.slice(0, 200)),
+    });
+  }
+
+  private abortStrayStdout(reason: string): void {
+    this.stdoutRemainder = "";
+    this.stdoutRemainderBytes = 0;
+    try {
+      this.child.stdout?.destroy();
+    } catch {
+      // ignore
+    }
+    try {
+      this.child.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+    this.handleTermination(
+      new JsonRpcTransportError(
+        `JSON-RPC child stdout exceeded maxConsecutiveStrayLines (${this.maxConsecutiveStrayLines}) due to ${reason}`,
+        this.getRedactedStderrTail(),
+      ),
+    );
+  }
+
   private handleLine(line: string): void {
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
-      this.options.log?.("warn", "Failed to parse JSON-RPC line from child stdout", {
-        line: redactSecrets(line.slice(0, 200)),
-      });
+      this.recordStrayLine("invalid_json", line);
       return;
     }
 
     if (!isRecord(parsed)) {
+      this.recordStrayLine("non_object_json", line);
       return;
     }
 
@@ -355,11 +397,13 @@ export class JsonRpcClient {
     const hasId = isRpcId(parsed.id);
 
     if (hasMethod && hasId) {
+      this.consecutiveStrayLines = 0;
       this.handleIncomingRequest(parsed.id as JsonRpcId, parsed.method as string, parsed.params);
       return;
     }
 
     if (hasMethod && !("id" in parsed)) {
+      this.consecutiveStrayLines = 0;
       try {
         this.options.onNotification?.(parsed.method as string, parsed.params);
       } catch (err) {
@@ -371,7 +415,8 @@ export class JsonRpcClient {
       return;
     }
 
-    if (hasId) {
+    if (!hasMethod && hasId && ("result" in parsed || "error" in parsed)) {
+      this.consecutiveStrayLines = 0;
       const key = String(parsed.id);
       const pending = this.pending.get(key);
       if (!pending) {
@@ -394,7 +439,10 @@ export class JsonRpcClient {
       }
 
       pending.resolve(parsed.result);
+      return;
     }
+
+    this.recordStrayLine("unroutable_message", line);
   }
 
   private handleIncomingRequest(id: JsonRpcId, method: string, params: unknown): void {
