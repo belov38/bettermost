@@ -1,6 +1,6 @@
 module github.com/mattermost/mattermost-plugin-calls/lt
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/aws/aws-sdk-go v1.50.3
