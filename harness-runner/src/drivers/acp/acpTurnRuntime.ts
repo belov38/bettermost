@@ -4,6 +4,7 @@ import * as crypto from "node:crypto";
 import {
   ClientApp,
   RequestError,
+  type ContentBlock,
   type InitializeResponse,
   type McpServer,
   type PermissionOption,
@@ -11,6 +12,7 @@ import {
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionNotification,
+  type StopReason,
 } from "@agentclientprotocol/sdk";
 
 import type {
@@ -28,12 +30,18 @@ import type {
   AgentRuntimeMode,
   ContextHandoff,
   RunnerEventPayload,
+  TurnAttachment,
 } from "../../protocol/types.js";
-import { openAcpConnection, type AcpConnectionHandle } from "./acpConnection.js";
+import {
+  openAcpConnection,
+  type AcpConnectionHandle,
+  type AcpProcessExitInfo,
+} from "./acpConnection.js";
 import {
   extractCommandFromInput,
   flushAllPendingStreams,
   mapAcpSessionUpdate,
+  terminalizeOpenToolCalls,
   type AcpEventMapperContext,
   type ActiveReasoningState,
   type StreamRedactorState,
@@ -47,6 +55,8 @@ import {
 } from "./sessionConfig.js";
 
 const DEFAULT_INTERRUPT_GRACE_MS = 2_000;
+// An agent shutting down can answer its prompt `cancelled` just before its process exits.
+const DEFAULT_UNREQUESTED_CANCEL_GRACE_MS = 3_000;
 const DEFAULT_TITLE_TIMEOUT_MS = 15_000;
 
 export type AcpLogFn = (
@@ -57,6 +67,23 @@ export type AcpLogFn = (
 
 export type AcpApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 export type AcpPermissionMode = "auto-approve" | "auto-approve-edits" | "ask";
+
+export interface AcpTurnFailure {
+  readonly errorCode: string;
+  readonly providerCode?: string;
+  readonly errorClass: string;
+  readonly message: string;
+  readonly retryable: boolean;
+  readonly resetAt?: string;
+  readonly resetDelay?: string;
+  readonly verificationUrl?: string;
+  readonly threadDisposition: "reusable" | "broken";
+  readonly resumeWith?: string;
+}
+
+export interface AcpTurnOutcomeWatcher {
+  inspect(stopReason?: StopReason): Promise<AcpTurnFailure | undefined>;
+}
 
 export interface AcpSpawnSpec {
   readonly executable: string;
@@ -71,6 +98,44 @@ export interface AcpSpawnSpec {
   readonly filterPermissionOptions?: (
     request: RequestPermissionRequest,
   ) => ReadonlyArray<PermissionOption>;
+  /**
+   * When true, HTTP MCP servers are passed unless the agent explicitly advertises `http: false`
+   * (e.g., `agy` 1.5.22+ accepts HTTP MCP even when `mcpCapabilities.http` is omitted).
+   * When false/omitted, HTTP MCP servers require `mcpCapabilities.http === true`.
+   */
+  readonly allowImplicitHttpMcp?: boolean;
+  /** Optional provider-specific `_meta` payload passed on `session/new`, `session/load`, and `session/resume`. */
+  readonly buildSessionMeta?: (args: {
+    readonly initialize: InitializeResponse;
+    readonly mcpServers: ReadonlyArray<McpServer>;
+    readonly params: StartTurnParams;
+  }) => Record<string, unknown> | undefined;
+  /** Returns true when a previously broken native session should be skipped in favor of a fresh `session/new`. */
+  readonly shouldReopenFreshSession?: (nativeThreadId: string) => boolean;
+  /** Called whenever a session's `configOptions` are parsed (on session creation/load or model switch). */
+  readonly onSessionConfig?: (args: {
+    readonly modelId: string | undefined;
+    readonly config: ParsedAcpSessionConfig;
+    readonly authoritativeDefault: boolean;
+  }) => void;
+  /** Optional multimodal prompt block builder when attachments are attached to the turn. */
+  readonly buildPromptBlocks?: (args: {
+    readonly text: string;
+    readonly attachments?: ReadonlyArray<TurnAttachment>;
+    readonly initialize: InitializeResponse;
+  }) => Promise<ReadonlyArray<ContentBlock>>;
+  /** Optional turn outcome diagnostics watcher (e.g., Antigravity SQLite trajectory inspector). */
+  readonly createTurnOutcomeWatcher?: (
+    sessionId: string,
+    previous?: AcpTurnOutcomeWatcher,
+  ) => Promise<AcpTurnOutcomeWatcher | undefined>;
+  /** Optional provider-specific error classifier for refusal stop reasons or RPC errors. */
+  readonly classifyTurnError?: (
+    rawMessage: string,
+    opts?: { readonly stopReason?: StopReason; readonly now?: Date },
+  ) => AcpTurnFailure | undefined;
+  /** Called when a turn failure marks the native session broken. */
+  readonly onBrokenSession?: (sessionId: string) => void;
   /**
    * When true (default), if an agent does not advertise `loadSession`/`sessionCapabilities.resume`
    * or answers `session/load` / `session/resume` with `-32601` (Method Not Found), reopen a fresh
@@ -87,6 +152,7 @@ export interface AcpTurnRuntimeOptions {
   readonly clientName?: string;
   readonly clientVersion?: string;
   readonly interruptGraceMs?: number;
+  readonly unrequestedCancelGraceMs?: number;
   readonly titleTimeoutMs?: number;
   readonly log?: AcpLogFn;
 }
@@ -114,6 +180,15 @@ interface ActiveAcpTurn {
   readonly filterPermissionOptions?: (
     request: RequestPermissionRequest,
   ) => ReadonlyArray<PermissionOption>;
+  readonly createTurnOutcomeWatcher?: (
+    sessionId: string,
+    previous?: AcpTurnOutcomeWatcher,
+  ) => Promise<AcpTurnOutcomeWatcher | undefined>;
+  readonly classifyTurnError?: (
+    rawMessage: string,
+    opts?: { readonly stopReason?: StopReason; readonly now?: Date },
+  ) => AcpTurnFailure | undefined;
+  readonly onBrokenSession?: (sessionId: string) => void;
   nativeThreadId?: string;
   handle?: AcpConnectionHandle;
   closePromise?: Promise<void>;
@@ -123,6 +198,9 @@ interface ActiveAcpTurn {
   interruptRequested: boolean;
   interruptReason?: string;
   interruptTimer?: ReturnType<typeof setTimeout>;
+  awaitingUnrequestedCancelExit: boolean;
+  unrequestedCancelTimer?: ReturnType<typeof setTimeout>;
+  turnStartWatcher?: AcpTurnOutcomeWatcher;
   autoApproveRemaining: boolean;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
@@ -330,6 +408,7 @@ export class AcpTurnRuntime {
   private readonly clientName?: string;
   private readonly clientVersion?: string;
   private readonly interruptGraceMs: number;
+  private readonly unrequestedCancelGraceMs: number;
   private readonly titleTimeoutMs: number;
   private readonly log?: AcpLogFn;
 
@@ -349,6 +428,10 @@ export class AcpTurnRuntime {
     this.clientName = options.clientName;
     this.clientVersion = options.clientVersion;
     this.interruptGraceMs = Math.max(100, options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS);
+    this.unrequestedCancelGraceMs = Math.max(
+      20,
+      options.unrequestedCancelGraceMs ?? DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
+    );
     this.titleTimeoutMs = Math.max(50, options.titleTimeoutMs ?? DEFAULT_TITLE_TIMEOUT_MS);
     this.log = options.log;
   }
@@ -366,7 +449,17 @@ export class AcpTurnRuntime {
   }
 
   hasActiveTurns(): boolean {
-    return this.activeTurnsByRunId.size > 0;
+    return this.activeTurnsByRunId.size > 0 || this.pendingRequests.size > 0;
+  }
+
+  hasInflightOpens(): boolean {
+    return this.inflightOpens.size > 0;
+  }
+
+  async awaitPendingCloses(): Promise<void> {
+    while (this.pendingClosePromises.size > 0) {
+      await Promise.allSettled([...this.pendingClosePromises]);
+    }
   }
 
   emit(event: RunnerEventPayload): void {
@@ -427,6 +520,7 @@ export class AcpTurnRuntime {
       startedEmitted: false,
       settled: false,
       interruptRequested: false,
+      awaitingUnrequestedCancelExit: false,
       autoApproveRemaining: false,
       recoveredFromLostSession: false,
       pendingPrompts: 0,
@@ -453,6 +547,11 @@ export class AcpTurnRuntime {
         ...(spec.filterPermissionOptions
           ? { filterPermissionOptions: spec.filterPermissionOptions }
           : {}),
+        ...(spec.createTurnOutcomeWatcher
+          ? { createTurnOutcomeWatcher: spec.createTurnOutcomeWatcher }
+          : {}),
+        ...(spec.classifyTurnError ? { classifyTurnError: spec.classifyTurnError } : {}),
+        ...(spec.onBrokenSession ? { onBrokenSession: spec.onBrokenSession } : {}),
       };
       // Preserve live mutable fields (e.g. if interruptTurn arrived while resolveSpawn awaited)
       turnCtx.interruptRequested = ctx.interruptRequested;
@@ -564,7 +663,10 @@ export class AcpTurnRuntime {
 
       let mcpServers: McpServer[] = [];
       if (params.mcp) {
-        if (handle.initialize.agentCapabilities?.mcpCapabilities?.http) {
+        const allowHttpMcp = spec.allowImplicitHttpMcp
+          ? handle.initialize.agentCapabilities?.mcpCapabilities?.http !== false
+          : handle.initialize.agentCapabilities?.mcpCapabilities?.http === true;
+        if (allowHttpMcp) {
           mcpServers = [
             {
               type: "http",
@@ -579,7 +681,9 @@ export class AcpTurnRuntime {
           turnCtx.skippedHttpMcpServers = skipped;
           this.log?.(
             "warn",
-            `${turnCtx.label} ACP agent did not advertise HTTP MCP transport; skipped HTTP MCP server(s): ${skipped.join(", ")}`,
+            spec.allowImplicitHttpMcp
+              ? `${turnCtx.label} ACP agent explicitly disabled HTTP MCP transport; skipped HTTP MCP server(s): ${skipped.join(", ")}`
+              : `${turnCtx.label} ACP agent did not advertise HTTP MCP transport; skipped HTTP MCP server(s): ${skipped.join(", ")}`,
             {
               runId: turnCtx.runId,
               serverName: params.mcp.serverName,
@@ -589,13 +693,30 @@ export class AcpTurnRuntime {
         }
       }
 
+      const sessionMeta = spec.buildSessionMeta?.({
+        initialize: handle.initialize,
+        mcpServers,
+        params,
+      });
+
       const parseOpts =
         spec.defaultSupportsReasoning !== undefined
           ? { defaultSupportsReasoning: spec.defaultSupportsReasoning }
           : undefined;
       const reopenOnUnsupportedResume = spec.reopenOnUnsupportedResume ?? true;
 
-      if (params.nativeThreadId) {
+      if (params.nativeThreadId && spec.shouldReopenFreshSession?.(params.nativeThreadId)) {
+        turnCtx.recoveredFromLostSession = true;
+        turnCtx.previousNativeThreadId = params.nativeThreadId;
+        this.log?.(
+          "info",
+          `${turnCtx.label} native session was previously marked broken; starting fresh session`,
+          {
+            threadId: params.threadId,
+            nativeThreadId: params.nativeThreadId,
+          },
+        );
+      } else if (params.nativeThreadId) {
         const resumeSupport = resolveResumeSupport(handle.initialize);
         // If the agent advertised capabilities with neither loadSession nor resume,
         // skip the doomed RPC and reopen cleanly (T3 Code commit 9c07e7f3aa).
@@ -629,6 +750,7 @@ export class AcpTurnRuntime {
                     sessionId: params.nativeThreadId,
                     cwd: params.cwd,
                     mcpServers,
+                    ...(sessionMeta ? { _meta: sessionMeta } : {}),
                   }),
                   turnSetupSignal,
                 )
@@ -637,6 +759,7 @@ export class AcpTurnRuntime {
                     sessionId: params.nativeThreadId,
                     cwd: params.cwd,
                     mcpServers,
+                    ...(sessionMeta ? { _meta: sessionMeta } : {}),
                   }),
                   turnSetupSignal,
                 );
@@ -668,12 +791,21 @@ export class AcpTurnRuntime {
           handle.connection.agent.request("session/new", {
             cwd: params.cwd,
             mcpServers,
+            ...(sessionMeta ? { _meta: sessionMeta } : {}),
           }),
           turnSetupSignal,
         );
         sessionId = newRes.sessionId;
         sessionConfig = parseAcpSessionConfig(newRes, parseOpts);
         createdFreshSession = true;
+      }
+
+      if (sessionConfig) {
+        spec.onSessionConfig?.({
+          modelId: sessionConfig.currentModel,
+          config: sessionConfig,
+          authoritativeDefault: createdFreshSession,
+        });
       }
 
       turnCtx.nativeThreadId = sessionId;
@@ -713,6 +845,11 @@ export class AcpTurnRuntime {
               (modelRes as { configOptions: unknown[] }).configOptions.length > 0
             ) {
               sessionConfig = parseAcpSessionConfig(modelRes, parseOpts);
+              spec.onSessionConfig?.({
+                modelId: sessionConfig.currentModel ?? params.model,
+                config: sessionConfig,
+                authoritativeDefault: false,
+              });
             }
           } catch (err) {
             if (turnSetupSignal.aborted) {
@@ -842,6 +979,11 @@ export class AcpTurnRuntime {
         }
       }
 
+      const outcomeWatcher = spec.createTurnOutcomeWatcher
+        ? await spec.createTurnOutcomeWatcher(sessionId).catch(() => undefined)
+        : undefined;
+      turnCtx.turnStartWatcher = outcomeWatcher;
+
       if (this.shuttingDown || turnCtx.settled || turnCtx.interruptRequested) {
         this.finalizeTurn(turnCtx, {
           kind: "run.interrupted",
@@ -867,7 +1009,16 @@ export class AcpTurnRuntime {
           ? formatHandoffPromptPrefix(params.handoff, params.prompt)
           : params.prompt;
 
-      this.dispatchPrompt(turnCtx, effectivePrompt, false);
+      const promptPayload =
+        spec.buildPromptBlocks && params.attachments && params.attachments.length > 0
+          ? await spec.buildPromptBlocks({
+              text: effectivePrompt,
+              attachments: params.attachments,
+              initialize: handle.initialize,
+            })
+          : effectivePrompt;
+
+      this.dispatchPrompt(turnCtx, promptPayload, false, outcomeWatcher);
       return { nativeThreadId: sessionId };
     } catch (err) {
       const latestCtx = this.activeTurnsByRunId.get(params.runId) ?? ctx;
@@ -890,6 +1041,10 @@ export class AcpTurnRuntime {
         clearTimeout(latestCtx.interruptTimer);
         latestCtx.interruptTimer = undefined;
       }
+      if (latestCtx.unrequestedCancelTimer) {
+        clearTimeout(latestCtx.unrequestedCancelTimer);
+        latestCtx.unrequestedCancelTimer = undefined;
+      }
       this.expirePendingRequestsForRun(latestCtx.runId, "turn_failed");
       this.activeTurnsByRunId.delete(latestCtx.runId);
       latestCtx.settled = true;
@@ -907,7 +1062,22 @@ export class AcpTurnRuntime {
         `${this.label} turn for run "${params.runId}" is not active or cannot accept input`,
       );
     }
-    this.dispatchPrompt(ctx, params.message, true);
+    if (ctx.awaitingUnrequestedCancelExit) {
+      ctx.awaitingUnrequestedCancelExit = false;
+      if (ctx.unrequestedCancelTimer) {
+        clearTimeout(ctx.unrequestedCancelTimer);
+        ctx.unrequestedCancelTimer = undefined;
+      }
+    }
+    const outcomeWatcher = ctx.createTurnOutcomeWatcher
+      ? await ctx
+          .createTurnOutcomeWatcher(ctx.nativeThreadId, ctx.turnStartWatcher)
+          .catch(() => undefined)
+      : undefined;
+    if (ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
+      return;
+    }
+    this.dispatchPrompt(ctx, params.message, true, outcomeWatcher);
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -918,6 +1088,22 @@ export class AcpTurnRuntime {
     ctx.interruptRequested = true;
     ctx.interruptReason = params.reason ?? "user_interrupted";
     this.expirePendingRequestsForRun(ctx.runId, ctx.interruptReason);
+
+    if (ctx.awaitingUnrequestedCancelExit) {
+      ctx.awaitingUnrequestedCancelExit = false;
+      if (ctx.unrequestedCancelTimer) {
+        clearTimeout(ctx.unrequestedCancelTimer);
+        ctx.unrequestedCancelTimer = undefined;
+      }
+      this.finalizeTurn(ctx, {
+        kind: "run.interrupted",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+        data: { ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}) },
+      });
+      return;
+    }
 
     if (ctx.handle && ctx.nativeThreadId && ctx.startedEmitted) {
       try {
@@ -989,6 +1175,13 @@ export class AcpTurnRuntime {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.reason === "idle_timeout") {
+      // Idle ACP threads already closed their per-turn process in finalizeTurn().
+      if (this.pendingClosePromises.size > 0 && !this.hasActiveTurns()) {
+        await Promise.allSettled([...this.pendingClosePromises]);
+      }
+      return;
+    }
     const matchingTurns = [...this.activeTurnsByRunId.values()].filter(
       (ctx) =>
         ctx.threadId === params.threadId ||
@@ -1148,7 +1341,12 @@ export class AcpTurnRuntime {
     this.pendingRequests.clear();
   }
 
-  private dispatchPrompt(ctx: ActiveAcpTurn, text: string, isSteer: boolean): void {
+  private dispatchPrompt(
+    ctx: ActiveAcpTurn,
+    promptOrText: string | ReadonlyArray<ContentBlock>,
+    isSteer: boolean,
+    outcomeWatcher?: AcpTurnOutcomeWatcher,
+  ): void {
     const handle = ctx.handle;
     const sessionId = ctx.nativeThreadId;
     if (!handle || !sessionId || ctx.settled) {
@@ -1156,13 +1354,18 @@ export class AcpTurnRuntime {
     }
     ctx.pendingPrompts += 1;
 
+    const promptBlocks: ContentBlock[] =
+      typeof promptOrText === "string"
+        ? [{ type: "text", text: promptOrText }]
+        : [...promptOrText];
+
     const p = handle.connection.agent
       .request("session/prompt", {
         sessionId,
-        prompt: [{ type: "text", text }],
+        prompt: promptBlocks,
       })
       .then(
-        (res) => {
+        async (res) => {
           ctx.pendingPrompts = Math.max(0, ctx.pendingPrompts - 1);
           if (ctx.settled) return;
           if (res.stopReason === "cancelled") {
@@ -1180,6 +1383,11 @@ export class AcpTurnRuntime {
                   stop_reason: ctx.completedStopReason,
                 },
               });
+              return;
+            }
+            if (!ctx.interruptRequested) {
+              // Nobody stopped this turn; wait briefly in case the ACP process is crashing/exiting.
+              this.scheduleUnrequestedCancelFinalization(ctx, sessionId, outcomeWatcher);
               return;
             }
             this.finalizeTurn(ctx, {
@@ -1206,6 +1414,21 @@ export class AcpTurnRuntime {
             return;
           }
           if (ctx.pendingPrompts === 0) {
+            const trajectoryFailure = await outcomeWatcher
+              ?.inspect(res.stopReason)
+              .catch(() => undefined);
+            if (ctx.settled) return;
+            if (trajectoryFailure) {
+              this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+              return;
+            }
+            if (res.stopReason === "refusal") {
+              const refusalFailure = ctx.classifyTurnError?.("", { stopReason: "refusal" });
+              if (refusalFailure) {
+                this.applyTurnFailure(ctx, sessionId, refusalFailure);
+                return;
+              }
+            }
             this.finalizeTurn(ctx, {
               kind: "run.completed",
               thread_id: ctx.threadId,
@@ -1219,7 +1442,7 @@ export class AcpTurnRuntime {
             ctx.completedStopReason = res.stopReason;
           }
         },
-        (err) => {
+        async (err) => {
           ctx.pendingPrompts = Math.max(0, ctx.pendingPrompts - 1);
           if (ctx.settled) return;
           const code = getJsonRpcErrorCode(err);
@@ -1252,21 +1475,11 @@ export class AcpTurnRuntime {
               });
               return;
             }
-            this.finalizeTurn(ctx, {
-              kind: "run.interrupted",
-              thread_id: ctx.threadId,
-              run_id: ctx.runId,
-              native_thread_id: sessionId,
-              data: {
-                ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-              },
-            });
+            this.scheduleUnrequestedCancelFinalization(ctx, sessionId, outcomeWatcher);
             return;
           }
-          const message = redactSecrets(
-            err instanceof Error ? err.message : String(err),
-            ctx.knownSecrets,
-          );
+          const rawMessage = err instanceof Error ? err.message : String(err);
+          const message = redactSecrets(rawMessage, ctx.knownSecrets);
           if (isSteer && ctx.pendingPrompts > 0) {
             this.log?.("warn", `${ctx.label} steer session/prompt rejected; keeping live turn`, {
               runId: ctx.runId,
@@ -1298,15 +1511,37 @@ export class AcpTurnRuntime {
             // Another prompt (e.g., steer) is still in flight; let it finish the turn.
             return;
           }
+          if (isUnauthenticatedAcpError(err)) {
+            this.finalizeTurn(ctx, {
+              kind: "run.failed",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              native_thread_id: sessionId,
+              data: {
+                error_code: `${this.errorCodePrefix}_unauthenticated`,
+                error_message: message,
+              },
+            });
+            return;
+          }
+          const trajectoryFailure = await outcomeWatcher?.inspect(undefined).catch(() => undefined);
+          if (ctx.settled) return;
+          if (trajectoryFailure) {
+            this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+            return;
+          }
+          const classifiedFromRpc = ctx.classifyTurnError?.(rawMessage, { now: new Date() });
+          if (classifiedFromRpc) {
+            this.applyTurnFailure(ctx, sessionId, classifiedFromRpc);
+            return;
+          }
           this.finalizeTurn(ctx, {
             kind: "run.failed",
             thread_id: ctx.threadId,
             run_id: ctx.runId,
             native_thread_id: sessionId,
             data: {
-              error_code: isUnauthenticatedAcpError(err)
-                ? `${this.errorCodePrefix}_unauthenticated`
-                : `${this.errorCodePrefix}_prompt_failed`,
+              error_code: `${this.errorCodePrefix}_prompt_failed`,
               error_message: message,
             },
           });
@@ -1317,6 +1552,115 @@ export class AcpTurnRuntime {
       });
 
     ctx.promptPromises.add(p);
+  }
+
+  private scheduleUnrequestedCancelFinalization(
+    ctx: ActiveAcpTurn,
+    sessionId: string,
+    outcomeWatcher?: AcpTurnOutcomeWatcher,
+  ): void {
+    if (ctx.settled || ctx.interruptRequested) return;
+    ctx.awaitingUnrequestedCancelExit = true;
+    if (ctx.unrequestedCancelTimer) {
+      clearTimeout(ctx.unrequestedCancelTimer);
+      ctx.unrequestedCancelTimer = undefined;
+    }
+
+    let resolved = false;
+    const handle = ctx.handle;
+
+    const onProcessExit = (exitInfo: AcpProcessExitInfo) => {
+      if (resolved || ctx.settled || !ctx.awaitingUnrequestedCancelExit || ctx.interruptRequested) {
+        return;
+      }
+      resolved = true;
+      ctx.awaitingUnrequestedCancelExit = false;
+      if (ctx.unrequestedCancelTimer) {
+        clearTimeout(ctx.unrequestedCancelTimer);
+        ctx.unrequestedCancelTimer = undefined;
+      }
+      void (async () => {
+        const trajectoryFailure = await outcomeWatcher?.inspect(undefined).catch(() => undefined);
+        if (ctx.settled) return;
+        if (trajectoryFailure) {
+          this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+          return;
+        }
+        const detail =
+          exitInfo.signal !== null
+            ? `${this.label} process exited unexpectedly (signal ${exitInfo.signal})`
+            : `${this.label} process exited unexpectedly (code ${exitInfo.code ?? "unknown"})`;
+        this.finalizeTurn(ctx, {
+          kind: "run.failed",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            error_code: `${this.errorCodePrefix}_process_exited`,
+            error_message: detail,
+            error_class: "transport_error",
+            retryable: true,
+          },
+        });
+      })();
+    };
+
+    if (handle) {
+      void handle.exited.then(onProcessExit);
+    }
+
+    ctx.unrequestedCancelTimer = setTimeout(() => {
+      if (resolved || ctx.settled || !ctx.awaitingUnrequestedCancelExit) return;
+      resolved = true;
+      ctx.unrequestedCancelTimer = undefined;
+      ctx.awaitingUnrequestedCancelExit = false;
+      void (async () => {
+        const trajectoryFailure = await outcomeWatcher?.inspect("cancelled").catch(() => undefined);
+        if (ctx.settled) return;
+        if (trajectoryFailure) {
+          this.applyTurnFailure(ctx, sessionId, trajectoryFailure);
+          return;
+        }
+        this.finalizeTurn(ctx, {
+          kind: "run.interrupted",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+          },
+        });
+      })();
+    }, this.unrequestedCancelGraceMs);
+  }
+
+  private applyTurnFailure(
+    ctx: ActiveAcpTurn,
+    sessionId: string,
+    failure: AcpTurnFailure,
+  ): void {
+    if (failure.threadDisposition === "broken") {
+      ctx.onBrokenSession?.(sessionId);
+    }
+    this.finalizeTurn(ctx, {
+      kind: "run.failed",
+      thread_id: ctx.threadId,
+      run_id: ctx.runId,
+      native_thread_id: sessionId,
+      data: {
+        error_code: failure.errorCode,
+        error_message: redactSecrets(failure.message, ctx.knownSecrets),
+        error_class: failure.errorClass,
+        retryable: failure.retryable,
+        thread_disposition: failure.threadDisposition,
+        ...(failure.threadDisposition === "broken" ? { session_broken: true } : {}),
+        ...(failure.providerCode ? { provider_error_code: failure.providerCode } : {}),
+        ...(failure.resetAt ? { reset_at: failure.resetAt } : {}),
+        ...(failure.resetDelay ? { reset_delay: failure.resetDelay } : {}),
+        ...(failure.verificationUrl ? { verification_url: failure.verificationUrl } : {}),
+        ...(failure.resumeWith ? { resume_with: failure.resumeWith } : {}),
+      },
+    });
   }
 
   private async handlePermissionRequest(
@@ -1462,9 +1806,14 @@ export class AcpTurnRuntime {
     if (ctx.settled) return;
     ctx.settled = true;
     ctx.acceptingUpdates = false;
+    ctx.awaitingUnrequestedCancelExit = false;
     if (ctx.interruptTimer) {
       clearTimeout(ctx.interruptTimer);
       ctx.interruptTimer = undefined;
+    }
+    if (ctx.unrequestedCancelTimer) {
+      clearTimeout(ctx.unrequestedCancelTimer);
+      ctx.unrequestedCancelTimer = undefined;
     }
     this.expirePendingRequestsForRun(ctx.runId, "turn_ended");
     if (ctx.nativeThreadId && (ctx.activeReasoning || ctx.textStream || ctx.reasoningStream)) {
@@ -1484,6 +1833,27 @@ export class AcpTurnRuntime {
       ctx.textStream = undefined;
       ctx.reasoningStream = undefined;
       for (const ev of flushed) {
+        this.emit(ev);
+      }
+    }
+    if (
+      ctx.nativeThreadId &&
+      ctx.toolCalls.size > 0 &&
+      (terminalEvent.kind === "run.interrupted" || terminalEvent.kind === "run.failed")
+    ) {
+      const terminalToolStatus = terminalEvent.kind === "run.failed" ? "failed" : "rejected";
+      const terminalized = terminalizeOpenToolCalls(
+        {
+          threadId: ctx.threadId,
+          runId: ctx.runId,
+          nativeThreadId: ctx.nativeThreadId,
+          toolCalls: ctx.toolCalls,
+          ...(ctx.knownSecrets ? { knownSecrets: ctx.knownSecrets } : {}),
+          ...(ctx.normalizeToolCall ? { normalizeToolCall: ctx.normalizeToolCall } : {}),
+        },
+        terminalToolStatus,
+      );
+      for (const ev of terminalized) {
         this.emit(ev);
       }
     }

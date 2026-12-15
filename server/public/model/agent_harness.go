@@ -374,21 +374,22 @@ type ProviderAuthUpstreamInfo struct {
 
 // ProviderCapabilities describes the runtime capabilities reported by a harness provider.
 type ProviderCapabilities struct {
-	SupportsSteer       bool                       `json:"supports_steer"`
-	SupportsInterrupt   bool                       `json:"supports_interrupt"`
-	SupportsPlanMode    bool                       `json:"supports_plan_mode"`
-	SupportsApprovals   bool                       `json:"supports_approvals"`
-	SupportsUserInput   bool                       `json:"supports_user_input"`
-	SupportsReasoning   bool                       `json:"supports_reasoning"`
-	SupportsResume      bool                       `json:"supports_resume"`
-	SupportsAttachments bool                       `json:"supports_attachments"`
-	AuthRequired        *bool                      `json:"auth_required,omitempty"`
-	AuthEnv             map[string]string          `json:"auth_env,omitempty"`
-	AuthMethods         []ProviderAuthMethod       `json:"auth_methods,omitempty"`
-	AuthSource          ProviderAuthSource         `json:"auth_source,omitempty"`
-	AuthUpstreams       []ProviderAuthUpstreamInfo `json:"auth_upstreams,omitempty"`
-	RuntimeModes        []AgentRuntimeMode         `json:"runtime_modes,omitempty"`
-	InteractionModes    []AgentInteractionMode     `json:"interaction_modes,omitempty"`
+	SupportsSteer                bool                       `json:"supports_steer"`
+	SupportsInterrupt            bool                       `json:"supports_interrupt"`
+	SupportsPlanMode             bool                       `json:"supports_plan_mode"`
+	SupportsApprovals            bool                       `json:"supports_approvals"`
+	SupportsUserInput            bool                       `json:"supports_user_input"`
+	SupportsReasoning            bool                       `json:"supports_reasoning"`
+	SupportsResume               bool                       `json:"supports_resume"`
+	SupportsAttachments          bool                       `json:"supports_attachments"`
+	SupportsBackgroundCompaction *bool                      `json:"supports_background_compaction,omitempty"`
+	AuthRequired                 *bool                      `json:"auth_required,omitempty"`
+	AuthEnv                      map[string]string          `json:"auth_env,omitempty"`
+	AuthMethods                  []ProviderAuthMethod       `json:"auth_methods,omitempty"`
+	AuthSource                   ProviderAuthSource         `json:"auth_source,omitempty"`
+	AuthUpstreams                []ProviderAuthUpstreamInfo `json:"auth_upstreams,omitempty"`
+	RuntimeModes                 []AgentRuntimeMode         `json:"runtime_modes,omitempty"`
+	InteractionModes             []AgentInteractionMode     `json:"interaction_modes,omitempty"`
 }
 
 // AgentProviderModel describes a selectable model exposed by a harness provider.

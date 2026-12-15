@@ -6,6 +6,11 @@ import type {
   AgentRuntimeMode,
 } from "../../protocol/types.js";
 
+import type {
+  OpenCodeCompactionConfig,
+  OpenCodeModelLimit,
+} from "./opencodePreparedCompaction.js";
+
 export type OpenCodeApiVersion = "v1" | "v2";
 
 export class OpenCodeHttpError extends Error {
@@ -32,6 +37,11 @@ export class OpenCodeSessionNotFoundError extends OpenCodeHttpError {
   }
 }
 
+export interface OpenCodeServerConfig {
+  readonly compaction?: OpenCodeCompactionConfig;
+  readonly autoShareEnabled: boolean;
+}
+
 export interface OpenCodeHealthResponse {
   readonly healthy: boolean;
   readonly version?: string;
@@ -41,6 +51,23 @@ export interface OpenCodeHealthResponse {
 export interface OpenCodeSession {
   readonly id: string;
   readonly directory?: string;
+}
+
+export interface OpenCodePromptReceipt {
+  readonly inboxId?: string;
+}
+
+export interface OpenCodeShellOutput {
+  readonly output: string;
+  readonly cursor: number;
+  readonly size: number;
+}
+
+export interface OpenCodeShellInfo {
+  readonly id: string;
+  readonly status: "running" | "exited" | "killed" | string;
+  readonly exit?: number;
+  readonly command?: string;
 }
 
 export interface OpenCodePromptBody {
@@ -195,12 +222,31 @@ function matchesV2PermissionRules(
   });
 }
 
+function extractSseDirectory(raw: Record<string, unknown>, inner?: Record<string, unknown>): string | undefined {
+  const direct = asString(raw.directory);
+  if (direct) return direct;
+  if (isRecord(raw.location)) {
+    const locDir = asString(raw.location.directory);
+    if (locDir) return locDir;
+  }
+  if (inner) {
+    const innerDir = asString(inner.directory);
+    if (innerDir) return innerDir;
+    if (isRecord(inner.location)) {
+      const innerLocDir = asString(inner.location.directory);
+      if (innerLocDir) return innerLocDir;
+    }
+  }
+  return undefined;
+}
+
 function normalizeSsePayload(raw: unknown): OpenCodeSseEvent | undefined {
   if (!isRecord(raw)) {
     return undefined;
   }
   // /global/event wraps events in { directory, payload: { type, properties } }
   if (isRecord(raw.payload) && typeof raw.payload.type === "string") {
+    const directory = extractSseDirectory(raw, raw.payload);
     return {
       type: raw.payload.type,
       properties: isRecord(raw.payload.properties)
@@ -208,10 +254,11 @@ function normalizeSsePayload(raw: unknown): OpenCodeSseEvent | undefined {
         : isRecord(raw.payload.data)
           ? raw.payload.data
           : {},
-      ...(asString(raw.directory) ? { directory: asString(raw.directory) } : {}),
+      ...(directory ? { directory } : {}),
     };
   }
   if (typeof raw.type === "string") {
+    const directory = extractSseDirectory(raw);
     return {
       type: raw.type,
       properties: isRecord(raw.properties)
@@ -219,7 +266,7 @@ function normalizeSsePayload(raw: unknown): OpenCodeSseEvent | undefined {
         : isRecord(raw.data)
           ? raw.data
           : {},
-      ...(asString(raw.directory) ? { directory: asString(raw.directory) } : {}),
+      ...(directory ? { directory } : {}),
     };
   }
   return undefined;
@@ -265,7 +312,12 @@ function parseV1ProviderModels(raw: unknown): AgentProviderModel[] {
       const fullId = `${providerId}/${modelId}`;
       const modelName = asString(modelVal.name) ?? modelId;
       const limit = isRecord(modelVal.limit) ? modelVal.limit : undefined;
-      const contextWindow = typeof limit?.context === "number" ? limit.context : undefined;
+      const contextWindow =
+        typeof limit?.input === "number" && Number.isFinite(limit.input) && limit.input > 0
+          ? limit.input
+          : typeof limit?.context === "number" && Number.isFinite(limit.context) && limit.context > 0
+            ? limit.context
+            : undefined;
       const supportsReasoning = modelVal.reasoning === true;
       const isDefault = !assignedDefault && defaultModelForProvider === modelId;
       if (isDefault) {
@@ -283,6 +335,36 @@ function parseV1ProviderModels(raw: unknown): AgentProviderModel[] {
   }
 
   return models;
+}
+
+function parseV1ProviderModelLimits(raw: unknown): Map<string, OpenCodeModelLimit> {
+  const limits = new Map<string, OpenCodeModelLimit>();
+  if (!isRecord(raw)) {
+    return limits;
+  }
+  const allProviders = Array.isArray(raw.all)
+    ? raw.all
+    : Array.isArray(raw.providers)
+      ? raw.providers
+      : [];
+  for (const prov of allProviders) {
+    if (!isRecord(prov)) continue;
+    const providerId = asString(prov.id);
+    if (!providerId) continue;
+    const rawModels = isRecord(prov.models) ? prov.models : {};
+    for (const [modelKey, modelVal] of Object.entries(rawModels)) {
+      if (!isRecord(modelVal)) continue;
+      const modelId = asString(modelVal.id) ?? modelKey;
+      const limit = isRecord(modelVal.limit) ? modelVal.limit : undefined;
+      if (!limit || typeof limit.context !== "number" || limit.context <= 0) continue;
+      limits.set(`${providerId}/${modelId}`, {
+        context: limit.context,
+        ...(typeof limit.input === "number" && limit.input > 0 ? { input: limit.input } : {}),
+        ...(typeof limit.output === "number" && limit.output > 0 ? { output: limit.output } : {}),
+      });
+    }
+  }
+  return limits;
 }
 
 function parseV2Models(raw: unknown): AgentProviderModel[] {
@@ -306,15 +388,25 @@ function parseV2Models(raw: unknown): AgentProviderModel[] {
     if (!fullId) continue;
     const displayName = asString(item.name) ?? fullId;
     const limit = isRecord(item.limit) ? item.limit : undefined;
-    const contextWindow = typeof limit?.context === "number" ? limit.context : undefined;
+    const contextWindow =
+      typeof limit?.input === "number" && Number.isFinite(limit.input) && limit.input > 0
+        ? limit.input
+        : typeof limit?.context === "number" && Number.isFinite(limit.context) && limit.context > 0
+          ? limit.context
+          : undefined;
     const caps = isRecord(item.capabilities) ? item.capabilities : undefined;
     const supportsReasoning = caps?.reasoning === true;
+    const rawVariants = Array.isArray(item.variants) ? item.variants : [];
+    const supportedEfforts = rawVariants
+      .map((variant) => (isRecord(variant) ? asString(variant.id) : asString(variant)))
+      .filter((id): id is string => id !== undefined);
 
     models.push({
       id: fullId,
       display_name: displayName,
       ...(contextWindow !== undefined ? { context_window: contextWindow } : {}),
       ...(supportsReasoning ? { supports_reasoning: true } : {}),
+      ...(supportedEfforts.length > 0 ? { supported_efforts: supportedEfforts } : {}),
     });
   }
   return models;
@@ -412,8 +504,10 @@ export class OpenCodeClient {
 
   async listModels(cwd?: string, signal?: AbortSignal): Promise<AgentProviderModel[]> {
     if (this.apiVersion === "v2") {
-      const data = await this.requestJson("listModels(/api/model)", "GET", "/api/model", {
-        ...(cwd ? { cwd } : {}),
+      const route = cwd
+        ? `/api/model?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`
+        : "/api/model";
+      const data = await this.requestJson("listModels(/api/model)", "GET", route, {
         ...(signal ? { signal } : {}),
       });
       return parseV2Models(data);
@@ -435,6 +529,211 @@ export class OpenCodeClient {
       }
       throw err;
     }
+  }
+
+  async listModelLimits(cwd?: string, signal?: AbortSignal): Promise<Map<string, OpenCodeModelLimit>> {
+    if (this.apiVersion === "v2") {
+      return new Map();
+    }
+    try {
+      const data = await this.requestJson("listProviders", "GET", "/provider", {
+        ...(cwd ? { cwd } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      return parseV1ProviderModelLimits(data);
+    } catch (err) {
+      if (err instanceof OpenCodeHttpError && err.status === 404) {
+        const data = await this.requestJson("listConfigProviders", "GET", "/config/providers", {
+          ...(cwd ? { cwd } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        return parseV1ProviderModelLimits(data);
+      }
+      throw err;
+    }
+  }
+
+  async getServerConfig(
+    cwd?: string,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeServerConfig> {
+    if (this.apiVersion === "v2") {
+      return { autoShareEnabled: false };
+    }
+    const raw = await this.requestJson("getConfig", "GET", "/config", {
+      ...(cwd ? { cwd } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    if (!isRecord(raw)) {
+      return { autoShareEnabled: false };
+    }
+    const compaction: OpenCodeCompactionConfig | undefined = isRecord(raw.compaction)
+      ? {
+          ...(typeof raw.compaction.auto === "boolean" ? { auto: raw.compaction.auto } : {}),
+          ...(typeof raw.compaction.reserved === "number" &&
+          Number.isFinite(raw.compaction.reserved)
+            ? { reserved: raw.compaction.reserved }
+            : {}),
+        }
+      : undefined;
+    const autoShareEnabled =
+      raw.share === "auto" ||
+      raw.autoshare === true ||
+      (isRecord(raw.share) && raw.share.auto === true);
+    return {
+      ...(compaction ? { compaction } : {}),
+      autoShareEnabled,
+    };
+  }
+
+  async getCompactionConfig(
+    cwd?: string,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeCompactionConfig | undefined> {
+    const config = await this.getServerConfig(cwd, signal);
+    return config.compaction;
+  }
+
+  async getSessionFull(
+    sessionId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const route =
+      this.apiVersion === "v2"
+        ? `/api/session/${encodeURIComponent(sessionId)}`
+        : `/session/${encodeURIComponent(sessionId)}`;
+    try {
+      const raw = await this.requestJson(
+        `getSessionFull(${sessionId})`,
+        "GET",
+        route,
+        this.apiVersion === "v2"
+          ? { ...(signal ? { signal } : {}) }
+          : { cwd, ...(signal ? { signal } : {}) },
+      );
+      const data = isRecord(raw) && isRecord(raw.data) ? raw.data : raw;
+      if (!isRecord(data) || !asString(data.id)) {
+        throw new Error(`OpenCode getSessionFull(${sessionId}) response missing id`);
+      }
+      return data;
+    } catch (err) {
+      if (err instanceof OpenCodeHttpError && err.status === 404) {
+        throw new OpenCodeSessionNotFoundError(sessionId, err.body);
+      }
+      throw err;
+    }
+  }
+
+  async listSessionChildren(
+    sessionId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    if (this.apiVersion === "v2") {
+      return [];
+    }
+    const raw = await this.requestJson(
+      `listSessionChildren(${sessionId})`,
+      "GET",
+      `/session/${encodeURIComponent(sessionId)}/children`,
+      { cwd, ...(signal ? { signal } : {}) },
+    );
+    return Array.isArray(raw) ? raw.filter(isRecord) : [];
+  }
+
+  async forkSession(
+    sessionId: string,
+    cwd: string,
+    options?: { readonly messageID?: string; readonly signal?: AbortSignal },
+  ): Promise<OpenCodeSession> {
+    if (this.apiVersion === "v2") {
+      throw new Error("OpenCode v2 does not support v1 session.fork");
+    }
+    const body: Record<string, unknown> = {};
+    if (options?.messageID) {
+      body.messageID = options.messageID;
+    }
+    const data = await this.requestJson(
+      `forkSession(${sessionId})`,
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/fork`,
+      {
+        cwd,
+        body,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      },
+    );
+    if (!isRecord(data) || !asString(data.id)) {
+      throw new Error(`OpenCode forkSession(${sessionId}) response missing id`);
+    }
+    return {
+      id: asString(data.id)!,
+      ...(asString(data.directory) ? { directory: asString(data.directory) } : {}),
+    };
+  }
+
+  async summarizeSession(
+    sessionId: string,
+    cwd: string,
+    body: {
+      readonly providerID: string;
+      readonly modelID: string;
+      readonly auto?: boolean;
+    },
+    options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
+  ): Promise<void> {
+    if (this.apiVersion === "v2") {
+      throw new Error("OpenCode v2 does not support v1 session.summarize");
+    }
+    await this.requestText(
+      `summarizeSession(${sessionId})`,
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/summarize`,
+      {
+        cwd,
+        body,
+        ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      },
+    );
+  }
+
+  async promptSync(
+    sessionId: string,
+    cwd: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    if (this.apiVersion === "v2") {
+      throw new Error("OpenCode v2 does not support v1 promptSync noReply");
+    }
+    const raw = await this.requestJson(
+      `promptSync(${sessionId})`,
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/message`,
+      {
+        cwd,
+        body,
+        ...(signal ? { signal } : {}),
+      },
+    );
+    return isRecord(raw) ? raw : {};
+  }
+
+  async deleteSession(sessionId: string, cwd: string, signal?: AbortSignal): Promise<void> {
+    const route =
+      this.apiVersion === "v2"
+        ? `/api/session/${encodeURIComponent(sessionId)}`
+        : `/session/${encodeURIComponent(sessionId)}`;
+    await this.requestText(
+      `deleteSession(${sessionId})`,
+      "DELETE",
+      route,
+      this.apiVersion === "v2"
+        ? { ...(signal ? { signal } : {}) }
+        : { cwd, ...(signal ? { signal } : {}) },
+    );
   }
 
   async createSession(
@@ -616,13 +915,13 @@ export class OpenCodeClient {
     cwd: string,
     body: OpenCodePromptBody,
     options?: { readonly signal?: AbortSignal; readonly delivery?: "steer" | "queue" },
-  ): Promise<void> {
+  ): Promise<OpenCodePromptReceipt> {
     if (this.apiVersion === "v2") {
       const text = body.parts
         .filter((p) => p.type === "text" && typeof p.text === "string")
         .map((p) => String(p.text))
         .join("\n");
-      await this.requestText(
+      const rawText = await this.requestText(
         `prompt(${sessionId})`,
         "POST",
         `/api/session/${encodeURIComponent(sessionId)}/prompt`,
@@ -634,7 +933,19 @@ export class OpenCodeClient {
           ...(options?.signal ? { signal: options.signal } : {}),
         },
       );
-      return;
+      if (rawText.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(rawText);
+          const data = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : parsed;
+          const inboxId = isRecord(data) ? asString(data.id) : undefined;
+          if (inboxId) {
+            return { inboxId };
+          }
+        } catch {
+          // Non-JSON or empty body; ignore
+        }
+      }
+      return {};
     }
 
     await this.requestText(
@@ -647,6 +958,63 @@ export class OpenCodeClient {
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
+    return {};
+  }
+
+  async getShell(
+    shellId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeShellInfo | undefined> {
+    if (this.apiVersion !== "v2") {
+      return undefined;
+    }
+    const route = `/api/shell/${encodeURIComponent(shellId)}?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`;
+    const raw = await this.requestJson(`getShell(${shellId})`, "GET", route, {
+      ...(signal ? { signal } : {}),
+    });
+    const data = isRecord(raw) && isRecord(raw.data) ? raw.data : raw;
+    if (!isRecord(data)) {
+      return undefined;
+    }
+    const id = asString(data.id) ?? shellId;
+    const status = asString(data.status) ?? "running";
+    const exit = typeof data.exit === "number" ? data.exit : undefined;
+    const command = asString(data.command);
+    return {
+      id,
+      status,
+      ...(exit !== undefined ? { exit } : {}),
+      ...(command ? { command } : {}),
+    };
+  }
+
+  async getShellOutput(
+    shellId: string,
+    cwd: string,
+    cursor = 0,
+    limit = 65_536,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeShellOutput | undefined> {
+    if (this.apiVersion !== "v2") {
+      return undefined;
+    }
+    const params = new URLSearchParams();
+    params.set("location[directory]", cwd);
+    params.set("cursor", String(Math.max(0, Math.floor(cursor))));
+    params.set("limit", String(Math.max(1, Math.floor(limit))));
+    const route = `/api/shell/${encodeURIComponent(shellId)}/output?${params.toString()}`;
+    const raw = await this.requestJson(`getShellOutput(${shellId})`, "GET", route, {
+      ...(signal ? { signal } : {}),
+    });
+    const data = isRecord(raw) && isRecord(raw.data) ? raw.data : raw;
+    if (!isRecord(data)) {
+      return undefined;
+    }
+    const output = typeof data.output === "string" ? data.output : "";
+    const nextCursor = typeof data.cursor === "number" && Number.isFinite(data.cursor) ? data.cursor : cursor;
+    const size = typeof data.size === "number" && Number.isFinite(data.size) ? data.size : nextCursor;
+    return { output, cursor: nextCursor, size };
   }
 
   async registerMcpServer(
@@ -1240,6 +1608,7 @@ export class OpenCodeClient {
       readonly cwd?: string;
       readonly body?: unknown;
       readonly signal?: AbortSignal;
+      readonly timeoutMs?: number;
     } = {},
   ): Promise<{
     readonly ok: boolean;
@@ -1260,12 +1629,13 @@ export class OpenCodeClient {
       bodyStr = JSON.stringify(options.body);
     }
 
+    const effectiveTimeoutMs = Math.max(100, options.timeoutMs ?? this.requestTimeoutMs);
     const timeoutController = new AbortController();
     const timer = setTimeout(() => {
       timeoutController.abort(
-        new Error(`OpenCode ${operation} timed out after ${this.requestTimeoutMs}ms`),
+        new Error(`OpenCode ${operation} timed out after ${effectiveTimeoutMs}ms`),
       );
-    }, this.requestTimeoutMs);
+    }, effectiveTimeoutMs);
 
     const onExternalAbort = () => timeoutController.abort(options.signal?.reason);
     if (options.signal) {
@@ -1305,6 +1675,7 @@ export class OpenCodeClient {
       readonly cwd?: string;
       readonly body?: unknown;
       readonly signal?: AbortSignal;
+      readonly timeoutMs?: number;
     } = {},
   ): Promise<string> {
     const res = await this.fetchWithTimeout(operation, method, routePath, options);

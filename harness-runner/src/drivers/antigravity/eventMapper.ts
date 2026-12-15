@@ -5,6 +5,7 @@ export {
   flushAllPendingStreams,
   flushTextStream,
   mapAcpSessionUpdate as mapSessionUpdate,
+  terminalizeOpenToolCalls,
   type AcpEventMapperContext as AntigravityEventMapperContext,
   type ActiveReasoningState,
   type StreamRedactorState,

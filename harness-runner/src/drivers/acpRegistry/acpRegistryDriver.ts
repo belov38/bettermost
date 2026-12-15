@@ -67,6 +67,7 @@ export const ACP_REGISTRY_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsReasoning: true,
   supportsResume: true,
   supportsAttachments: false,
+  supportsBackgroundCompaction: false,
   runtimeModes: ["approval-required", "auto-accept-edits", "full-access"],
   interactionModes: ["default"],
 };
@@ -187,6 +188,19 @@ export class AcpRegistryDriver implements HarnessDriver {
 
   hasActiveTurns(): boolean {
     return this.runtime.hasActiveTurns();
+  }
+
+  async hasPendingBackgroundWork(): Promise<boolean> {
+    // ACP Registry spawns a fresh ACP process per turn and closes it in finalizeTurn().
+    return false;
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    if (this.hasActiveTurns() || this.runtime.hasInflightOpens()) {
+      return false;
+    }
+    await this.runtime.awaitPendingCloses();
+    return true;
   }
 
   invalidateProbeCache(agentId?: string): void {

@@ -55,6 +55,7 @@ const (
 	EventRunFailed       RunnerEventKind = "run.failed"
 	EventTitleGenerated  RunnerEventKind = "title.generated"
 	EventProvidersProbed RunnerEventKind = "providers.probed"
+	EventThreadCompacted RunnerEventKind = "thread.compacted"
 )
 
 func (k RunnerEventKind) IsTerminal() bool {
@@ -126,9 +127,11 @@ type RunnerEventPayload struct {
 // Event data payloads inside RunnerEventPayload.Data.
 
 type RunStartedData struct {
-	SessionLost   bool   `json:"session_lost,omitempty"`
-	HandoffUsed   bool   `json:"handoff_used,omitempty"`
-	HandoffReason string `json:"handoff_reason,omitempty"`
+	SessionLost                 bool   `json:"session_lost,omitempty"`
+	HandoffUsed                 bool   `json:"handoff_used,omitempty"`
+	HandoffReason               string `json:"handoff_reason,omitempty"`
+	Compacted                   bool   `json:"compacted,omitempty"`
+	CompactedFromNativeThreadID string `json:"compacted_from_native_thread_id,omitempty"`
 }
 
 type TextDeltaData struct {
@@ -189,6 +192,12 @@ type ProvidersProbedData struct {
 	Providers []*model.AgentProviderInstance `json:"providers"`
 }
 
+type ThreadCompactedData struct {
+	DriverKind             model.AgentDriverKind `json:"driver_kind,omitempty"`
+	PreviousNativeThreadID string                `json:"previous_native_thread_id,omitempty"`
+	AfterTokenCount        int64                 `json:"after_token_count,omitempty"`
+}
+
 // --- Server -> Runner Payloads ---
 
 type AckedRunCursor struct {
@@ -232,23 +241,24 @@ type ContextHandoff struct {
 }
 
 type ServerStartTurnPayload struct {
-	RunID              string                     `json:"run_id"`
-	ThreadID           string                     `json:"thread_id"`
-	DriverKind         model.AgentDriverKind      `json:"driver_kind"`
-	ProviderInstanceID string                     `json:"provider_instance_id,omitempty"`
-	InstanceKey        string                     `json:"instance_key,omitempty"`
-	NativeThreadID     string                     `json:"native_thread_id,omitempty"`
-	Model              string                     `json:"model,omitempty"`
-	ReasoningEffort    string                     `json:"reasoning_effort,omitempty"`
-	RuntimeMode        model.AgentRuntimeMode     `json:"runtime_mode"`
-	InteractionMode    model.AgentInteractionMode `json:"interaction_mode"`
-	Cwd                string                     `json:"cwd,omitempty"`
-	Prompt             string                     `json:"prompt"`
-	Attachments        []TurnAttachment           `json:"attachments,omitempty"`
-	Handoff            *ContextHandoff            `json:"handoff,omitempty"`
-	ScopedRunToken     string                     `json:"scoped_run_token,omitempty"`
-	APIBaseURL         string                     `json:"api_base_url,omitempty"`
-	MCPURL             string                     `json:"mcp_url,omitempty"`
+	RunID                       string                     `json:"run_id"`
+	ThreadID                    string                     `json:"thread_id"`
+	DriverKind                  model.AgentDriverKind      `json:"driver_kind"`
+	ProviderInstanceID          string                     `json:"provider_instance_id,omitempty"`
+	InstanceKey                 string                     `json:"instance_key,omitempty"`
+	NativeThreadID              string                     `json:"native_thread_id,omitempty"`
+	Model                       string                     `json:"model,omitempty"`
+	ReasoningEffort             string                     `json:"reasoning_effort,omitempty"`
+	RuntimeMode                 model.AgentRuntimeMode     `json:"runtime_mode"`
+	InteractionMode             model.AgentInteractionMode `json:"interaction_mode"`
+	Cwd                         string                     `json:"cwd,omitempty"`
+	Prompt                      string                     `json:"prompt"`
+	Attachments                 []TurnAttachment           `json:"attachments,omitempty"`
+	Handoff                     *ContextHandoff            `json:"handoff,omitempty"`
+	ScopedRunToken              string                     `json:"scoped_run_token,omitempty"`
+	APIBaseURL                  string                     `json:"api_base_url,omitempty"`
+	MCPURL                      string                     `json:"mcp_url,omitempty"`
+	BackgroundCompactionEnabled *bool                      `json:"background_compaction_enabled,omitempty"`
 }
 
 type ServerSteerTurnPayload struct {

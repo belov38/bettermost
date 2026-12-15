@@ -1,13 +1,17 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
 import { isCodexAuthOwnedByBettermost } from "../../core/authOwnership.js";
+import { hasListeningDescendantServer } from "../../core/backgroundServers.js";
 import type {
+  BackgroundWorkCheckParams,
   DriverAuthRuntimeConfig,
   DriverCapabilities,
+  DriverCompactionObserver,
   DriverEventListener,
   GenerateTitleParams,
   HarnessDriver,
@@ -23,6 +27,17 @@ import {
   DEFAULT_BETTERMOST_MCP_SERVER_NAME,
   type TurnMcpConfig,
 } from "../../core/mcp.js";
+import {
+  attachmentExtension,
+  CODEX_AUDIO_EXTENSIONS,
+  MAX_CODEX_AUDIO_TOTAL_BYTES,
+  MAX_NATIVE_IMAGE_BYTES,
+  readBoundedFileBytes,
+  resolveImageMimeType,
+  sniffImageMimeTypeFromBytes,
+  STANDARD_IMAGE_MIME_TYPES,
+  validateCodexAudioFile,
+} from "../../core/mediaAttachments.js";
 import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
 import { redactSecrets } from "../../core/redact.js";
 import type {
@@ -36,16 +51,53 @@ import type {
   ProviderAuthMethod,
   ProviderAuthSource,
   RunnerEventPayload,
+  TurnAttachment,
 } from "../../protocol/types.js";
 import { buildCodexChildEnv, parseLaunchArgs } from "./env.js";
+import {
+  classifyCodexTerminalFailure,
+  extractCodexErrorCode,
+  mergeCodexRateLimits,
+  needsQuotaCheckForStalledRetry,
+  parseCodexRateLimitSnapshot,
+  stripTerminalEscapes,
+  type CodexRateLimitSnapshot,
+} from "./errorClassification.js";
 import { JsonRpcClient, JsonRpcError, type JsonRpcId } from "./jsonRpcClient.js";
+import {
+  collectUnreadSteers,
+  createCodexSteerState,
+  formatCarriedSteersPrompt,
+  recordCodexSteers,
+  type CodexSteerState,
+  type PendingCodexSteer,
+} from "./steerReceipts.js";
+import {
+  accumulateCodexTurnTokenUsage,
+  completeCodexTurnTokenUsage,
+  makeCodexTurnTokenUsageState,
+  type CodexTurnTokenUsageState,
+} from "./turnTokenUsage.js";
 
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const CONTROL_RPC_TIMEOUT_MS = 15_000;
+const THREAD_CLOSE_WAIT_TIMEOUT_MS = 5_000;
+const DEFAULT_PROVIDER_RETRY_TIMEOUT_MS = 6 * 60 * 1000;
 const TITLE_EXEC_TIMEOUT_MS = 10_000;
 const MAX_TITLE_STDOUT_BYTES = 64 * 1024;
+
+export const CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT = 65;
+
+// Codex compacts beside the turn and swaps the result in at a step boundary, keeping what came
+// after its cut. It decides when to start at model_async_compact_threshold_percent (65%) and
+// drops a result the thread has moved past.
+export const CODEX_BACKGROUND_COMPACTION_CONFIG = {
+  "features.async_compaction": true,
+  model_async_compact_threshold_percent: CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT,
+  suppress_unstable_features_warning: true,
+} as const;
 
 export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
@@ -56,7 +108,8 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsUserInput: true,
   supportsReasoning: true,
   supportsResume: true,
-  supportsAttachments: false,
+  supportsAttachments: true,
+  supportsBackgroundCompaction: true,
   runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   interactionModes: ["default", "plan"],
 };
@@ -71,8 +124,11 @@ export interface CodexDriverOptions {
   readonly runnerVersion?: string;
   readonly defaultModel?: string;
   readonly rpcTimeoutMs?: number;
+  readonly backgroundCompactionEnabled?: boolean;
+  readonly providerRetryTimeoutMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
+  readonly hasListeningDescendantServerImpl?: typeof hasListeningDescendantServer;
   readonly log?: (
     level: "debug" | "info" | "warn" | "error",
     message: string,
@@ -85,6 +141,7 @@ interface ActiveTurnContext {
   readonly threadId: string;
   nativeThreadId: string;
   nativeTurnId?: string;
+  resolvedModel?: string;
   startedEmitted: boolean;
   settled: boolean;
   pendingInterrupt: boolean;
@@ -93,6 +150,24 @@ interface ActiveTurnContext {
   autoApproveRemaining: boolean;
   latestUsage?: AgentTokenUsage;
   readonly planMarkdownByItem: Map<string, string>;
+  readonly steerState: CodexSteerState;
+  readonly messagePhases: Map<string, string>;
+  readonly activeTaggedFinalAnswerItemIds: Set<string>;
+  readonly completedFinalAnswerTexts: Set<string>;
+  readonly deferredFinalAnswerDeltas: Map<string, string[]>;
+  hookItemSeq: number;
+  latestProviderFailure?: {
+    readonly nativeCode?: string;
+    readonly errorInfo?: unknown;
+    readonly message: string;
+    readonly fromStalledRetry?: boolean;
+  };
+  retryWatchdog?: {
+    readonly timer: NodeJS.Timeout;
+    nativeCode?: string;
+    errorInfo?: unknown;
+    message: string;
+  };
 }
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
@@ -152,6 +227,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function parseSemver(
+  version: string,
+): { readonly major: number; readonly minor: number; readonly patch: number } | undefined {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (!match) {
+    return undefined;
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+  };
 }
 
 function pendingRequestKey(runId: string, nativeRequestId: string): string {
@@ -338,6 +427,21 @@ function buildCodexMcpConfigOverride(
   return undefined;
 }
 
+function buildCodexThreadConfig(options: {
+  readonly mcp?: TurnMcpConfig;
+  readonly clearServerName?: string;
+  readonly backgroundCompactionEnabled: boolean;
+}): Record<string, unknown> | undefined {
+  const mcpOverride = buildCodexMcpConfigOverride(options.mcp, options.clearServerName);
+  if (!options.backgroundCompactionEnabled && !mcpOverride) {
+    return undefined;
+  }
+  return {
+    ...(options.backgroundCompactionEnabled ? CODEX_BACKGROUND_COMPACTION_CONFIG : {}),
+    ...(mcpOverride ?? {}),
+  };
+}
+
 function fallbackTitleFromPrompt(promptExcerpt: string): string {
   const firstLine = promptExcerpt
     .split(/\r?\n/)
@@ -362,24 +466,44 @@ export class CodexDriver implements HarnessDriver {
   private readonly processLedger: ProcessLedger;
   private readonly runnerVersion: string;
   private readonly rpcTimeoutMs: number;
+  private readonly providerRetryTimeoutMs: number;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
+  private readonly hasListeningDescendantServerImpl: typeof hasListeningDescendantServer;
   private readonly log?: CodexDriverOptions["log"];
 
   private listener: DriverEventListener | undefined;
+  private compactionObserver: DriverCompactionObserver | undefined;
+  private backgroundCompactionEnabled: boolean;
   private processHandle: TrackedProcessHandle | undefined;
   private rpc: JsonRpcClient | undefined;
   private initializeResult: Record<string, unknown> | undefined;
   private sessionPromise: Promise<void> | undefined;
+  private stopPromise: Promise<void> | undefined;
+  private idleReleasePromise: Promise<boolean> | undefined;
+  private activeProbes = 0;
+  private pendingTurnStarts = 0;
   private cachedDefaultModel: string | undefined;
   private pendingAuthRefresh = false;
+  private supportsRestartSteerReceipts = false;
+  private rateLimitSnapshot: CodexRateLimitSnapshot | undefined;
 
   private readonly activeTurnsByRunId = new Map<string, ActiveTurnContext>();
   private readonly activeTurnsByNativeTurnId = new Map<string, ActiveTurnContext>();
   private readonly pendingTurnByNativeThread = new Map<string, ActiveTurnContext>();
   private readonly pendingRequests = new Map<string, PendingServerRequest>();
   private readonly activeTitleHandles = new Set<TrackedProcessHandle>();
+  private readonly stoppingHandles = new Set<TrackedProcessHandle>();
   private readonly threadsWithMcp = new Map<string, string>();
+  private readonly loadedThreadBackgroundCompaction = new Map<string, boolean>();
+  private readonly threadClosings = new Map<
+    string,
+    { readonly promise: Promise<void>; readonly resolve: () => void }
+  >();
+  private readonly modelInputModalities = new Map<string, ReadonlySet<string>>();
+  private readonly unreadSteersByThread = new Map<string, PendingCodexSteer[]>();
+  private readonly tokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
+  private readonly threadModelByNativeThreadId = new Map<string, string>();
 
   constructor(options: CodexDriverOptions) {
     this.binaryPath = options.binaryPath || "codex";
@@ -391,8 +515,15 @@ export class CodexDriver implements HarnessDriver {
     this.runnerVersion = options.runnerVersion ?? "0.1.0";
     this.cachedDefaultModel = options.defaultModel?.trim() || undefined;
     this.rpcTimeoutMs = Math.max(1_000, options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
+    this.backgroundCompactionEnabled = options.backgroundCompactionEnabled ?? false;
+    this.providerRetryTimeoutMs = Math.max(
+      10,
+      options.providerRetryTimeoutMs ?? DEFAULT_PROVIDER_RETRY_TIMEOUT_MS,
+    );
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
+    this.hasListeningDescendantServerImpl =
+      options.hasListeningDescendantServerImpl ?? hasListeningDescendantServer;
     this.log = options.log;
   }
 
@@ -400,7 +531,109 @@ export class CodexDriver implements HarnessDriver {
     this.listener = listener;
   }
 
+  setCompactionObserver(observer: DriverCompactionObserver): void {
+    this.compactionObserver = observer;
+  }
+
+  setBackgroundCompactionEnabled(enabled: boolean): void {
+    this.backgroundCompactionEnabled = enabled;
+  }
+
+  hasActiveTurns(): boolean {
+    return (
+      this.activeTurnsByRunId.size > 0 ||
+      this.pendingRequests.size > 0 ||
+      this.pendingTurnStarts > 0
+    );
+  }
+
+  async hasPendingBackgroundWork(_params?: BackgroundWorkCheckParams): Promise<boolean> {
+    const handle = this.processHandle;
+    if (!handle) {
+      return false;
+    }
+    return this.hasListeningDescendantServerImpl(handle.child.pid, handle.pgid);
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    if (this.idleReleasePromise) {
+      return this.idleReleasePromise;
+    }
+    if (
+      this.activeTurnsByRunId.size > 0 ||
+      this.pendingRequests.size > 0 ||
+      this.pendingTurnStarts > 0 ||
+      this.activeProbes > 0 ||
+      this.sessionPromise !== undefined
+    ) {
+      return false;
+    }
+    const handle = this.processHandle;
+    if (!handle) {
+      return true;
+    }
+
+    const task = (async (): Promise<boolean> => {
+      const hasBgServer = await this.hasPendingBackgroundWork();
+      if (hasBgServer) {
+        this.log?.(
+          "info",
+          "Deferring idle Codex app-server shutdown while background server is listening",
+        );
+        return false;
+      }
+      if (
+        this.activeTurnsByRunId.size > 0 ||
+        this.pendingRequests.size > 0 ||
+        this.pendingTurnStarts > 0 ||
+        this.activeProbes > 0 ||
+        this.sessionPromise !== undefined ||
+        this.processHandle !== handle
+      ) {
+        return false;
+      }
+      this.processHandle = undefined;
+      this.rpc = undefined;
+      this.initializeResult = undefined;
+      this.supportsRestartSteerReceipts = false;
+      this.rateLimitSnapshot = undefined;
+      this.threadsWithMcp.clear();
+      this.loadedThreadBackgroundCompaction.clear();
+      this.compactionObserver?.onSessionReset?.({ driverKind: "codex" });
+      this.tokenUsageByThread.clear();
+      this.threadModelByNativeThreadId.clear();
+      this.resolveAllThreadClosings();
+      try {
+        handle.child.stdin?.end();
+      } catch {
+        // ignore
+      }
+      await handle.stop(2_000).catch(() => {});
+      if (handle.child.exitCode === null && handle.child.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1_000);
+          timer.unref?.();
+          handle.child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      return true;
+    })().finally(() => {
+      if (this.idleReleasePromise === task) {
+        this.idleReleasePromise = undefined;
+      }
+    });
+
+    this.idleReleasePromise = task;
+    return task;
+  }
+
   async ensureSession(): Promise<void> {
+    while (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
     if (this.rpc && !this.rpc.isTerminated()) {
       return;
     }
@@ -415,6 +648,15 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async probe(): Promise<ProviderSnapshot> {
+    this.activeProbes += 1;
+    try {
+      return await this.probeInternal();
+    } finally {
+      this.activeProbes -= 1;
+    }
+  }
+
+  private async probeInternal(): Promise<ProviderSnapshot> {
     const now = Date.now();
     try {
       await this.ensureSession();
@@ -530,11 +772,26 @@ export class CodexDriver implements HarnessDriver {
   async startTurn(
     params: StartTurnParams,
   ): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }> {
-    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
-      await this.recycleAppServerForAuth();
+    this.pendingTurnStarts += 1;
+    let rpc: JsonRpcClient;
+    try {
+      if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+        await this.recycleAppServerForAuth();
+      }
+      await this.ensureSession();
+      rpc = this.rpc!;
+    } catch (err) {
+      this.pendingTurnStarts -= 1;
+      throw err;
     }
-    await this.ensureSession();
-    const rpc = this.rpc!;
+
+    // Pop any unread steers from a prior interrupted/crashed turn on this thread so they are carried forward.
+    const carriedSteers = this.unreadSteersByThread.get(params.threadId) ?? [];
+    if (carriedSteers.length > 0) {
+      this.unreadSteersByThread.delete(params.threadId);
+    }
+    const promptClientId =
+      carriedSteers.length > 0 ? `prompt_${params.runId}_${randomUUID()}` : undefined;
 
     // Register run context immediately so concurrent interruptTurn is captured even during thread/start
     const turnCtx: ActiveTurnContext = {
@@ -548,27 +805,68 @@ export class CodexDriver implements HarnessDriver {
       interruptConfirmed: false,
       autoApproveRemaining: false,
       planMarkdownByItem: new Map(),
+      steerState: createCodexSteerState({
+        carriedSteers,
+        ...(promptClientId ? { promptClientId } : {}),
+      }),
+      messagePhases: new Map(),
+      activeTaggedFinalAnswerItemIds: new Set(),
+      completedFinalAnswerTexts: new Set(),
+      deferredFinalAnswerDeltas: new Map(),
+      hookItemSeq: 0,
     };
     this.activeTurnsByRunId.set(params.runId, turnCtx);
+    this.pendingTurnStarts -= 1;
 
     try {
       let nativeThreadId: string | undefined;
+      let resumedModel: string | undefined;
       let createdFreshThread = false;
 
       if (params.nativeThreadId) {
+        const previousBg = this.loadedThreadBackgroundCompaction.get(params.nativeThreadId);
+        // An in-place Codex thread/resume cannot change async compaction on an already-loaded thread;
+        // unsubscribe first so the fresh thread/resume picks up the toggled setting.
+        if (previousBg !== undefined && previousBg !== this.backgroundCompactionEnabled) {
+          this.loadedThreadBackgroundCompaction.delete(params.nativeThreadId);
+          try {
+            await rpc.request(
+              "thread/unsubscribe",
+              { threadId: params.nativeThreadId },
+              CONTROL_RPC_TIMEOUT_MS,
+            );
+          } catch (err) {
+            this.log?.("debug", "Codex thread/unsubscribe before async compaction toggle ignored", {
+              nativeThreadId: params.nativeThreadId,
+              error: redactSecrets(err instanceof Error ? err.message : String(err)),
+            });
+          }
+        }
         const previousMcpServerName = this.threadsWithMcp.get(params.nativeThreadId);
-        const resumeConfig = buildCodexMcpConfigOverride(
-          params.mcp,
-          !params.mcp ? previousMcpServerName : undefined,
-        );
+        const resumeConfig = buildCodexThreadConfig({
+          ...(params.mcp ? { mcp: params.mcp } : {}),
+          ...(!params.mcp && previousMcpServerName ? { clearServerName: previousMcpServerName } : {}),
+          backgroundCompactionEnabled: this.backgroundCompactionEnabled,
+        });
         try {
-          nativeThreadId = await this.resumeThread(
+          const resumed = await this.resumeThread(
             rpc,
             params.nativeThreadId,
             params.cwd,
             params.model,
             resumeConfig,
           );
+          nativeThreadId = resumed.nativeThreadId;
+          this.loadedThreadBackgroundCompaction.set(
+            nativeThreadId,
+            this.backgroundCompactionEnabled,
+          );
+          // thread/resume applies new settings without sending thread/settings/updated, so
+          // record the model Codex actually resumed on over any older settings update.
+          resumedModel = resumed.model ?? params.model?.trim() ?? undefined;
+          if (resumedModel) {
+            this.threadModelByNativeThreadId.set(nativeThreadId, resumedModel);
+          }
           if (params.mcp) {
             this.threadsWithMcp.set(
               nativeThreadId,
@@ -586,6 +884,9 @@ export class CodexDriver implements HarnessDriver {
             throw err;
           }
           this.threadsWithMcp.delete(params.nativeThreadId);
+          this.loadedThreadBackgroundCompaction.delete(params.nativeThreadId);
+          this.threadModelByNativeThreadId.delete(params.nativeThreadId);
+          this.tokenUsageByThread.delete(params.nativeThreadId);
           this.log?.("info", "Codex thread/resume missing session; starting fresh thread", {
             threadId: params.threadId,
             nativeThreadId: params.nativeThreadId,
@@ -609,7 +910,10 @@ export class CodexDriver implements HarnessDriver {
       }
 
       if (!nativeThreadId) {
-        const startConfig = buildCodexMcpConfigOverride(params.mcp);
+        const startConfig = buildCodexThreadConfig({
+          ...(params.mcp ? { mcp: params.mcp } : {}),
+          backgroundCompactionEnabled: this.backgroundCompactionEnabled,
+        });
         const startRes = (await rpc.request(
           "thread/start",
           {
@@ -619,10 +923,22 @@ export class CodexDriver implements HarnessDriver {
             ...(startConfig ? { config: startConfig } : {}),
           },
           this.rpcTimeoutMs,
-        )) as { thread?: { id?: string } };
+        )) as { thread?: { id?: string; model?: string }; model?: string };
         nativeThreadId = startRes?.thread?.id;
         if (!nativeThreadId) {
           throw new Error("Codex thread/start response did not include thread.id");
+        }
+        this.loadedThreadBackgroundCompaction.set(
+          nativeThreadId,
+          this.backgroundCompactionEnabled,
+        );
+        const startedModel =
+          asString(startRes?.model) ??
+          asString(startRes?.thread?.model) ??
+          params.model?.trim() ??
+          undefined;
+        if (startedModel) {
+          this.threadModelByNativeThreadId.set(nativeThreadId, startedModel);
         }
         if (params.mcp) {
           this.threadsWithMcp.set(
@@ -646,24 +962,38 @@ export class CodexDriver implements HarnessDriver {
         return { nativeThreadId };
       }
 
-      let effectivePrompt = params.prompt;
+      const promptWithCarriedSteers = formatCarriedSteersPrompt(carriedSteers, params.prompt);
+      let effectivePrompt = promptWithCarriedSteers;
       if (createdFreshThread && params.handoff) {
         const injected = await this.tryInjectHandoff(rpc, nativeThreadId, params.handoff);
         if (!injected) {
-          effectivePrompt = formatHandoffPromptPrefix(params.handoff, params.prompt);
+          effectivePrompt = formatHandoffPromptPrefix(params.handoff, promptWithCarriedSteers);
         }
       }
 
-      let effectiveModel = params.model?.trim() || undefined;
+      let effectiveModel =
+        resumedModel ??
+        params.model?.trim() ??
+        this.threadModelByNativeThreadId.get(nativeThreadId) ??
+        undefined;
       if (params.interactionMode === "plan" && !effectiveModel) {
         effectiveModel = await this.resolveDefaultModel(rpc);
+      }
+      if (effectiveModel) {
+        turnCtx.resolvedModel = effectiveModel;
+        this.threadModelByNativeThreadId.set(nativeThreadId, effectiveModel);
       }
 
       const policy = mapRuntimeMode(params.runtimeMode);
       const normalizedEffort = params.reasoningEffort?.trim() || undefined;
+      const turnInput =
+        params.attachments && params.attachments.length > 0
+          ? await this.buildTurnInput(rpc, effectivePrompt, params.attachments, effectiveModel)
+          : [{ type: "text", text: effectivePrompt }];
       const turnParams: Record<string, unknown> = {
         threadId: nativeThreadId,
-        input: [{ type: "text", text: effectivePrompt }],
+        input: turnInput,
+        ...(promptClientId ? { clientUserMessageId: promptClientId } : {}),
         cwd: params.cwd,
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(normalizedEffort ? { effort: normalizedEffort } : {}),
@@ -692,17 +1022,49 @@ export class CodexDriver implements HarnessDriver {
           thread_id: turnCtx.threadId,
           run_id: turnCtx.runId,
           native_thread_id: nativeThreadId,
-          data: {},
+          data: {
+            ...(turnCtx.resolvedModel ? { model: turnCtx.resolvedModel } : {}),
+          },
         });
         return { nativeThreadId };
       }
 
       this.pendingTurnByNativeThread.set(nativeThreadId, turnCtx);
 
-      const turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
-        turn?: { id?: string };
-      };
+      let turnRes: { turn?: { id?: string; model?: string } } | undefined;
+      if (!createdFreshThread && effectivePrompt.trim() === "/compact") {
+        try {
+          turnRes = (await rpc.request(
+            "thread/compact/start",
+            { threadId: nativeThreadId },
+            this.rpcTimeoutMs,
+          )) as { turn?: { id?: string; model?: string } } | undefined;
+        } catch (err) {
+          if (err instanceof JsonRpcError && err.code === -32601) {
+            turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
+              turn?: { id?: string; model?: string };
+            };
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
+          turn?: { id?: string; model?: string };
+        };
+      }
       const nativeTurnId = turnRes?.turn?.id;
+      const turnModel = asString(turnRes?.turn?.model);
+      if (turnModel) {
+        turnCtx.resolvedModel = turnModel;
+        this.threadModelByNativeThreadId.set(nativeThreadId, turnModel);
+      }
+
+      // Older Codex versions (<0.166) do not echo clientUserMessageId on userMessage items,
+      // so treat carried steers as delivered once turn/start is accepted.
+      if (!this.supportsRestartSteerReceipts && carriedSteers.length > 0) {
+        turnCtx.steerState.carriedSteersRecorded = true;
+      }
 
       if (this.pendingTurnByNativeThread.get(nativeThreadId) === turnCtx) {
         this.pendingTurnByNativeThread.delete(nativeThreadId);
@@ -728,6 +1090,7 @@ export class CodexDriver implements HarnessDriver {
         } else {
           turnCtx.nativeTurnId = nativeTurnId;
           this.activeTurnsByNativeTurnId.set(nativeTurnId, turnCtx);
+          this.getOrCreateTokenUsageState(nativeThreadId).activeTurnId = nativeTurnId;
         }
       }
 
@@ -753,6 +1116,13 @@ export class CodexDriver implements HarnessDriver {
         this.pendingTurnByNativeThread.delete(turnCtx.nativeThreadId);
       }
       if (!turnCtx.settled) {
+        this.clearRetryWatchdog(turnCtx);
+        // Preserve any unconfirmed carried steers if startTurn failed before Codex accepted the turn.
+        const remainingUnread = collectUnreadSteers(turnCtx.steerState);
+        if (remainingUnread.length > 0) {
+          const existing = this.unreadSteersByThread.get(params.threadId) ?? [];
+          this.unreadSteersByThread.set(params.threadId, [...remainingUnread, ...existing]);
+        }
         this.activeTurnsByRunId.delete(params.runId);
         if (turnCtx.nativeTurnId) {
           this.activeTurnsByNativeTurnId.delete(turnCtx.nativeTurnId);
@@ -768,15 +1138,30 @@ export class CodexDriver implements HarnessDriver {
     if (!rpc || rpc.isTerminated() || !ctx || ctx.settled || !ctx.nativeTurnId) {
       throw new Error(`Codex turn for run "${params.runId}" is not active`);
     }
-    await rpc.request(
-      "turn/steer",
-      {
-        threadId: ctx.nativeThreadId,
-        expectedTurnId: ctx.nativeTurnId,
-        input: [{ type: "text", text: params.message }],
-      },
-      CONTROL_RPC_TIMEOUT_MS,
-    );
+    // Register before sending: Codex can emit the userMessage item before turn/steer resolves.
+    const clientUserMessageId = `steer_${params.runId}_${randomUUID()}`;
+    ctx.steerState.pendingSteers.set(clientUserMessageId, {
+      clientId: clientUserMessageId,
+      message: params.message,
+      runId: params.runId,
+      threadId: params.threadId,
+    });
+    try {
+      await rpc.request(
+        "turn/steer",
+        {
+          threadId: ctx.nativeThreadId,
+          expectedTurnId: ctx.nativeTurnId,
+          clientUserMessageId,
+          input: [{ type: "text", text: params.message }],
+        },
+        CONTROL_RPC_TIMEOUT_MS,
+      );
+    } catch (err) {
+      // A steer Codex rejected is not waiting to be read.
+      ctx.steerState.pendingSteers.delete(clientUserMessageId);
+      throw err;
+    }
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -855,21 +1240,62 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.reason === "idle_timeout") {
+      for (const ctx of this.activeTurnsByRunId.values()) {
+        if (
+          !ctx.settled &&
+          (ctx.threadId === params.threadId ||
+            (params.nativeThreadId !== undefined && ctx.nativeThreadId === params.nativeThreadId))
+        ) {
+          return;
+        }
+      }
+    }
+    this.unreadSteersByThread.delete(params.threadId);
     if (params.nativeThreadId) {
       this.threadsWithMcp.delete(params.nativeThreadId);
+      this.loadedThreadBackgroundCompaction.delete(params.nativeThreadId);
+      this.tokenUsageByThread.delete(params.nativeThreadId);
+      this.threadModelByNativeThreadId.delete(params.nativeThreadId);
     }
     if (!this.rpc || this.rpc.isTerminated() || !params.nativeThreadId) {
       return;
     }
+    const nativeThreadId = params.nativeThreadId;
+    const existingClosing = this.threadClosings.get(nativeThreadId);
+    let resolveClosing!: () => void;
+    const closing =
+      existingClosing ??
+      (() => {
+        const promise = new Promise<void>((resolve) => {
+          resolveClosing = resolve;
+        });
+        return { promise, resolve: resolveClosing };
+      })();
+    this.threadClosings.set(nativeThreadId, closing);
+
     try {
-      await this.rpc.request(
+      const res = (await this.rpc.request(
         "thread/unsubscribe",
-        { threadId: params.nativeThreadId },
+        { threadId: nativeThreadId },
         CONTROL_RPC_TIMEOUT_MS,
-      );
+      )) as { status?: string } | undefined;
+      const status = asString(res?.status);
+      // Only wait for a subsequent `thread/closed` notification when the server explicitly
+      // reports `"unsubscribed"` (Codex refuses `thread/resume` until `thread/closed` arrives).
+      if (status !== "unsubscribed") {
+        if (this.threadClosings.get(nativeThreadId) === closing) {
+          this.threadClosings.delete(nativeThreadId);
+        }
+        closing.resolve();
+      }
     } catch (err) {
+      if (this.threadClosings.get(nativeThreadId) === closing) {
+        this.threadClosings.delete(nativeThreadId);
+      }
+      closing.resolve();
       this.log?.("debug", "Codex thread/unsubscribe ignored error", {
-        nativeThreadId: params.nativeThreadId,
+        nativeThreadId,
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
       });
     }
@@ -990,24 +1416,86 @@ export class CodexDriver implements HarnessDriver {
     };
   }
 
+  async prepareForUpdate(): Promise<void> {
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    const inflightStart = this.sessionPromise;
+    if (inflightStart) {
+      await inflightStart.catch(() => {});
+    }
+    if (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    await this.stopAppServer();
+    // Confirm every captured Codex process group has exited before allowing binary replacement.
+    for (const handle of [...this.stoppingHandles]) {
+      if (await handle.isAlive()) {
+        throw new Error(
+          `Codex app-server process group ${handle.pgid} is still alive after stop; aborting update`,
+        );
+      }
+      this.stoppingHandles.delete(handle);
+    }
+  }
+
   async refreshAfterAuthChange(): Promise<void> {
     // Only recycle the long-lived app-server when idle so active turns are never disrupted.
     if (this.activeTurnsByRunId.size > 0) {
       this.pendingAuthRefresh = true;
       return;
     }
-    await this.recycleAppServerForAuth();
+    await this.stopAppServer();
   }
 
   private async recycleAppServerForAuth(): Promise<void> {
+    await this.stopAppServer();
+  }
+
+  private trackHandleStop(handle: TrackedProcessHandle, timeoutMs: number): Promise<void> {
+    this.stoppingHandles.add(handle);
+    const prevStop = this.stopPromise;
+    const stopThisHandle = (async () => {
+      if (prevStop) {
+        await prevStop;
+      }
+      await handle.stop(timeoutMs).catch(() => {});
+      if (!(await handle.isAlive())) {
+        this.stoppingHandles.delete(handle);
+      }
+    })();
+    const tracked = stopThisHandle.finally(() => {
+      if (this.stopPromise === tracked) {
+        this.stopPromise = undefined;
+      }
+    });
+    this.stopPromise = tracked;
+    return tracked;
+  }
+
+  private async stopAppServer(): Promise<void> {
     this.pendingAuthRefresh = false;
+    this.loadedThreadBackgroundCompaction.clear();
     const handle = this.processHandle;
     this.processHandle = undefined;
     this.rpc = undefined;
     this.initializeResult = undefined;
-    if (handle) {
-      await handle.stop(1_000).catch(() => {});
+    this.resolveAllThreadClosings();
+    this.supportsRestartSteerReceipts = false;
+    this.rateLimitSnapshot = undefined;
+    this.tokenUsageByThread.clear();
+    this.threadModelByNativeThreadId.clear();
+
+    if (!handle) {
+      if (this.stopPromise) {
+        await this.stopPromise;
+      }
+      return;
     }
+    await this.trackHandleStop(handle, 1_000);
   }
 
   private resolveCodexHomeDir(): string {
@@ -1023,6 +1511,12 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async shutdown(): Promise<void> {
+    if (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
+    for (const ctx of this.activeTurnsByRunId.values()) {
+      this.clearRetryWatchdog(ctx);
+    }
     for (const pending of this.pendingRequests.values()) {
       pending.reject(new Error("Codex driver shutting down"));
     }
@@ -1031,6 +1525,13 @@ export class CodexDriver implements HarnessDriver {
     this.activeTurnsByNativeTurnId.clear();
     this.pendingTurnByNativeThread.clear();
     this.threadsWithMcp.clear();
+    this.loadedThreadBackgroundCompaction.clear();
+    this.resolveAllThreadClosings();
+    this.unreadSteersByThread.clear();
+    this.tokenUsageByThread.clear();
+    this.threadModelByNativeThreadId.clear();
+    this.supportsRestartSteerReceipts = false;
+    this.rateLimitSnapshot = undefined;
 
     const titleHandles = [...this.activeTitleHandles];
     this.activeTitleHandles.clear();
@@ -1041,6 +1542,9 @@ export class CodexDriver implements HarnessDriver {
     this.rpc = undefined;
     this.initializeResult = undefined;
 
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
     if (handle) {
       await handle.stop();
     }
@@ -1118,6 +1622,11 @@ export class CodexDriver implements HarnessDriver {
       this.processHandle = handle;
       this.rpc = rpc;
       this.initializeResult = initResult;
+      const version = this.extractVersionFromInitialize();
+      const parsedVersion = version ? parseSemver(version) : undefined;
+      this.supportsRestartSteerReceipts = parsedVersion
+        ? parsedVersion.major > 0 || parsedVersion.minor >= 166
+        : false;
     } catch (err) {
       await handle.stop();
       throw err;
@@ -1135,13 +1644,15 @@ export class CodexDriver implements HarnessDriver {
     this.rpc = undefined;
     this.processHandle = undefined;
     this.initializeResult = undefined;
+    this.supportsRestartSteerReceipts = false;
+    this.rateLimitSnapshot = undefined;
     this.threadsWithMcp.clear();
-    void exitedHandle.stop(500).catch(() => {});
-
-    for (const pending of this.pendingRequests.values()) {
-      pending.reject(error);
-    }
-    this.pendingRequests.clear();
+    this.loadedThreadBackgroundCompaction.clear();
+    this.compactionObserver?.onSessionReset?.({ driverKind: "codex" });
+    this.resolveAllThreadClosings();
+    this.tokenUsageByThread.clear();
+    this.threadModelByNativeThreadId.clear();
+    void this.trackHandleStop(exitedHandle, 500);
 
     const orphanedTurns = [...this.activeTurnsByRunId.values()];
     for (const ctx of orphanedTurns) {
@@ -1154,9 +1665,15 @@ export class CodexDriver implements HarnessDriver {
         data: {
           error_code: "harness_process_exited",
           error_message: redactSecrets(error.message),
+          ...(ctx.resolvedModel ? { model: ctx.resolvedModel } : {}),
         },
       });
     }
+
+    for (const pending of this.pendingRequests.values()) {
+      pending.reject(error);
+    }
+    this.pendingRequests.clear();
   }
 
   private extractVersionFromInitialize(): string | undefined {
@@ -1239,6 +1756,12 @@ export class CodexDriver implements HarnessDriver {
         const defaultEffort = asString(item.defaultReasoningEffort);
         const supportsReasoning = supportedEfforts.length > 0;
         const isDefault = Boolean(item.isDefault);
+        if (Array.isArray(item.inputModalities)) {
+          const modalities = item.inputModalities
+            .filter((m): m is string => typeof m === "string" && m.trim().length > 0)
+            .map((m) => m.trim().toLowerCase());
+          this.modelInputModalities.set(id, new Set(modalities));
+        }
         models.push({
           id,
           display_name: displayName,
@@ -1259,13 +1782,136 @@ export class CodexDriver implements HarnessDriver {
     return models;
   }
 
+  private resolveAllThreadClosings(): void {
+    for (const closing of this.threadClosings.values()) {
+      closing.resolve();
+    }
+    this.threadClosings.clear();
+  }
+
+  private async awaitThreadClosing(nativeThreadId: string): Promise<void> {
+    const closing = this.threadClosings.get(nativeThreadId);
+    if (!closing) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        closing.promise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, THREAD_CLOSE_WAIT_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  private async buildTurnInput(
+    rpc: JsonRpcClient,
+    text: string,
+    attachments: ReadonlyArray<TurnAttachment> | undefined,
+    model: string | undefined,
+  ): Promise<Array<Record<string, unknown>>> {
+    const inputItems: Array<Record<string, unknown>> = [{ type: "text", text }];
+    if (!attachments || attachments.length === 0) {
+      return inputItems;
+    }
+
+    const hasPotentialAudio = attachments.some(
+      (att) => Boolean(att.path) && CODEX_AUDIO_EXTENSIONS.has(attachmentExtension(att)),
+    );
+    let resolvedModel = model ?? this.cachedDefaultModel;
+    if (
+      (hasPotentialAudio || resolvedModel !== undefined) &&
+      (!resolvedModel || !this.modelInputModalities.has(resolvedModel))
+    ) {
+      // Best-effort refresh so audio/image modality flags are known even when startTurn runs before probe().
+      if (hasPotentialAudio) {
+        try {
+          const models = await this.listAllModels(rpc);
+          this.rememberDefaultModel(models);
+          resolvedModel = model ?? this.cachedDefaultModel;
+        } catch {
+          // Proceed safely without native audio if model/list fails.
+        }
+      }
+    }
+
+    const modalities = resolvedModel ? this.modelInputModalities.get(resolvedModel) : undefined;
+    const supportsImage = modalities === undefined || modalities.has("image");
+    const supportsAudio = modalities?.has("audio") === true;
+
+    let imageBytes = 0;
+    let audioBytes = 0;
+
+    for (const attachment of attachments) {
+      const localPath = attachment.path?.trim();
+      if (!localPath) {
+        continue;
+      }
+
+      const imageMime = resolveImageMimeType(attachment, STANDARD_IMAGE_MIME_TYPES);
+      if (imageMime !== null) {
+        if (!supportsImage) {
+          continue;
+        }
+        const remainingImageBudget = MAX_CODEX_AUDIO_TOTAL_BYTES - imageBytes;
+        const maxBytes = Math.min(MAX_NATIVE_IMAGE_BYTES, remainingImageBudget);
+        const bytes = await readBoundedFileBytes(localPath, maxBytes);
+        if (!bytes) {
+          continue;
+        }
+        const sniffed = sniffImageMimeTypeFromBytes(bytes);
+        if (!sniffed || !STANDARD_IMAGE_MIME_TYPES.has(sniffed)) {
+          continue;
+        }
+        imageBytes += bytes.length;
+        inputItems.push({
+          type: "image",
+          url: `data:${sniffed};base64,${bytes.toString("base64")}`,
+        });
+        continue;
+      }
+
+      const ext = attachmentExtension(attachment);
+      if (!CODEX_AUDIO_EXTENSIONS.has(ext) || !supportsAudio) {
+        continue;
+      }
+      const size = await validateCodexAudioFile(localPath, ext);
+      if (size <= 0) {
+        continue;
+      }
+      audioBytes += size;
+      inputItems.push({
+        type: "localAudio",
+        path: localPath,
+      });
+    }
+
+    // Codex limits total local audio to 50 MiB; drop audio items if exceeded and fall back to paths.
+    if (audioBytes > MAX_CODEX_AUDIO_TOTAL_BYTES) {
+      return inputItems.filter((item) => item.type !== "localAudio");
+    }
+
+    return inputItems;
+  }
+
   private async resumeThread(
     rpc: JsonRpcClient,
     nativeThreadId: string,
     cwd: string,
     model?: string,
     config?: Record<string, unknown>,
-  ): Promise<string> {
+  ): Promise<{
+    readonly nativeThreadId: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+  }> {
+    await this.awaitThreadClosing(nativeThreadId);
     const resumeParams = {
       threadId: nativeThreadId,
       excludeTurns: true,
@@ -1273,21 +1919,38 @@ export class CodexDriver implements HarnessDriver {
       ...(model ? { model } : {}),
       ...(config ? { config } : {}),
     };
-    try {
-      const res = (await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs)) as {
-        thread?: { id?: string };
+    const parseResumeResponse = (res: unknown) => {
+      const rec = isRecord(res) ? res : {};
+      const thread = isRecord(rec.thread) ? rec.thread : {};
+      const id = asString(thread.id) ?? nativeThreadId;
+      const resolvedModel = asString(rec.model) ?? asString(thread.model);
+      const resolvedEffort = asString(rec.reasoningEffort) ?? asString(thread.reasoningEffort);
+      return {
+        nativeThreadId: id,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(resolvedEffort ? { reasoningEffort: resolvedEffort } : {}),
       };
-      return res?.thread?.id ?? nativeThreadId;
+    };
+    try {
+      const res = await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs);
+      return parseResumeResponse(res);
     } catch (err) {
       if (
         err instanceof JsonRpcError &&
         /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(err.message)
       ) {
         await rpc.request("thread/unarchive", { threadId: nativeThreadId }, CONTROL_RPC_TIMEOUT_MS);
-        const res = (await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs)) as {
-          thread?: { id?: string };
-        };
-        return res?.thread?.id ?? nativeThreadId;
+        const res = await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs);
+        return parseResumeResponse(res);
+      }
+      if (err instanceof JsonRpcError && /\bthread \S+ is closing\b/i.test(err.message)) {
+        if (this.threadClosings.has(nativeThreadId)) {
+          await this.awaitThreadClosing(nativeThreadId);
+        } else {
+          await new Promise<void>((resolve) => setTimeout(resolve, 100));
+        }
+        const res = await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs);
+        return parseResumeResponse(res);
       }
       throw err;
     }
@@ -1319,6 +1982,93 @@ export class CodexDriver implements HarnessDriver {
     }
   }
 
+  private getOrCreateTokenUsageState(nativeThreadId: string): CodexTurnTokenUsageState {
+    let state = this.tokenUsageByThread.get(nativeThreadId);
+    if (!state) {
+      state = makeCodexTurnTokenUsageState();
+      this.tokenUsageByThread.set(nativeThreadId, state);
+    }
+    return state;
+  }
+
+  private clearRetryWatchdog(ctx: ActiveTurnContext): void {
+    if (ctx.retryWatchdog) {
+      clearTimeout(ctx.retryWatchdog.timer);
+      ctx.retryWatchdog = undefined;
+    }
+  }
+
+  private async handleStalledProviderRetry(ctx: ActiveTurnContext): Promise<void> {
+    if (ctx.settled || !ctx.retryWatchdog) {
+      return;
+    }
+    const { nativeCode, errorInfo, message } = ctx.retryWatchdog;
+    ctx.retryWatchdog = undefined;
+
+    if (needsQuotaCheckForStalledRetry(nativeCode, errorInfo, message)) {
+      const rpc = this.rpc;
+      if (rpc && !rpc.isTerminated()) {
+        try {
+          const res = (await rpc.request("account/rateLimits/read", null, CONTROL_RPC_TIMEOUT_MS)) as
+            | Record<string, unknown>
+            | undefined;
+          const snapshot = parseCodexRateLimitSnapshot(res?.rateLimits);
+          this.rateLimitSnapshot = mergeCodexRateLimits(this.rateLimitSnapshot, snapshot);
+        } catch (err) {
+          this.log?.("debug", "Codex account/rateLimits/read unavailable during 429 retry check", {
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+        }
+      }
+    }
+
+    if (ctx.settled) {
+      return;
+    }
+
+    const classified = classifyCodexTerminalFailure({
+      ...(nativeCode ? { nativeCode } : {}),
+      errorInfo,
+      message,
+      ...(this.rateLimitSnapshot ? { rateLimitSnapshot: this.rateLimitSnapshot } : {}),
+      nowMs: Date.now(),
+      fromStalledRetry: true,
+    });
+
+    ctx.latestProviderFailure = {
+      ...(nativeCode ? { nativeCode } : {}),
+      errorInfo,
+      message: classified.message,
+      fromStalledRetry: true,
+    };
+
+    if (ctx.nativeTurnId && !ctx.interruptSent) {
+      void this.dispatchInterruptRpc(ctx).catch(() => {});
+    }
+
+    const usageState = ctx.nativeThreadId ? this.tokenUsageByThread.get(ctx.nativeThreadId) : undefined;
+    const finalUsage =
+      (usageState ? completeCodexTurnTokenUsage(usageState, ctx.nativeTurnId) : undefined) ??
+      ctx.latestUsage;
+
+    this.finalizeTurn(ctx, {
+      kind: "run.failed",
+      thread_id: ctx.threadId,
+      run_id: ctx.runId,
+      ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+      ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+      data: {
+        error_code: classified.errorCode,
+        error_class: classified.errorClass,
+        error_message: redactSecrets(classified.message),
+        ...(classified.nativeCode ? { native_error_code: classified.nativeCode } : {}),
+        ...(classified.resetAt ? { reset_at: classified.resetAt } : {}),
+        ...(finalUsage ? { usage: finalUsage } : {}),
+        ...(ctx.resolvedModel ? { model: ctx.resolvedModel } : {}),
+      },
+    });
+  }
+
   private resolveTurnContext(
     nativeTurnId?: string,
     nativeThreadId?: string,
@@ -1334,6 +2084,7 @@ export class CodexDriver implements HarnessDriver {
           pending.nativeTurnId = nativeTurnId;
           this.activeTurnsByNativeTurnId.set(nativeTurnId, pending);
           this.pendingTurnByNativeThread.delete(nativeThreadId);
+          this.getOrCreateTokenUsageState(nativeThreadId).activeTurnId = nativeTurnId;
         }
         return pending;
       }
@@ -1346,10 +2097,90 @@ export class CodexDriver implements HarnessDriver {
     return undefined;
   }
 
+  /**
+   * Like `resolveTurnContext`, but when `nativeTurnId` is explicitly supplied, never falls back
+   * to a different active turn on the same thread (preventing stale events from a finished turn
+   * from leaking into the next turn).
+   */
+  private resolveStrictTurnContext(
+    nativeTurnId?: string,
+    nativeThreadId?: string,
+  ): ActiveTurnContext | undefined {
+    if (!nativeTurnId) {
+      return this.resolveTurnContext(undefined, nativeThreadId);
+    }
+    const direct = this.activeTurnsByNativeTurnId.get(nativeTurnId);
+    if (direct && !direct.settled) {
+      return direct;
+    }
+    if (nativeThreadId) {
+      const pending = this.pendingTurnByNativeThread.get(nativeThreadId);
+      if (pending && !pending.settled && (!pending.nativeTurnId || pending.nativeTurnId === nativeTurnId)) {
+        if (!pending.nativeTurnId) {
+          pending.nativeTurnId = nativeTurnId;
+          this.activeTurnsByNativeTurnId.set(nativeTurnId, pending);
+          this.pendingTurnByNativeThread.delete(nativeThreadId);
+          this.getOrCreateTokenUsageState(nativeThreadId).activeTurnId = nativeTurnId;
+        }
+        return pending;
+      }
+    }
+    return undefined;
+  }
+
   private handleNotification(method: string, rawParams: unknown): void {
     const params = isRecord(rawParams) ? rawParams : {};
 
     switch (method) {
+      case "thread/closed": {
+        const nativeThreadId = asString(params.threadId);
+        if (nativeThreadId) {
+          this.loadedThreadBackgroundCompaction.delete(nativeThreadId);
+          this.threadsWithMcp.delete(nativeThreadId);
+          const closing = this.threadClosings.get(nativeThreadId);
+          if (closing) {
+            this.threadClosings.delete(nativeThreadId);
+            closing.resolve();
+          }
+        }
+        return;
+      }
+
+      case "account/rateLimits/updated": {
+        const snapshot = parseCodexRateLimitSnapshot(params.rateLimits);
+        this.rateLimitSnapshot = mergeCodexRateLimits(this.rateLimitSnapshot, snapshot);
+        return;
+      }
+
+      case "thread/settings/updated": {
+        const nativeThreadId = asString(params.threadId);
+        const settings = isRecord(params.threadSettings) ? params.threadSettings : undefined;
+        const model = asString(settings?.model);
+        if (nativeThreadId && model) {
+          this.threadModelByNativeThreadId.set(nativeThreadId, model);
+          for (const ctx of this.activeTurnsByRunId.values()) {
+            if (!ctx.settled && ctx.nativeThreadId === nativeThreadId) {
+              ctx.resolvedModel = model;
+            }
+          }
+        }
+        return;
+      }
+
+      case "model/rerouted": {
+        const nativeThreadId = asString(params.threadId);
+        const toModel = asString(params.toModel) ?? asString(params.model);
+        if (nativeThreadId && toModel) {
+          this.threadModelByNativeThreadId.set(nativeThreadId, toModel);
+          for (const ctx of this.activeTurnsByRunId.values()) {
+            if (!ctx.settled && ctx.nativeThreadId === nativeThreadId) {
+              ctx.resolvedModel = toModel;
+            }
+          }
+        }
+        return;
+      }
+
       case "turn/started": {
         const turnObj = isRecord(params.turn) ? params.turn : {};
         const nativeTurnId = asString(turnObj.id) ?? asString(params.turnId);
@@ -1360,6 +2191,16 @@ export class CodexDriver implements HarnessDriver {
           ctx.nativeTurnId = nativeTurnId;
           this.activeTurnsByNativeTurnId.set(nativeTurnId, ctx);
         }
+        if (ctx.nativeThreadId && ctx.nativeTurnId) {
+          this.getOrCreateTokenUsageState(ctx.nativeThreadId).activeTurnId = ctx.nativeTurnId;
+        }
+        const turnModel = asString(turnObj.model);
+        if (turnModel) {
+          ctx.resolvedModel = turnModel;
+          if (ctx.nativeThreadId) {
+            this.threadModelByNativeThreadId.set(ctx.nativeThreadId, turnModel);
+          }
+        }
         if (!ctx.startedEmitted) {
           ctx.startedEmitted = true;
           this.emit({
@@ -1368,7 +2209,9 @@ export class CodexDriver implements HarnessDriver {
             run_id: ctx.runId,
             native_thread_id: ctx.nativeThreadId,
             ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
-            data: {},
+            data: {
+              ...(ctx.resolvedModel ? { model: ctx.resolvedModel } : {}),
+            },
           });
         }
         if (ctx.pendingInterrupt && ctx.nativeTurnId && !ctx.interruptSent) {
@@ -1378,9 +2221,33 @@ export class CodexDriver implements HarnessDriver {
       }
 
       case "item/agentMessage/delta": {
-        const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
+        const ctx = this.resolveStrictTurnContext(
+          asString(params.turnId),
+          asString(params.threadId),
+        );
         const delta = typeof params.delta === "string" ? params.delta : "";
         if (!ctx || ctx.settled || delta.length === 0) return;
+        this.clearRetryWatchdog(ctx);
+
+        // Non-OpenAI models leave every message untagged (no phase); only a tagged
+        // `phase: "final_answer"` message can be a duplicate retry whose deltas should be deferred.
+        const itemId = asString(params.itemId);
+        const taggedFinalAnswer =
+          itemId !== undefined && ctx.messagePhases.get(itemId) === "final_answer";
+        const firstTaggedFinalAnswerItemId = ctx.activeTaggedFinalAnswerItemIds.values().next().value;
+        const shouldDeferDelta =
+          taggedFinalAnswer &&
+          (ctx.completedFinalAnswerTexts.size > 0 || firstTaggedFinalAnswerItemId !== itemId);
+        if (shouldDeferDelta && itemId) {
+          const existing = ctx.deferredFinalAnswerDeltas.get(itemId);
+          if (existing) {
+            existing.push(delta);
+          } else {
+            ctx.deferredFinalAnswerDeltas.set(itemId, [delta]);
+          }
+          return;
+        }
+
         this.emit({
           kind: "text.delta",
           thread_id: ctx.threadId,
@@ -1389,7 +2256,7 @@ export class CodexDriver implements HarnessDriver {
           ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
           data: {
             delta,
-            ...(asString(params.itemId) ? { native_item_id: asString(params.itemId) } : {}),
+            ...(itemId ? { native_item_id: itemId } : {}),
           },
         });
         return;
@@ -1474,38 +2341,181 @@ export class CodexDriver implements HarnessDriver {
 
       case "item/started":
       case "item/completed": {
-        const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
+        const ctx = this.resolveStrictTurnContext(
+          asString(params.turnId),
+          asString(params.threadId),
+        );
         const item = isRecord(params.item) ? params.item : undefined;
         if (!ctx || ctx.settled || !item) return;
+        this.clearRetryWatchdog(ctx);
         this.handleCodexItemEvent(ctx, item, method === "item/completed");
         return;
       }
 
-      case "thread/tokenUsage/updated": {
-        const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
-        const tokenUsage = isRecord(params.tokenUsage) ? params.tokenUsage : undefined;
-        const last = tokenUsage && isRecord(tokenUsage.last) ? tokenUsage.last : tokenUsage;
-        if (!ctx || ctx.settled || !last) return;
-        const inputTokens = typeof last.inputTokens === "number" ? last.inputTokens : 0;
-        const outputTokens = typeof last.outputTokens === "number" ? last.outputTokens : 0;
-        const cachedInputTokens =
-          typeof last.cachedInputTokens === "number" ? last.cachedInputTokens : undefined;
-        const reasoningTokens =
-          typeof last.reasoningOutputTokens === "number" ? last.reasoningOutputTokens : undefined;
-        const totalTokens =
-          typeof last.totalTokens === "number" ? last.totalTokens : inputTokens + outputTokens;
+      case "hook/completed": {
+        const ctx = this.resolveStrictTurnContext(asString(params.turnId), asString(params.threadId));
+        const run = isRecord(params.run) ? params.run : undefined;
+        if (!ctx || ctx.settled || !run) return;
 
-        ctx.latestUsage = {
-          input_tokens: Math.max(0, inputTokens),
-          output_tokens: Math.max(0, outputTokens),
-          ...(cachedInputTokens !== undefined
-            ? { cached_input_tokens: Math.max(0, cachedInputTokens) }
-            : {}),
-          ...(reasoningTokens !== undefined
-            ? { reasoning_tokens: Math.max(0, reasoningTokens) }
-            : {}),
-          total_tokens: Math.max(0, totalTokens),
+        const entries = Array.isArray(run.entries) ? run.entries : [];
+        const entryText = (kind: string): string =>
+          entries
+            .filter((entry): entry is Record<string, unknown> => isRecord(entry) && entry.kind === kind)
+            .map((entry) =>
+              typeof entry.text === "string" ? stripTerminalEscapes(entry.text).trim() : "",
+            )
+            .filter((text) => text.length > 0)
+            .join("\n");
+
+        const eventName = asString(run.eventName) ?? "hook";
+        const source = asString(run.source);
+        const hookLabel = source ? `${eventName} hook (${source})` : `${eventName} hook`;
+        const runIdKey = asString(run.id) ?? eventName;
+
+        const base = {
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: ctx.nativeThreadId,
+          ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
         };
+
+        const warning = entryText("warning");
+        if (warning) {
+          const seq = ++ctx.hookItemSeq;
+          this.emit({
+            ...base,
+            kind: "item.upsert",
+            data: {
+              native_item_id: `hook-warning:${ctx.nativeTurnId ?? ctx.runId}:${runIdKey}:${seq}`,
+              kind: "annotation" satisfies AgentTurnItemKind,
+              status: "completed" satisfies AgentTurnItemStatus,
+              title: hookLabel,
+              payload: {
+                message: redactSecrets(warning),
+                severity: "warning",
+                hook_event: eventName,
+                ...(source ? { source } : {}),
+              },
+            },
+          });
+        }
+
+        const errorText = entryText("error");
+        if (errorText) {
+          const seq = ++ctx.hookItemSeq;
+          this.emit({
+            ...base,
+            kind: "item.upsert",
+            data: {
+              native_item_id: `hook-error:${ctx.nativeTurnId ?? ctx.runId}:${runIdKey}:${seq}`,
+              kind: "error" satisfies AgentTurnItemKind,
+              status: "failed" satisfies AgentTurnItemStatus,
+              title: hookLabel,
+              payload: {
+                message: redactSecrets(errorText),
+                severity: "error",
+                hook_event: eventName,
+                ...(source ? { source } : {}),
+              },
+            },
+          });
+        }
+        return;
+      }
+
+      case "error": {
+        const ctx = this.resolveStrictTurnContext(asString(params.turnId), asString(params.threadId));
+        const errObj = isRecord(params.error) ? params.error : undefined;
+        if (!ctx || ctx.settled || !errObj) return;
+
+        const errorInfo = errObj.codexErrorInfo;
+        const nativeCode = extractCodexErrorCode(errorInfo) ?? asString(errObj.code);
+        const rawMessage =
+          asString(errObj.additionalDetails)?.trim() ||
+          asString(errObj.message) ||
+          "Codex turn failed";
+        const cleanMessage = stripTerminalEscapes(rawMessage);
+        const willRetry = Boolean(params.willRetry);
+
+        if (!willRetry) {
+          this.clearRetryWatchdog(ctx);
+          ctx.latestProviderFailure = {
+            ...(nativeCode ? { nativeCode } : {}),
+            errorInfo,
+            message: cleanMessage,
+          };
+          return;
+        }
+
+        // Subsequent retry notices in the same retry window keep the original deadline.
+        if (ctx.retryWatchdog) {
+          ctx.retryWatchdog.nativeCode = nativeCode;
+          ctx.retryWatchdog.errorInfo = errorInfo;
+          ctx.retryWatchdog.message = cleanMessage;
+          return;
+        }
+
+        const timer = setTimeout(() => {
+          void this.handleStalledProviderRetry(ctx);
+        }, this.providerRetryTimeoutMs);
+        timer.unref?.();
+        ctx.retryWatchdog = {
+          timer,
+          ...(nativeCode ? { nativeCode } : {}),
+          errorInfo,
+          message: cleanMessage,
+        };
+        return;
+      }
+
+      case "thread/tokenUsage/updated": {
+        const notificationTurnId = asString(params.turnId);
+        const rawThreadId = asString(params.threadId);
+        const tokenUsage = isRecord(params.tokenUsage) ? params.tokenUsage : undefined;
+        if (!tokenUsage) return;
+
+        const matchedCtx = this.resolveStrictTurnContext(notificationTurnId, rawThreadId);
+        const effectiveThreadId = rawThreadId ?? matchedCtx?.nativeThreadId;
+        if (!effectiveThreadId) return;
+
+        const usageState = this.getOrCreateTokenUsageState(effectiveThreadId);
+        const updatedUsage = accumulateCodexTurnTokenUsage(
+          usageState,
+          notificationTurnId,
+          tokenUsage,
+        );
+        if (updatedUsage && matchedCtx && !matchedCtx.settled) {
+          matchedCtx.latestUsage = updatedUsage;
+        }
+        return;
+      }
+
+      case "thread/compacted": {
+        const nativeThreadId = asString(params.threadId);
+        const nativeTurnId = asString(params.turnId);
+        const ctx = this.resolveTurnContext(nativeTurnId, nativeThreadId);
+        if (ctx && !ctx.settled) {
+          this.compactionObserver?.onNativeCompaction({
+            threadId: ctx.threadId,
+            runId: ctx.runId,
+            driverKind: "codex",
+            nativeThreadId: ctx.nativeThreadId,
+          });
+          this.emit({
+            kind: "item.upsert",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: ctx.nativeThreadId,
+            ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+            data: {
+              native_item_id: `compaction_${ctx.nativeTurnId ?? ctx.runId}`,
+              kind: "annotation" satisfies AgentTurnItemKind,
+              status: "completed" satisfies AgentTurnItemStatus,
+              title: "Context compacted",
+              payload: { kind: "compaction" },
+            },
+          });
+        }
         return;
       }
 
@@ -1515,6 +2525,23 @@ export class CodexDriver implements HarnessDriver {
         const nativeThreadId = asString(params.threadId);
         const ctx = this.resolveTurnContext(nativeTurnId, nativeThreadId);
         if (!ctx || ctx.settled) return;
+
+        this.clearRetryWatchdog(ctx);
+        const turnModel = asString(turnObj.model);
+        if (turnModel) {
+          ctx.resolvedModel = turnModel;
+          if (ctx.nativeThreadId) {
+            this.threadModelByNativeThreadId.set(ctx.nativeThreadId, turnModel);
+          }
+        }
+
+        const usageState = ctx.nativeThreadId
+          ? this.tokenUsageByThread.get(ctx.nativeThreadId)
+          : undefined;
+        const finalUsage =
+          (usageState
+            ? completeCodexTurnTokenUsage(usageState, ctx.nativeTurnId ?? nativeTurnId)
+            : undefined) ?? ctx.latestUsage;
 
         const rawStatus = asString(turnObj.status) ?? "completed";
         // Only treat a "completed" notification as interrupted if turn/interrupt RPC actually succeeded!
@@ -1533,7 +2560,8 @@ export class CodexDriver implements HarnessDriver {
             ...base,
             kind: "run.interrupted",
             data: {
-              ...(ctx.latestUsage ? { usage: ctx.latestUsage } : {}),
+              ...(finalUsage ? { usage: finalUsage } : {}),
+              ...(ctx.resolvedModel ? { model: ctx.resolvedModel } : {}),
             },
           });
           return;
@@ -1541,13 +2569,39 @@ export class CodexDriver implements HarnessDriver {
 
         if (effectiveStatus === "failed") {
           const errObj = isRecord(turnObj.error) ? turnObj.error : {};
+          const errorInfo = errObj.codexErrorInfo ?? ctx.latestProviderFailure?.errorInfo;
+          const nativeCode =
+            extractCodexErrorCode(errorInfo) ??
+            ctx.latestProviderFailure?.nativeCode ??
+            asString(errObj.code);
+          const rawMessage =
+            asString(errObj.additionalDetails)?.trim() ||
+            asString(errObj.message) ||
+            ctx.latestProviderFailure?.message ||
+            "Codex turn failed";
+          const classified = classifyCodexTerminalFailure({
+            ...(nativeCode ? { nativeCode } : {}),
+            errorInfo,
+            message: rawMessage,
+            ...(this.rateLimitSnapshot ? { rateLimitSnapshot: this.rateLimitSnapshot } : {}),
+            nowMs: Date.now(),
+            ...(ctx.latestProviderFailure?.fromStalledRetry ? { fromStalledRetry: true } : {}),
+          });
+          const explicitCode = asString(errObj.code);
           this.finalizeTurn(ctx, {
             ...base,
             kind: "run.failed",
             data: {
-              error_code: asString(errObj.code) ?? "codex_turn_failed",
-              error_message: redactSecrets(asString(errObj.message) ?? "Codex turn failed"),
-              ...(ctx.latestUsage ? { usage: ctx.latestUsage } : {}),
+              error_code:
+                explicitCode && classified.errorClass !== "usage_limit"
+                  ? explicitCode
+                  : classified.errorCode,
+              error_class: classified.errorClass,
+              error_message: redactSecrets(classified.message),
+              ...(classified.nativeCode ? { native_error_code: classified.nativeCode } : {}),
+              ...(classified.resetAt ? { reset_at: classified.resetAt } : {}),
+              ...(finalUsage ? { usage: finalUsage } : {}),
+              ...(ctx.resolvedModel ? { model: ctx.resolvedModel } : {}),
             },
           });
           return;
@@ -1557,7 +2611,8 @@ export class CodexDriver implements HarnessDriver {
           ...base,
           kind: "run.completed",
           data: {
-            ...(ctx.latestUsage ? { usage: ctx.latestUsage } : {}),
+            ...(finalUsage ? { usage: finalUsage } : {}),
+            ...(ctx.resolvedModel ? { model: ctx.resolvedModel } : {}),
           },
         });
         return;
@@ -1575,7 +2630,15 @@ export class CodexDriver implements HarnessDriver {
   ): void {
     const itemId = asString(item.id);
     const itemType = asString(item.type);
-    if (!itemId || !itemType) return;
+    if (!itemType) return;
+
+    if (itemType === "userMessage") {
+      const clientId = asString(item.clientId) ?? asString(item.clientUserMessageId);
+      recordCodexSteers(ctx.steerState, clientId);
+      return;
+    }
+
+    if (!itemId) return;
 
     const base = {
       thread_id: ctx.threadId,
@@ -1619,8 +2682,55 @@ export class CodexDriver implements HarnessDriver {
       }
 
       case "agentMessage": {
-        if (!isCompleted) return;
+        const itemPhase = asString(item.phase);
+        if (!isCompleted) {
+          if (itemPhase) {
+            ctx.messagePhases.set(itemId, itemPhase);
+          }
+          if (itemPhase === "final_answer") {
+            ctx.activeTaggedFinalAnswerItemIds.add(itemId);
+          }
+          return;
+        }
+
+        const effectivePhase = itemPhase ?? ctx.messagePhases.get(itemId);
+        const isFinalAnswer =
+          effectivePhase !== "commentary" && effectivePhase !== "partial_answer";
+        const taggedFinalAnswer = effectivePhase === "final_answer";
         const text = typeof item.text === "string" ? item.text : "";
+
+        const deferredChunks = ctx.deferredFinalAnswerDeltas.get(itemId);
+        ctx.deferredFinalAnswerDeltas.delete(itemId);
+        ctx.activeTaggedFinalAnswerItemIds.delete(itemId);
+        ctx.messagePhases.delete(itemId);
+
+        // Non-OpenAI models leave every message untagged; only a tagged final_answer can be a duplicate retry.
+        const duplicateCompletion =
+          isFinalAnswer &&
+          ctx.completedFinalAnswerTexts.size > 0 &&
+          (text.length === 0 || (taggedFinalAnswer && ctx.completedFinalAnswerTexts.has(text)));
+        if (duplicateCompletion) {
+          return;
+        }
+
+        if (deferredChunks && deferredChunks.length > 0) {
+          const combinedDelta = deferredChunks.join("");
+          if (combinedDelta.length > 0) {
+            this.emit({
+              ...base,
+              kind: "text.delta",
+              data: {
+                delta: combinedDelta,
+                native_item_id: itemId,
+              },
+            });
+          }
+        }
+
+        if (isFinalAnswer && text.length > 0) {
+          ctx.completedFinalAnswerTexts.add(text);
+        }
+
         this.emit({
           ...base,
           kind: "item.upsert",
@@ -1944,10 +3054,17 @@ export class CodexDriver implements HarnessDriver {
       return;
     }
     ctx.settled = true;
+    this.clearRetryWatchdog(ctx);
 
     this.activeTurnsByRunId.delete(ctx.runId);
     if (ctx.nativeTurnId) {
       this.activeTurnsByNativeTurnId.delete(ctx.nativeTurnId);
+      const usageState = ctx.nativeThreadId
+        ? this.tokenUsageByThread.get(ctx.nativeThreadId)
+        : undefined;
+      if (usageState) {
+        completeCodexTurnTokenUsage(usageState, ctx.nativeTurnId);
+      }
     }
     if (ctx.nativeThreadId && this.pendingTurnByNativeThread.get(ctx.nativeThreadId) === ctx) {
       this.pendingTurnByNativeThread.delete(ctx.nativeThreadId);
@@ -1955,13 +3072,51 @@ export class CodexDriver implements HarnessDriver {
     for (const [key, pending] of [...this.pendingRequests.entries()]) {
       if (pending.runId === ctx.runId) {
         this.pendingRequests.delete(key);
+        this.emit({
+          kind: "request.expired",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+          ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+          data: {
+            native_request_id: pending.nativeRequestId,
+            reason:
+              terminalEvent.kind === "run.interrupted"
+                ? "turn_interrupted"
+                : terminalEvent.kind === "run.failed"
+                  ? "turn_failed"
+                  : "turn_ended",
+          },
+        });
         pending.reject(
           new Error(`Turn ${ctx.runId} ended before request ${pending.nativeRequestId} was resolved`),
         );
       }
     }
 
-    this.emit(terminalEvent);
+    const unreadSteers = collectUnreadSteers(ctx.steerState);
+    const shouldCarryUnreadSteers =
+      unreadSteers.length > 0 &&
+      (terminalEvent.kind === "run.interrupted" ||
+        terminalEvent.kind === "run.failed" ||
+        (terminalEvent.kind === "run.completed" && this.supportsRestartSteerReceipts));
+
+    let outEvent = terminalEvent;
+    if (shouldCarryUnreadSteers) {
+      this.unreadSteersByThread.set(ctx.threadId, unreadSteers);
+      outEvent = {
+        ...terminalEvent,
+        data: {
+          ...terminalEvent.data,
+          unread_steers: unreadSteers.map((steer) => ({
+            client_id: steer.clientId,
+            message: steer.message,
+          })),
+        },
+      };
+    }
+
+    this.emit(outEvent);
     if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
       void this.recycleAppServerForAuth();
     }

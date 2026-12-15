@@ -26,6 +26,7 @@ export type AgentSchedulesSummary = {
 export type AgentHarnessServerState = {
     environment: AgentEnvironment | null;
     providers: AgentProviderInstance[];
+    providersLoaded: boolean;
     secretKeys: string[];
     secretsSupported: boolean;
     threadsById: Record<string, AgentThread>;
@@ -42,6 +43,7 @@ export type AgentHarnessServerState = {
 export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     environment: null,
     providers: [],
+    providersLoaded: false,
     secretKeys: [],
     secretsSupported: true,
     threadsById: {},
@@ -89,6 +91,7 @@ class HarnessStoreSingleton {
             ...subject.value,
             environment: null,
             providers: [],
+            providersLoaded: false,
             secretKeys: [],
         });
     };
@@ -111,6 +114,7 @@ class HarnessStoreSingleton {
             ...current,
             environment: nextEnv,
             providers: Array.isArray(data.providers) ? data.providers : current.providers,
+            providersLoaded: Array.isArray(data.providers) ? true : current.providersLoaded,
         });
     };
 
@@ -119,6 +123,7 @@ class HarnessStoreSingleton {
         subject.next({
             ...subject.value,
             providers: Array.isArray(providers) ? providers : [],
+            providersLoaded: true,
         });
     };
 

@@ -18890,6 +18890,16 @@
     "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultIdleSuspendMinutes."
   },
   {
+    "id": "model.config.is_valid.harness.k8s.extra_path.app_error",
+    "translation": "Kubernetes runner ExtraPATH must contain clean, colon-separated absolute paths outside /workspace.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.K8s.ExtraPATH."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.extra_read_only_mounts.app_error",
+    "translation": "Kubernetes runner ExtraReadOnlyMounts contains an invalid mount specification.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.K8s.ExtraReadOnlyMounts."
+  },
+  {
     "id": "model.config.is_valid.harness.k8s.namespace.app_error",
     "translation": "Kubernetes namespace must be set when Kubernetes runner provisioning is enabled.",
     "description": "Config validation error shown to system admins enabling HarnessSettings.K8s without a namespace."

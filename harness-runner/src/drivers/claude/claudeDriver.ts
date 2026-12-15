@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import {
+  forkSession as sdkForkSession,
   query as sdkQuery,
   type CanUseTool,
   type Options as ClaudeSdkOptions,
@@ -15,8 +18,13 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 
 import type {
+  BackgroundCompactionUsage,
+  PreparedCompaction,
+} from "../../core/backgroundCompaction.js";
+import type {
   DriverAuthRuntimeConfig,
   DriverCapabilities,
+  DriverCompactionObserver,
   DriverEventListener,
   GenerateTitleParams,
   HarnessDriver,
@@ -28,6 +36,14 @@ import type {
   UnloadThreadParams,
 } from "../../core/driver.js";
 import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
+import {
+  MAX_CLAUDE_MEDIA_PAYLOAD_BYTES,
+  MAX_NATIVE_IMAGE_BYTES,
+  readBoundedFileBytes,
+  resolveImageMimeType,
+  sniffImageMimeTypeFromBytes,
+  STANDARD_IMAGE_MIME_TYPES,
+} from "../../core/mediaAttachments.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
 import type {
   AgentInteractionMode,
@@ -40,16 +56,59 @@ import type {
   ContextHandoff,
   ProviderAuthSource,
   RunnerEventPayload,
+  TurnAttachment,
 } from "../../protocol/types.js";
+import {
+  CLAUDE_COMPACTION_TITLE,
+  claudeCompactionCutPoint,
+  claudePreparedCompactionTail,
+  detachClaudeCompactionTasks,
+  isUnusedClaudeCompaction,
+  locateClaudeTranscript,
+} from "./claudePreparedCompaction.js";
 import {
   buildClaudeChildEnv,
   readManagedClaudeApiKey,
   resolveClaudeConfigDir,
 } from "./env.js";
+import {
+  spawnClaudeProcessGroup,
+  type ClaudeGroupChildProcess,
+} from "./processGroup.js";
 
 const execFileAsync = promisify(execFile);
 
 const CLI_VERSION_TIMEOUT_MS = 5_000;
+const CLAUDE_AUTO_COMPACT_RESERVE_TOKENS = 33_000;
+const DEFAULT_CLAUDE_COMPACTION_TIMEOUT_MS = 20 * 60_000;
+
+/**
+ * Claude Code's own resume prompt. Sending an empty prompt on resume leaves the
+ * request ending on the cut assistant turn, which models without assistant
+ * prefill reject (causing Claude Code to disable tool search for the session).
+ */
+export const CLAUDE_RESUME_PROMPT = "Continue from where you left off.";
+
+/** Claude Code can take ~3s to register a shell/subagent as a movable task. */
+export const STEER_TOOL_GRACE_MS = 3_000;
+export const STEER_MOVE_RETRY_INTERVAL_MS = 1_000;
+export const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
+
+/**
+ * Longest silence allowed after the latest Claude `system/api_retry` event
+ * before failing a stalled turn. Actively arriving retries reset this budget.
+ */
+export const PROVIDER_RETRY_BUDGET_MS = 10 * 60 * 1_000;
+
+const SHUTDOWN_KILL_GRACE_MS = 2_000;
+const MAX_STDERR_TAIL_CHARS = 8_192;
+
+const FOREGROUND_BACKGROUNDABLE_TOOLS = new Set<string>([
+  "Bash",
+  "PowerShell",
+  "Task",
+  "Agent",
+]);
 
 export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
@@ -60,7 +119,8 @@ export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsUserInput: true,
   supportsReasoning: true,
   supportsResume: true,
-  supportsAttachments: false,
+  supportsAttachments: true,
+  supportsBackgroundCompaction: true,
   runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   interactionModes: ["default", "plan"],
 };
@@ -78,22 +138,37 @@ export type ClaudeQueryHandle = Pick<
 > & {
   interrupt(): Promise<unknown>;
   readonly initializationResult?: () => Promise<unknown>;
+  readonly getContextUsage?: (opts?: { readonly detail?: "summary" | "full" }) => Promise<unknown>;
+  readonly backgroundTasks?: (toolUseId?: string) => Promise<boolean>;
 };
 
 export type ClaudeQueryFn = (params: ClaudeQueryInvocation) => ClaudeQueryHandle;
+
+export type ClaudeForkSessionFn = (
+  sessionId: string,
+  options?: { readonly upToMessageId?: string; readonly title?: string; readonly dir?: string },
+) => Promise<{ readonly sessionId: string }>;
 
 export interface ClaudeDriverOptions {
   readonly binaryPath?: string;
   readonly claudeConfigDir?: string;
   readonly stateDir?: string;
   readonly workspaceRoot: string;
+  readonly backgroundCompactionEnabled?: boolean;
+  readonly compactionTimeoutMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly queryFn?: ClaudeQueryFn;
+  readonly forkSessionFn?: ClaudeForkSessionFn;
   readonly probeCliVersionFn?: (
     binaryPath: string,
     env: NodeJS.ProcessEnv,
   ) => Promise<string | undefined>;
+  readonly spawnClaudeCodeProcess?: ClaudeSdkOptions["spawnClaudeCodeProcess"];
+  readonly steerToolGraceMs?: number;
+  readonly steerMoveRetryIntervalMs?: number;
+  readonly steerMoveRetryWindowMs?: number;
+  readonly apiRetryBudgetMs?: number;
   readonly log?: (
     level: "debug" | "info" | "warn" | "error",
     message: string,
@@ -212,13 +287,32 @@ interface StreamingBlockState {
   jsonInput: string;
 }
 
+interface ActiveClaudeToolCall {
+  readonly toolUseId: string;
+  readonly toolName: string;
+  readonly startedAt: number;
+  backgrounded: boolean;
+  exhaustedSteerGeneration?: number;
+}
+
+interface ActiveClaudeApiRetry {
+  readonly attempt: number;
+  readonly maxRetries?: number;
+  readonly errorStatus?: number;
+  readonly error?: string;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 interface ActiveClaudeTurn {
   readonly runId: string;
   readonly threadId: string;
   readonly cwd: string;
+  readonly model?: string;
+  readonly reasoningEffort?: string;
   nativeThreadId?: string;
   settled: boolean;
   startedEmitted: boolean;
+  sessionConfirmed: boolean;
   hasStreamedOutput: boolean;
   streamedTextInCurrentMessage: boolean;
   interruptRequested: boolean;
@@ -226,9 +320,25 @@ interface ActiveClaudeTurn {
   autoApproveRemainingTools: boolean;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
+  nativeCompactionObserved: boolean;
+  thresholdReadTriggered: boolean;
+  settledCursor?: string;
+  latestStepUsage?: BackgroundCompactionUsage;
   assistantMessageSeq: number;
   currentMessageId?: string;
   readonly pendingUserMessageUuids: string[];
+  readonly pendingSteerUuids: Set<string>;
+  steerGeneration: number;
+  readonly activeForegroundTools: Map<string, ActiveClaudeToolCall>;
+  readonly taskToolUseIds: Map<string, string>;
+  readonly steerBackgroundMoves: Map<string, () => void>;
+  activeApiRetry?: ActiveClaudeApiRetry;
+  retryBudgetFailure?: {
+    readonly errorCode: string;
+    readonly errorMessage: string;
+  };
+  lastSyntheticErrorText?: string;
+  activeChild?: ClaudeGroupChildProcess;
   lastQueuedTurnCount: number;
   accumulatedUsage?: AgentTokenUsage;
   accumulatedText: string;
@@ -407,6 +517,79 @@ function extractTokenUsage(rawUsage: unknown): AgentTokenUsage | undefined {
   };
 }
 
+function extractStepContextUsage(
+  rawUsage: unknown,
+  threshold?: number,
+  maxTokens?: number,
+): BackgroundCompactionUsage | undefined {
+  if (!isRecord(rawUsage)) {
+    return undefined;
+  }
+  const input = typeof rawUsage.input_tokens === "number" ? rawUsage.input_tokens : 0;
+  const output = typeof rawUsage.output_tokens === "number" ? rawUsage.output_tokens : 0;
+  const cacheRead =
+    typeof rawUsage.cache_read_input_tokens === "number" ? rawUsage.cache_read_input_tokens : 0;
+  const cacheCreate =
+    typeof rawUsage.cache_creation_input_tokens === "number"
+      ? rawUsage.cache_creation_input_tokens
+      : 0;
+  const inputTokens = Math.max(0, input + cacheRead + cacheCreate);
+  const outputTokens = Math.max(0, output);
+  const usedTokens = inputTokens + outputTokens;
+  if (usedTokens <= 0) {
+    return undefined;
+  }
+  return {
+    usedTokens,
+    inputTokens,
+    outputTokens,
+    ...(maxTokens !== undefined && maxTokens > 0 ? { maxTokens } : {}),
+    ...(threshold !== undefined && threshold > 0 ? { autoCompactThreshold: threshold } : {}),
+  };
+}
+
+function extractContextWindowFromModelUsage(rawModelUsage: unknown): number | undefined {
+  if (!isRecord(rawModelUsage)) {
+    return undefined;
+  }
+  for (const entry of Object.values(rawModelUsage)) {
+    if (!isRecord(entry)) continue;
+    const cw = entry.contextWindow;
+    if (typeof cw === "number" && Number.isFinite(cw) && cw > 0) {
+      return Math.round(cw);
+    }
+  }
+  return undefined;
+}
+
+function deriveFallbackAutoCompactThreshold(contextWindow: number | undefined): number | undefined {
+  if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) {
+    return undefined;
+  }
+  if (contextWindow > CLAUDE_AUTO_COMPACT_RESERVE_TOKENS) {
+    return Math.floor(contextWindow - CLAUDE_AUTO_COMPACT_RESERVE_TOKENS);
+  }
+  return Math.floor(contextWindow * 0.8);
+}
+
+function parseEffortOption(
+  reasoningEffort: string | undefined,
+): ClaudeSdkOptions["effort"] | undefined {
+  if (
+    reasoningEffort === "low" ||
+    reasoningEffort === "medium" ||
+    reasoningEffort === "high" ||
+    reasoningEffort === "xhigh" ||
+    reasoningEffort === "max"
+  ) {
+    return reasoningEffort;
+  }
+  if (reasoningEffort === "minimal") {
+    return "low";
+  }
+  return undefined;
+}
+
 function mergeTokenUsage(
   prev: AgentTokenUsage | undefined,
   next: AgentTokenUsage | undefined,
@@ -442,17 +625,177 @@ function isFailureTerminalReason(reason: string | undefined): boolean {
   return !SUCCESS_TERMINAL_REASONS.has(reason) && !isAbortedTerminalReason(reason);
 }
 
-function makeUserMessage(text: string, sessionId = "", uuid: `${string}-${string}-${string}-${string}-${string}` = crypto.randomUUID()): SDKUserMessage {
+type ClaudeSupportedImageMime = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
+function isClaudeSupportedImageMime(mime: string): mime is ClaudeSupportedImageMime {
+  return (
+    mime === "image/png" ||
+    mime === "image/jpeg" ||
+    mime === "image/gif" ||
+    mime === "image/webp"
+  );
+}
+
+async function buildClaudeUserMessageContent(
+  text: string,
+  attachments: ReadonlyArray<TurnAttachment> | undefined,
+): Promise<SDKUserMessage["message"]["content"]> {
+  if (!attachments || attachments.length === 0) {
+    return text;
+  }
+
+  let remainingBytes = MAX_CLAUDE_MEDIA_PAYLOAD_BYTES - Buffer.byteLength(text, "utf8");
+  const imageBlocks: Array<{
+    type: "image";
+    source: {
+      type: "base64";
+      media_type: ClaudeSupportedImageMime;
+      data: string;
+    };
+  }> = [];
+
+  for (const attachment of attachments) {
+    const localPath = attachment.path?.trim();
+    if (!localPath) {
+      continue;
+    }
+    const declaredImage = resolveImageMimeType(attachment, STANDARD_IMAGE_MIME_TYPES);
+    if (declaredImage === null) {
+      continue;
+    }
+    const maxRawBytes = Math.min(
+      MAX_NATIVE_IMAGE_BYTES,
+      Math.floor(((remainingBytes - 128) * 3) / 4),
+    );
+    if (maxRawBytes <= 0) {
+      continue;
+    }
+    const bytes = await readBoundedFileBytes(localPath, maxRawBytes);
+    if (!bytes) {
+      continue;
+    }
+    const sniffed = sniffImageMimeTypeFromBytes(bytes);
+    if (!sniffed || !isClaudeSupportedImageMime(sniffed)) {
+      continue;
+    }
+    const encodedBytes = 4 * Math.ceil(bytes.length / 3) + 128;
+    if (encodedBytes > remainingBytes) {
+      continue;
+    }
+    remainingBytes -= encodedBytes;
+    imageBlocks.push({
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: sniffed,
+        data: bytes.toString("base64"),
+      },
+    });
+  }
+
+  if (imageBlocks.length === 0) {
+    return text;
+  }
+  return [...imageBlocks, { type: "text", text }];
+}
+
+function makeUserMessage(
+  content: SDKUserMessage["message"]["content"],
+  sessionId = "",
+  uuid: `${string}-${string}-${string}-${string}-${string}` = crypto.randomUUID(),
+  priority?: "now" | "next" | "later",
+): SDKUserMessage {
   return {
     type: "user",
     uuid,
     message: {
       role: "user",
-      content: text,
+      content,
     },
     parent_tool_use_id: null,
     session_id: sessionId,
+    ...(priority ? { priority } : {}),
   };
+}
+
+function resolveTurnPrompt(params: StartTurnParams, attemptResume: boolean): string {
+  const nonEmptyPrompt =
+    params.prompt.trim().length > 0
+      ? params.prompt
+      : attemptResume || Boolean(params.nativeThreadId)
+        ? CLAUDE_RESUME_PROMPT
+        : params.prompt;
+  if (!attemptResume && params.handoff) {
+    return formatHandoffPromptPrefix(params.handoff, nonEmptyPrompt);
+  }
+  return nonEmptyPrompt;
+}
+
+function appendBoundedStderr(current: string, chunk: string): string {
+  if (!chunk) return current;
+  const combined = current + chunk;
+  if (combined.length <= MAX_STDERR_TAIL_CHARS) {
+    return combined;
+  }
+  return combined.slice(combined.length - MAX_STDERR_TAIL_CHARS);
+}
+
+function extractEchoedPromptUuids(rawMessage: Record<string, unknown>): string[] {
+  const uuids = rawMessage.user_message_uuids;
+  if (Array.isArray(uuids)) {
+    return uuids.filter((u): u is string => typeof u === "string" && u.length > 0);
+  }
+  const single = asString(rawMessage.user_message_uuid);
+  return single ? [single] : [];
+}
+
+function isRunInBackgroundInput(input: unknown): boolean {
+  return isRecord(input) && input.run_in_background === true;
+}
+
+function stripToolUseErrorTags(text: string): string {
+  const trimmed = text.trim();
+  const match = /^<tool_use_error>([\s\S]*?)<\/tool_use_error>$/i.exec(trimmed);
+  return match ? match[1]!.trim() : trimmed;
+}
+
+function extractTextFromToolContent(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const stripped = stripToolUseErrorTags(value);
+    return stripped.length > 0 ? stripped : undefined;
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (const entry of value) {
+      if (typeof entry === "string" && entry.trim().length > 0) {
+        parts.push(stripToolUseErrorTags(entry));
+      } else if (
+        isRecord(entry) &&
+        typeof entry.text === "string" &&
+        entry.text.trim().length > 0
+      ) {
+        parts.push(stripToolUseErrorTags(entry.text));
+      }
+    }
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (isRecord(value)) {
+    for (const key of ["error", "error_message", "message", "stderr", "text"]) {
+      const candidate = value[key];
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        return stripToolUseErrorTags(candidate);
+      }
+    }
+  }
+  return undefined;
+}
+
+function isEmptyToolUseResult(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (isRecord(value)) return Object.keys(value).length === 0;
+  return false;
 }
 
 async function hasConfigDirCredentials(configDir: string): Promise<boolean> {
@@ -598,15 +941,28 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly binaryPath: string;
   private readonly claudeConfigDir: string;
   private readonly workspaceRoot: string;
+  private readonly compactionTimeoutMs: number;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly queryFn: ClaudeQueryFn;
+  private readonly forkSessionFn?: ClaudeForkSessionFn;
   private readonly probeCliVersionFn?: ClaudeDriverOptions["probeCliVersionFn"];
+  private readonly spawnClaudeCodeProcess?: ClaudeDriverOptions["spawnClaudeCodeProcess"];
+  private readonly steerToolGraceMs: number;
+  private readonly steerMoveRetryIntervalMs: number;
+  private readonly steerMoveRetryWindowMs: number;
+  private readonly apiRetryBudgetMs: number;
   private readonly log?: ClaudeDriverOptions["log"];
 
   private listener: DriverEventListener | undefined;
+  private compactionObserver: DriverCompactionObserver | undefined;
+  private backgroundCompactionEnabled: boolean;
   private readonly activeTurnsByRunId = new Map<string, ActiveClaudeTurn>();
   private readonly pendingRequests = new Map<string, PendingClaudeRequest>();
+  private readonly autoCompactThresholds = new Map<string, number>();
+  private readonly settledCursorByNativeThread = new Map<string, string>();
+  private readonly activeCompactionHandles = new Set<ClaudeQueryHandle>();
+  private readonly activeProbeChildren = new Set<ClaudeGroupChildProcess>();
 
   constructor(options: ClaudeDriverOptions) {
     this.binaryPath = options.binaryPath?.trim() || "claude";
@@ -616,6 +972,11 @@ export class ClaudeDriver implements HarnessDriver {
       ...(options.baseEnv ? { sourceEnv: options.baseEnv } : {}),
     });
     this.workspaceRoot = options.workspaceRoot;
+    this.backgroundCompactionEnabled = options.backgroundCompactionEnabled ?? false;
+    this.compactionTimeoutMs = Math.max(
+      500,
+      options.compactionTimeoutMs ?? DEFAULT_CLAUDE_COMPACTION_TIMEOUT_MS,
+    );
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
     this.queryFn =
@@ -625,12 +986,55 @@ export class ClaudeDriver implements HarnessDriver {
           prompt: params.prompt,
           ...(params.options ? { options: params.options } : {}),
         }));
+    this.forkSessionFn = options.forkSessionFn;
     this.probeCliVersionFn = options.probeCliVersionFn;
+    this.spawnClaudeCodeProcess = options.spawnClaudeCodeProcess;
+    this.steerToolGraceMs = options.steerToolGraceMs ?? STEER_TOOL_GRACE_MS;
+    this.steerMoveRetryIntervalMs =
+      options.steerMoveRetryIntervalMs ?? STEER_MOVE_RETRY_INTERVAL_MS;
+    this.steerMoveRetryWindowMs =
+      options.steerMoveRetryWindowMs ?? STEER_MOVE_RETRY_WINDOW_MS;
+    this.apiRetryBudgetMs = options.apiRetryBudgetMs ?? PROVIDER_RETRY_BUDGET_MS;
     this.log = options.log;
   }
 
   setEventListener(listener: DriverEventListener): void {
     this.listener = listener;
+  }
+
+  setCompactionObserver(observer: DriverCompactionObserver): void {
+    this.compactionObserver = observer;
+  }
+
+  setBackgroundCompactionEnabled(enabled: boolean): void {
+    this.backgroundCompactionEnabled = enabled;
+  }
+
+  async getCompactionThreshold(params: {
+    readonly threadId: string;
+    readonly nativeThreadId: string;
+    readonly model?: string;
+  }): Promise<number | undefined> {
+    if (!this.backgroundCompactionEnabled) {
+      return undefined;
+    }
+    return this.autoCompactThresholds.get(params.nativeThreadId);
+  }
+
+  hasActiveTurns(): boolean {
+    return (
+      this.activeTurnsByRunId.size > 0 ||
+      this.pendingRequests.size > 0 ||
+      this.activeCompactionHandles.size > 0
+    );
+  }
+
+  async hasPendingBackgroundWork(): Promise<boolean> {
+    return this.activeCompactionHandles.size > 0;
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    return !this.hasActiveTurns();
   }
 
   async ensureSession(): Promise<void> {
@@ -737,7 +1141,19 @@ export class ClaudeDriver implements HarnessDriver {
     };
 
     let handle: ClaudeQueryHandle | undefined;
+    let probeChild: ClaudeGroupChildProcess | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const spawnProcess = this.createSpawnClaudeCodeProcess({
+      onChild: (child) => {
+        probeChild = child;
+        this.activeProbeChildren.add(child);
+      },
+      onExit: () => {
+        if (probeChild) {
+          this.activeProbeChildren.delete(probeChild);
+        }
+      },
+    });
     try {
       handle = this.queryFn({
         prompt: idlePrompt,
@@ -747,6 +1163,7 @@ export class ClaudeDriver implements HarnessDriver {
           permissionMode: "default",
           env: childEnv,
           abortController,
+          ...(spawnProcess ? { spawnClaudeCodeProcess: spawnProcess } : {}),
         },
       });
       if (typeof handle.initializationResult !== "function") {
@@ -784,6 +1201,10 @@ export class ClaudeDriver implements HarnessDriver {
       } catch {
         // ignore close errors
       }
+      if (probeChild) {
+        probeChild.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+        this.activeProbeChildren.delete(probeChild);
+      }
     }
   }
 
@@ -795,16 +1216,26 @@ export class ClaudeDriver implements HarnessDriver {
       runId: params.runId,
       threadId: params.threadId,
       cwd: params.cwd,
+      ...(params.model ? { model: params.model } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(params.nativeThreadId ? { nativeThreadId: params.nativeThreadId } : {}),
       settled: false,
       startedEmitted: false,
+      sessionConfirmed: false,
       hasStreamedOutput: false,
       streamedTextInCurrentMessage: false,
       interruptRequested: false,
       autoApproveRemainingTools: false,
       recoveredFromLostSession: false,
+      nativeCompactionObserved: false,
+      thresholdReadTriggered: false,
       assistantMessageSeq: 0,
       pendingUserMessageUuids: [],
+      pendingSteerUuids: new Set(),
+      steerGeneration: 0,
+      activeForegroundTools: new Map(),
+      taskToolUseIds: new Map(),
+      steerBackgroundMoves: new Map(),
       lastQueuedTurnCount: 0,
       accumulatedText: "",
       abortController: new AbortController(),
@@ -840,11 +1271,18 @@ export class ClaudeDriver implements HarnessDriver {
       throw new Error(`Claude turn for run "${params.runId}" is not active or cannot accept input`);
     }
     const uuid = crypto.randomUUID();
-    const pushed = ctx.inputQueue.push(makeUserMessage(params.message, ctx.nativeThreadId ?? "", uuid));
+    // Use priority "next" so Claude folds the steer without aborting replies or
+    // non-backgroundable tools; long-running shells/subagents are moved to background below.
+    const pushed = ctx.inputQueue.push(
+      makeUserMessage(params.message, ctx.nativeThreadId ?? "", uuid, "next"),
+    );
     if (!pushed) {
       throw new Error(`Claude input stream for run "${params.runId}" is closed`);
     }
     ctx.pendingUserMessageUuids.push(uuid);
+    ctx.pendingSteerUuids.add(uuid);
+    ctx.steerGeneration += 1;
+    this.scheduleSteerBackgroundMoves(ctx);
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -857,6 +1295,8 @@ export class ClaudeDriver implements HarnessDriver {
 
     // Unblock any pending canUseTool promises immediately so the SDK stream cannot hang
     this.expirePendingRequestsForRun(ctx.runId, ctx.interruptReason);
+    this.clearSteerBackgroundMoves(ctx);
+    this.clearApiRetryTimer(ctx);
     ctx.inputQueue.close();
 
     const handle = ctx.queryHandle;
@@ -913,6 +1353,10 @@ export class ClaudeDriver implements HarnessDriver {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.reason === "idle_timeout") {
+      // Idle Claude threads hold no persistent SDK query process; never interrupt active turns on idle timeout.
+      return;
+    }
     const matchingTurns = [...this.activeTurnsByRunId.values()].filter(
       (ctx) =>
         ctx.threadId === params.threadId ||
@@ -932,6 +1376,10 @@ export class ClaudeDriver implements HarnessDriver {
     return fallbackTitleFromPrompt(params.promptExcerpt);
   }
 
+  async prepareForUpdate(): Promise<void> {
+    // Claude queries are spawned per turn and drained by ProviderInstallationGate before updates.
+  }
+
   async dispose(): Promise<void> {
     await this.shutdown();
   }
@@ -942,6 +1390,8 @@ export class ClaudeDriver implements HarnessDriver {
       ctx.interruptRequested = true;
       ctx.interruptReason = "driver_shutdown";
       this.expirePendingRequestsForRun(ctx.runId, "driver_shutdown");
+      this.clearSteerBackgroundMoves(ctx);
+      this.clearApiRetryTimer(ctx);
       ctx.inputQueue.close();
       if (!ctx.abortController.signal.aborted) {
         ctx.abortController.abort(new Error("Claude driver shutting down"));
@@ -951,10 +1401,452 @@ export class ClaudeDriver implements HarnessDriver {
       } catch {
         // best effort
       }
+      ctx.activeChild?.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+    }
+    for (const probeChild of [...this.activeProbeChildren]) {
+      probeChild.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+      this.activeProbeChildren.delete(probeChild);
     }
     await Promise.allSettled(activeTurns.map((ctx) => ctx.loopPromise));
+    for (const handle of this.activeCompactionHandles) {
+      try {
+        handle.close();
+      } catch {
+        // best effort
+      }
+    }
+    this.activeCompactionHandles.clear();
     this.activeTurnsByRunId.clear();
     this.pendingRequests.clear();
+    this.autoCompactThresholds.clear();
+    this.settledCursorByNativeThread.clear();
+  }
+
+  /**
+   * Forks the native Claude session at the newest completed cut point and runs `/compact`
+   * on the fork in an isolated SDK query without disturbing any active turn.
+   */
+  async prepareBackgroundCompaction(params: {
+    readonly threadId: string;
+    readonly sourceNativeThreadId: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+    readonly signal?: AbortSignal;
+  }): Promise<PreparedCompaction | null> {
+    if (!this.backgroundCompactionEnabled || params.signal?.aborted) {
+      return null;
+    }
+
+    const source = await this.readTranscript(params.sourceNativeThreadId);
+    if (!source) {
+      return null;
+    }
+    const cutPoint = claudeCompactionCutPoint(source.text);
+    if (!cutPoint) {
+      return null;
+    }
+
+    const forked = await this.invokeForkSession(params.sourceNativeThreadId, {
+      upToMessageId: cutPoint,
+      title: CLAUDE_COMPACTION_TITLE,
+      dir: params.cwd,
+    });
+    if (!forked?.sessionId || forked.sessionId === params.sourceNativeThreadId) {
+      return null;
+    }
+
+    const copyPrepared: PreparedCompaction = {
+      nativeThreadId: forked.sessionId,
+      sourceNativeThreadId: params.sourceNativeThreadId,
+      cutPoint,
+    };
+
+    try {
+      if (params.signal?.aborted) {
+        await this.discardPreparedCompaction(copyPrepared);
+        return null;
+      }
+
+      if (source.text.includes('"backgroundTaskId"')) {
+        const copyTranscript = await this.readTranscript(copyPrepared.nativeThreadId);
+        const detached =
+          copyTranscript &&
+          detachClaudeCompactionTasks(copyTranscript.text, params.sourceNativeThreadId);
+        if (!copyTranscript || detached === undefined) {
+          throw new Error("Claude could not detach inherited background tasks from compaction copy");
+        }
+        if (detached !== copyTranscript.text) {
+          await fs.writeFile(copyTranscript.path, detached, "utf8");
+        }
+      }
+
+      const result = await this.compactForkedSession({
+        copyNativeThreadId: copyPrepared.nativeThreadId,
+        cwd: params.cwd,
+        ...(params.model ? { model: params.model } : {}),
+        ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+
+      if (!result.compacted || result.afterTokenCount === undefined || result.tokensAtCut === undefined) {
+        throw new Error(
+          !result.compacted
+            ? "Claude did not compact the forked copy"
+            : "Claude did not report token counts on compact_boundary",
+        );
+      }
+
+      return {
+        ...copyPrepared,
+        afterTokenCount: result.afterTokenCount,
+        tokensAtCut: result.tokensAtCut,
+      };
+    } catch (err) {
+      await this.discardPreparedCompaction(copyPrepared);
+      throw err;
+    }
+  }
+
+  /**
+   * Appends any turns/tool calls added to the source session after `cutPoint` onto the
+   * compacted fork transcript and returns the fork's session ID to adopt between turns.
+   */
+  async applyPreparedCompaction(params: {
+    readonly threadId: string;
+    readonly sourceNativeThreadId: string;
+    readonly prepared: PreparedCompaction;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+  }): Promise<{ readonly nativeThreadId: string } | null> {
+    const { sourceNativeThreadId, prepared } = params;
+    if (
+      !sourceNativeThreadId ||
+      sourceNativeThreadId !== prepared.sourceNativeThreadId ||
+      prepared.nativeThreadId === sourceNativeThreadId
+    ) {
+      return null;
+    }
+    if (this.hasActiveTurnForNativeThread(sourceNativeThreadId)) {
+      return null;
+    }
+
+    const copyTranscript = await this.readTranscript(prepared.nativeThreadId);
+    if (!copyTranscript || !isUnusedClaudeCompaction(copyTranscript.text)) {
+      return null;
+    }
+    const sourceTranscript = await this.readTranscript(sourceNativeThreadId);
+    if (!sourceTranscript) {
+      return null;
+    }
+
+    const settledCursor = this.settledCursorByNativeThread.get(sourceNativeThreadId);
+    const tail = claudePreparedCompactionTail({
+      source: sourceTranscript.text,
+      settledCursor,
+      copy: copyTranscript.text,
+      sourceSessionId: sourceNativeThreadId,
+      copySessionId: prepared.nativeThreadId,
+      cutPoint: prepared.cutPoint,
+      newUuid: () => crypto.randomUUID(),
+    });
+    if (!tail) {
+      return null;
+    }
+
+    // Re-verify the copy has not been touched externally before appending.
+    const latestCopy = await fs.readFile(copyTranscript.path, "utf8");
+    if (latestCopy !== copyTranscript.text) {
+      return null;
+    }
+
+    if (tail.lines.length > 0) {
+      const prefix = copyTranscript.text.endsWith("\n") ? "" : "\n";
+      await fs.appendFile(copyTranscript.path, `${prefix}${tail.lines.join("\n")}\n`, "utf8");
+    }
+
+    // Carry forward known compaction threshold to the newly adopted fork ID.
+    const prevThreshold = this.autoCompactThresholds.get(sourceNativeThreadId);
+    if (prevThreshold !== undefined) {
+      this.autoCompactThresholds.set(prepared.nativeThreadId, prevThreshold);
+    }
+    this.settledCursorByNativeThread.delete(sourceNativeThreadId);
+
+    return { nativeThreadId: prepared.nativeThreadId };
+  }
+
+  /**
+   * Safely deletes an unused compacted fork transcript and its companion directory.
+   * Refuses to touch any session that contains user/assistant work beyond `/compact`.
+   */
+  async discardPreparedCompaction(prepared: PreparedCompaction): Promise<void> {
+    if (!prepared.nativeThreadId || prepared.nativeThreadId === prepared.sourceNativeThreadId) {
+      return;
+    }
+    try {
+      const copy = await this.readTranscript(prepared.nativeThreadId);
+      if (!copy || !isUnusedClaudeCompaction(copy.text, prepared.cutPoint)) {
+        return;
+      }
+      await fs.rm(copy.path, { force: true });
+      await fs.rm(copy.path.replace(/\.jsonl$/, ""), { recursive: true, force: true });
+    } catch (err) {
+      this.log?.("warn", "Failed to discard unused Claude compaction copy", {
+        nativeThreadId: prepared.nativeThreadId,
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+    }
+  }
+
+  private hasActiveTurnForNativeThread(nativeThreadId: string): boolean {
+    for (const ctx of this.activeTurnsByRunId.values()) {
+      if (!ctx.settled && ctx.nativeThreadId === nativeThreadId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async readTranscript(
+    nativeThreadId: string,
+  ): Promise<{ readonly path: string; readonly text: string } | undefined> {
+    const transcriptPath = await locateClaudeTranscript(this.claudeConfigDir, nativeThreadId);
+    if (!transcriptPath) {
+      return undefined;
+    }
+    try {
+      const text = await fs.readFile(transcriptPath, "utf8");
+      return { path: transcriptPath, text };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async invokeForkSession(
+    sessionId: string,
+    options: { readonly upToMessageId?: string; readonly title?: string; readonly dir?: string },
+  ): Promise<{ readonly sessionId: string }> {
+    if (this.forkSessionFn) {
+      return this.forkSessionFn(sessionId, options);
+    }
+    if (process.env.CLAUDE_CONFIG_DIR === this.claudeConfigDir) {
+      return sdkForkSession(sessionId, options);
+    }
+    // Run sdk.forkSession in a short-lived Node subprocess with CLAUDE_CONFIG_DIR isolated
+    // so we never mutate the host runner's process.env. Always resolve the SDK from the
+    // runner's own module location (never from the untrusted workspace cwd).
+    const childEnv = buildClaudeChildEnv({
+      ...(this.baseEnv ? { sourceEnv: this.baseEnv } : {}),
+      claudeConfigDir: this.claudeConfigDir,
+      ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
+    });
+    const sdkModuleUrl = resolveClaudeSdkModuleUrl();
+    const script =
+      "const { forkSession } = await import(process.env.BM_CLAUDE_SDK_URL);" +
+      "const res = await forkSession(process.env.BM_FORK_SESSION_ID, JSON.parse(process.env.BM_FORK_OPTIONS));" +
+      "process.stdout.write(JSON.stringify(res));";
+    const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: this.workspaceRoot,
+      env: {
+        ...childEnv,
+        BM_CLAUDE_SDK_URL: sdkModuleUrl,
+        BM_FORK_SESSION_ID: sessionId,
+        BM_FORK_OPTIONS: JSON.stringify(options),
+      },
+      timeout: 30_000,
+    });
+    const parsed = JSON.parse(stdout.trim()) as { sessionId?: string };
+    if (!parsed?.sessionId) {
+      throw new Error("Claude forkSession did not return a sessionId");
+    }
+    return { sessionId: parsed.sessionId };
+  }
+
+  private async compactForkedSession(input: {
+    readonly copyNativeThreadId: string;
+    readonly cwd: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly compacted: boolean;
+    readonly afterTokenCount?: number;
+    readonly tokensAtCut?: number;
+  }> {
+    const childEnv = buildClaudeChildEnv({
+      ...(this.baseEnv ? { sourceEnv: this.baseEnv } : {}),
+      claudeConfigDir: this.claudeConfigDir,
+      ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
+    });
+
+    const abortController = new AbortController();
+    const onExternalAbort = () =>
+      abortController.abort(input.signal?.reason ?? new Error("compaction aborted"));
+    if (input.signal) {
+      if (input.signal.aborted) {
+        onExternalAbort();
+      } else {
+        input.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => {
+      abortController.abort(new Error("Claude background compaction timed out"));
+    }, this.compactionTimeoutMs);
+
+    const inputQueue = new AsyncPushQueue<SDKUserMessage>();
+    inputQueue.push(makeUserMessage("/compact", input.copyNativeThreadId));
+    const effort = parseEffortOption(input.reasoningEffort);
+
+    let handle: ClaudeQueryHandle | undefined;
+    try {
+      handle = this.queryFn({
+        prompt: inputQueue,
+        options: {
+          cwd: input.cwd,
+          pathToClaudeCodeExecutable: this.binaryPath,
+          env: childEnv,
+          abortController,
+          permissionMode: "default",
+          resume: input.copyNativeThreadId,
+          ...(input.model ? { model: input.model } : {}),
+          ...(effort ? { effort } : {}),
+          canUseTool: async (_toolName, _toolInput, opts): Promise<PermissionResult> => ({
+            behavior: "deny",
+            message: "Tools are disabled during background compaction",
+            interrupt: true,
+            ...(opts.toolUseID ? { toolUseID: opts.toolUseID } : {}),
+          }),
+        },
+      });
+      this.activeCompactionHandles.add(handle);
+
+      let compacted = false;
+      let afterTokenCount: number | undefined;
+      let tokensAtCut: number | undefined;
+      let boundary = false;
+      let notified = false;
+
+      for await (const raw of handle) {
+        const rawMessage: unknown = raw;
+        if (!isRecord(rawMessage)) continue;
+        const msgType = asString(rawMessage.type);
+        const subtype = asString(rawMessage.subtype);
+        if (msgType === "system" && subtype === "task_notification") {
+          notified = true;
+          continue;
+        }
+        if (msgType === "system" && subtype === "compact_boundary") {
+          const meta = isRecord(rawMessage.compact_metadata)
+            ? rawMessage.compact_metadata
+            : undefined;
+          const postTokens = meta?.post_tokens;
+          const preTokens = meta?.pre_tokens;
+          compacted = false;
+          boundary = true;
+          afterTokenCount =
+            typeof postTokens === "number" && Number.isFinite(postTokens) && postTokens > 0
+              ? Math.round(postTokens)
+              : undefined;
+          tokensAtCut =
+            typeof preTokens === "number" && Number.isFinite(preTokens) && preTokens > 0
+              ? Math.round(preTokens)
+              : undefined;
+          continue;
+        }
+        if (msgType === "result") {
+          const ok = subtype === "success" && rawMessage.is_error !== true;
+          // A copy that inherited a background job answers its task notification in a turn
+          // of its own; /compact runs only after that notification turn settles (#55955).
+          const notificationTurn = notified && !boundary && ok;
+          compacted = ok;
+          notified = false;
+          if (!notificationTurn) {
+            break;
+          }
+        }
+      }
+
+      return {
+        compacted: compacted && boundary,
+        ...(afterTokenCount !== undefined ? { afterTokenCount } : {}),
+        ...(tokensAtCut !== undefined ? { tokensAtCut } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+      input.signal?.removeEventListener("abort", onExternalAbort);
+      inputQueue.close();
+      if (handle) {
+        this.activeCompactionHandles.delete(handle);
+        try {
+          handle.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+    }
+  }
+
+  private maybeRefreshAutoCompactThreshold(ctx: ActiveClaudeTurn): void {
+    if (
+      !this.backgroundCompactionEnabled ||
+      ctx.thresholdReadTriggered ||
+      !ctx.nativeThreadId ||
+      !ctx.queryHandle?.getContextUsage
+    ) {
+      return;
+    }
+    const nativeThreadId = ctx.nativeThreadId;
+    ctx.thresholdReadTriggered = true;
+    void ctx.queryHandle
+      .getContextUsage({ detail: "summary" })
+      .then((raw) => {
+        if (!isRecord(raw) || ctx.settled) {
+          return;
+        }
+        if (raw.isAutoCompactEnabled === false) {
+          this.autoCompactThresholds.delete(nativeThreadId);
+          return;
+        }
+        const explicit = raw.autoCompactThreshold;
+        const rawMax = raw.rawMaxTokens ?? raw.maxTokens;
+        const threshold =
+          typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0
+            ? Math.round(explicit)
+            : typeof rawMax === "number" && Number.isFinite(rawMax) && rawMax > 0
+              ? deriveFallbackAutoCompactThreshold(rawMax)
+              : undefined;
+        if (threshold !== undefined) {
+          this.autoCompactThresholds.set(nativeThreadId, threshold);
+          if (ctx.latestStepUsage && !ctx.nativeCompactionObserved) {
+            this.reportStepUsage(ctx, {
+              ...ctx.latestStepUsage,
+              autoCompactThreshold: threshold,
+            });
+          }
+        }
+      })
+      .catch(() => {
+        // Allow retry on the next usage report if transient.
+        ctx.thresholdReadTriggered = false;
+      });
+  }
+
+  private reportStepUsage(ctx: ActiveClaudeTurn, usage: BackgroundCompactionUsage): void {
+    ctx.latestStepUsage = usage;
+    if (!ctx.nativeThreadId || ctx.nativeCompactionObserved) {
+      return;
+    }
+    this.compactionObserver?.onTokenUsage({
+      threadId: ctx.threadId,
+      runId: ctx.runId,
+      driverKind: "claude",
+      nativeThreadId: ctx.nativeThreadId,
+      ...(ctx.model ? { model: ctx.model } : {}),
+      ...(ctx.reasoningEffort ? { reasoningEffort: ctx.reasoningEffort } : {}),
+      cwd: ctx.cwd,
+      usage,
+    });
   }
 
   private async runTurnLoop(ctx: ActiveClaudeTurn, params: StartTurnParams): Promise<void> {
@@ -985,18 +1877,23 @@ export class ClaudeDriver implements HarnessDriver {
         return;
       }
 
-      const isFreshSession = !attemptResume;
-      const effectivePrompt =
-        isFreshSession && params.handoff
-          ? formatHandoffPromptPrefix(params.handoff, params.prompt)
-          : params.prompt;
+      const effectivePrompt = resolveTurnPrompt(params, attemptResume);
 
       if (attempt > 1) {
+        this.clearSteerBackgroundMoves(ctx);
+        this.clearApiRetryTimer(ctx);
         ctx.inputQueue = new AsyncPushQueue<SDKUserMessage>();
         ctx.abortController = new AbortController();
         ctx.streamingBlocks.clear();
+        ctx.activeForegroundTools.clear();
+        ctx.taskToolUseIds.clear();
         ctx.nativeThreadId = undefined;
+        ctx.sessionConfirmed = false;
         ctx.pendingUserMessageUuids.length = 0;
+        ctx.pendingSteerUuids.clear();
+        ctx.steerGeneration = 0;
+        ctx.retryBudgetFailure = undefined;
+        ctx.lastSyntheticErrorText = undefined;
         ctx.lastQueuedTurnCount = 0;
         ctx.lastSuccessResult = undefined;
         ctx.accumulatedUsage = undefined;
@@ -1005,9 +1902,30 @@ export class ClaudeDriver implements HarnessDriver {
 
       const initialUuid = crypto.randomUUID();
       ctx.pendingUserMessageUuids.push(initialUuid);
+      const userContent =
+        params.attachments && params.attachments.length > 0
+          ? await buildClaudeUserMessageContent(effectivePrompt, params.attachments)
+          : effectivePrompt;
       ctx.inputQueue.push(
-        makeUserMessage(effectivePrompt, attemptResume ? params.nativeThreadId : "", initialUuid),
+        makeUserMessage(userContent, attemptResume ? params.nativeThreadId : "", initialUuid),
       );
+
+      let attemptChild: ClaudeGroupChildProcess | undefined;
+      let attemptStderrTail = "";
+      const spawnProcess = this.createSpawnClaudeCodeProcess({
+        onChild: (child) => {
+          attemptChild = child;
+          ctx.activeChild = child;
+        },
+        onStderr: (chunk) => {
+          attemptStderrTail = appendBoundedStderr(attemptStderrTail, chunk);
+        },
+        onExit: () => {
+          if (ctx.activeChild === attemptChild) {
+            ctx.activeChild = undefined;
+          }
+        },
+      });
 
       const sdkOptions: ClaudeSdkOptions = {
         cwd: params.cwd,
@@ -1050,6 +1968,7 @@ export class ClaudeDriver implements HarnessDriver {
               mcpServersDelivery: "initialize" as const,
             }
           : {}),
+        ...(spawnProcess ? { spawnClaudeCodeProcess: spawnProcess } : {}),
         canUseTool: this.createCanUseToolCallback(ctx),
       };
 
@@ -1061,12 +1980,26 @@ export class ClaudeDriver implements HarnessDriver {
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (attemptResume && isSessionNotFoundMessage(message) && attempt === 1) {
+        const stderrSummary = attemptStderrTail.trim();
+        attemptChild?.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+        if (ctx.activeChild === attemptChild) {
+          ctx.activeChild = undefined;
+        }
+        if (
+          attemptResume &&
+          attempt === 1 &&
+          (isSessionNotFoundMessage(message) ||
+            (stderrSummary.length > 0 && isSessionNotFoundMessage(stderrSummary)))
+        ) {
           ctx.recoveredFromLostSession = true;
           ctx.previousNativeThreadId = params.nativeThreadId;
           attemptResume = false;
           continue;
         }
+        const displayMessage =
+          stderrSummary && !message.includes(stderrSummary)
+            ? `${message} (${stderrSummary})`
+            : message;
         this.finalizeTurn(ctx, {
           kind: "run.failed",
           thread_id: ctx.threadId,
@@ -1074,13 +2007,16 @@ export class ClaudeDriver implements HarnessDriver {
           ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
           data: {
             error_code: "claude_start_failed",
-            error_message: redactSecrets(message),
+            error_message: redactSecrets(displayMessage),
           },
         });
         return;
       }
 
       ctx.queryHandle = handle;
+      if (ctx.pendingSteerUuids.size > 0) {
+        this.scheduleSteerBackgroundMoves(ctx);
+      }
 
       // Handle deferred interrupt that arrived before queryHandle was assigned
       if (ctx.interruptRequested) {
@@ -1117,18 +2053,43 @@ export class ClaudeDriver implements HarnessDriver {
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        const stderrSummary = attemptStderrTail.trim();
         if (
           attemptResume &&
+          !ctx.sessionConfirmed &&
           !ctx.hasStreamedOutput &&
           !ctx.interruptRequested &&
-          isSessionNotFoundMessage(message) &&
-          attempt === 1
+          attempt === 1 &&
+          (isSessionNotFoundMessage(message) ||
+            (stderrSummary.length > 0 && isSessionNotFoundMessage(stderrSummary)))
         ) {
           shouldRetryFreshSession = true;
           ctx.recoveredFromLostSession = true;
           ctx.previousNativeThreadId = params.nativeThreadId;
         } else if (!ctx.settled) {
-          if (ctx.interruptRequested || ctx.abortController.signal.aborted) {
+          if (ctx.interruptRequested) {
+            this.finalizeTurn(ctx, {
+              kind: "run.interrupted",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+              data: {
+                ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+              },
+            });
+          } else if (ctx.retryBudgetFailure) {
+            this.finalizeTurn(ctx, {
+              kind: "run.failed",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+              data: {
+                error_code: ctx.retryBudgetFailure.errorCode,
+                error_message: redactSecrets(ctx.retryBudgetFailure.errorMessage),
+                ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+              },
+            });
+          } else if (ctx.abortController.signal.aborted) {
             this.finalizeTurn(ctx, {
               kind: "run.interrupted",
               thread_id: ctx.threadId,
@@ -1139,6 +2100,10 @@ export class ClaudeDriver implements HarnessDriver {
               },
             });
           } else {
+            const displayMessage =
+              stderrSummary && !message.includes(stderrSummary)
+                ? `${message} (${stderrSummary})`
+                : message;
             this.finalizeTurn(ctx, {
               kind: "run.failed",
               thread_id: ctx.threadId,
@@ -1146,13 +2111,15 @@ export class ClaudeDriver implements HarnessDriver {
               ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
               data: {
                 error_code: "claude_stream_error",
-                error_message: redactSecrets(message),
+                error_message: redactSecrets(displayMessage),
               },
             });
           }
           return;
         }
       } finally {
+        this.clearSteerBackgroundMoves(ctx);
+        this.clearApiRetryTimer(ctx);
         ctx.inputQueue.close();
         if (ctx.queryHandle === handle) {
           ctx.queryHandle = undefined;
@@ -1162,6 +2129,12 @@ export class ClaudeDriver implements HarnessDriver {
         } catch {
           // ignore
         }
+        if (attemptChild) {
+          attemptChild.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+          if (ctx.activeChild === attemptChild) {
+            ctx.activeChild = undefined;
+          }
+        }
       }
 
       if (shouldRetryFreshSession && attempt === 1) {
@@ -1170,12 +2143,37 @@ export class ClaudeDriver implements HarnessDriver {
       }
 
       // If stream ended cleanly without reaching final settlement:
-      // - If interrupted -> run.interrupted
+      // - If user interrupted -> run.interrupted
+      // - If provider retry silence budget elapsed -> run.failed (preserving native_thread_id)
+      // - If abortController aborted -> run.interrupted
       // - If any accepted steer remained unanswered (pendingUserMessageUuids or queued_turn_count > 0) -> run.failed (#5)
       // - If a non-error result settled all prompts -> run.completed
       // - Otherwise (unexpected EOF without any result message) -> run.failed (#14)
       if (!ctx.settled) {
-        if (ctx.interruptRequested || ctx.abortController.signal.aborted) {
+        if (ctx.interruptRequested) {
+          this.finalizeTurn(ctx, {
+            kind: "run.interrupted",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+            data: {
+              ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+            },
+          });
+        } else if (ctx.retryBudgetFailure) {
+          this.finalizeTurn(ctx, {
+            kind: "run.failed",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+            data: {
+              error_code: ctx.retryBudgetFailure.errorCode,
+              error_message: redactSecrets(ctx.retryBudgetFailure.errorMessage),
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+            },
+          });
+        } else if (ctx.abortController.signal.aborted) {
           this.finalizeTurn(ctx, {
             kind: "run.interrupted",
             thread_id: ctx.threadId,
@@ -1216,6 +2214,10 @@ export class ClaudeDriver implements HarnessDriver {
             },
           });
         } else {
+          const stderrSummary = attemptStderrTail.trim();
+          const eofMessage = stderrSummary
+            ? `Claude stream ended unexpectedly before producing a final result (${stderrSummary})`
+            : "Claude stream ended unexpectedly before producing a final result";
           this.finalizeTurn(ctx, {
             kind: "run.failed",
             thread_id: ctx.threadId,
@@ -1223,7 +2225,7 @@ export class ClaudeDriver implements HarnessDriver {
             ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
             data: {
               error_code: "claude_unexpected_eof",
-              error_message: "Claude stream ended unexpectedly before producing a final result",
+              error_message: redactSecrets(eofMessage),
               ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
             },
           });
@@ -1249,21 +2251,80 @@ export class ClaudeDriver implements HarnessDriver {
 
     const msgType = asString(rawMessage.type);
 
+    if (msgType === "command_lifecycle") {
+      const commandUuid = asString(rawMessage.command_uuid);
+      const state = asString(rawMessage.state);
+      if (
+        commandUuid &&
+        (state === "started" ||
+          state === "cancelled" ||
+          state === "discarded" ||
+          state === "refused")
+      ) {
+        this.markSteersConsumed(ctx, [commandUuid]);
+      }
+      return "continue";
+    }
+
+    const echoedUuids = extractEchoedPromptUuids(rawMessage);
+    if (echoedUuids.length > 0) {
+      this.markSteersConsumed(ctx, echoedUuids);
+    }
+
     if (msgType === "system") {
+      const subtype = asString(rawMessage.subtype);
       if (sessionId) {
         ctx.nativeThreadId = sessionId;
       }
+      if (subtype === "init") {
+        ctx.sessionConfirmed = true;
+      }
       if (!ctx.startedEmitted) {
         this.emitRunStarted(ctx);
+      }
+      if (
+        subtype === "compact_boundary" ||
+        (subtype === "status" && asString(rawMessage.status) === "compacting")
+      ) {
+        ctx.nativeCompactionObserved = true;
+        this.compactionObserver?.onNativeCompaction({
+          threadId: ctx.threadId,
+          runId: ctx.runId,
+          driverKind: "claude",
+          ...(ctx.nativeThreadId ? { nativeThreadId: ctx.nativeThreadId } : {}),
+        });
+        const itemId = asString(rawMessage.uuid) ?? `compaction_${ctx.runId}`;
+        this.emit({
+          kind: "item.upsert",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+          data: {
+            native_item_id: itemId,
+            kind: "annotation" satisfies AgentTurnItemKind,
+            status: (subtype === "compact_boundary"
+              ? "completed"
+              : "running") satisfies AgentTurnItemStatus,
+            title: subtype === "compact_boundary" ? "Context compacted" : "Compacting context",
+            payload: { kind: "compaction" },
+          },
+        });
+      } else if (subtype === "api_retry") {
+        this.handleApiRetry(ctx, rawMessage);
+      } else if (subtype === "task_started") {
+        this.handleTaskStarted(ctx, rawMessage);
+      } else if (subtype === "task_updated") {
+        this.handleTaskUpdated(ctx, rawMessage);
       }
       return "continue";
     }
 
     if (msgType === "stream_event") {
+      this.clearApiRetryTimer(ctx);
       if (!ctx.startedEmitted) {
         this.emitRunStarted(ctx);
       }
-      this.handleStreamEvent(ctx, rawMessage.event);
+      this.handleStreamEvent(ctx, rawMessage.event, rawMessage.parent_tool_use_id);
       return "continue";
     }
 
@@ -1276,11 +2337,13 @@ export class ClaudeDriver implements HarnessDriver {
     }
 
     if (msgType === "user") {
+      this.clearApiRetryTimer(ctx);
       this.handleUserToolResults(ctx, rawMessage);
       return "continue";
     }
 
     if (msgType === "result") {
+      this.clearApiRetryTimer(ctx);
       const subtype = asString(rawMessage.subtype);
       const terminalReason = asString(rawMessage.terminal_reason);
       const isError = rawMessage.is_error === true || subtype !== "success";
@@ -1291,11 +2354,13 @@ export class ClaudeDriver implements HarnessDriver {
       const errorMessage =
         errors.join("; ") ||
         (isError && resultText ? resultText : undefined) ||
+        (isError && ctx.lastSyntheticErrorText ? ctx.lastSyntheticErrorText : undefined) ||
         (subtype && subtype !== "success" ? `Claude turn ended with ${subtype}` : "Claude turn failed");
 
       if (
         isError &&
         attemptingResume &&
+        !ctx.sessionConfirmed &&
         !ctx.hasStreamedOutput &&
         !ctx.interruptRequested &&
         isSessionNotFoundMessage(errorMessage)
@@ -1310,6 +2375,28 @@ export class ClaudeDriver implements HarnessDriver {
       const usage = extractTokenUsage(rawMessage.usage);
       ctx.accumulatedUsage = mergeTokenUsage(ctx.accumulatedUsage, usage);
       const totalUsage = ctx.accumulatedUsage;
+
+      const contextWindow = extractContextWindowFromModelUsage(rawMessage.modelUsage);
+      let threshold = ctx.nativeThreadId
+        ? this.autoCompactThresholds.get(ctx.nativeThreadId)
+        : undefined;
+      if (threshold === undefined && contextWindow !== undefined && ctx.nativeThreadId) {
+        threshold = deriveFallbackAutoCompactThreshold(contextWindow);
+        if (threshold !== undefined) {
+          this.autoCompactThresholds.set(ctx.nativeThreadId, threshold);
+        }
+      }
+      const resultStepUsage =
+        ctx.latestStepUsage !== undefined
+          ? {
+              ...ctx.latestStepUsage,
+              ...(contextWindow !== undefined ? { maxTokens: contextWindow } : {}),
+              ...(threshold !== undefined ? { autoCompactThreshold: threshold } : {}),
+            }
+          : extractStepContextUsage(rawMessage.usage, threshold, contextWindow);
+      if (resultStepUsage) {
+        this.reportStepUsage(ctx, resultStepUsage);
+      }
 
       if (ctx.interruptRequested || isAbortedTerminalReason(terminalReason)) {
         ctx.inputQueue.close();
@@ -1361,11 +2448,16 @@ export class ClaudeDriver implements HarnessDriver {
           const idx = ctx.pendingUserMessageUuids.indexOf(consumed);
           if (idx !== -1) ctx.pendingUserMessageUuids.splice(idx, 1);
         }
+        this.markSteersConsumed(ctx, consumedUuids);
       } else if (singleUuid) {
         const idx = ctx.pendingUserMessageUuids.indexOf(singleUuid);
         if (idx !== -1) ctx.pendingUserMessageUuids.splice(idx, 1);
+        this.markSteersConsumed(ctx, [singleUuid]);
       } else if (ctx.pendingUserMessageUuids.length > 0) {
-        ctx.pendingUserMessageUuids.shift();
+        const shifted = ctx.pendingUserMessageUuids.shift();
+        if (shifted) {
+          this.markSteersConsumed(ctx, [shifted]);
+        }
       }
 
       const queuedTurnCount =
@@ -1381,6 +2473,9 @@ export class ClaudeDriver implements HarnessDriver {
       }
 
       ctx.inputQueue.close();
+      if (ctx.nativeThreadId && ctx.settledCursor) {
+        this.settledCursorByNativeThread.set(ctx.nativeThreadId, ctx.settledCursor);
+      }
       this.finalizeTurn(ctx, {
         kind: "run.completed",
         thread_id: ctx.threadId,
@@ -1397,7 +2492,11 @@ export class ClaudeDriver implements HarnessDriver {
     return "continue";
   }
 
-  private handleStreamEvent(ctx: ActiveClaudeTurn, rawEvent: unknown): void {
+  private handleStreamEvent(
+    ctx: ActiveClaudeTurn,
+    rawEvent: unknown,
+    parentToolUseId?: unknown,
+  ): void {
     if (!isRecord(rawEvent)) {
       return;
     }
@@ -1410,6 +2509,14 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.assistantMessageSeq += 1;
         const msgObj = isRecord(rawEvent.message) ? rawEvent.message : undefined;
         ctx.currentMessageId = asString(msgObj?.id);
+        this.maybeRefreshAutoCompactThreshold(ctx);
+        const threshold = ctx.nativeThreadId
+          ? this.autoCompactThresholds.get(ctx.nativeThreadId)
+          : undefined;
+        const stepUsage = extractStepContextUsage(msgObj?.usage, threshold);
+        if (stepUsage) {
+          this.reportStepUsage(ctx, stepUsage);
+        }
         return;
       }
 
@@ -1427,6 +2534,7 @@ export class ClaudeDriver implements HarnessDriver {
           const toolId = asString(block.id) ?? `tool_${ctx.runId}_${index}`;
           const toolName = asString(block.name) ?? "tool";
           ctx.seenToolNames.set(toolId, toolName);
+          this.trackForegroundToolCall(ctx, toolId, toolName, block.input, parentToolUseId);
           ctx.streamingBlocks.set(index, {
             type: "tool_use",
             id: toolId,
@@ -1569,6 +2677,13 @@ export class ClaudeDriver implements HarnessDriver {
           } catch {
             parsedArgs = blockState.jsonInput;
           }
+          if (isRunInBackgroundInput(parsedArgs)) {
+            const tracked = ctx.activeForegroundTools.get(blockState.id);
+            if (tracked) {
+              tracked.backgrounded = true;
+            }
+            this.cancelSteerBackgroundMove(ctx, blockState.id);
+          }
           const redactedArgs = redactObject(parsedArgs);
           ctx.seenToolArgs.set(blockState.id, redactedArgs);
           this.emit({
@@ -1597,11 +2712,28 @@ export class ClaudeDriver implements HarnessDriver {
   }
 
   private handleAssistantMessage(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    const rawUuid = asString(rawMessage.uuid);
+    if (rawUuid) {
+      ctx.settledCursor = rawUuid;
+    }
     const message = isRecord(rawMessage.message) ? rawMessage.message : undefined;
     if (!message || !Array.isArray(message.content)) {
       return;
     }
-    const messageId = asString(message.id) ?? asString(rawMessage.uuid);
+    this.maybeRefreshAutoCompactThreshold(ctx);
+    const threshold = ctx.nativeThreadId
+      ? this.autoCompactThresholds.get(ctx.nativeThreadId)
+      : undefined;
+    const stepUsage = extractStepContextUsage(message.usage, threshold);
+    if (stepUsage) {
+      this.reportStepUsage(ctx, stepUsage);
+    }
+    const isSynthetic =
+      asString(message.model) === "<synthetic>" || rawMessage.isSynthetic === true;
+    if (!isSynthetic) {
+      this.clearApiRetryTimer(ctx);
+    }
+    const messageId = asString(message.id) ?? rawUuid;
 
     for (let blockIdx = 0; blockIdx < message.content.length; blockIdx++) {
       const block = message.content[blockIdx];
@@ -1615,6 +2747,13 @@ export class ClaudeDriver implements HarnessDriver {
         const redactedArgs = redactObject(block.input ?? {});
         ctx.seenToolNames.set(toolId, toolName);
         ctx.seenToolArgs.set(toolId, redactedArgs);
+        this.trackForegroundToolCall(
+          ctx,
+          toolId,
+          toolName,
+          block.input,
+          rawMessage.parent_tool_use_id,
+        );
         ctx.hasStreamedOutput = true;
         this.emit({
           kind: "item.upsert",
@@ -1633,6 +2772,15 @@ export class ClaudeDriver implements HarnessDriver {
           },
         });
       } else if (blockType === "text" && typeof block.text === "string" && block.text.length > 0) {
+        if (isSynthetic) {
+          // Synthetic CLI frames (e.g. "API Error: 503") during retries are not model recovery
+          // or normal output; keep the text as fallback failure context only.
+          const trimmed = block.text.trim();
+          if (trimmed.length > 0) {
+            ctx.lastSyntheticErrorText = trimmed;
+          }
+          continue;
+        }
         const textBlockKey = messageId ? `${messageId}:${blockIdx}` : undefined;
         if (
           !ctx.streamedTextInCurrentMessage &&
@@ -1666,12 +2814,36 @@ export class ClaudeDriver implements HarnessDriver {
       if (!isRecord(block) || block.type !== "tool_result") continue;
       const toolUseId = asString(block.tool_use_id);
       if (!toolUseId) continue;
+
+      ctx.activeForegroundTools.delete(toolUseId);
+      this.cancelSteerBackgroundMove(ctx, toolUseId);
+
       const toolName = ctx.seenToolNames.get(toolUseId) ?? "tool";
       const toolArgs = ctx.seenToolArgs.get(toolUseId);
       const isError = block.is_error === true;
       const status: AgentTurnItemStatus = isError ? "failed" : "completed";
-      const resultBody =
-        rawMessage.tool_use_result !== undefined ? rawMessage.tool_use_result : block.content;
+      const rawToolUseResult = rawMessage.tool_use_result;
+      const contentErrorText = isError ? extractTextFromToolContent(block.content) : undefined;
+      const structuredErrorText = isError ? extractTextFromToolContent(rawToolUseResult) : undefined;
+      const errorText = contentErrorText ?? structuredErrorText;
+
+      let resultBody: unknown;
+      if (isError) {
+        if (isEmptyToolUseResult(rawToolUseResult)) {
+          resultBody = block.content;
+        } else if (isRecord(rawToolUseResult) && contentErrorText && !structuredErrorText) {
+          // Preserve structured tool fields (e.g. WebSearch query/results) while retaining
+          // the provider's error text from block.content.
+          resultBody = {
+            ...rawToolUseResult,
+            error: contentErrorText,
+          };
+        } else {
+          resultBody = rawToolUseResult;
+        }
+      } else {
+        resultBody = rawToolUseResult !== undefined ? rawToolUseResult : block.content;
+      }
 
       this.emit({
         kind: "item.upsert",
@@ -1688,6 +2860,7 @@ export class ClaudeDriver implements HarnessDriver {
             ...(toolArgs !== undefined ? { arguments: toolArgs } : {}),
             result: redactObject(resultBody),
             ...(isError ? { is_error: true } : {}),
+            ...(isError && errorText ? { error: redactSecrets(errorText) } : {}),
           },
         },
       });
@@ -1926,10 +3099,358 @@ export class ClaudeDriver implements HarnessDriver {
       return;
     }
     ctx.settled = true;
+    this.clearSteerBackgroundMoves(ctx);
+    this.clearApiRetryTimer(ctx);
     ctx.inputQueue.close();
     this.expirePendingRequestsForRun(ctx.runId, "turn_ended");
     this.activeTurnsByRunId.delete(ctx.runId);
     this.emit(terminalEvent);
+  }
+
+  private createSpawnClaudeCodeProcess(hooks: {
+    readonly onChild?: (child: ClaudeGroupChildProcess) => void;
+    readonly onStderr?: (chunk: string) => void;
+    readonly onExit?: () => void;
+  }): ClaudeSdkOptions["spawnClaudeCodeProcess"] | undefined {
+    if (this.spawnClaudeCodeProcess) {
+      return this.spawnClaudeCodeProcess;
+    }
+    if (process.platform === "win32") {
+      return undefined;
+    }
+    return (spawnOptions) => {
+      const child = spawnClaudeProcessGroup(spawnOptions, {
+        ...(hooks.onStderr ? { onStderr: hooks.onStderr } : {}),
+        ...(hooks.onExit ? { onExit: hooks.onExit } : {}),
+      });
+      hooks.onChild?.(child);
+      return child;
+    };
+  }
+
+  private trackForegroundToolCall(
+    ctx: ActiveClaudeTurn,
+    toolUseId: string,
+    toolName: string,
+    input: unknown,
+    parentToolUseId?: unknown,
+  ): void {
+    if (asString(parentToolUseId)) {
+      return;
+    }
+    if (!FOREGROUND_BACKGROUNDABLE_TOOLS.has(toolName)) {
+      return;
+    }
+    const backgrounded = isRunInBackgroundInput(input);
+    const existing = ctx.activeForegroundTools.get(toolUseId);
+    if (existing) {
+      if (backgrounded) {
+        existing.backgrounded = true;
+        this.cancelSteerBackgroundMove(ctx, toolUseId);
+      }
+      return;
+    }
+    ctx.activeForegroundTools.set(toolUseId, {
+      toolUseId,
+      toolName,
+      startedAt: Date.now(),
+      backgrounded,
+    });
+    if (!backgrounded && ctx.pendingSteerUuids.size > 0) {
+      this.scheduleSteerBackgroundMoves(ctx);
+    }
+  }
+
+  private handleTaskStarted(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    const toolUseId = asString(rawMessage.tool_use_id);
+    const taskId = asString(rawMessage.task_id);
+    if (taskId && toolUseId) {
+      ctx.taskToolUseIds.set(taskId, toolUseId);
+    }
+    if (!toolUseId) {
+      return;
+    }
+    if (rawMessage.is_backgrounded === true) {
+      const existing = ctx.activeForegroundTools.get(toolUseId);
+      if (existing) {
+        existing.backgrounded = true;
+      }
+      this.cancelSteerBackgroundMove(ctx, toolUseId);
+      return;
+    }
+    const parentTaskId = asString(rawMessage.parent_task_id);
+    const spawnDepth =
+      typeof rawMessage.spawn_depth === "number" ? rawMessage.spawn_depth : undefined;
+    if (parentTaskId || (spawnDepth !== undefined && spawnDepth > 1)) {
+      return;
+    }
+    if (!ctx.activeForegroundTools.has(toolUseId)) {
+      const toolName = ctx.seenToolNames.get(toolUseId) ?? "Task";
+      ctx.activeForegroundTools.set(toolUseId, {
+        toolUseId,
+        toolName,
+        startedAt: Date.now(),
+        backgrounded: false,
+      });
+    }
+    if (ctx.pendingSteerUuids.size > 0) {
+      this.scheduleSteerBackgroundMoves(ctx);
+    }
+  }
+
+  private handleTaskUpdated(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    const patch = isRecord(rawMessage.patch) ? rawMessage.patch : undefined;
+    if (patch?.is_backgrounded !== true) {
+      return;
+    }
+    const taskId = asString(rawMessage.task_id);
+    const toolUseId =
+      asString(rawMessage.tool_use_id) ?? (taskId ? ctx.taskToolUseIds.get(taskId) : undefined);
+    if (!toolUseId) {
+      return;
+    }
+    const existing = ctx.activeForegroundTools.get(toolUseId);
+    if (existing) {
+      existing.backgrounded = true;
+    }
+    this.cancelSteerBackgroundMove(ctx, toolUseId);
+  }
+
+  private markSteersConsumed(ctx: ActiveClaudeTurn, uuids: ReadonlyArray<string>): void {
+    let changed = false;
+    for (const uuid of uuids) {
+      if (ctx.pendingSteerUuids.delete(uuid)) {
+        changed = true;
+      }
+    }
+    if (changed && ctx.pendingSteerUuids.size === 0) {
+      this.clearSteerBackgroundMoves(ctx);
+    }
+  }
+
+  /**
+   * When steers are unread and a foreground shell/subagent has been running past
+   * `steerToolGraceMs`, ask Claude Code to background it so it can read the steer.
+   * A `false` return can race CLI task registration, so retry every second up to
+   * `steerMoveRetryWindowMs` while the steer stays unread and the tool stays foreground.
+   */
+  private scheduleSteerBackgroundMoves(ctx: ActiveClaudeTurn): void {
+    if (
+      ctx.settled ||
+      ctx.interruptRequested ||
+      ctx.inputQueue.isClosed() ||
+      ctx.pendingSteerUuids.size === 0
+    ) {
+      return;
+    }
+    const handle = ctx.queryHandle;
+    if (!handle || typeof handle.backgroundTasks !== "function") {
+      return;
+    }
+    const backgroundTasks = handle.backgroundTasks.bind(handle);
+
+    const currentSteerGeneration = ctx.steerGeneration;
+
+    for (const [toolUseId, call] of ctx.activeForegroundTools) {
+      if (
+        call.backgrounded ||
+        ctx.steerBackgroundMoves.has(toolUseId) ||
+        (call.exhaustedSteerGeneration !== undefined &&
+          call.exhaustedSteerGeneration >= currentSteerGeneration)
+      ) {
+        continue;
+      }
+
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let retryDeadline = 0;
+
+      const markWindowExhausted = (): void => {
+        const current = ctx.activeForegroundTools.get(toolUseId);
+        if (current) {
+          current.exhaustedSteerGeneration = currentSteerGeneration;
+        }
+      };
+
+      const cleanup = (): void => {
+        cancelled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (ctx.steerBackgroundMoves.get(toolUseId) === cleanup) {
+          ctx.steerBackgroundMoves.delete(toolUseId);
+        }
+      };
+
+      const isStillEligible = (): boolean => {
+        if (
+          cancelled ||
+          ctx.settled ||
+          ctx.interruptRequested ||
+          ctx.inputQueue.isClosed() ||
+          ctx.queryHandle !== handle ||
+          ctx.pendingSteerUuids.size === 0
+        ) {
+          return false;
+        }
+        const current = ctx.activeForegroundTools.get(toolUseId);
+        return current !== undefined && !current.backgrounded;
+      };
+
+      const attemptMove = async (): Promise<void> => {
+        timer = undefined;
+        if (!isStillEligible()) {
+          cleanup();
+          return;
+        }
+        const now = Date.now();
+        if (retryDeadline === 0) {
+          retryDeadline = now + this.steerMoveRetryWindowMs;
+        } else if (now >= retryDeadline) {
+          markWindowExhausted();
+          cleanup();
+          return;
+        }
+        try {
+          const moved = await backgroundTasks(toolUseId);
+          if (cancelled) {
+            return;
+          }
+          if (moved) {
+            const current = ctx.activeForegroundTools.get(toolUseId);
+            if (current) {
+              current.backgrounded = true;
+            }
+            cleanup();
+            return;
+          }
+        } catch (err) {
+          this.log?.("warn", "Claude backgroundTasks() failed while steering", {
+            runId: ctx.runId,
+            toolUseId,
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+          markWindowExhausted();
+          cleanup();
+          return;
+        }
+
+        if (!isStillEligible()) {
+          cleanup();
+          return;
+        }
+        const remaining = retryDeadline - Date.now();
+        if (remaining <= 0 || this.steerMoveRetryIntervalMs >= remaining) {
+          markWindowExhausted();
+          cleanup();
+          return;
+        }
+        timer = setTimeout(() => {
+          void attemptMove();
+        }, this.steerMoveRetryIntervalMs);
+        timer.unref?.();
+      };
+
+      ctx.steerBackgroundMoves.set(toolUseId, cleanup);
+      const initialDelay = Math.max(0, call.startedAt + this.steerToolGraceMs - Date.now());
+      timer = setTimeout(() => {
+        void attemptMove();
+      }, initialDelay);
+      timer.unref?.();
+    }
+  }
+
+  private cancelSteerBackgroundMove(ctx: ActiveClaudeTurn, toolUseId: string): void {
+    const cancel = ctx.steerBackgroundMoves.get(toolUseId);
+    if (cancel) {
+      cancel();
+    }
+  }
+
+  private clearSteerBackgroundMoves(ctx: ActiveClaudeTurn): void {
+    for (const cancel of [...ctx.steerBackgroundMoves.values()]) {
+      cancel();
+    }
+    ctx.steerBackgroundMoves.clear();
+  }
+
+  private handleApiRetry(ctx: ActiveClaudeTurn, rawMessage: Record<string, unknown>): void {
+    if (ctx.settled || ctx.interruptRequested) {
+      return;
+    }
+    this.clearApiRetryTimer(ctx);
+
+    const attempt = typeof rawMessage.attempt === "number" ? rawMessage.attempt : 1;
+    const maxRetries = typeof rawMessage.max_retries === "number" ? rawMessage.max_retries : undefined;
+    const errorStatus =
+      typeof rawMessage.error_status === "number" ? rawMessage.error_status : undefined;
+    const error = asString(rawMessage.error);
+
+    // Silence budget resets on every new api_retry attempt so an actively retrying turn
+    // is never killed prematurely while a truly hung request still settles as failed.
+    const timer = setTimeout(() => {
+      if (ctx.settled || ctx.interruptRequested) {
+        return;
+      }
+      ctx.activeApiRetry = undefined;
+      const errorCode =
+        errorStatus !== undefined ? `api_error_${errorStatus}` : "claude_api_retry_timeout";
+      const details = [
+        errorStatus !== undefined ? `HTTP ${errorStatus}` : undefined,
+        error,
+      ]
+        .filter((part): part is string => Boolean(part))
+        .join(": ");
+      const attemptLabel = maxRetries !== undefined ? `${attempt}/${maxRetries}` : String(attempt);
+      const errorMessage = details
+        ? `Claude API retry stalled after attempt ${attemptLabel} (${details})`
+        : `Claude API retry stalled after attempt ${attemptLabel}`;
+      ctx.retryBudgetFailure = { errorCode, errorMessage };
+
+      const handle = ctx.queryHandle;
+      if (handle && typeof handle.interrupt === "function") {
+        void Promise.resolve(handle.interrupt()).catch(() => {});
+      }
+      try {
+        handle?.close();
+      } catch {
+        // ignore
+      }
+      if (!ctx.abortController.signal.aborted) {
+        ctx.abortController.abort(new Error(errorMessage));
+      }
+      ctx.activeChild?.terminateGroup(SHUTDOWN_KILL_GRACE_MS);
+
+      // Force settlement even if the SDK stream/close hangs, preserving native_thread_id.
+      this.finalizeTurn(ctx, {
+        kind: "run.failed",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+        data: {
+          error_code: errorCode,
+          error_message: redactSecrets(errorMessage),
+          ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+        },
+      });
+    }, this.apiRetryBudgetMs);
+    timer.unref?.();
+
+    ctx.activeApiRetry = {
+      attempt,
+      ...(maxRetries !== undefined ? { maxRetries } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(error ? { error } : {}),
+      timer,
+    };
+  }
+
+  private clearApiRetryTimer(ctx: ActiveClaudeTurn): void {
+    if (ctx.activeApiRetry) {
+      clearTimeout(ctx.activeApiRetry.timer);
+      ctx.activeApiRetry = undefined;
+    }
   }
 
   private async probeCliVersion(childEnv: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -1945,6 +3466,7 @@ export class ClaudeDriver implements HarnessDriver {
         cwd: this.workspaceRoot,
         env: childEnv,
         timeout: CLI_VERSION_TIMEOUT_MS,
+        killSignal: "SIGKILL",
       });
       const match = /(\d+\.\d+\.\d+[^\s]*)/.exec(stdout.trim());
       return match?.[1] ?? (stdout.trim() || undefined);
@@ -1975,4 +3497,13 @@ export class ClaudeDriver implements HarnessDriver {
   private emit(event: RunnerEventPayload): void {
     this.listener?.(event);
   }
+}
+
+export function resolveClaudeSdkModuleUrl(): string {
+  const resolved = import.meta.resolve?.("@anthropic-ai/claude-agent-sdk");
+  if (resolved) {
+    return resolved;
+  }
+  const req = createRequire(import.meta.url);
+  return pathToFileURL(req.resolve("@anthropic-ai/claude-agent-sdk")).href;
 }

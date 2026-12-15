@@ -142,6 +142,15 @@ export class ManagedCliInstaller {
     return this.state;
   }
 
+  toolDirectory(): string {
+    return this.toolDir;
+  }
+
+  async currentVersion(): Promise<string | undefined> {
+    const marker = await this.readMarker(path.join(this.toolDir, "current"));
+    return marker?.version;
+  }
+
   async currentExecutable(): Promise<string | undefined> {
     const marker = await this.readMarker(path.join(this.toolDir, "current"));
     return marker ? path.join(this.toolDir, "current", marker.executableName) : undefined;

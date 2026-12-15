@@ -84,6 +84,7 @@ export type ProviderCapabilities = {
     supports_reasoning: boolean;
     supports_resume: boolean;
     supports_attachments: boolean;
+    auth_required?: boolean;
     runtime_modes?: AgentRuntimeMode[];
     interaction_modes?: AgentInteractionMode[];
 };

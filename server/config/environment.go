@@ -77,7 +77,14 @@ func applyEnvKey(key, value string, rValueSubject reflect.Value) {
 			rFieldValue.Set(reflect.ValueOf([]byte(value)))
 			break
 		}
-		rFieldValue.Set(reflect.ValueOf(strings.Split(value, " ")))
+		if rFieldValue.Type().Elem().Kind() == reflect.String {
+			rFieldValue.Set(reflect.ValueOf(strings.Split(value, " ")))
+			break
+		}
+		target := reflect.New(rFieldValue.Type()).Interface()
+		if err := json.Unmarshal([]byte(value), target); err == nil {
+			rFieldValue.Set(reflect.ValueOf(target).Elem())
+		}
 	case reflect.Map:
 		target := reflect.New(rFieldValue.Type()).Interface()
 		if err := json.Unmarshal([]byte(value), target); err == nil {
@@ -114,8 +121,12 @@ func generateEnvironmentMapWithBaseKey(env map[string]string, rType reflect.Type
 		if filter != nil && !filter(rField) {
 			continue
 		}
-		if rField.Type.Kind() == reflect.Struct {
-			if val := generateEnvironmentMapWithBaseKey(env, rField.Type, base+"_"+rField.Name, filter); val != nil {
+		fieldType := rField.Type
+		if fieldType.Kind() == reflect.Pointer && fieldType.Elem().Kind() == reflect.Struct {
+			fieldType = fieldType.Elem()
+		}
+		if fieldType.Kind() == reflect.Struct {
+			if val := generateEnvironmentMapWithBaseKey(env, fieldType, base+"_"+rField.Name, filter); val != nil {
 				mapRepresentation[rField.Name] = val
 			}
 		} else {
@@ -183,11 +194,20 @@ func getVal(src any, path []string) reflect.Value {
 
 	// Move into the struct
 	if val.Kind() == reflect.Pointer {
+		if val.IsNil() {
+			return reflect.Value{}
+		}
 		val = val.Elem().FieldByName(path[0])
 	} else {
 		val = val.FieldByName(path[0])
 	}
+	if !val.IsValid() {
+		return reflect.Value{}
+	}
 	if val.Kind() == reflect.Pointer {
+		if val.IsNil() {
+			return reflect.Value{}
+		}
 		val = val.Elem()
 	}
 	if val.Kind() == reflect.Struct {

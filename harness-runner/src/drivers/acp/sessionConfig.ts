@@ -20,6 +20,7 @@ export interface AcpSessionModeOption {
 }
 
 export interface ParsedAcpSessionConfig {
+  readonly hasConfigOptions: boolean;
   readonly models: AgentProviderModel[];
   readonly modelConfigId?: string;
   readonly currentModel?: string;
@@ -118,6 +119,7 @@ export function parseAcpSessionConfig(
 ): ParsedAcpSessionConfig {
   const defaultSupportsReasoning = opts?.defaultSupportsReasoning ?? true;
   const rawConfigOptions = (response as { configOptions?: unknown }).configOptions;
+  const hasConfigOptions = Array.isArray(rawConfigOptions) && rawConfigOptions.length > 0;
   const configOptions: ReadonlyArray<SessionConfigOption> = Array.isArray(rawConfigOptions)
     ? (rawConfigOptions as ReadonlyArray<SessionConfigOption>)
     : [];
@@ -284,6 +286,7 @@ export function parseAcpSessionConfig(
   }
 
   return {
+    hasConfigOptions,
     models,
     ...(modelOpt ? { modelConfigId: modelOpt.id } : {}),
     ...(currentModel ? { currentModel } : {}),

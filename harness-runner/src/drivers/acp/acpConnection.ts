@@ -16,10 +16,17 @@ import { redactSecrets } from "../../core/redact.js";
 const KILL_GRACE_MS = 3_000;
 const ACP_STDERR_TAIL_MAX_CHARS = 4_096;
 
+export interface AcpProcessExitInfo {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+}
+
 export interface AcpConnectionHandle {
   /** SDK 2.x connection; call agent methods through `connection.agent`. */
   readonly connection: ClientConnection;
   readonly initialize: InitializeResponse;
+  /** Resolves when the child process exits with its exit code and signal. */
+  readonly exited: Promise<AcpProcessExitInfo>;
   /** Returns the sanitized tail of stderr emitted so far. */
   getStderrTail(): string;
   /** SIGTERM to the process group, then SIGKILL after 3s. Idempotent. */
@@ -146,9 +153,12 @@ export async function openAcpConnection(
     });
   }
 
-  const exited = new Promise<void>((resolve) => {
-    if (hasExited(child)) resolve();
-    else child.once("exit", () => resolve());
+  const exited = new Promise<AcpProcessExitInfo>((resolve) => {
+    if (hasExited(child)) {
+      resolve({ code: child.exitCode, signal: child.signalCode });
+    } else {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    }
   });
   // Pipe errors (EPIPE after the agent dies) surface through the connection closing.
   child.stdin?.on("error", () => {});
@@ -267,7 +277,7 @@ export async function openAcpConnection(
     ];
     if (abortedPromise) races.push(abortedPromise);
     const initialize = await Promise.race(races);
-    return { connection, initialize, getStderrTail, close };
+    return { connection, initialize, exited, getStderrTail, close };
   } catch (err) {
     await close();
     if (!opts.signal?.aborted) {

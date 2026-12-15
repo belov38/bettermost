@@ -24,6 +24,7 @@ import {
     fetchHarnessThreads,
 } from '@agents/actions/remote/harness';
 import AgentProviderIcon from '@agents/components/agent_provider_icon';
+import {filterEligibleProviders} from '@agents/provider_eligibility';
 import {consumePendingOpenAgentComposer, goToAgentEnvironment} from '@agents/screens/navigation';
 import {useHarnessState} from '@agents/store/harness_store';
 import CompassIcon from '@components/compass_icon';
@@ -38,7 +39,7 @@ import {navigateBack} from '@screens/navigation';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
 
-import type {AgentDriverKind, AgentProviderInstance, AgentThread} from '@agents/types';
+import type {AgentDriverKind, AgentThread} from '@agents/types';
 
 type Props = {
     initialOpenComposer?: boolean;
@@ -67,12 +68,6 @@ function formatDriverLabel(driverKind?: string): string {
         default:
             return driverKind || 'Agent';
     }
-}
-
-function isProviderEligible(p: AgentProviderInstance): boolean {
-    const auth = (p.auth_status || '').toLowerCase();
-    const status = (p.status || '').toLowerCase();
-    return auth === 'authenticated' && status !== 'error' && status !== 'unavailable' && status !== 'installing';
 }
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
@@ -189,6 +184,19 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     providerChipTextSelected: {
         color: theme.buttonBg,
+    },
+    connectProviderBox: {
+        gap: 10,
+    },
+    connectProviderText: {
+        color: changeOpacity(theme.centerChannelColor, 0.78),
+        ...typography('Body', 100),
+    },
+    providersLoadingRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingVertical: 6,
     },
     promptInput: {
         minHeight: 72,
@@ -346,7 +354,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
     const styles = getStyleSheet(theme);
     const openParam = useSafeOpenComposerParam(initialOpenComposer);
 
-    const {threadsById, providers, runDetailsByRunId} = useHarnessState(serverUrl);
+    const {threadsById, providers, providersLoaded, runDetailsByRunId} = useHarnessState(serverUrl);
     const initialLoadDone = useRef(false);
 
     const activeStatusByThreadId = useMemo(() => {
@@ -371,17 +379,20 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
     const [prompt, setPrompt] = useState('');
     const [creating, setCreating] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const [providersFetchSettled, setProvidersFetchSettled] = useState(providersLoaded);
+    const [providersError, setProvidersError] = useState<string | null>(null);
 
     const eligibleProviders = useMemo(() => {
-        const ready = providers.filter(isProviderEligible);
-        return ready.length > 0 ? ready : providers;
+        return filterEligibleProviders(providers);
     }, [providers]);
+
+    const isProvidersReady = providersLoaded || providersFetchSettled;
 
     const effectiveDriver: AgentDriverKind | '' = useMemo(() => {
         if (selectedDriver && eligibleProviders.some((p) => p.driver_kind === selectedDriver)) {
             return selectedDriver;
         }
-        return eligibleProviders[0]?.driver_kind ?? selectedDriver;
+        return eligibleProviders[0]?.driver_kind ?? '';
     }, [eligibleProviders, selectedDriver]);
 
     const threads = useMemo(() => {
@@ -394,11 +405,17 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
         if (isRefresh) {
             setRefreshing(true);
         }
-        const [activeRes, archivedRes] = await Promise.all([
+        const [activeRes, archivedRes, providersRes] = await Promise.all([
             fetchHarnessThreads(serverUrl, false),
             fetchHarnessThreads(serverUrl, true),
             fetchHarnessProviders(serverUrl),
         ]);
+        setProvidersFetchSettled(true);
+        if (providersRes.error) {
+            setProvidersError(providersRes.error);
+        } else {
+            setProvidersError(null);
+        }
         if (isRefresh) {
             setRefreshing(false);
         }
@@ -431,6 +448,12 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
         refreshData(true);
     }, [refreshData]);
 
+    const handleRetryProviders = useCallback(() => {
+        setProvidersError(null);
+        setProvidersFetchSettled(false);
+        refreshData(false);
+    }, [refreshData]);
+
     const handleOpenThread = useCallback(async (thread: AgentThread) => {
         if (thread.root_post_id) {
             await fetchAndSwitchToThread(serverUrl, thread.root_post_id, false);
@@ -439,7 +462,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
 
     const handleCreateChat = useCallback(async () => {
         const trimmed = prompt.trim();
-        if (!trimmed || creating) {
+        if (!trimmed || creating || !effectiveDriver) {
             return;
         }
         setCreating(true);
@@ -556,6 +579,152 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
         </View>
     ), [composerOpen, intl, showArchived, styles, theme]);
 
+    const renderComposerBody = () => {
+        if (!isProvidersReady && eligibleProviders.length === 0) {
+            return (
+                <View
+                    style={styles.providersLoadingRow}
+                    testID='agent_threads_list.providers_loading'
+                >
+                    <ActivityIndicator
+                        size='small'
+                        color={theme.buttonBg}
+                    />
+                    <Text style={styles.connectProviderText}>
+                        {intl.formatMessage({
+                            id: 'agents.threads_list.loading_providers',
+                            defaultMessage: 'Checking available providers…',
+                        })}
+                    </Text>
+                </View>
+            );
+        }
+
+        if (eligibleProviders.length === 0) {
+            const showRetry = Boolean(providersError && !providersLoaded);
+            return (
+                <View
+                    style={styles.connectProviderBox}
+                    testID='agent_threads_list.connect_provider_cta'
+                >
+                    <Text style={styles.connectProviderText}>
+                        {showRetry ? providersError : intl.formatMessage({
+                            id: 'agents.threads_list.connect_provider_description',
+                            defaultMessage: 'Connect a provider in Agent Settings to start a new chat.',
+                        })}
+                    </Text>
+                    <View style={styles.composerActions}>
+                        <Pressable
+                            onPress={() => setComposerOpen(false)}
+                            style={({pressed}) => [styles.secondaryButton, pressed && {opacity: 0.72}]}
+                        >
+                            <Text style={styles.secondaryButtonText}>
+                                {intl.formatMessage({id: 'mobile.post.cancel', defaultMessage: 'Cancel'})}
+                            </Text>
+                        </Pressable>
+                        {showRetry ? (
+                            <Pressable
+                                onPress={handleRetryProviders}
+                                style={({pressed}) => [styles.primaryButton, pressed && {opacity: 0.72}]}
+                                testID='agent_threads_list.retry_providers_button'
+                            >
+                                <Text style={styles.primaryButtonText}>
+                                    {intl.formatMessage({
+                                        id: 'agents.threads_list.retry_providers',
+                                        defaultMessage: 'Retry',
+                                    })}
+                                </Text>
+                            </Pressable>
+                        ) : (
+                            <Pressable
+                                onPress={() => goToAgentEnvironment({tab: 'providers'})}
+                                style={({pressed}) => [styles.primaryButton, pressed && {opacity: 0.72}]}
+                                testID='agent_threads_list.connect_provider_button'
+                            >
+                                <Text style={styles.primaryButtonText}>
+                                    {intl.formatMessage({
+                                        id: 'agents.threads_list.connect_provider',
+                                        defaultMessage: 'Connect a provider',
+                                    })}
+                                </Text>
+                            </Pressable>
+                        )}
+                    </View>
+                </View>
+            );
+        }
+
+        return (
+            <>
+                <View style={styles.providerRow}>
+                    {eligibleProviders.map((provider) => {
+                        const selected = effectiveDriver === provider.driver_kind;
+                        return (
+                            <Pressable
+                                key={provider.id || provider.driver_kind}
+                                onPress={() => setSelectedDriver(provider.driver_kind)}
+                                style={[styles.providerChip, selected && styles.providerChipSelected]}
+                                testID={`agent_threads_list.driver.${provider.driver_kind}`}
+                            >
+                                <AgentProviderIcon
+                                    driverKind={provider.driver_kind}
+                                    size={16}
+                                    color={selected ? theme.buttonBg : changeOpacity(theme.centerChannelColor, 0.78)}
+                                />
+                                <Text style={[styles.providerChipText, selected && styles.providerChipTextSelected]}>
+                                    {formatDriverLabel(provider.driver_kind)}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+                <TextInput
+                    value={prompt}
+                    onChangeText={setPrompt}
+                    placeholder={intl.formatMessage({
+                        id: 'agents.threads_list.prompt_placeholder',
+                        defaultMessage: 'Ask your agent anything...',
+                    })}
+                    placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
+                    multiline={true}
+                    style={styles.promptInput}
+                    testID='agent_threads_list.prompt_input'
+                />
+                <View style={styles.composerActions}>
+                    <Pressable
+                        onPress={() => setComposerOpen(false)}
+                        style={({pressed}) => [styles.secondaryButton, pressed && {opacity: 0.72}]}
+                    >
+                        <Text style={styles.secondaryButtonText}>
+                            {intl.formatMessage({id: 'mobile.post.cancel', defaultMessage: 'Cancel'})}
+                        </Text>
+                    </Pressable>
+                    <Pressable
+                        onPress={handleCreateChat}
+                        disabled={!prompt.trim() || creating || !effectiveDriver}
+                        style={({pressed}) => [
+                            styles.primaryButton,
+                            (!prompt.trim() || creating || !effectiveDriver) && styles.primaryButtonDisabled,
+                            pressed && {opacity: 0.72},
+                        ]}
+                        testID='agent_threads_list.start_chat_button'
+                    >
+                        {creating ? (
+                            <ActivityIndicator
+                                size='small'
+                                color={theme.buttonColor}
+                            />
+                        ) : (
+                            <Text style={styles.primaryButtonText}>
+                                {intl.formatMessage({id: 'agents.threads_list.start_chat', defaultMessage: 'Start chat'})}
+                            </Text>
+                        )}
+                    </Pressable>
+                </View>
+            </>
+        );
+    };
+
     return (
         <KeyboardAvoidingView
             style={styles.container}
@@ -585,7 +754,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                     </View>
                     <View style={styles.headerRight}>
                         <Pressable
-                            onPress={goToAgentEnvironment}
+                            onPress={() => goToAgentEnvironment()}
                             style={({pressed}) => [styles.headerIconButton, pressed && {opacity: 0.72}]}
                             accessibilityLabel={intl.formatMessage({id: 'agents.threads_list.workspace_settings', defaultMessage: 'Workspace settings'})}
                             testID='agent_threads_list.settings_button'
@@ -650,73 +819,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
                                 {intl.formatMessage({id: 'agents.home_section.new_chat', defaultMessage: 'New agent chat'})}
                             </Text>
                         </View>
-                        {eligibleProviders.length > 0 && (
-                            <View style={styles.providerRow}>
-                                {eligibleProviders.map((provider) => {
-                                    const selected = effectiveDriver === provider.driver_kind;
-                                    return (
-                                        <Pressable
-                                            key={provider.id || provider.driver_kind}
-                                            onPress={() => setSelectedDriver(provider.driver_kind)}
-                                            style={[styles.providerChip, selected && styles.providerChipSelected]}
-                                            testID={`agent_threads_list.driver.${provider.driver_kind}`}
-                                        >
-                                            <AgentProviderIcon
-                                                driverKind={provider.driver_kind}
-                                                size={16}
-                                                color={selected ? theme.buttonBg : changeOpacity(theme.centerChannelColor, 0.78)}
-                                            />
-                                            <Text style={[styles.providerChipText, selected && styles.providerChipTextSelected]}>
-                                                {formatDriverLabel(provider.driver_kind)}
-                                            </Text>
-                                        </Pressable>
-                                    );
-                                })}
-                            </View>
-                        )}
-                        <TextInput
-                            value={prompt}
-                            onChangeText={setPrompt}
-                            placeholder={intl.formatMessage({
-                                id: 'agents.threads_list.prompt_placeholder',
-                                defaultMessage: 'Ask your agent anything...',
-                            })}
-                            placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                            multiline={true}
-                            style={styles.promptInput}
-                            testID='agent_threads_list.prompt_input'
-                        />
-                        <View style={styles.composerActions}>
-                            <Pressable
-                                onPress={() => setComposerOpen(false)}
-                                style={({pressed}) => [styles.secondaryButton, pressed && {opacity: 0.72}]}
-                            >
-                                <Text style={styles.secondaryButtonText}>
-                                    {intl.formatMessage({id: 'mobile.post.cancel', defaultMessage: 'Cancel'})}
-                                </Text>
-                            </Pressable>
-                            <Pressable
-                                onPress={handleCreateChat}
-                                disabled={!prompt.trim() || creating}
-                                style={({pressed}) => [
-                                    styles.primaryButton,
-                                    (!prompt.trim() || creating) && styles.primaryButtonDisabled,
-                                    pressed && {opacity: 0.72},
-                                ]}
-                                testID='agent_threads_list.start_chat_button'
-                            >
-                                {creating ? (
-                                    <ActivityIndicator
-                                        size='small'
-                                        color={theme.buttonColor}
-                                    />
-                                ) : (
-                                    <Text style={styles.primaryButtonText}>
-                                        {intl.formatMessage({id: 'agents.threads_list.start_chat', defaultMessage: 'Start chat'})}
-                                    </Text>
-                                )}
-                            </Pressable>
-                        </View>
+                        {renderComposerBody()}
                     </View>
                 )}
 

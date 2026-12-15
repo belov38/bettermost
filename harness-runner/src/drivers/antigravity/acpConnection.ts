@@ -1,10 +1,14 @@
 import type { ClientApp } from "@agentclientprotocol/sdk";
 
 import type { ProcessLedger } from "../../core/processLedger.js";
-import { openAcpConnection, type AcpConnectionHandle } from "../acp/acpConnection.js";
+import {
+  openAcpConnection,
+  type AcpConnectionHandle,
+  type AcpProcessExitInfo,
+} from "../acp/acpConnection.js";
 import { antigravityAcpArgs } from "./env.js";
 
-export type { AcpConnectionHandle };
+export type { AcpConnectionHandle, AcpProcessExitInfo };
 
 export interface OpenAgyConnectionOptions {
   readonly executable: string;

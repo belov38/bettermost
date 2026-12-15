@@ -27,6 +27,7 @@ import {
     updateHarnessSchedule,
 } from '@agents/actions/remote/harness';
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
+import {isProviderEligible} from '@agents/provider_eligibility';
 import {
     useHarnessSchedules,
     useHarnessSchedulesSummary,
@@ -123,16 +124,6 @@ const STARTER_TEMPLATES: StarterTemplate[] = [
         runtimeMode: 'full-access',
     },
 ];
-
-function isEligibleProvider(provider: AgentProviderInstance): boolean {
-    if (!provider.enabled || provider.status !== 'ready') {
-        return false;
-    }
-    if (provider.auth_status === 'authenticated') {
-        return provider.driver_kind !== 'opencode' || provider.models.length > 0;
-    }
-    return false;
-}
 
 function getFriendlyModeLabel(mode?: AgentRuntimeMode): string {
     if (!mode) {
@@ -562,7 +553,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         const seen = new Set<AgentDriverKind>();
         const out: AgentProviderInstance[] = [];
         for (const p of harnessState.providers) {
-            if (isEligibleProvider(p) && !seen.has(p.driver_kind)) {
+            if (isProviderEligible(p) && !seen.has(p.driver_kind)) {
                 seen.add(p.driver_kind);
                 out.push(p);
             }

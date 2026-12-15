@@ -2,11 +2,16 @@
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   ClientApp,
+  type ContentBlock,
+  type InitializeResponse,
   type LoadSessionResponse,
   type NewSessionResponse,
+  type PromptCapabilities,
+  type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 
 import type { ManagedCliInstaller } from "../../core/cliInstaller.js";
@@ -23,12 +28,30 @@ import type {
   SteerTurnParams,
   UnloadThreadParams,
 } from "../../core/driver.js";
+import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
+import {
+  ANTIGRAVITY_AUDIO_MIME_TYPES,
+  ANTIGRAVITY_IMAGE_MIME_TYPES,
+  attachmentExtension,
+  CODEX_AUDIO_EXTENSIONS,
+  MAX_ANTIGRAVITY_TOTAL_ATTACHMENT_BYTES,
+  MAX_NATIVE_AUDIO_BYTES,
+  MAX_NATIVE_IMAGE_BYTES,
+  normalizeMimeType,
+  readBoundedFileBytes,
+  resolveAudioMimeType,
+  resolveImageMimeType,
+  sniffImageMimeTypeFromBytes,
+  validateCodexAudioFile,
+} from "../../core/mediaAttachments.js";
 import type { ProcessLedger } from "../../core/processLedger.js";
 import { redactSecrets, registerKnownSecret } from "../../core/redact.js";
 import type {
   AgentProviderAuthStatus,
+  AgentProviderModel,
   ProviderAuthSource,
   ProviderAuthUpstreamInfo,
+  TurnAttachment,
 } from "../../protocol/types.js";
 import {
   AcpTurnRuntime,
@@ -51,10 +74,18 @@ import {
   resolveAntigravityHome,
   type AntigravityManagedAuth,
 } from "./env.js";
+import {
+  classifyAntigravityErrorText,
+  watchAntigravityTurnOutcome,
+  type AntigravityTurnOutcomeWatcher,
+} from "./turnOutcome.js";
 
 const MIN_ANTIGRAVITY_VERSION = [1, 5, 1] as const;
+// `agy` 1.5.26 lazy-loads client MCP servers via `call_mcp_tool` unless `_meta` names them eager.
+const EAGER_MCP_SERVERS_RELEASE = [1, 5, 26] as const;
 export const MIN_ANTIGRAVITY_VERSION_ERROR = "Antigravity 1.5.1+ required";
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
+const MAX_BROKEN_SESSIONS = 512;
 
 export const ANTIGRAVITY_SUPPORTED_UPSTREAMS: ReadonlyArray<ProviderAuthUpstreamInfo> = [
   { id: "gemini", display_name: "Gemini API key" },
@@ -70,7 +101,9 @@ export const ANTIGRAVITY_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsUserInput: false,
   supportsReasoning: true,
   supportsResume: true,
-  supportsAttachments: false,
+  supportsAttachments: true,
+  // Antigravity ACP does not expose native async compaction config or session fork/summarize APIs.
+  supportsBackgroundCompaction: false,
   authMethods: ["browser_callback", "upstream_api_key", "sign_out"],
   authUpstreams: ANTIGRAVITY_SUPPORTED_UPSTREAMS,
   runtimeModes: ["approval-required", "full-access"],
@@ -81,11 +114,19 @@ export type AntigravityLogFn = AcpLogFn;
 export type AntigravityApprovalDecision = AcpApprovalDecision;
 export type AntigravityPermissionMode = AcpPermissionMode;
 
+export interface CachedModelEffortConfig {
+  readonly supportedEfforts: ReadonlyArray<string>;
+  readonly defaultEffort?: string;
+}
+
 export const mapAntigravityPermissionMode = mapAcpPermissionMode;
 export const selectAntigravityPermissionOutcome = selectAcpPermissionOutcome;
 
 export function parseAntigravitySessionConfig(
-  response: NewSessionResponse | LoadSessionResponse,
+  response:
+    | NewSessionResponse
+    | LoadSessionResponse
+    | { readonly configOptions?: ReadonlyArray<SessionConfigOption> },
 ): ParsedAcpSessionConfig {
   return parseAcpSessionConfig(response, { defaultSupportsReasoning: true });
 }
@@ -100,9 +141,14 @@ export interface AntigravityDriverOptions {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly interruptGraceMs?: number;
+  readonly unrequestedCancelGraceMs?: number;
   readonly probeTimeoutMs?: number;
   readonly titleTimeoutMs?: number;
   readonly log?: AntigravityLogFn;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function parseSemver(version: string | undefined): readonly [number, number, number] | undefined {
@@ -112,14 +158,161 @@ export function parseSemver(version: string | undefined): readonly [number, numb
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
+export function compareSemver(
+  left: readonly [number, number, number],
+  right: readonly [number, number, number],
+): number {
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 export function isSupportedAntigravityVersion(version: string | undefined): boolean {
   const parsed = parseSemver(version);
   if (!parsed) return false;
-  const [major, minor, patch] = parsed;
-  const [minMajor, minMinor, minPatch] = MIN_ANTIGRAVITY_VERSION;
-  if (major !== minMajor) return major > minMajor;
-  if (minor !== minMinor) return minor > minMinor;
-  return patch >= minPatch;
+  return compareSemver(parsed, MIN_ANTIGRAVITY_VERSION) >= 0;
+}
+
+export function antigravityAppendsSystemPrompt(initializeResult: InitializeResponse): boolean {
+  const meta = initializeResult.agentCapabilities?._meta;
+  const extension = isRecord(meta) ? meta.antigravity : undefined;
+  return (
+    isRecord(extension) &&
+    isRecord(extension.systemPrompt) &&
+    extension.systemPrompt.append === true
+  );
+}
+
+export function buildAntigravitySessionMeta(
+  initializeResult: InitializeResponse,
+  opts?: {
+    readonly systemPromptAppend?: string;
+    readonly eagerMcpServers?: ReadonlyArray<string>;
+  },
+): Record<string, unknown> | undefined {
+  const version = parseSemver(initializeResult.agentInfo?.version);
+  const antigravity: Record<string, unknown> = {};
+  if (
+    opts?.systemPromptAppend !== undefined &&
+    opts.systemPromptAppend.length > 0 &&
+    antigravityAppendsSystemPrompt(initializeResult)
+  ) {
+    antigravity.systemPrompt = { append: opts.systemPromptAppend };
+  }
+  const eagerMcpServers = (opts?.eagerMcpServers ?? []).filter((name) => name.length > 0);
+  if (
+    eagerMcpServers.length > 0 &&
+    version !== undefined &&
+    compareSemver(version, EAGER_MCP_SERVERS_RELEASE) >= 0
+  ) {
+    antigravity.eagerMcpServers = [...eagerMcpServers];
+  }
+  return Object.keys(antigravity).length > 0 ? { antigravity } : undefined;
+}
+
+async function buildAntigravityPromptBlocks(
+  text: string,
+  attachments: ReadonlyArray<TurnAttachment> | undefined,
+  promptCapabilities: PromptCapabilities | undefined,
+): Promise<ContentBlock[]> {
+  const blocks: ContentBlock[] = [{ type: "text", text }];
+  if (!attachments || attachments.length === 0 || !promptCapabilities) {
+    return blocks;
+  }
+
+  let totalBytes = 0;
+
+  for (const attachment of attachments) {
+    const localPath = attachment.path?.trim();
+    if (!localPath) {
+      continue;
+    }
+
+    const declaredImage = resolveImageMimeType(attachment, ANTIGRAVITY_IMAGE_MIME_TYPES);
+    if (declaredImage !== null) {
+      if (promptCapabilities.image !== true) {
+        continue;
+      }
+      const maxBytes = Math.min(
+        MAX_NATIVE_IMAGE_BYTES,
+        MAX_ANTIGRAVITY_TOTAL_ATTACHMENT_BYTES - totalBytes,
+      );
+      const bytes = await readBoundedFileBytes(localPath, maxBytes);
+      if (!bytes) {
+        continue;
+      }
+      const sniffed = sniffImageMimeTypeFromBytes(bytes);
+      if (!sniffed || !ANTIGRAVITY_IMAGE_MIME_TYPES.has(sniffed)) {
+        continue;
+      }
+      totalBytes += bytes.length;
+      blocks.push({
+        type: "image",
+        data: bytes.toString("base64"),
+        mimeType: sniffed,
+      });
+      continue;
+    }
+
+    const declaredAudio = resolveAudioMimeType(attachment, ANTIGRAVITY_AUDIO_MIME_TYPES);
+    if (declaredAudio !== null) {
+      if (promptCapabilities.audio !== true) {
+        continue;
+      }
+      const ext = attachmentExtension(attachment);
+      if (CODEX_AUDIO_EXTENSIONS.has(ext)) {
+        const validSize = await validateCodexAudioFile(localPath, ext);
+        if (validSize <= 0) {
+          continue;
+        }
+      }
+      const maxBytes = Math.min(
+        MAX_NATIVE_AUDIO_BYTES,
+        MAX_ANTIGRAVITY_TOTAL_ATTACHMENT_BYTES - totalBytes,
+      );
+      const bytes = await readBoundedFileBytes(localPath, maxBytes);
+      if (!bytes) {
+        continue;
+      }
+      totalBytes += bytes.length;
+      blocks.push({
+        type: "audio",
+        data: bytes.toString("base64"),
+        mimeType: declaredAudio,
+      });
+      continue;
+    }
+
+    if (
+      normalizeMimeType(attachment.mime_type) === "application/pdf" &&
+      promptCapabilities.embeddedContext === true
+    ) {
+      try {
+        const stat = await fs.stat(localPath);
+        if (
+          !stat.isFile() ||
+          stat.size <= 0 ||
+          totalBytes + stat.size > MAX_ANTIGRAVITY_TOTAL_ATTACHMENT_BYTES
+        ) {
+          continue;
+        }
+        totalBytes += stat.size;
+        blocks.push({
+          type: "resource_link",
+          uri: pathToFileURL(localPath).href,
+          name: attachment.name?.trim() || path.basename(localPath),
+          mimeType: "application/pdf",
+          size: stat.size,
+        });
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  return blocks;
 }
 
 export class AntigravityDriver implements HarnessDriver {
@@ -145,6 +338,9 @@ export class AntigravityDriver implements HarnessDriver {
     string,
     { interrupted: boolean; reason?: string; abortController: AbortController }
   >();
+  private readonly brokenNativeSessionIds = new Set<string>();
+  private readonly modelEffortCache = new Map<string, CachedModelEffortConfig | null>();
+  private cachedModels: AgentProviderModel[] = [];
 
   constructor(options: AntigravityDriverOptions) {
     this.installer = options.installer;
@@ -163,10 +359,31 @@ export class AntigravityDriver implements HarnessDriver {
       errorCodePrefix: "antigravity",
       processLedger: options.processLedger,
       ...(options.clientVersion ? { clientVersion: options.clientVersion } : {}),
-      ...(options.interruptGraceMs !== undefined ? { interruptGraceMs: options.interruptGraceMs } : {}),
+      ...(options.interruptGraceMs !== undefined
+        ? { interruptGraceMs: options.interruptGraceMs }
+        : {}),
+      ...(options.unrequestedCancelGraceMs !== undefined
+        ? { unrequestedCancelGraceMs: options.unrequestedCancelGraceMs }
+        : {}),
       ...(options.titleTimeoutMs !== undefined ? { titleTimeoutMs: options.titleTimeoutMs } : {}),
       ...(options.log ? { log: options.log } : {}),
     });
+  }
+
+  getCachedModels(): ReadonlyArray<AgentProviderModel> {
+    return this.cachedModels.map((model) => ({
+      ...model,
+      ...(model.supported_efforts ? { supported_efforts: [...model.supported_efforts] } : {}),
+    }));
+  }
+
+  getCachedModelEfforts(modelId: string): CachedModelEffortConfig | null | undefined {
+    const cached = this.modelEffortCache.get(modelId);
+    if (!cached) return cached;
+    return {
+      supportedEfforts: [...cached.supportedEfforts],
+      ...(cached.defaultEffort ? { defaultEffort: cached.defaultEffort } : {}),
+    };
   }
 
   setEventListener(listener: DriverEventListener): void {
@@ -180,6 +397,24 @@ export class AntigravityDriver implements HarnessDriver {
 
   hasActiveTurns(): boolean {
     return this.runtime.hasActiveTurns();
+  }
+
+  async hasPendingBackgroundWork(): Promise<boolean> {
+    // Antigravity spawns a fresh `agy acp` process per turn and closes it in finalizeTurn().
+    return false;
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    if (
+      this.hasActiveTurns() ||
+      this.authExclusivePromise !== undefined ||
+      this.authQueuedTurns.size > 0 ||
+      this.runtime.hasInflightOpens()
+    ) {
+      return false;
+    }
+    await this.runtime.awaitPendingCloses();
+    return true;
   }
 
   beginAuthExclusive(): (() => void) | undefined {
@@ -200,6 +435,19 @@ export class AntigravityDriver implements HarnessDriver {
       }
       resolveGate();
     };
+  }
+
+  async prepareForUpdate(): Promise<void> {
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    // Await any tracked turn teardown closes before replacing the CLI binary.
+    await this.runtime.awaitPendingCloses();
+    if (this.hasActiveTurns()) {
+      return;
+    }
+    // Connections are per-turn/probe; clear cached executable so the next spawn resolves the new symlink.
+    this.lastResolvedExecutable = undefined;
   }
 
   async refreshAfterAuthChange(): Promise<void> {
@@ -359,6 +607,56 @@ export class AntigravityDriver implements HarnessDriver {
           combinedSignal,
         );
         const parsed = parseAntigravitySessionConfig(sessionRes);
+        this.recordModelEffortObservation(parsed.currentModel, parsed, {
+          authoritativeDefault: true,
+        });
+
+        // Thinking levels differ per model and are reported only for the selected one;
+        // probe other models even when the default model exposes no thought_level option.
+        const otherModels = parsed.models.filter((m) => m.id !== parsed.currentModel);
+        if (parsed.modelConfigId && otherModels.length > 0 && !combinedSignal.aborted) {
+          let switched = false;
+          for (const other of otherModels) {
+            if (combinedSignal.aborted) break;
+            try {
+              const switchRes = await raceWithAbort(
+                handle.connection.agent.request("session/set_config_option", {
+                  sessionId: sessionRes.sessionId,
+                  configId: parsed.modelConfigId,
+                  value: other.id,
+                }),
+                combinedSignal,
+              );
+              switched = true;
+              const switchedParsed = parseAntigravitySessionConfig(switchRes);
+              this.recordModelEffortObservation(
+                switchedParsed.currentModel ?? other.id,
+                switchedParsed,
+                { authoritativeDefault: true },
+              );
+            } catch {
+              if (combinedSignal.aborted) break;
+            }
+          }
+          if (switched && parsed.currentModel && !combinedSignal.aborted) {
+            await raceWithAbort(
+              handle.connection.agent.request("session/set_config_option", {
+                sessionId: sessionRes.sessionId,
+                configId: parsed.modelConfigId,
+                value: parsed.currentModel,
+              }),
+              combinedSignal,
+            ).catch(() => {});
+          }
+        }
+
+        const models = this.applyModelEffortCache(
+          parsed.models,
+          parsed.supportedEfforts,
+          parsed.currentThoughtLevel,
+        );
+        this.cachedModels = models;
+
         return {
           driverKind: "antigravity",
           instanceKey: "default",
@@ -368,7 +666,7 @@ export class AntigravityDriver implements HarnessDriver {
           ...(version ? { version } : {}),
           authStatus: "authenticated",
           capabilities: this.buildProbeCapabilities(auth, "authenticated"),
-          models: parsed.models,
+          models,
           updatedAt: Date.now(),
         };
       } catch (err) {
@@ -515,12 +813,48 @@ export class AntigravityDriver implements HarnessDriver {
         env: this.buildChildEnv(auth),
         label: "agy",
         ...(knownSecrets ? { knownSecrets } : {}),
+        allowImplicitHttpMcp: true,
         defaultSupportsReasoning: true,
         reopenOnUnsupportedResume: false,
         validateInitialize: (init) => {
           if (!isSupportedAntigravityVersion(init.agentInfo?.version)) {
             throw new Error(MIN_ANTIGRAVITY_VERSION_ERROR);
           }
+        },
+        buildSessionMeta: ({ initialize, mcpServers, params: turnParams }) =>
+          buildAntigravitySessionMeta(initialize, {
+            ...(mcpServers.length > 0 && turnParams.mcp
+              ? {
+                  systemPromptAppend: BETTERMOST_COWORK_INSTRUCTIONS,
+                  eagerMcpServers: [turnParams.mcp.serverName],
+                }
+              : {}),
+          }),
+        shouldReopenFreshSession: (nativeThreadId) => {
+          if (!this.brokenNativeSessionIds.has(nativeThreadId)) {
+            return false;
+          }
+          this.brokenNativeSessionIds.delete(nativeThreadId);
+          return true;
+        },
+        onSessionConfig: ({ modelId, config, authoritativeDefault }) => {
+          this.recordModelEffortObservation(modelId, config, { authoritativeDefault });
+        },
+        buildPromptBlocks: ({ text, attachments, initialize }) =>
+          buildAntigravityPromptBlocks(
+            text,
+            attachments,
+            initialize.agentCapabilities?.promptCapabilities,
+          ),
+        createTurnOutcomeWatcher: (sessionId, previous) =>
+          watchAntigravityTurnOutcome(
+            this.geminiHome,
+            sessionId,
+            previous as AntigravityTurnOutcomeWatcher | undefined,
+          ),
+        classifyTurnError: (rawMessage, opts) => classifyAntigravityErrorText(rawMessage, opts),
+        onBrokenSession: (sessionId) => {
+          this.markNativeSessionBroken(sessionId);
         },
       };
     });
@@ -575,6 +909,101 @@ export class AntigravityDriver implements HarnessDriver {
 
   async shutdown(): Promise<void> {
     return this.runtime.shutdown();
+  }
+
+  private markNativeSessionBroken(sessionId: string): void {
+    this.brokenNativeSessionIds.add(sessionId);
+    if (this.brokenNativeSessionIds.size > MAX_BROKEN_SESSIONS) {
+      const oldest = this.brokenNativeSessionIds.values().next().value;
+      if (oldest !== undefined) {
+        this.brokenNativeSessionIds.delete(oldest);
+      }
+    }
+  }
+
+  private recordModelEffortObservation(
+    modelId: string | undefined,
+    parsed: ParsedAcpSessionConfig,
+    opts: { readonly authoritativeDefault: boolean },
+  ): void {
+    if (!modelId || !parsed.hasConfigOptions) {
+      return;
+    }
+    let next: CachedModelEffortConfig | null;
+    if (parsed.supportedEfforts.length === 0) {
+      next = null;
+    } else if (opts.authoritativeDefault) {
+      next = {
+        supportedEfforts: [...parsed.supportedEfforts],
+        ...(parsed.currentThoughtLevel ? { defaultEffort: parsed.currentThoughtLevel } : {}),
+      };
+    } else {
+      const existing = this.modelEffortCache.get(modelId);
+      if (existing?.defaultEffort && parsed.supportedEfforts.includes(existing.defaultEffort)) {
+        next = {
+          supportedEfforts: [...parsed.supportedEfforts],
+          defaultEffort: existing.defaultEffort,
+        };
+      } else if (existing?.defaultEffort) {
+        next = {
+          supportedEfforts: [...parsed.supportedEfforts],
+          ...(parsed.currentThoughtLevel ? { defaultEffort: parsed.currentThoughtLevel } : {}),
+        };
+      } else {
+        // A live session's currentValue reflects the thread's choice, not necessarily the model's default.
+        next = {
+          supportedEfforts: [...parsed.supportedEfforts],
+        };
+      }
+    }
+
+    this.modelEffortCache.set(modelId, next);
+
+    if (this.cachedModels.length > 0) {
+      this.cachedModels = this.cachedModels.map((model) => {
+        if (model.id !== modelId) return model;
+        const { supported_efforts: _se, default_effort: _de, ...rest } = model;
+        if (!next || next.supportedEfforts.length === 0) {
+          return rest;
+        }
+        return {
+          ...rest,
+          supported_efforts: [...next.supportedEfforts],
+          ...(next.defaultEffort ? { default_effort: next.defaultEffort } : {}),
+        };
+      });
+    } else if (parsed.models.length > 0) {
+      this.cachedModels = this.applyModelEffortCache(parsed.models, [], undefined);
+    }
+  }
+
+  private applyModelEffortCache(
+    models: ReadonlyArray<AgentProviderModel>,
+    fallbackEfforts: ReadonlyArray<string>,
+    fallbackDefaultEffort?: string,
+  ): AgentProviderModel[] {
+    return models.map((model) => {
+      const { supported_efforts: _se, default_effort: _de, ...rest } = model;
+      if (this.modelEffortCache.has(model.id)) {
+        const observed = this.modelEffortCache.get(model.id);
+        if (!observed || observed.supportedEfforts.length === 0) {
+          return rest;
+        }
+        return {
+          ...rest,
+          supported_efforts: [...observed.supportedEfforts],
+          ...(observed.defaultEffort ? { default_effort: observed.defaultEffort } : {}),
+        };
+      }
+      if (fallbackEfforts.length > 0) {
+        return {
+          ...rest,
+          supported_efforts: [...fallbackEfforts],
+          ...(fallbackDefaultEffort ? { default_effort: fallbackDefaultEffort } : {}),
+        };
+      }
+      return rest;
+    });
   }
 
   private readManagedAuthWithRedaction(): {

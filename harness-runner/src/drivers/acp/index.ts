@@ -2,6 +2,7 @@ export {
   appendAcpStderrTail,
   openAcpConnection,
   type AcpConnectionHandle,
+  type AcpProcessExitInfo,
   type OpenAcpConnectionOptions,
 } from "./acpConnection.js";
 export {
@@ -20,6 +21,8 @@ export {
   type AcpLogFn,
   type AcpPermissionMode,
   type AcpSpawnSpec,
+  type AcpTurnFailure,
+  type AcpTurnOutcomeWatcher,
   type AcpTurnRuntimeOptions,
 } from "./acpTurnRuntime.js";
 export {
@@ -29,6 +32,7 @@ export {
   flushAllPendingStreams,
   flushTextStream,
   mapAcpSessionUpdate,
+  terminalizeOpenToolCalls,
   type AcpEventMapperContext,
   type ActiveReasoningState,
   type McpToolCallIdentity,
