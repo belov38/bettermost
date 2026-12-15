@@ -218,7 +218,11 @@ const PreparingWorkspace = ({
             if (stepIndex === -1 || stepIndex >= currentOrder.length) {
                 return;
             }
-            setStepHistory([currentStep, currentOrder[stepIndex + 1]]);
+            const nextStep = currentOrder[stepIndex + 1];
+
+            // Update the ref now, so that configs that load before the next render don't add a step behind the admin.
+            currentStepRef.current = nextStep;
+            setStepHistory([currentStep, nextStep]);
             setSubmitError(null);
         };
     }, []);
