@@ -31,7 +31,10 @@ The first account created becomes the system admin. Without an Ingress, reach th
 ## Several replicas on the built-in S3
 
 ```sh
-helm upgrade chat oci://ghcr.io/belov38/charts/bettermost -n chat --reset-then-reuse-values --set server.replicas=3
+# Stay on the installed chart version; without --version Helm takes the newest release.
+version=$(helm get metadata chat -n chat -o json | jq -r .version)
+helm upgrade chat oci://ghcr.io/belov38/charts/bettermost -n chat --version "$version" \
+  --reset-then-reuse-values --set server.replicas=3
 ```
 
 With more than one replica (or with the HPA on) the chart:
