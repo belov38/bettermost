@@ -7,6 +7,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ProcessLedger } from "../src/core/processLedger.js";
 import { CodexDriver } from "../src/drivers/codex/codexDriver.js";
 import { buildCodexChildEnv, parseLaunchArgs } from "../src/drivers/codex/env.js";
+import { stripTerminalEscapes } from "../src/drivers/codex/errorClassification.js";
+import {
+  accumulateCodexTurnTokenUsage,
+  completeCodexTurnTokenUsage,
+  makeCodexTurnTokenUsageState,
+} from "../src/drivers/codex/turnTokenUsage.js";
 import type { RunnerEventPayload } from "../src/protocol/types.js";
 
 const MOCK_CODEX_SCRIPT = fileURLToPath(
@@ -726,5 +732,513 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
         .join(""),
     );
     expect(echo3.mcp_servers?.bettermost).toEqual({ enabled: false });
+  });
+
+  it("streams phase-less replies and keeps repeated untagged messages while deduplicating tagged final_answer retries", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.ensureSession();
+
+    // 1. Non-OpenAI phase-less replies: all stream and repeated text is kept
+    await driver.startTurn({
+      runId: "run_phaseless",
+      threadId: "th_phaseless",
+      model: "custom-model",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:PHASELESS_REPLIES]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_phaseless" && e.kind === "run.completed");
+
+    const phaselessStreamedIds = events
+      .filter((e) => e.run_id === "run_phaseless" && e.kind === "text.delta")
+      .map((e) => e.data.native_item_id);
+    const phaselessMessages = events
+      .filter((e) => e.run_id === "run_phaseless" && e.kind === "item.upsert" && e.data.kind === "text")
+      .map((e) => (e.data.payload as { text?: string }).text);
+
+    expect(phaselessStreamedIds).toEqual(["a", "b"]);
+    expect(phaselessMessages).toEqual([
+      "Checking the files",
+      "Here is the long answer",
+      "Checking the files",
+    ]);
+
+    // 2. Tagged phase: "final_answer" duplicate retry is dropped, distinct follow-up is kept
+    await driver.startTurn({
+      runId: "run_tagged_retry",
+      threadId: "th_tagged_retry",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:FINAL_ANSWER_RETRY_DEDUP]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_tagged_retry" && e.kind === "run.completed");
+
+    const retryDeltas = events
+      .filter((e) => e.run_id === "run_tagged_retry" && e.kind === "text.delta")
+      .map((e) => ({ id: e.data.native_item_id, delta: e.data.delta }));
+    const retryItems = events
+      .filter(
+        (e) => e.run_id === "run_tagged_retry" && e.kind === "item.upsert" && e.data.kind === "text",
+      )
+      .map((e) => ({
+        id: e.data.native_item_id,
+        text: (e.data.payload as { text?: string }).text,
+      }));
+
+    expect(retryDeltas).toEqual([
+      { id: "f1", delta: "Done." },
+      { id: "f3", delta: "Updated." },
+    ]);
+    expect(retryItems).toEqual([
+      { id: "f1", text: "Done." },
+      { id: "f3", text: "Updated." },
+    ]);
+  });
+
+  it("tracks steer receipts on Stop and carries unread steers into restarts without duplicating delivered or rejected steers", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      extraAllowedEnv: ["MOCK_CODEX_VERSION"],
+      baseEnv: {
+        ...process.env,
+        MOCK_CODEX_VERSION: "0.170.0",
+      },
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.ensureSession();
+
+    // 1. Steer acknowledged by userMessage BEFORE Stop is NOT unread and NOT carried forward
+    const recStart = await driver.startTurn({
+      runId: "run_steer_rec",
+      threadId: "th_steer_rec",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:STEER_RECEIPTS_RECORDED]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_steer_rec" && e.kind === "run.started");
+    await driver.steerTurn({
+      runId: "run_steer_rec",
+      threadId: "th_steer_rec",
+      message: "Already delivered steer",
+    });
+    await driver.interruptTurn({ runId: "run_steer_rec", threadId: "th_steer_rec" });
+    const recInterrupted = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_steer_rec" && e.kind === "run.interrupted",
+    );
+    expect(recInterrupted.data.unread_steers).toBeUndefined();
+
+    await driver.startTurn({
+      runId: "run_steer_rec_next",
+      threadId: "th_steer_rec",
+      nativeThreadId: recStart.nativeThreadId,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_WITH_RECEIPT] Fresh follow-up",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_steer_rec_next" && e.kind === "run.completed");
+    const recNextText = events
+      .filter((e) => e.run_id === "run_steer_rec_next" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(recNextText).not.toContain("Already delivered steer");
+    expect(recNextText).toContain("Fresh follow-up");
+
+    // 2. Steer NOT recorded before Stop is reported as unread and carried into next turn once
+    const unreadStart = await driver.startTurn({
+      runId: "run_steer_unread",
+      threadId: "th_steer_unread",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:STEER_RECEIPTS_UNREAD]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_steer_unread" && e.kind === "run.started");
+    await driver.steerTurn({
+      runId: "run_steer_unread",
+      threadId: "th_steer_unread",
+      message: "Dropped by Stop",
+    });
+    await driver.interruptTurn({ runId: "run_steer_unread", threadId: "th_steer_unread" });
+    const unreadInterrupted = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_steer_unread" && e.kind === "run.interrupted",
+    );
+    expect(unreadInterrupted.data.unread_steers).toEqual([
+      expect.objectContaining({ message: "Dropped by Stop" }),
+    ]);
+
+    await driver.startTurn({
+      runId: "run_steer_carry",
+      threadId: "th_steer_unread",
+      nativeThreadId: unreadStart.nativeThreadId,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_WITH_RECEIPT] Next turn",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_steer_carry" && e.kind === "run.completed");
+    const carryText = events
+      .filter((e) => e.run_id === "run_steer_carry" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(carryText).toBe("PROMPT:Dropped by Stop\n\n[SCENARIO:ECHO_WITH_RECEIPT] Next turn");
+
+    // Confirmed by userMessage receipt -> Turn 3 does NOT carry it again
+    await driver.startTurn({
+      runId: "run_steer_after_confirm",
+      threadId: "th_steer_unread",
+      nativeThreadId: unreadStart.nativeThreadId,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_WITH_RECEIPT] Third turn",
+    });
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_steer_after_confirm" && e.kind === "run.completed",
+    );
+    const thirdText = events
+      .filter((e) => e.run_id === "run_steer_after_confirm" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(thirdText).toBe("PROMPT:[SCENARIO:ECHO_WITH_RECEIPT] Third turn");
+
+    // 3. Rejected turn/steer RPC is NOT tracked as unread
+    await driver.startTurn({
+      runId: "run_steer_rej",
+      threadId: "th_steer_rej",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:STEER_RECEIPTS_REJECT]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_steer_rej" && e.kind === "run.started");
+    await expect(
+      driver.steerTurn({
+        runId: "run_steer_rej",
+        threadId: "th_steer_rej",
+        message: "Rejected steer",
+      }),
+    ).rejects.toThrow(/Steer rejected/);
+    await driver.interruptTurn({ runId: "run_steer_rej", threadId: "th_steer_rej" });
+    const rejInterrupted = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_steer_rej" && e.kind === "run.interrupted",
+    );
+    expect(rejInterrupted.data.unread_steers).toBeUndefined();
+
+    // 4. Unread steer survives app-server crash and is carried into the restarted session
+    await driver.startTurn({
+      runId: "run_steer_crash",
+      threadId: "th_steer_crash",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:STEER_CRASH]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_steer_crash" && e.kind === "run.started");
+    await driver.steerTurn({
+      runId: "run_steer_crash",
+      threadId: "th_steer_crash",
+      message: "Carry across crash",
+    });
+    const crashFailed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_steer_crash" && e.kind === "run.failed",
+    );
+    expect(crashFailed.data.unread_steers).toEqual([
+      expect.objectContaining({ message: "Carry across crash" }),
+    ]);
+
+    await driver.startTurn({
+      runId: "run_steer_recovered",
+      threadId: "th_steer_crash",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_WITH_RECEIPT] After restart",
+    });
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_steer_recovered" && e.kind === "run.completed",
+    );
+    const recoveredText = events
+      .filter((e) => e.run_id === "run_steer_recovered" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(recoveredText).toBe("PROMPT:Carry across crash\n\n[SCENARIO:ECHO_WITH_RECEIPT] After restart");
+  });
+
+  it.each([
+    {
+      name: "account-unavailable",
+      rateLimitMode: "unavailable",
+      expectedCode: "provider_error",
+      expectedClass: "provider_error",
+      expectPrefix: true,
+    },
+    {
+      name: "expired-snapshot",
+      rateLimitMode: "unavailable",
+      expectedCode: "provider_error",
+      expectedClass: "provider_error",
+      expectPrefix: true,
+    },
+    {
+      name: "exhausted-account",
+      rateLimitMode: "exhausted",
+      expectedCode: "usage_limit",
+      expectedClass: "usage_limit",
+      expectedResetAt: "2033-05-19T07:20:00.000Z",
+      expectPrefix: false,
+    },
+    {
+      name: "quota-message",
+      rateLimitMode: "unavailable",
+      expectedCode: "usage_limit",
+      expectedClass: "usage_limit",
+      expectPrefix: false,
+    },
+    {
+      name: "retry-exhaustion",
+      rateLimitMode: "unavailable",
+      expectedCode: "usage_limit",
+      expectedClass: "usage_limit",
+      expectPrefix: false,
+    },
+  ])("classifies stalled 429 retry correctly ($name)", async (tc) => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      providerRetryTimeoutMs: 60,
+      extraAllowedEnv: ["MOCK_CODEX_RATE_LIMIT_MODE"],
+      baseEnv: {
+        ...process.env,
+        MOCK_CODEX_RATE_LIMIT_MODE: tc.rateLimitMode,
+      },
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.ensureSession();
+
+    await driver.startTurn({
+      runId: `run_429_${tc.name}`,
+      threadId: `th_429_${tc.name}`,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: `[SCENARIO:STALLED_429:${tc.name}]`,
+    });
+
+    const failed = await waitForEvent(
+      events,
+      (e) => e.run_id === `run_429_${tc.name}` && e.kind === "run.failed",
+    );
+    expect(failed.data.error_code).toBe(tc.expectedCode);
+    expect(failed.data.error_class).toBe(tc.expectedClass);
+    if (tc.expectPrefix) {
+      expect(String(failed.data.error_message)).toContain(
+        "The provider rate-limited the request and the retry timed out.",
+      );
+    }
+    if (tc.expectedResetAt) {
+      expect(failed.data.reset_at).toBe(tc.expectedResetAt);
+    }
+  });
+
+  it("prevents late token usage snapshots from double-counting and strips ANSI escapes from hook warnings", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.ensureSession();
+
+    // 1. Late previous-turn usage notification must not double-count current turn usage
+    await driver.startTurn({
+      runId: "run_usage_dedup",
+      threadId: "th_usage_dedup",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:LATE_USAGE_DEDUP]",
+    });
+    const usageDone = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_usage_dedup" && e.kind === "run.completed",
+    );
+    expect(usageDone.data.usage).toEqual({
+      input_tokens: 70,
+      cached_input_tokens: 35,
+      output_tokens: 9,
+      reasoning_tokens: 0,
+      total_tokens: 79,
+    });
+
+    // 2. Hook warning ANSI escapes are stripped
+    await driver.startTurn({
+      runId: "run_hook_ansi",
+      threadId: "th_hook_ansi",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:HOOK_WARNING_ANSI]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_hook_ansi" && e.kind === "run.completed");
+    const hookItem = events.find(
+      (e) => e.run_id === "run_hook_ansi" && e.kind === "item.upsert" && e.data.kind === "annotation",
+    );
+    expect(hookItem).toBeDefined();
+    expect((hookItem?.data.payload as { message?: string }).message).toBe(
+      "[catellect] main* +25 -1 ?3",
+    );
+    expect(String((hookItem?.data.payload as { message?: string }).message)).not.toContain("\u001b");
+  });
+
+  it("records and uses the model Codex resumed on after a model switch over an older thread/settings/updated", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.ensureSession();
+
+    // Turn 1 runs on gpt-6-luna (and emits thread/settings/updated for gpt-6-luna)
+    const started1 = await driver.startTurn({
+      runId: "run_model_1",
+      threadId: "th_model_switch",
+      model: "gpt-6-luna",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:MODEL_SETTINGS_UPDATE]",
+    });
+    const completed1 = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_model_1" && e.kind === "run.completed",
+    );
+    expect(completed1.data.model).toBe("gpt-6-luna");
+
+    // Turn 2 resumes the same thread with model switched to gpt-5.4 (no thread/settings/updated emitted)
+    await driver.startTurn({
+      runId: "run_model_2",
+      threadId: "th_model_switch",
+      nativeThreadId: started1.nativeThreadId,
+      model: "gpt-5.4",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_TURN_MODEL]",
+    });
+    const startedEv2 = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_model_2" && e.kind === "run.started",
+    );
+    const completed2 = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_model_2" && e.kind === "run.completed",
+    );
+    const text2 = events
+      .filter((e) => e.run_id === "run_model_2" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(startedEv2.data.model).toBe("gpt-5.4");
+    expect(completed2.data.model).toBe("gpt-5.4");
+    expect(text2).toBe("TURN_MODEL:gpt-5.4");
+
+    // Turn 3 resumes without passing model explicitly: uses the resumed thread model from thread/resume
+    await driver.startTurn({
+      runId: "run_model_3",
+      threadId: "th_model_switch",
+      nativeThreadId: started1.nativeThreadId,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_TURN_MODEL]",
+    });
+    const completed3 = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_model_3" && e.kind === "run.completed",
+    );
+    const text3 = events
+      .filter((e) => e.run_id === "run_model_3" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(completed3.data.model).toBe("gpt-5.4");
+    expect(text3).toBe("TURN_MODEL:gpt-5.4");
+  });
+});
+
+describe("Codex token usage & ANSI helpers", () => {
+  it("preserves prior turn usage when compaction resets cumulative counters mid-turn", () => {
+    const state = makeCodexTurnTokenUsageState();
+    state.activeTurnId = "turn_1";
+
+    accumulateCodexTurnTokenUsage(state, "turn_1", {
+      total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 5 },
+      last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, reasoningOutputTokens: 5 },
+    });
+    // Compaction resets cumulative counters below baseline -> falls back to `last` delta
+    accumulateCodexTurnTokenUsage(state, "turn_1", {
+      total: { inputTokens: 30, cachedInputTokens: 10, outputTokens: 8, reasoningOutputTokens: 2 },
+      last: { inputTokens: 30, cachedInputTokens: 10, outputTokens: 8, reasoningOutputTokens: 2 },
+    });
+
+    expect(completeCodexTurnTokenUsage(state, "turn_1")).toEqual({
+      input_tokens: 130,
+      cached_input_tokens: 50,
+      output_tokens: 28,
+      reasoning_tokens: 7,
+      total_tokens: 158,
+    });
+  });
+
+  it("strips CSI, OSC, and charset terminal escape sequences", () => {
+    expect(
+      stripTerminalEscapes(
+        "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b(B\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007",
+      ),
+    ).toBe("[catellect] link");
   });
 });
