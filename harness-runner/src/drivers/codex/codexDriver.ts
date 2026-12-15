@@ -462,6 +462,7 @@ export class CodexDriver implements HarnessDriver {
   private readonly pendingTurnByNativeThread = new Map<string, ActiveTurnContext>();
   private readonly pendingRequests = new Map<string, PendingServerRequest>();
   private readonly activeTitleHandles = new Set<TrackedProcessHandle>();
+  private readonly stoppingHandles = new Set<TrackedProcessHandle>();
   private readonly threadsWithMcp = new Map<string, string>();
   private readonly threadClosings = new Map<
     string,
@@ -1321,10 +1322,6 @@ export class CodexDriver implements HarnessDriver {
     };
   }
 
-  hasActiveTurns(): boolean {
-    return this.activeTurnsByRunId.size > 0;
-  }
-
   async prepareForUpdate(): Promise<void> {
     if (this.hasActiveTurns()) {
       return;
@@ -1333,10 +1330,22 @@ export class CodexDriver implements HarnessDriver {
     if (inflightStart) {
       await inflightStart.catch(() => {});
     }
+    if (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
     if (this.hasActiveTurns()) {
       return;
     }
     await this.stopAppServer();
+    // Confirm every captured Codex process group has exited before allowing binary replacement.
+    for (const handle of [...this.stoppingHandles]) {
+      if (await handle.isAlive()) {
+        throw new Error(
+          `Codex app-server process group ${handle.pgid} is still alive after stop; aborting update`,
+        );
+      }
+      this.stoppingHandles.delete(handle);
+    }
   }
 
   async refreshAfterAuthChange(): Promise<void> {
@@ -1352,6 +1361,27 @@ export class CodexDriver implements HarnessDriver {
     await this.stopAppServer();
   }
 
+  private trackHandleStop(handle: TrackedProcessHandle, timeoutMs: number): Promise<void> {
+    this.stoppingHandles.add(handle);
+    const prevStop = this.stopPromise;
+    const stopThisHandle = (async () => {
+      if (prevStop) {
+        await prevStop;
+      }
+      await handle.stop(timeoutMs).catch(() => {});
+      if (!(await handle.isAlive())) {
+        this.stoppingHandles.delete(handle);
+      }
+    })();
+    const tracked = stopThisHandle.finally(() => {
+      if (this.stopPromise === tracked) {
+        this.stopPromise = undefined;
+      }
+    });
+    this.stopPromise = tracked;
+    return tracked;
+  }
+
   private async stopAppServer(): Promise<void> {
     this.pendingAuthRefresh = false;
     const handle = this.processHandle;
@@ -1364,27 +1394,13 @@ export class CodexDriver implements HarnessDriver {
     this.tokenUsageByThread.clear();
     this.threadModelByNativeThreadId.clear();
 
-    const inflightStop = this.stopPromise;
     if (!handle) {
-      if (inflightStop) {
-        await inflightStop;
+      if (this.stopPromise) {
+        await this.stopPromise;
       }
       return;
     }
-
-    const stopThisHandle = (async () => {
-      if (inflightStop) {
-        await inflightStop;
-      }
-      await handle.stop(1_000).catch(() => {});
-    })();
-    const tracked = stopThisHandle.finally(() => {
-      if (this.stopPromise === tracked) {
-        this.stopPromise = undefined;
-      }
-    });
-    this.stopPromise = tracked;
-    await tracked;
+    await this.trackHandleStop(handle, 1_000);
   }
 
   private resolveCodexHomeDir(): string {
@@ -1538,7 +1554,7 @@ export class CodexDriver implements HarnessDriver {
     this.resolveAllThreadClosings();
     this.tokenUsageByThread.clear();
     this.threadModelByNativeThreadId.clear();
-    void exitedHandle.stop(500).catch(() => {});
+    void this.trackHandleStop(exitedHandle, 500);
 
     const orphanedTurns = [...this.activeTurnsByRunId.values()];
     for (const ctx of orphanedTurns) {

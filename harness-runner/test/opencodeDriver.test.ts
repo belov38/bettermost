@@ -3410,7 +3410,7 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       launchArgsPrefix: [MOCK_OPENCODE_SCRIPT],
       workspaceRoot: tmpDir,
       processLedger: ledger,
-      baseEnv: { ...process.env },
+      baseEnv: { ...process.env, OPENAI_API_KEY: "sk-test-opencode-prepare" },
     });
 
     await driver.ensureSession();

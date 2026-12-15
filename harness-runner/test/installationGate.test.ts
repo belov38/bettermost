@@ -304,6 +304,21 @@ describe("ProviderInstallationGate", () => {
     nowMs += 25_000;
     expect(await marker.isInstalling({ provider: "codex", location: "/opt/bin/codex" })).toBe(false);
     await releaseRemote();
+
+    // Remote-host execution lease uses its own 60s window (not the 20s installing-marker window).
+    const releaseRemoteExec = await remoteMarker.holdExecution!({
+      provider: "codex",
+      location: "/opt/bin/codex",
+    });
+    nowMs += 30_000;
+    expect(
+      await marker.hasActiveExecutions!({ provider: "codex", location: "/opt/bin/codex" }),
+    ).toBe(true);
+    nowMs += 35_000;
+    expect(
+      await marker.hasActiveExecutions!({ provider: "codex", location: "/opt/bin/codex" }),
+    ).toBe(false);
+    await releaseRemoteExec();
   });
 
   it("coordinates cross-process Dekker admission so sibling turns and installs never overlap", async () => {

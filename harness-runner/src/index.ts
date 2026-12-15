@@ -366,6 +366,19 @@ export async function startRunner(
       if (shuttingDown) {
         return;
       }
+      // Preserve the enabled 24h soak policy on restart: when auto-updates are enabled on the
+      // `latest` channel and a usable managed binary already exists, defer replacement to the
+      // scheduled coordinator instead of bypassing soak at startup. Keep immediate bootstrap
+      // when no usable executable exists, and preserve pinned startup reconciliation.
+      if (config.autoUpdateProviders && config.antigravityCliChannel === "latest") {
+        const [existingExe, existingVersion] = await Promise.all([
+          antigravityInstaller.currentExecutable(),
+          antigravityInstaller.currentVersion(),
+        ]);
+        if (existingExe && isSupportedAntigravityVersion(existingVersion)) {
+          return;
+        }
+      }
       // Defer startup install whenever local or sibling runners have active turns (preserving
       // startup install for pinned configurations, which do not run a scheduled updater).
       if (sessionManager.hasActiveTurns() || (await machineHasWork(lockDir))) {

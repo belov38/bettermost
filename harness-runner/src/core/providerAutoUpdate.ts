@@ -113,6 +113,106 @@ export function normalizeVersion(version: string | undefined | null): string | u
   return normalized.length > 0 ? normalized : undefined;
 }
 
+interface ParsedSemver {
+  readonly core: readonly [number, number, number];
+  readonly prerelease: ReadonlyArray<string>;
+}
+
+function parseSemverVersion(version: string): ParsedSemver | undefined {
+  const clean = normalizeVersion(version);
+  if (!clean) {
+    return undefined;
+  }
+  const withoutBuild = clean.split("+", 1)[0] ?? clean;
+  const dashIdx = withoutBuild.indexOf("-");
+  const corePart = dashIdx === -1 ? withoutBuild : withoutBuild.slice(0, dashIdx);
+  const prePart = dashIdx === -1 ? "" : withoutBuild.slice(dashIdx + 1);
+  const coreMatch = /^(\d+)\.(\d+)\.(\d+)$/u.exec(corePart);
+  if (!coreMatch) {
+    return undefined;
+  }
+  return {
+    core: [Number(coreMatch[1]), Number(coreMatch[2]), Number(coreMatch[3])],
+    prerelease: prePart.length > 0 ? prePart.split(".") : [],
+  };
+}
+
+/**
+ * Compares two version strings using SemVer ordering when both parse as SemVer.
+ * Returns >0 if `a > b`, <0 if `a < b`, 0 if equal.
+ */
+export function compareVersions(a: string, b: string): number {
+  const normA = normalizeVersion(a) ?? "";
+  const normB = normalizeVersion(b) ?? "";
+  if (normA === normB) {
+    return 0;
+  }
+  const pa = parseSemverVersion(normA);
+  const pb = parseSemverVersion(normB);
+  if (!pa || !pb) {
+    return normA.localeCompare(normB, undefined, { numeric: true });
+  }
+  for (let i = 0; i < 3; i += 1) {
+    if (pa.core[i]! !== pb.core[i]!) {
+      return pa.core[i]! - pb.core[i]!;
+    }
+  }
+  // SemVer 2.0.0: a release without prerelease identifiers has higher precedence than a prerelease.
+  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) {
+    return 0;
+  }
+  if (pa.prerelease.length === 0) {
+    return 1;
+  }
+  if (pb.prerelease.length === 0) {
+    return -1;
+  }
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const idA = pa.prerelease[i];
+    const idB = pb.prerelease[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+    const numA = /^\d+$/u.test(idA);
+    const numB = /^\d+$/u.test(idB);
+    if (numA && numB) {
+      return Number(idA) - Number(idB);
+    }
+    if (numA) return -1;
+    if (numB) return 1;
+    return idA < idB ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Returns true if `candidate` should be installed over `installed`:
+ * - When `installed` is absent (first installation), any valid `candidate` is eligible.
+ * - When `installed` is present, only a strictly newer `candidate` (`candidate > installed`)
+ *   is treated as an update (preventing downgrades when a dist-tag points to an older release).
+ */
+export function isNewerVersion(
+  installed: string | undefined | null,
+  candidate: string | undefined | null,
+): boolean {
+  const candNorm = normalizeVersion(candidate);
+  if (!candNorm) {
+    return false;
+  }
+  const instNorm = normalizeVersion(installed);
+  if (!instNorm) {
+    return true;
+  }
+  return compareVersions(candNorm, instNorm) > 0;
+}
+
+async function readSeenReleasesSnapshot(stateFilePath: string): Promise<SeenReleases> {
+  const map: SeenReleases = new Map();
+  await loadSeenReleases(stateFilePath, map);
+  return map;
+}
+
 async function persistSeenReleases(stateFilePath: string, seen: SeenReleases): Promise<void> {
   const dir = path.dirname(stateFilePath);
   await fs.mkdir(dir, { recursive: true });
@@ -341,16 +441,77 @@ export class ProviderAutoUpdateCoordinator {
     }
   }
 
-  private async saveStateIfConfigured(): Promise<void> {
+  private async readSharedReleaseEntry(
+    installationKey: string,
+  ): Promise<SeenReleaseEntry | undefined> {
     if (!this.stateFilePath) {
-      return;
+      return this.seen.get(installationKey);
     }
+    const fresh = await readSeenReleasesSnapshot(this.stateFilePath);
+    const entry = fresh.get(installationKey);
+    if (entry) {
+      this.seen.set(installationKey, entry);
+    } else {
+      this.seen.delete(installationKey);
+    }
+    return entry;
+  }
+
+  /**
+   * Serializes updates to the shared state file across sibling runners and merges only the target
+   * `installationKey` so sweeps for other installations cannot overwrite newer release records.
+   */
+  private async updateSeenEntry(
+    installationKey: string,
+    mutator: (current: SeenReleaseEntry | undefined) => SeenReleaseEntry | undefined,
+    signal?: AbortSignal,
+  ): Promise<SeenReleaseEntry | undefined> {
+    if (!this.stateFilePath) {
+      const next = mutator(this.seen.get(installationKey));
+      if (next) {
+        this.seen.set(installationKey, next);
+      } else {
+        this.seen.delete(installationKey);
+      }
+      return next;
+    }
+
+    const stateFilePath = this.stateFilePath;
+    const stateLockKey = `__auto_update_state__:${path.resolve(stateFilePath)}`;
     try {
-      await persistSeenReleases(this.stateFilePath, this.seen);
+      return await withMachineUpdateLock(
+        stateLockKey,
+        async () => {
+          const fresh = await readSeenReleasesSnapshot(stateFilePath);
+          const next = mutator(fresh.get(installationKey));
+          if (next) {
+            fresh.set(installationKey, next);
+            this.seen.set(installationKey, next);
+          } else {
+            fresh.delete(installationKey);
+            this.seen.delete(installationKey);
+          }
+          await persistSeenReleases(stateFilePath, fresh);
+          return next;
+        },
+        {
+          directory: this.lockDir,
+          signal,
+          now: this.now,
+          log: this.log,
+        },
+      );
     } catch (err) {
       this.log?.("warn", "Could not persist provider auto-update state", {
         error: err instanceof Error ? err.message : String(err),
       });
+      const fallback = mutator(this.seen.get(installationKey));
+      if (fallback) {
+        this.seen.set(installationKey, fallback);
+      } else {
+        this.seen.delete(installationKey);
+      }
+      return fallback;
     }
   }
 
@@ -405,18 +566,18 @@ export class ProviderAutoUpdateCoordinator {
 
       const installedNorm = normalizeVersion(check.installedVersion);
       const latestNorm = normalizeVersion(check.latestVersion);
-      const upToDate = Boolean(installedNorm && latestNorm && installedNorm === latestNorm);
+      const needsUpdate = Boolean(latestNorm && isNewerVersion(installedNorm, latestNorm));
 
-      if (!check.canUpdate || !latestNorm || upToDate) {
-        if (upToDate && this.seen.delete(check.installationKey)) {
-          await this.saveStateIfConfigured();
+      if (!check.canUpdate || !latestNorm || !needsUpdate) {
+        if (!needsUpdate && this.seen.has(check.installationKey)) {
+          await this.updateSeenEntry(check.installationKey, () => undefined, signal);
         }
         continue;
       }
 
       if (check.compatibility === "broken" || check.compatibility === "unsupported") {
-        if (this.seen.delete(check.installationKey)) {
-          await this.saveStateIfConfigured();
+        if (this.seen.has(check.installationKey)) {
+          await this.updateSeenEntry(check.installationKey, () => undefined, signal);
         }
         skipped.push(updater.driverKind);
         continue;
@@ -425,18 +586,23 @@ export class ProviderAutoUpdateCoordinator {
       // A newly observed release must remain the latest for `soakMs` (24h) before auto-installing.
       // Whenever the latest release changes or is pulled/re-published, its soak starts again.
       const nowMs = this.now();
-      let release = this.seen.get(check.installationKey);
+      let release = await this.readSharedReleaseEntry(check.installationKey);
       if (!release || normalizeVersion(release.version) !== latestNorm) {
-        release = {
-          version: check.latestVersion!,
-          installAt: nowMs + this.soakMs,
-          attempts: 0,
-        };
-        this.seen.set(check.installationKey, release);
-        await this.saveStateIfConfigured();
+        release = await this.updateSeenEntry(
+          check.installationKey,
+          (current) =>
+            current && normalizeVersion(current.version) === latestNorm
+              ? current
+              : {
+                  version: check.latestVersion!,
+                  installAt: nowMs + this.soakMs,
+                  attempts: 0,
+                },
+          signal,
+        );
       }
 
-      if (nowMs < release.installAt || release.attempts >= this.maxAttempts) {
+      if (!release || nowMs < release.installAt || release.attempts >= this.maxAttempts) {
         skipped.push(updater.driverKind);
         continue;
       }
@@ -451,7 +617,6 @@ export class ProviderAutoUpdateCoordinator {
       };
       const lockKey = updater.lockKey ?? `${updater.driverKind}:${locatedInstallation.location}`;
 
-      let attemptRan = false;
       let attemptSucceeded = false;
 
       const canStart = async (candidateVersion: string | null): Promise<boolean> => {
@@ -459,13 +624,16 @@ export class ProviderAutoUpdateCoordinator {
           const candidateNorm = normalizeVersion(candidateVersion);
           if (candidateNorm !== latestNorm) {
             // Latest changed while waiting for lock/drain: restart soak for the newer release.
-            if (candidateNorm) {
-              this.seen.set(check.installationKey, {
-                version: candidateVersion,
-                installAt: this.now() + this.soakMs,
-                attempts: 0,
-              });
-              await this.saveStateIfConfigured();
+            if (candidateNorm && isNewerVersion(installedNorm, candidateNorm)) {
+              await this.updateSeenEntry(
+                check.installationKey,
+                () => ({
+                  version: candidateVersion,
+                  installAt: this.now() + this.soakMs,
+                  attempts: 0,
+                }),
+                signal,
+              );
             }
             return false;
           }
@@ -476,31 +644,84 @@ export class ProviderAutoUpdateCoordinator {
       try {
         const result = await withMachineUpdateLock(
           lockKey,
-          (lockSignal) =>
-            this.installationGate.update(
-              [updater.driverKind],
-              async () => {
-                // Re-check eligibility AFTER holding the installing marker: any sibling turn that
-                // already passed admission published its exec/work lease before our marker check,
-                // so `canStart` observes it here and defers immediately without disrupting it.
-                if (!(await canStart(check.latestVersion!))) {
-                  return { status: "skipped" as const };
-                }
-                await this.prepareForUpdate?.(updater.driverKind);
-                attemptRan = true;
-                return updater.install(check.latestVersion!, {
+          async (lockSignal) => {
+            // Reload the authoritative release record under the machine lock so sibling runners
+            // cannot bypass the shared retry budget or overwrite newer attempt counts.
+            const lockedRelease = await this.readSharedReleaseEntry(check.installationKey);
+            const lockedNow = this.now();
+            if (
+              !lockedRelease ||
+              normalizeVersion(lockedRelease.version) !== latestNorm ||
+              lockedNow < lockedRelease.installAt ||
+              lockedRelease.attempts >= this.maxAttempts
+            ) {
+              return { status: "skipped" as const };
+            }
+
+            let installStarted = false;
+            let installOutcome: ProviderUpdaterInstallResult | undefined;
+            let installError: unknown;
+            try {
+              installOutcome = await this.installationGate.update(
+                [updater.driverKind],
+                async () => {
+                  // Re-check eligibility AFTER holding the installing marker: any sibling turn that
+                  // already passed admission published its exec/work lease before our marker check,
+                  // so `canStart` observes it here and defers immediately without disrupting it.
+                  if (!(await canStart(check.latestVersion!))) {
+                    return { status: "skipped" as const };
+                  }
+                  await this.prepareForUpdate?.(updater.driverKind);
+                  // Charge retry budget only once actual installation begins (never on lock or
+                  // preparation failures).
+                  installStarted = true;
+                  return updater.install(check.latestVersion!, {
+                    signal: lockSignal,
+                    expectedInstallationKey: check.installationKey,
+                    ...(check.location ? { expectedLocation: check.location } : {}),
+                    canStart,
+                  });
+                },
+                {
+                  installation: locatedInstallation,
                   signal: lockSignal,
-                  expectedInstallationKey: check.installationKey,
-                  ...(check.location ? { expectedLocation: check.location } : {}),
-                  canStart,
-                });
-              },
-              {
-                installation: locatedInstallation,
-                signal: lockSignal,
-                waitForSiblingExecutions: false,
-              },
-            ),
+                  waitForSiblingExecutions: false,
+                },
+              );
+            } catch (err) {
+              installError = err;
+            }
+
+            // Persist the authorized attempt while still holding the machine lock so sibling
+            // contenders observe the updated count immediately on lock handoff.
+            const shouldRecordAttempt =
+              installStarted &&
+              (installError !== undefined
+                ? !this.stopped && !signal.aborted
+                : installOutcome?.status === "installed");
+            if (shouldRecordAttempt) {
+              await this.updateSeenEntry(
+                check.installationKey,
+                (current) => {
+                  const base =
+                    current && normalizeVersion(current.version) === latestNorm
+                      ? current
+                      : lockedRelease;
+                  return {
+                    version: base.version,
+                    attempts: base.attempts + 1,
+                    installAt: this.now() + this.soakMs,
+                  };
+                },
+                signal,
+              );
+            }
+
+            if (installError !== undefined) {
+              throw installError;
+            }
+            return installOutcome ?? { status: "skipped" as const };
+          },
           {
             directory: this.lockDir,
             signal,
@@ -510,7 +731,6 @@ export class ProviderAutoUpdateCoordinator {
         );
 
         if (result.status === "skipped") {
-          attemptRan = false;
           skipped.push(updater.driverKind);
         } else {
           attemptSucceeded = true;
@@ -519,19 +739,12 @@ export class ProviderAutoUpdateCoordinator {
         if (this.stopped || signal.aborted) {
           break;
         }
-        attemptRan = true;
         failed.push(updater.driverKind);
         this.log?.("warn", "Provider auto-update installation failed", {
           driverKind: updater.driverKind,
           targetVersion: check.latestVersion,
           error: err instanceof Error ? err.message : String(err),
         });
-      }
-
-      if (attemptRan) {
-        release.attempts += 1;
-        release.installAt = this.now() + this.soakMs;
-        await this.saveStateIfConfigured();
       }
 
       if (attemptSucceeded) {
@@ -629,6 +842,10 @@ export function createAntigravityUpdater(options: AntigravityUpdaterOptions): Pr
       if (normalizeVersion(freshAsset.version) !== normalizeVersion(targetVersion)) {
         return { status: "skipped" };
       }
+      const currentInstalled = await options.installer.currentVersion();
+      if (!isNewerVersion(currentInstalled, freshAsset.version)) {
+        return { status: "skipped", message: "Installed Antigravity version is already current or newer" };
+      }
       await options.installer.ensure(freshAsset, ctx.signal);
       return { status: "installed" };
     },
@@ -687,9 +904,51 @@ export function resolveExecutableOnPath(
   return undefined;
 }
 
+function packageOwnsExecutable(pkgDir: string, resolvedExecutable: string): boolean {
+  const pkgJsonPath = path.join(pkgDir, "package.json");
+  let parsed: { bin?: unknown };
+  try {
+    parsed = JSON.parse(fsSync.readFileSync(pkgJsonPath, "utf8")) as { bin?: unknown };
+  } catch {
+    return false;
+  }
+  const binTargets: string[] = [];
+  if (typeof parsed.bin === "string" && parsed.bin.trim().length > 0) {
+    binTargets.push(parsed.bin.trim());
+  } else if (parsed.bin && typeof parsed.bin === "object" && !Array.isArray(parsed.bin)) {
+    for (const val of Object.values(parsed.bin as Record<string, unknown>)) {
+      if (typeof val === "string" && val.trim().length > 0) {
+        binTargets.push(val.trim());
+      }
+    }
+  }
+  if (binTargets.length === 0) {
+    return false;
+  }
+  let normalizedExe = path.resolve(resolvedExecutable);
+  try {
+    normalizedExe = fsSync.realpathSync(normalizedExe);
+  } catch {
+    // keep resolved path
+  }
+  for (const relTarget of binTargets) {
+    let candidate = path.resolve(pkgDir, relTarget);
+    try {
+      candidate = fsSync.realpathSync(candidate);
+    } catch {
+      // keep resolved path
+    }
+    if (candidate === normalizedExe) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Given a resolved executable path inside an npm prefix (e.g. `<prefix>/node_modules/<pkg>/...`
- * or `<prefix>/lib/node_modules/<pkg>/...`), returns the enclosing npm prefix directory if found.
+ * or `<prefix>/lib/node_modules/<pkg>/...`), returns the enclosing npm prefix directory ONLY if
+ * `<pkg>/package.json`'s declared `bin` entry resolves to `resolvedExecutable`.
  */
 export function inferNpmPrefix(
   resolvedExecutable: string,
@@ -698,7 +957,7 @@ export function inferNpmPrefix(
   const normalized = path.resolve(resolvedExecutable);
   const pkgSegments = packageName.split("/");
 
-  // Walk upwards looking for `<parent>/node_modules/<packageName>`
+  // Walk upwards looking for `<parent>/node_modules/<packageName>` whose `bin` owns the executable.
   let cursor = path.dirname(normalized);
   for (let depth = 0; depth < 12; depth += 1) {
     const parent = path.dirname(cursor);
@@ -706,7 +965,7 @@ export function inferNpmPrefix(
       break;
     }
     const pkgDir = path.join(cursor, "node_modules", ...pkgSegments);
-    if (fsSync.existsSync(path.join(pkgDir, "package.json"))) {
+    if (packageOwnsExecutable(pkgDir, normalized)) {
       // Distinguish `<prefix>/lib/node_modules/<pkg>` (npm -g prefix) from `<prefix>/node_modules/<pkg>` (npm --prefix)
       if (path.basename(cursor) === "lib") {
         return { prefix: path.dirname(cursor), globalStyle: true };
@@ -870,6 +1129,16 @@ export function createNpmCliUpdater(options: NpmCliUpdaterOptions): ProviderUpda
         return {
           status: "skipped",
           message: "CLI installation prefix changed while waiting to update",
+        };
+      }
+      // Repeat version comparison under the lock against the currently installed version.
+      const currentInstalled = options.getInstalledVersion
+        ? await options.getInstalledVersion(target.prefix)
+        : await readNpmPackageVersion(target.prefix, options.packageName, target.globalStyle);
+      if (!isNewerVersion(currentInstalled, cleanVersion)) {
+        return {
+          status: "skipped",
+          message: "Installed CLI version is already current or newer than target",
         };
       }
       if (!(await ctx.canStart(cleanVersion))) {

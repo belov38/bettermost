@@ -724,6 +724,41 @@ async function unlinkLockIfMatches(
   }
 
   try {
+    // Reject acquisition if any higher generation for the same lock instance is currently live
+    // (defends against any external removal of a stale lower generation while a higher one runs).
+    const entries = await fs.readdir(directory).catch(() => [] as string[]);
+    const identityPrefix = `${RECLAIM_GUARD_PREFIX}${lockGuardIdentity(expectedDev, expectedIno, expectedRaw)}.`;
+    for (const name of entries) {
+      if (!name.startsWith(identityPrefix) || name.endsWith(".tmp")) {
+        continue;
+      }
+      const suffix = name.slice(identityPrefix.length);
+      const otherGen = Number(suffix);
+      if (!Number.isInteger(otherGen) || otherGen <= Number(guardPath.slice(guardBase.length + 1))) {
+        continue;
+      }
+      const otherPath = path.join(directory, name);
+      try {
+        const otherStat = await fs.lstat(otherPath);
+        const otherRaw = await fs.readFile(otherPath, "utf8");
+        if (
+          isLockRecordLive(
+            otherRaw,
+            otherStat.mtimeMs,
+            RECLAIM_GUARD_STALE_MS,
+            nowFn(),
+            currentHostname,
+          )
+        ) {
+          return false;
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          return false;
+        }
+      }
+    }
+
     const cur = await fs.lstat(lockPath).catch(() => undefined);
     if (!cur || cur.dev !== expectedDev || cur.ino !== expectedIno) {
       return false;
@@ -749,19 +784,51 @@ async function pruneStaleReclaimGuards(
   currentHostname: string,
 ): Promise<void> {
   const entries = await fs.readdir(directory).catch(() => [] as string[]);
+  // Group guards by lock-instance identity so we NEVER prune a stale lower generation while a
+  // higher generation for the same lock instance is still live (or unreadable).
+  const byIdentity = new Map<string, string[]>();
   for (const name of entries) {
     if (!name.startsWith(RECLAIM_GUARD_PREFIX) || name.endsWith(".tmp")) {
       continue;
     }
-    const fullPath = path.join(directory, name);
-    try {
-      const st = await fs.lstat(fullPath);
-      const raw = await fs.readFile(fullPath, "utf8");
-      if (!isLockRecordLive(raw, st.mtimeMs, RECLAIM_GUARD_STALE_MS, nowMs, currentHostname)) {
-        await fs.unlink(fullPath).catch(() => undefined);
+    const lastDot = name.lastIndexOf(".");
+    if (lastDot <= RECLAIM_GUARD_PREFIX.length) {
+      continue;
+    }
+    const identity = name.slice(RECLAIM_GUARD_PREFIX.length, lastDot);
+    let group = byIdentity.get(identity);
+    if (!group) {
+      group = [];
+      byIdentity.set(identity, group);
+    }
+    group.push(name);
+  }
+
+  for (const group of byIdentity.values()) {
+    const staleFiles: string[] = [];
+    let anyLiveOrUnknown = false;
+    for (const name of group) {
+      const fullPath = path.join(directory, name);
+      try {
+        const st = await fs.lstat(fullPath);
+        const raw = await fs.readFile(fullPath, "utf8");
+        if (isLockRecordLive(raw, st.mtimeMs, RECLAIM_GUARD_STALE_MS, nowMs, currentHostname)) {
+          anyLiveOrUnknown = true;
+          break;
+        }
+        staleFiles.push(fullPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          anyLiveOrUnknown = true;
+          break;
+        }
       }
-    } catch {
-      // ignore transient races
+    }
+    if (anyLiveOrUnknown) {
+      continue;
+    }
+    for (const fullPath of staleFiles) {
+      await fs.unlink(fullPath).catch(() => undefined);
     }
   }
 }
@@ -928,12 +995,13 @@ export function createFileInstallingMarker(
 
   const isLiveFile = async (
     filePath: string,
+    liveWindowMs: number,
     recordMatch?: (record: LockRecord) => boolean,
   ): Promise<boolean> => {
     try {
       const st = await fs.lstat(filePath);
       const raw = await fs.readFile(filePath, "utf8");
-      if (!isLockRecordLive(raw, st.mtimeMs, staleMs, nowFn(), currentHostname)) {
+      if (!isLockRecordLive(raw, st.mtimeMs, liveWindowMs, nowFn(), currentHostname)) {
         return false;
       }
       if (!recordMatch) {
@@ -941,15 +1009,21 @@ export function createFileInstallingMarker(
       }
       const parsed = parseLockRecord(raw);
       return parsed !== undefined && recordMatch(parsed);
-    } catch {
-      return false;
+    } catch (err) {
+      // Only ENOENT confirms absence; other read errors (EIO, EACCES, etc.) leave ownership unknown.
+      return (err as NodeJS.ErrnoException).code !== "ENOENT";
     }
   };
 
   return {
     isInstalling: async (installation: Installation): Promise<boolean> => {
-      // A marker directory that does not exist means no install is running.
-      const entries = await fs.readdir(directory).catch(() => [] as string[]);
+      let entries: string[];
+      try {
+        entries = await fs.readdir(directory);
+      } catch (err) {
+        // Missing directory means no install is running; other errors conservatively fail safe.
+        return (err as NodeJS.ErrnoException).code !== "ENOENT";
+      }
       const prefix =
         installation.location !== null
           ? locationPrefix({ provider: installation.provider, location: installation.location })
@@ -961,7 +1035,7 @@ export function createFileInstallingMarker(
         return false;
       }
       const results = await Promise.all(
-        matching.map((name) => isLiveFile(path.join(directory, name))),
+        matching.map((name) => isLiveFile(path.join(directory, name), staleMs)),
       );
       return results.includes(true);
     },
@@ -1053,6 +1127,7 @@ export function createFileInstallingMarker(
         matching.map((name) =>
           isLiveFile(
             path.join(directory, name),
+            DEFAULT_WORK_LEASE_STALE_MS,
             (record) =>
               installation.location === null ||
               record.location === null ||

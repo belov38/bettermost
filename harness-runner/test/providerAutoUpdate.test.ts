@@ -475,7 +475,7 @@ describe("ProviderAutoUpdateCoordinator", () => {
     await fs.mkdir(binDir, { recursive: true });
     await fs.writeFile(
       path.join(pkgDir, "package.json"),
-      JSON.stringify({ name: "@openai/codex", version: "0.174.0" }),
+      JSON.stringify({ name: "@openai/codex", version: "0.174.0", bin: { codex: "bin/codex.js" } }),
     );
     await fs.writeFile(realEntry, "#!/usr/bin/env node\n", { mode: 0o755 });
     await fs.symlink(realEntry, binPath);
@@ -527,7 +527,7 @@ describe("ProviderAutoUpdateCoordinator", () => {
       await fs.mkdir(path.dirname(entry), { recursive: true });
       await fs.writeFile(
         path.join(pkgDir, "package.json"),
-        JSON.stringify({ name: "@openai/codex", version: "0.174.0" }),
+        JSON.stringify({ name: "@openai/codex", version: "0.174.0", bin: { codex: "bin/codex.js" } }),
       );
       await fs.writeFile(entry, "#!/usr/bin/env node\n", { mode: 0o755 });
       return entry;
@@ -614,5 +614,157 @@ describe("ProviderAutoUpdateCoordinator", () => {
     const s2 = await coordinator.sweep();
     expect(s2.updated).toEqual(["codex"]);
     expect(installed).toBe(true);
+  });
+
+  it("never downgrades when advertised latest version is older than installed version", async () => {
+    let nowMs = 70_000_000;
+    let installed = false;
+    const gate = new ProviderInstallationGate();
+    const coordinator = new ProviderAutoUpdateCoordinator({
+      enabled: true,
+      installationGate: gate,
+      updaters: [
+        makeFakeUpdater({
+          driverKind: "codex",
+          getInstalled: () => "2.0.0",
+          getLatest: () => "1.9.0",
+          onInstall: async () => {
+            installed = true;
+            return { status: "installed" };
+          },
+        }),
+      ],
+      hasActiveWork: () => false,
+      lockDir: path.join(tmpDir, "downgrade-locks"),
+      now: () => nowMs,
+    });
+
+    await coordinator.sweep();
+    nowMs += DAY_MS * 2;
+    await coordinator.sweep();
+    expect(installed).toBe(false);
+    expect(coordinator.getSeenReleases().size).toBe(0);
+  });
+
+  it("does not charge prepareForUpdate or lock acquisition failures against the install retry budget", async () => {
+    let nowMs = 80_000_000;
+    let prepFails = true;
+    let installCount = 0;
+    const gate = new ProviderInstallationGate();
+    const seen: SeenReleases = new Map([
+      ["codex:/opt/bin/codex", { version: "2.0.0", installAt: nowMs, attempts: 0 }],
+    ]);
+
+    const coordinator = new ProviderAutoUpdateCoordinator({
+      enabled: true,
+      installationGate: gate,
+      seen,
+      updaters: [
+        makeFakeUpdater({
+          driverKind: "codex",
+          getInstalled: () => "1.0.0",
+          getLatest: () => "2.0.0",
+          onInstall: async () => {
+            installCount += 1;
+            return { status: "installed" };
+          },
+        }),
+      ],
+      hasActiveWork: () => false,
+      prepareForUpdate: async () => {
+        if (prepFails) {
+          throw new Error("process group still alive");
+        }
+      },
+      lockDir: path.join(tmpDir, "prep-fail-locks"),
+      now: () => nowMs,
+    });
+
+    // Three consecutive prepareForUpdate failures must NOT exhaust the 2-attempt install budget.
+    for (let i = 0; i < 3; i += 1) {
+      const res = await coordinator.sweep();
+      expect(res.failed).toEqual(["codex"]);
+      expect(seen.get("codex:/opt/bin/codex")?.attempts).toBe(0);
+    }
+
+    // Once prepareForUpdate succeeds, installation runs immediately.
+    prepFails = false;
+    const ok = await coordinator.sweep();
+    expect(ok.updated).toEqual(["codex"]);
+    expect(installCount).toBe(1);
+    expect(seen.get("codex:/opt/bin/codex")?.attempts).toBe(1);
+  });
+
+  it("reloads shared state file under lock so a second runner cannot exceed MAX_UPDATE_ATTEMPTS", async () => {
+    let nowMs = 90_000_000;
+    const lockDir = path.join(tmpDir, "shared-budget-locks");
+    const stateFilePath = path.join(tmpDir, "shared-state.json");
+    const gate = new ProviderInstallationGate();
+    let installCalls = 0;
+
+    const makeRunner = () =>
+      new ProviderAutoUpdateCoordinator({
+        enabled: true,
+        installationGate: gate,
+        updaters: [
+          makeFakeUpdater({
+            driverKind: "codex",
+            getInstalled: () => "1.0.0",
+            getLatest: () => "2.0.0",
+            onInstall: async () => {
+              installCalls += 1;
+              throw new Error("installer failed");
+            },
+          }),
+        ],
+        hasActiveWork: () => false,
+        lockDir,
+        stateFilePath,
+        now: () => nowMs,
+      });
+
+    const runnerA = makeRunner();
+    const runnerB = makeRunner();
+
+    // Both runners observe 2.0.0 initially (attempts = 0).
+    await runnerA.sweep();
+    await runnerB.sweep();
+
+    // Runner A exhausts both retry attempts across 2 days.
+    nowMs += DAY_MS;
+    await runnerA.sweep();
+    nowMs += DAY_MS;
+    await runnerA.sweep();
+    expect(installCalls).toBe(2);
+
+    // Runner B (which cached attempts=0 in memory earlier) must reload the shared budget under
+    // lock and skip instead of running a 3rd attempt.
+    nowMs += DAY_MS;
+    const resB = await runnerB.sweep();
+    expect(installCalls).toBe(2);
+    expect(resB.skipped).toEqual(["codex"]);
+  });
+
+  it("rejects standalone executables whose ancestor happens to contain node_modules/<pkg>", async () => {
+    const workDir = path.join(tmpDir, "work");
+    const standaloneBin = path.join(workDir, "bin", "codex");
+    const depPkgDir = path.join(workDir, "node_modules", "@openai", "codex");
+    const depEntry = path.join(depPkgDir, "bin", "codex.js");
+
+    await fs.mkdir(path.dirname(standaloneBin), { recursive: true });
+    await fs.mkdir(path.dirname(depEntry), { recursive: true });
+    await fs.writeFile(standaloneBin, "#!/bin/sh\n", { mode: 0o755 });
+    await fs.writeFile(depEntry, "#!/usr/bin/env node\n", { mode: 0o755 });
+    await fs.writeFile(
+      path.join(depPkgDir, "package.json"),
+      JSON.stringify({ name: "@openai/codex", version: "0.174.0", bin: { codex: "bin/codex.js" } }),
+    );
+
+    const updater = createNpmCliUpdater({
+      driverKind: "codex",
+      packageName: "@openai/codex",
+      binaryPath: standaloneBin,
+    });
+    expect((await updater.checkLatest()).canUpdate).toBe(false);
   });
 });
