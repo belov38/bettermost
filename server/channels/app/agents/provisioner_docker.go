@@ -474,6 +474,10 @@ func (p *DockerProvisioner) RotateRunnerTokenIfCurrent(
 	if err != nil {
 		return false, fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
+	// Before the old container is stopped and removed: a failed pull must leave it in place.
+	if err := p.ensureRunnerImage(ctx); err != nil {
+		return false, err
+	}
 	_, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 	wasRunning := existing.State.Running
 

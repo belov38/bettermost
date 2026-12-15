@@ -945,3 +945,24 @@ func TestDockerProvisioner_CreatePullsMissingImage(t *testing.T) {
 	assert.Empty(t, daemon.missingImages, "the runner image must have been pulled")
 	assert.Contains(t, daemon.calls, "GET /v1.43/images/ghcr.io/belov38/bettermost-runner:v0.3.2/json")
 }
+
+func TestDockerProvisioner_TokenRotationFailedPullKeepsOldContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+	daemon.mu.Lock()
+	daemon.missingImages = map[string]bool{"new": true}
+	daemon.pullError = "manifest unknown"
+	daemon.mu.Unlock()
+
+	rotated, err := prov.RotateRunnerToken(context.Background(), env, "tok-rotated-456")
+	require.ErrorContains(t, err, "pull runner image new: manifest unknown")
+	assert.False(t, rotated)
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	ctr := daemon.containers[name]
+	require.NotNil(t, ctr, "a failed pull must not remove the runner")
+	assert.Equal(t, "old", ctr.req.Image)
+	assert.True(t, ctr.running)
+	token, _ := parseDockerEnvVarsForContainer(ctr.req.Env, ctr.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+}
