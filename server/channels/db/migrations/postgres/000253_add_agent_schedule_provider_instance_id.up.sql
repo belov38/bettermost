@@ -1,0 +1,1 @@
+ALTER TABLE agentschedules ADD COLUMN IF NOT EXISTS providerinstanceid VARCHAR(26) NOT NULL DEFAULT '';

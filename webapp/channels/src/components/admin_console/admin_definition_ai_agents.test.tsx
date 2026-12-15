@@ -72,6 +72,7 @@ describe('AdminDefinition - AI Agents section', () => {
                 'HarnessSettings.EnableChannelMentions',
                 'HarnessSettings.DefaultDriver',
                 'HarnessSettings.AntigravityCliChannel',
+                'HarnessSettings.AutoUpdateProviders',
                 'HarnessSettings.DefaultRuntimeMode',
                 'HarnessSettings.MaxActiveRunsPerUser',
                 'HarnessSettings.DefaultIdleSuspendMinutes',
@@ -86,13 +87,19 @@ describe('AdminDefinition - AI Agents section', () => {
             expect(isDisabled({}, {'HarnessSettings.Enable': false}, undefined, false, undefined, undefined, true)).toBe(false);
             expect(isDisabled({}, {'HarnessSettings.Enable': false}, undefined, false, undefined, undefined, false)).toBe(true);
 
+            const autoUpdateSetting = schema.settings.find((s: AdminDefinitionSetting) => s.key === 'HarnessSettings.AutoUpdateProviders');
+            expect(autoUpdateSetting).toBeDefined();
+            const isAutoUpdateDisabled = autoUpdateSetting?.isDisabled as (...args: any[]) => boolean;
+            expect(isAutoUpdateDisabled({}, {'HarnessSettings.Enable': false}, undefined, false, undefined, undefined, true)).toBe(false);
+            expect(isAutoUpdateDisabled({}, {'HarnessSettings.Enable': false}, undefined, false, undefined, undefined, false)).toBe(true);
+
             const defaultDriverSetting = schema.settings.find((s: AdminDefinitionSetting) => s.key === 'HarnessSettings.DefaultDriver');
             expect(defaultDriverSetting).toBeDefined();
             let optionValues: string[] = [];
             if (defaultDriverSetting && 'options' in defaultDriverSetting && Array.isArray(defaultDriverSetting.options)) {
                 optionValues = defaultDriverSetting.options.map((opt) => opt.value);
             }
-            expect(optionValues).toEqual(expect.arrayContaining(['codex', 'claude', 'opencode', 'antigravity']));
+            expect(optionValues).toEqual(expect.arrayContaining(['codex', 'claude', 'opencode', 'antigravity', 'acp']));
         }
     });
 });

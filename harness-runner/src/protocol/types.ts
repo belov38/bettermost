@@ -1,4 +1,4 @@
-export type AgentDriverKind = "codex" | "claude" | "opencode" | "antigravity";
+export type AgentDriverKind = "codex" | "claude" | "opencode" | "antigravity" | "acp";
 
 export type AgentRuntimeMode =
   | "approval-required"
@@ -83,6 +83,7 @@ export interface ProviderCapabilities {
   readonly supports_reasoning: boolean;
   readonly supports_resume: boolean;
   readonly supports_attachments: boolean;
+  readonly supports_background_compaction?: boolean;
   readonly auth_required?: boolean;
   readonly auth_env?: Readonly<Record<string, string>>;
   readonly auth_methods?: ReadonlyArray<ProviderAuthMethod>;
@@ -206,7 +207,8 @@ export type RunnerEventKind =
   | "run.interrupted"
   | "run.failed"
   | "title.generated"
-  | "providers.probed";
+  | "providers.probed"
+  | "thread.compacted";
 
 export interface RunnerEventPayload {
   readonly kind: RunnerEventKind;
@@ -255,6 +257,7 @@ export interface TurnAttachment {
   readonly mime_type?: string;
   readonly size?: number;
   readonly path?: string;
+  readonly extracted_text_path?: string;
   readonly url?: string;
 }
 
@@ -276,6 +279,7 @@ export interface ServerStartTurnPayload {
   readonly thread_id: string;
   readonly driver_kind: AgentDriverKind;
   readonly provider_instance_id?: string;
+  readonly instance_key?: string;
   readonly native_thread_id?: string;
   readonly model?: string;
   readonly reasoning_effort?: string;
@@ -288,6 +292,7 @@ export interface ServerStartTurnPayload {
   readonly scoped_run_token?: string;
   readonly api_base_url?: string;
   readonly mcp_url?: string;
+  readonly background_compaction_enabled?: boolean;
 }
 
 export interface ServerSteerTurnPayload {
@@ -314,12 +319,14 @@ export interface ServerRespondRequestPayload {
 export interface ServerUnloadThreadPayload {
   readonly thread_id: string;
   readonly driver_kind: AgentDriverKind;
+  readonly instance_key?: string;
   readonly native_thread_id?: string;
 }
 
 export interface ServerGenerateTitlePayload {
   readonly thread_id: string;
   readonly driver_kind: AgentDriverKind;
+  readonly instance_key?: string;
   readonly model?: string;
   readonly prompt_excerpt: string;
   readonly response_excerpt: string;

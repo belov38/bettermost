@@ -1183,8 +1183,10 @@ export type HarnessSettings = {
     Enable?: boolean;
     AccessMode?: 'all' | 'allowlist';
     EnableChannelMentions?: boolean;
+    EnableBackgroundCompaction?: boolean;
     DefaultDriver?: 'codex' | 'claude' | 'opencode';
     AntigravityCliChannel?: 'pinned' | 'latest';
+    AutoUpdateProviders?: boolean;
     DefaultRuntimeMode?: 'approval-required' | 'auto-accept-edits' | 'auto' | 'full-access';
     MaxActiveRunsPerUser?: number;
     DefaultIdleSuspendMinutes?: number;

@@ -2,7 +2,14 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import {
+  parseAcpAgentsConfig,
+  type AcpRegistryAgentConfig,
+} from "./drivers/acpRegistry/config.js";
 import { resolveBundledClaudeBinary } from "./drivers/claude/env.js";
+
+export const DEFAULT_IDLE_SESSION_TTL_MS = 2 * 60 * 1000;
+export const DEFAULT_WARM_THREAD_TTL_MS = 8 * 60 * 1000;
 
 export interface RunnerConfig {
   readonly bettermostUrl: string;
@@ -22,11 +29,19 @@ export interface RunnerConfig {
   readonly opencodeStartTimeoutMs: number;
   readonly antigravityCliChannel: "pinned" | "latest";
   readonly antigravityBin?: string;
+  readonly acpAgents?: ReadonlyArray<AcpRegistryAgentConfig>;
+  readonly acpAgentsFile?: string;
+  readonly acpRegistryManifestPath?: string;
+  readonly acpAllowPackageRunners?: boolean;
+  readonly acpDiscoverPath?: boolean;
+  readonly autoUpdateProviders: boolean;
   readonly stateDir: string;
-  readonly idleTtlMs?: number;
+  readonly idleSessionTtlMs: number;
+  readonly warmThreadTtlMs: number;
   readonly deltaFlushMs: number;
   readonly heartbeatMs: number;
   readonly allowInsecureWs: boolean;
+  readonly backgroundCompactionEnabled: boolean;
 }
 
 export function expandHomePath(rawPath: string): string {
@@ -62,6 +77,24 @@ function isLoopbackHost(hostname: string): boolean {
     normalized === "::1" ||
     (net.isIPv4(normalized) && normalized.startsWith("127."))
   );
+}
+
+function parseNonNegativeInt(
+  env: NodeJS.ProcessEnv,
+  keys: ReadonlyArray<string>,
+): { readonly value: number; readonly key: string } | undefined {
+  for (const key of keys) {
+    const raw = env[key]?.trim();
+    if (!raw) {
+      continue;
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new Error(`${key} must be a non-negative integer, got "${raw}"`);
+    }
+    return { value: parsed, key };
+  }
+  return undefined;
 }
 
 function parsePositiveInt(
@@ -168,10 +201,36 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const antigravityCliChannel: "pinned" | "latest" = rawChannel;
   const rawAntigravityBin = readEnv(env, "ANTIGRAVITY_BIN");
   const antigravityBin = rawAntigravityBin ? expandHomePath(rawAntigravityBin) : undefined;
+  const autoUpdateProviders = parseBool(env, "BM_AUTO_UPDATE_PROVIDERS");
 
-  const idleTtlMs = parsePositiveInt(env, "HARNESS_IDLE_TTL_MS");
+  const rawAcpAgents = readEnv(env, "BM_ACP_AGENTS");
+  const acpAgents = rawAcpAgents ? parseAcpAgentsConfig(rawAcpAgents) : undefined;
+  const rawAcpAgentsFile = readEnv(env, "BM_ACP_AGENTS_FILE");
+  const acpAgentsFile = rawAcpAgentsFile
+    ? path.resolve(expandHomePath(rawAcpAgentsFile))
+    : undefined;
+  const rawAcpRegistryManifest = readEnv(env, "BM_ACP_REGISTRY_MANIFEST");
+  const acpRegistryManifestPath = rawAcpRegistryManifest
+    ? path.resolve(expandHomePath(rawAcpRegistryManifest))
+    : undefined;
+  const acpAllowPackageRunners = parseBool(env, "BM_ACP_ALLOW_PACKAGE_RUNNERS");
+  const acpDiscoverPath = parseBool(env, "BM_ACP_DISCOVER_PATH");
+
+  const explicitIdleSessionTtl = parseNonNegativeInt(env, [
+    "RUNNER_IDLE_SESSION_TTL_MS",
+    "HARNESS_IDLE_TTL_MS",
+  ]);
+  const idleSessionTtlMs = explicitIdleSessionTtl?.value ?? DEFAULT_IDLE_SESSION_TTL_MS;
+  const explicitWarmThreadTtl = parseNonNegativeInt(env, ["RUNNER_WARM_THREAD_TTL_MS"]);
+  const warmThreadTtlMs =
+    explicitWarmThreadTtl !== undefined
+      ? explicitWarmThreadTtl.value
+      : explicitIdleSessionTtl === undefined
+        ? DEFAULT_WARM_THREAD_TTL_MS
+        : 0;
   const deltaFlushMs = parsePositiveInt(env, "HARNESS_DELTA_FLUSH_MS", 60)!;
   const heartbeatMs = parsePositiveInt(env, "HARNESS_HEARTBEAT_MS", 25_000)!;
+  const backgroundCompactionEnabled = parseBool(env, "BM_BACKGROUND_COMPACTION_ENABLED");
 
   return {
     bettermostUrl,
@@ -191,10 +250,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     opencodeStartTimeoutMs,
     antigravityCliChannel,
     ...(antigravityBin ? { antigravityBin } : {}),
+    ...(acpAgents ? { acpAgents } : {}),
+    ...(acpAgentsFile ? { acpAgentsFile } : {}),
+    ...(acpRegistryManifestPath ? { acpRegistryManifestPath } : {}),
+    ...(acpAllowPackageRunners ? { acpAllowPackageRunners } : {}),
+    ...(acpDiscoverPath ? { acpDiscoverPath } : {}),
+    autoUpdateProviders,
     stateDir,
-    ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
+    idleSessionTtlMs,
+    warmThreadTtlMs,
     deltaFlushMs,
     heartbeatMs,
     allowInsecureWs,
+    backgroundCompactionEnabled,
   };
 }

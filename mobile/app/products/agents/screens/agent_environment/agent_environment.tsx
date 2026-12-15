@@ -87,6 +87,8 @@ function formatDriverLabel(driverKind?: string): string {
             return 'OpenCode';
         case 'antigravity':
             return 'Antigravity';
+        case 'acp':
+            return 'ACP';
         default:
             return driverKind || 'Agent';
     }

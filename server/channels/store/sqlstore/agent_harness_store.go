@@ -2811,8 +2811,9 @@ type agentScheduleRow struct {
 	LastRunAt       int64  `db:"lastrunat"`
 	LastRunId       string `db:"lastrunid"`
 	LastError       string `db:"lasterror"`
-	Driver          string `db:"driver"`
-	Model           string `db:"model"`
+	Driver             string `db:"driver"`
+	ProviderInstanceId string `db:"providerinstanceid"`
+	Model              string `db:"model"`
 	Cwd             string `db:"cwd"`
 	RuntimeMode     string `db:"runtimemode"`
 	Enabled         bool   `db:"enabled"`
@@ -2835,8 +2836,9 @@ func (r *agentScheduleRow) toModel() *model.AgentSchedule {
 		LastRunAt:       r.LastRunAt,
 		LastRunId:       r.LastRunId,
 		LastError:       r.LastError,
-		Driver:          model.AgentDriverKind(r.Driver),
-		Model:           r.Model,
+		Driver:             model.AgentDriverKind(r.Driver),
+		ProviderInstanceId: r.ProviderInstanceId,
+		Model:              r.Model,
 		Cwd:             r.Cwd,
 		RuntimeMode:     model.AgentRuntimeMode(r.RuntimeMode),
 		Enabled:         r.Enabled,
@@ -2862,6 +2864,7 @@ func (s *SqlAgentHarnessStore) scheduleSelectQuery() sq.SelectBuilder {
 			"lastrunid",
 			"lasterror",
 			"driver",
+			"providerinstanceid",
 			"model",
 			"cwd",
 			"runtimemode",
@@ -2888,13 +2891,13 @@ func (s *SqlAgentHarnessStore) SaveSchedule(rctx request.CTX, schedule *model.Ag
 		Columns(
 			"id", "userid", "botuserid", "channelid", "title", "prompt",
 			"cronexpr", "intervalseconds", "nextrunat", "lastrunat", "lastrunid", "lasterror",
-			"driver", "model", "cwd", "runtimemode", "enabled",
+			"driver", "providerinstanceid", "model", "cwd", "runtimemode", "enabled",
 			"createat", "updateat", "deleteat",
 		).
 		Values(
 			cp.Id, cp.UserId, cp.BotUserId, cp.ChannelId, cp.Title, cp.Prompt,
 			cp.CronExpr, cp.IntervalSeconds, cp.NextRunAt, cp.LastRunAt, cp.LastRunId, cp.LastError,
-			string(cp.Driver), cp.Model, cp.Cwd, string(cp.RuntimeMode), cp.Enabled,
+			string(cp.Driver), cp.ProviderInstanceId, cp.Model, cp.Cwd, string(cp.RuntimeMode), cp.Enabled,
 			cp.CreateAt, cp.UpdateAt, cp.DeleteAt,
 		)
 
@@ -2965,6 +2968,7 @@ func (s *SqlAgentHarnessStore) UpdateSchedule(rctx request.CTX, schedule *model.
 		Set("intervalseconds", cp.IntervalSeconds).
 		Set("nextrunat", cp.NextRunAt).
 		Set("driver", string(cp.Driver)).
+		Set("providerinstanceid", cp.ProviderInstanceId).
 		Set("model", cp.Model).
 		Set("cwd", cp.Cwd).
 		Set("runtimemode", string(cp.RuntimeMode)).

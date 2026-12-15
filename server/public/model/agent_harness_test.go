@@ -18,6 +18,7 @@ func TestAgentHarnessEnums(t *testing.T) {
 		assert.True(t, AgentDriverClaude.IsValid())
 		assert.True(t, AgentDriverOpenCode.IsValid())
 		assert.True(t, AgentDriverAntigravity.IsValid())
+		assert.True(t, AgentDriverACP.IsValid())
 		assert.False(t, AgentDriverKind("").IsValid())
 		assert.False(t, AgentDriverKind("unknown").IsValid())
 	})
@@ -291,6 +292,14 @@ func TestAgentProviderInstancePreSaveAndIsValid(t *testing.T) {
 		p := validInst()
 		p.DriverKind = AgentDriverAntigravity
 		p.Status = "installing"
+		require.Nil(t, p.IsValid())
+	})
+
+	t.Run("acp provider instance with registry instance key is valid", func(t *testing.T) {
+		p := validInst()
+		p.DriverKind = AgentDriverACP
+		p.InstanceKey = "github-copilot-cli"
+		p.DisplayName = "GitHub Copilot"
 		require.Nil(t, p.IsValid())
 	})
 

@@ -5,7 +5,7 @@ NOTICES:
 
 ## T3 Code
 
-This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ 7970cede136f, c267843e39ee).
+This product contains portions adapted from 'T3 Code' by T3 Tools (https://github.com/pingdotgg/t3code @ 7970cede136f and c267843e39ee, plus background compaction architecture from commits b06748386b, 62de746ee0, c9412447f0, add994eab1, f7188d9b74, 1bcee2d791, a30c17442b), including `packages/provider-acp` and `packages/provider-acp-registry`, isolated document text extraction (`documentTextWorker.ts`, `documentText.ts`), multimodal attachment media validation (`mediaAttachments.ts`), background context compaction, and provider usage limits.
 
 * HOMEPAGE:
   * https://github.com/pingdotgg/t3code

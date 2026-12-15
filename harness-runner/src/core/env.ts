@@ -1,3 +1,5 @@
+import * as path from "node:path";
+
 const BASE_ALLOWED_ENV_VARS = new Set<string>([
   "PATH",
   "HOME",
@@ -65,6 +67,96 @@ function isForbiddenEnvKey(key: string, extraForbidden?: ReadonlySet<string>): b
   return FORBIDDEN_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
+const FORBIDDEN_EXTRA_PATH_PREFIXES: ReadonlyArray<string> = [
+  "/workspace",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/var/run/secrets",
+  "/tmp",
+];
+
+function isSameOrChildPosixPath(candidate: string, base: string): boolean {
+  return candidate === base || candidate.startsWith(`${base}/`);
+}
+
+function isValidExtraPathEntry(entry: string, workspaceRoot?: string): boolean {
+  if (!entry || !entry.startsWith("/") || entry === "/") {
+    return false;
+  }
+  if (entry.split("/").includes("..")) {
+    return false;
+  }
+  if (path.posix.normalize(entry) !== entry) {
+    return false;
+  }
+  for (let i = 0; i < entry.length; i++) {
+    const code = entry.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+    const ch = entry[i];
+    if (
+      ch === "$" ||
+      ch === " " ||
+      ch === "\t" ||
+      ch === "'" ||
+      ch === '"' ||
+      ch === "`" ||
+      ch === ";" ||
+      ch === "&" ||
+      ch === "|"
+    ) {
+      return false;
+    }
+  }
+  for (const prefix of FORBIDDEN_EXTRA_PATH_PREFIXES) {
+    if (isSameOrChildPosixPath(entry, prefix)) {
+      return false;
+    }
+  }
+  if (workspaceRoot && workspaceRoot.startsWith("/")) {
+    const cleanWorkspace = path.posix.normalize(workspaceRoot);
+    if (cleanWorkspace !== "/" && isSameOrChildPosixPath(entry, cleanWorkspace)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function appendSanitizedExtraPath(
+  basePath: string | undefined,
+  rawExtraPath: string | undefined,
+  workspaceRoot?: string,
+): string | undefined {
+  const trimmed = rawExtraPath?.trim();
+  if (!trimmed) {
+    return basePath;
+  }
+
+  const baseEntries = basePath ? basePath.split(":").filter((p) => p.length > 0) : [];
+  const seen = new Set<string>(baseEntries);
+  const appended: string[] = [];
+
+  for (const seg of trimmed.split(":")) {
+    if (!isValidExtraPathEntry(seg, workspaceRoot)) {
+      continue;
+    }
+    if (seen.has(seg)) {
+      continue;
+    }
+    seen.add(seg);
+    appended.push(seg);
+  }
+
+  if (appended.length === 0) {
+    return basePath;
+  }
+  return baseEntries.length > 0
+    ? `${baseEntries.join(":")}:${appended.join(":")}`
+    : appended.join(":");
+}
+
 export function buildSanitizedChildEnv(
   options: SanitizedChildEnvOptions = {},
 ): NodeJS.ProcessEnv {
@@ -101,6 +193,15 @@ export function buildSanitizedChildEnv(
         out[key] = value;
       }
     }
+  }
+
+  const mergedPath = appendSanitizedExtraPath(
+    out.PATH,
+    source.BETTERMOST_EXTRA_PATH,
+    source.BETTERMOST_WORKSPACE_ROOT,
+  );
+  if (mergedPath !== undefined) {
+    out.PATH = mergedPath;
   }
 
   // Defense-in-depth: guarantee internal runner secrets are never present in child env

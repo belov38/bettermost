@@ -1937,13 +1937,19 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		}
 
 		emit(conn1, run1.Id, "codex-native-1", 1, EventRunStarted, RunStartedData{})
+		longPsqlOut := "LEADING_PSQL_NOISE\n" + strings.Repeat(" public | extra_row | table | postgres\n", 120) + "FINAL_SCHEMA_VERDICT: 6 harness tables"
+		psqlPayload, _ := json.Marshal(map[string]any{
+			"command":   `psql -c '\dt'`,
+			"exit_code": 0,
+			"output":    longPsqlOut,
+		})
 		emit(conn1, run1.Id, "codex-native-1", 2, EventItemUpsert, ItemUpsertData{
 			NativeItemID: "cmd_schema",
 			Ordinal:      1,
 			Kind:         model.AgentTurnItemKindCommand,
 			Status:       model.AgentTurnItemStatusCompleted,
 			Title:        "psql -c '\\dt'",
-			Payload:      json.RawMessage(`{"command":"psql -c '\\dt'","exit_code":0,"output":"huge stdout dump"}`),
+			Payload:      psqlPayload,
 		})
 		emit(conn1, run1.Id, "codex-native-1", 3, EventTextDelta, TextDeltaData{Delta: "Found 6 harness tables in schema."})
 		emit(conn1, run1.Id, "codex-native-1", 4, EventRunCompleted, RunCompletedData{})
@@ -1980,7 +1986,9 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		assert.Equal(t, "Analyze database schema", secondPayload.Handoff.RecentTurns[0].Content)
 		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "Found 6 harness tables in schema.")
 		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "psql")
-		assert.NotContains(t, secondPayload.Handoff.RecentTurns[1].Content, "huge stdout dump")
+		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "[truncated]\n")
+		assert.Contains(t, secondPayload.Handoff.RecentTurns[1].Content, "FINAL_SCHEMA_VERDICT: 6 harness tables")
+		assert.NotContains(t, secondPayload.Handoff.RecentTurns[1].Content, "LEADING_PSQL_NOISE")
 
 		// Complete turn 2 on Claude with new native thread ID.
 		emit(conn2, run2.Id, "claude-native-2", 1, EventRunStarted, RunStartedData{HandoffUsed: true, HandoffReason: HandoffReasonDriverSwitch})
@@ -2750,6 +2758,109 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		orch.mu.Unlock()
 		assert.Equal(t, uint64(0), syncedGen, "old codex run.started after driver switch must not advance threadResetGen")
 		assert.Equal(t, HandoffTriggerDriverSwitch, pendingReason, "old codex run.started must not consume claude driver_switch")
+	})
+
+	t.Run("dispatchRunToRunner applies target model context_window and attachment allowance to handoff budget", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		// Seed probed providers: codex (200k) and opencode local small model (8,192 tokens).
+		err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{
+			{
+				Id:            model.NewId(),
+				EnvironmentId: env.Id,
+				DriverKind:    model.AgentDriverCodex,
+				InstanceKey:   "codex",
+				DisplayName:   "Codex",
+				Enabled:       true,
+				Status:        "ready",
+				AuthStatus:    model.AgentAuthStatusAuthenticated,
+				Models: []model.AgentProviderModel{
+					{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", ContextWindow: 200000, IsDefault: true},
+				},
+			},
+			{
+				Id:            model.NewId(),
+				EnvironmentId: env.Id,
+				DriverKind:    model.AgentDriverOpenCode,
+				InstanceKey:   "opencode",
+				DisplayName:   "OpenCode",
+				Enabled:       true,
+				Status:        "ready",
+				AuthStatus:    model.AgentAuthStatusAuthenticated,
+				Models: []model.AgentProviderModel{
+					{ID: "local-8k", DisplayName: "Local 8K", ContextWindow: 8192, IsDefault: true},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			Model:         "gpt-5-codex",
+			InitialPrompt: "First turn: " + strings.Repeat("context ", 150),
+		})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+		// Complete run1 on codex with verbose output.
+		for seq, pair := range []struct {
+			kind RunnerEventKind
+			data any
+		}{
+			{EventRunStarted, RunStartedData{}},
+			{EventTextDelta, TextDeltaData{Delta: "Long codex response: " + strings.Repeat("analysis ", 250)}},
+			{EventRunCompleted, RunCompletedData{}},
+		} {
+			rawData, _ := json.Marshal(pair.data)
+			evtRaw, _ := json.Marshal(RunnerEventPayload{
+				Kind:           pair.kind,
+				ThreadID:       th.Id,
+				RunID:          run1.Id,
+				NativeThreadID: "codex-native-win",
+				Data:           rawData,
+			})
+			require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: int64(seq + 1), Payload: evtRaw}))
+		}
+		require.Eventually(t, func() bool {
+			r, rErr := st.GetRun(rctx, run1.Id)
+			return rErr == nil && r.Status == model.AgentRunStatusCompleted
+		}, 2*time.Second, 15*time.Millisecond)
+
+		// Switch to opencode local-8k model WITH an image attachment (8,192 tokens):
+		// window (8,192) - workReserve (4,096) - image (8,192) <= 0, so handoff must be suppressed cleanly (nil)!
+		imgID := model.NewId()
+		host.files[imgID] = &model.FileInfo{
+			Id:        imgID,
+			CreatorId: ownerID,
+			ChannelId: th.ChannelId,
+			Name:      "screenshot.png",
+			MimeType:  "image/png",
+			Size:      12345,
+		}
+		_, err = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+			Prompt:     "Inspect this screenshot",
+			DriverKind: model.AgentDriverOpenCode,
+			Model:      "local-8k",
+			FileIDs:    []string{imgID},
+		})
+		require.NoError(t, err)
+
+		cmd2 := waitForCmd(t, cmds, MsgServerStartTurn)
+		var p2 ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(cmd2.Payload, &p2))
+		assert.Equal(t, model.AgentDriverOpenCode, p2.DriverKind)
+		assert.Equal(t, "local-8k", p2.Model)
+		assert.Nil(t, p2.Handoff, "image attachment (8192) + workReserve (4096) exhausts 8192 model window so handoff must be omitted")
 	})
 }
 
@@ -4085,6 +4196,398 @@ func TestCrossPodFailoverRestoresResponseBaseline(t *testing.T) {
 	require.NotNil(t, foundPreTool)
 	assert.Equal(t, ToolCallStatusSuccess, foundPreTool.Status, "historical approved request must not overwrite completed tool status")
 	assert.Equal(t, "file-a.txt", foundPreTool.Result, "historical approved request must not wipe completed tool result")
+}
+
+func TestOrchestrator_ACPRegistryInstanceKeyRoutingAndInstanceSwitch(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	ws, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "github-copilot-cli",
+			DisplayName: "GitHub Copilot",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "gpt-5", DisplayName: "GPT-5", IsDefault: true}},
+		},
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "kimi-cli",
+			DisplayName: "Kimi Code",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "kimi-k2", DisplayName: "Kimi K2", IsDefault: true}},
+		},
+	})
+	defer ws.Close()
+
+	providers, err := st.ListProviderInstancesByEnv(rctx, env.Id)
+	require.NoError(t, err)
+	require.Len(t, providers, 2)
+
+	var copilotProv, kimiProv *model.AgentProviderInstance
+	for _, p := range providers {
+		switch p.InstanceKey {
+		case "github-copilot-cli":
+			copilotProv = p
+		case "kimi-cli":
+			kimiProv = p
+		}
+	}
+	require.NotNil(t, copilotProv)
+	require.NotNil(t, kimiProv)
+
+	th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverACP,
+		ProviderInstanceID: copilotProv.Id,
+		InitialPrompt:      "Hello Copilot",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, run1)
+
+	cmd1 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var start1 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd1.Payload, &start1))
+	assert.Equal(t, model.AgentDriverACP, start1.DriverKind)
+	assert.Equal(t, copilotProv.Id, start1.ProviderInstanceID)
+	assert.Equal(t, "github-copilot-cli", start1.InstanceKey)
+
+	// Record a native thread ID and complete run1 over the runner WS so we can switch to kimi-cli on the same thread.
+	doneRaw, err := json.Marshal(RunnerEventPayload{
+		Kind:           EventRunCompleted,
+		ThreadID:       th.Id,
+		RunID:          run1.Id,
+		NativeThreadID: "copilot-native-42",
+		Data:           json.RawMessage(`{"final_text":"Hi from Copilot"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(Envelope{
+		ID:      model.NewId(),
+		Type:    MsgRunnerEvent,
+		TS:      model.GetMillis(),
+		Seq:     1,
+		Payload: doneRaw,
+	}))
+
+	titleCmd := waitForCmd(t, cmds, MsgServerGenerateTitle)
+	var genTitle ServerGenerateTitlePayload
+	require.NoError(t, json.Unmarshal(titleCmd.Payload, &genTitle))
+	assert.Equal(t, model.AgentDriverACP, genTitle.DriverKind)
+	assert.Equal(t, "github-copilot-cli", genTitle.InstanceKey)
+
+	// Switching to a different ACP instance on the same driver_kind clears NativeThreadId.
+	updated, err := orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{
+		ProviderInstanceID: &kimiProv.Id,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, kimiProv.Id, updated.ProviderInstanceId)
+	assert.Empty(t, updated.NativeThreadId)
+
+	// Archiving sends ServerUnloadThreadPayload with the new instance_key.
+	_, err = orch.ArchiveThread(rctx, th.Id)
+	require.NoError(t, err)
+	unloadCmd := waitForCmd(t, cmds, MsgServerUnloadThread)
+	var unloadPayload ServerUnloadThreadPayload
+	require.NoError(t, json.Unmarshal(unloadCmd.Payload, &unloadPayload))
+	assert.Equal(t, model.AgentDriverACP, unloadPayload.DriverKind)
+	assert.Equal(t, "kimi-cli", unloadPayload.InstanceKey)
+}
+
+func TestOrchestrator_QueuedACPTurnPreservesOriginalInstanceKeyAndSchedulePreservesInstance(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	ws, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "github-copilot-cli",
+			DisplayName: "GitHub Copilot",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "gpt-5", DisplayName: "GPT-5", IsDefault: true}},
+		},
+		{
+			DriverKind:  model.AgentDriverACP,
+			InstanceKey: "kimi-cli",
+			DisplayName: "Kimi Code",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models:      []model.AgentProviderModel{{ID: "kimi-k2", DisplayName: "Kimi K2", IsDefault: true}},
+		},
+	})
+	defer ws.Close()
+
+	providers, err := st.ListProviderInstancesByEnv(rctx, env.Id)
+	require.NoError(t, err)
+	var copilotProv, kimiProv *model.AgentProviderInstance
+	for _, p := range providers {
+		if p.InstanceKey == "github-copilot-cli" {
+			copilotProv = p
+		} else if p.InstanceKey == "kimi-cli" {
+			kimiProv = p
+		}
+	}
+	require.NotNil(t, copilotProv)
+	require.NotNil(t, kimiProv)
+
+	// 1. Start active run1 on copilot, queue run2 on copilot, then switch thread to kimi before run1 completes.
+	th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverACP,
+		ProviderInstanceID: copilotProv.Id,
+		Model:              "gpt-5",
+		InitialPrompt:      "Run 1 on Copilot",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, run1)
+	_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+	run2, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Run 2 queued on Copilot"})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, run2.Status)
+
+	// Switch thread to kimi-cli while run2 is still queued.
+	_, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{
+		ProviderInstanceID: &kimiProv.Id,
+		Model:              new("kimi-k2"),
+	})
+	require.NoError(t, err)
+
+	// Complete run1 -> queue drains run2, which MUST still run on github-copilot-cli with gpt-5.
+	doneRaw, err := json.Marshal(RunnerEventPayload{
+		Kind:           EventRunCompleted,
+		ThreadID:       th.Id,
+		RunID:          run1.Id,
+		NativeThreadID: "copilot-sess-1",
+		Data:           json.RawMessage(`{"final_text":"Done 1"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(Envelope{
+		ID:      model.NewId(),
+		Type:    MsgRunnerEvent,
+		TS:      model.GetMillis(),
+		Seq:     1,
+		Payload: doneRaw,
+	}))
+
+	cmd2 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var start2 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd2.Payload, &start2))
+	assert.Equal(t, run2.Id, start2.RunID)
+	assert.Equal(t, copilotProv.Id, start2.ProviderInstanceID)
+	assert.Equal(t, "github-copilot-cli", start2.InstanceKey)
+	assert.Equal(t, "gpt-5", start2.Model)
+
+	// 2. Schedule created with ProviderInstanceID routes execution to the selected ACP instance.
+	sched, err := orch.CreateSchedule(rctx, ownerID, CreateScheduleRequest{
+		Title:              "Kimi Digest",
+		Prompt:             "Summarize daily notes",
+		CronExpr:           "0 9 * * *",
+		Driver:             model.AgentDriverACP,
+		ProviderInstanceID: kimiProv.Id,
+		Model:              "kimi-k2",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, kimiProv.Id, sched.ProviderInstanceId)
+
+	_, err = orch.ExecuteSchedule(rctx, sched)
+	require.NoError(t, err)
+	schedCmd := waitForCmd(t, cmds, MsgServerStartTurn)
+	var schedStart ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(schedCmd.Payload, &schedStart))
+	assert.Equal(t, model.AgentDriverACP, schedStart.DriverKind)
+	assert.Equal(t, kimiProv.Id, schedStart.ProviderInstanceID)
+	assert.Equal(t, "kimi-cli", schedStart.InstanceKey)
+	assert.Equal(t, "kimi-k2", schedStart.Model)
+}
+
+func TestBackgroundCompactionHandoffAndSettingPropagation(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	host.cfg.HarnessSettings.EnableBackgroundCompaction = new(true)
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 15 * time.Second,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userID := model.NewId()
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-bg-compact",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	th, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:    userID,
+		BotUserId:      model.NewId(),
+		EnvironmentId:  env.Id,
+		ChannelId:      model.NewId(),
+		RootPostId:     model.NewId(),
+		DriverKind:     model.AgentDriverClaude,
+		NativeThreadId: "claude-native-src",
+		Title:          "compaction-thread",
+	})
+	require.NoError(t, err)
+
+	// 1. thread.compacted swaps NativeThreadId cleanly in agentthreads when CAS matches,
+	// without setting a session_lost handoff.
+	compactedData, err := json.Marshal(ThreadCompactedData{
+		DriverKind:             model.AgentDriverClaude,
+		PreviousNativeThreadID: "claude-native-src",
+		AfterTokenCount:        11500,
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "claude-native-fork-1",
+		Data:           compactedData,
+	}, 0))
+
+	updated, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-native-fork-1", updated.NativeThreadId)
+
+	orch.mu.Lock()
+	_, hasPendingHandoff := orch.handoffReason[th.Id]
+	orch.mu.Unlock()
+	assert.False(t, hasPendingHandoff, "compacted fork swap must never trigger a false session_lost handoff")
+
+	// 2. Stale CAS (mismatched PreviousNativeThreadID) and wrong driver are safely ignored.
+	staleCASData, err := json.Marshal(ThreadCompactedData{
+		DriverKind:             model.AgentDriverClaude,
+		PreviousNativeThreadID: "claude-native-src", // already moved to claude-native-fork-1!
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "claude-native-stale-fork",
+		Data:           staleCASData,
+	}, 0))
+
+	wrongDriverData, err := json.Marshal(ThreadCompactedData{
+		DriverKind:             model.AgentDriverCodex,
+		PreviousNativeThreadID: "claude-native-fork-1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "codex-should-not-overwrite",
+		Data:           wrongDriverData,
+	}, 0))
+
+	stillCurrent, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-native-fork-1", stillCurrent.NativeThreadId)
+
+	// 3. Unauthorized environment is rejected.
+	require.Error(t, orch.onRunnerEvent(context.Background(), model.NewId(), &RunnerEventPayload{
+		Kind:           EventThreadCompacted,
+		ThreadID:       th.Id,
+		NativeThreadID: "claude-native-hijack",
+		Data:           compactedData,
+	}, 0))
+
+	// 4. Connected runner receives background_compaction_enabled=true on server.start_turn,
+	// and run.started with compacted=true updates NativeThreadId cleanly without session_lost.
+	ts := httptest.NewServer(http.HandlerFunc(orch.Gateway().ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:           env.Id,
+		RunnerVersion:           "0.1.0",
+		ProtocolVersion:         ProtocolVersion,
+		ActiveRunsAuthoritative: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-bg",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPayload,
+	}))
+	var helloAck Envelope
+	require.NoError(t, conn.ReadJSON(&helloAck))
+
+	startDone := make(chan *model.AgentRun, 1)
+	go func() {
+		r, sErr := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Continue after compaction"})
+		require.NoError(t, sErr)
+		startDone <- r
+	}()
+
+	var startCmd Envelope
+	for {
+		require.NoError(t, conn.ReadJSON(&startCmd))
+		if startCmd.Type == MsgServerStartTurn {
+			break
+		}
+	}
+	var startPayload ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(startCmd.Payload, &startPayload))
+	require.NotNil(t, startPayload.BackgroundCompactionEnabled)
+	assert.True(t, *startPayload.BackgroundCompactionEnabled)
+	assert.Equal(t, "claude-native-fork-1", startPayload.NativeThreadID)
+
+	startedRun := <-startDone
+	runStartData, err := json.Marshal(RunStartedData{
+		Compacted:                   true,
+		CompactedFromNativeThreadID: "claude-native-fork-1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind:           EventRunStarted,
+		ThreadID:       th.Id,
+		RunID:          startedRun.Id,
+		NativeThreadID: "claude-native-fork-2",
+		Data:           runStartData,
+	}, 1))
+
+	afterRunStart, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-native-fork-2", afterRunStart.NativeThreadId)
+
+	orch.mu.Lock()
+	_, hasHandoffAfterStart := orch.handoffReason[th.Id]
+	orch.mu.Unlock()
+	assert.False(t, hasHandoffAfterStart, "run.started with Compacted=true must not trigger session_lost")
 }
 
 func TestOrchestrator_ProviderUsageLimitsPersistAndScopeToOwner(t *testing.T) {

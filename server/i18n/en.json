@@ -17665,6 +17665,11 @@
     "description": "Validation error when an AI agent schedule prompt is empty or exceeds the maximum allowed length."
   },
   {
+    "id": "model.agent_schedule.is_valid.provider_instance_id.app_error",
+    "translation": "Invalid agent schedule provider instance ID.",
+    "description": "Validation error when an AI agent schedule references a malformed provider_instance_id."
+  },
+  {
     "id": "model.agent_schedule.is_valid.runtime_mode.app_error",
     "translation": "Invalid agent schedule runtime mode.",
     "description": "Validation error when an AI agent schedule specifies an unrecognized approval runtime mode."
@@ -18893,6 +18898,16 @@
     "id": "model.config.is_valid.harness.idle_suspend_minutes.app_error",
     "translation": "Default idle suspend duration must be at least 1 minute.",
     "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultIdleSuspendMinutes."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.extra_path.app_error",
+    "translation": "Kubernetes runner ExtraPATH must contain clean, colon-separated absolute paths outside /workspace.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.K8s.ExtraPATH."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.extra_read_only_mounts.app_error",
+    "translation": "Kubernetes runner ExtraReadOnlyMounts contains an invalid mount specification.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.K8s.ExtraReadOnlyMounts."
   },
   {
     "id": "model.config.is_valid.harness.k8s.namespace.app_error",

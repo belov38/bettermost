@@ -84,7 +84,7 @@ func (p *UnavailableDockerProvisioner) EnsureEnvironment(_ context.Context, _ *m
 	return p.err()
 }
 
-func (p *UnavailableDockerProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment) error {
+func (p *UnavailableDockerProvisioner) Wake(_ context.Context, _ *model.AgentEnvironment, _ ...WakeOption) error {
 	return p.err()
 }
 
@@ -121,22 +121,28 @@ type DockerProvisionerConfig struct {
 	RunnerWSEndpointURL string
 	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
 	AntigravityCliChannel string
-	Logger                mlog.LoggerIFace
+	// BackgroundCompactionEnabled is exported to the runner as BM_BACKGROUND_COMPACTION_ENABLED.
+	BackgroundCompactionEnabled bool
+	// AutoUpdateProviders enables opt-in 24h-soaked automatic CLI updates inside runners as BM_AUTO_UPDATE_PROVIDERS.
+	AutoUpdateProviders bool
+	Logger              mlog.LoggerIFace
 }
 
 // DockerProvisionerConfigFromModel builds a DockerProvisionerConfig from model.HarnessSettings and SiteURL.
 func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string, logger mlog.LoggerIFace) DockerProvisionerConfig {
 	cfg := DockerProvisionerConfig{
-		SocketPath:            defaultDockerSocketPath,
-		APIVersion:            defaultDockerAPIVersion,
-		RunnerImage:           defaultDockerRunnerImage,
-		CPULimit:              defaultDockerCPULimit,
-		MemoryLimit:           defaultDockerMemoryLimit,
-		PidsLimit:             defaultDockerPidsLimit,
-		RunnerServerURL:       strings.TrimSpace(siteURL),
-		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
-		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
-		Logger:                logger,
+		SocketPath:                  defaultDockerSocketPath,
+		APIVersion:                  defaultDockerAPIVersion,
+		RunnerImage:                 defaultDockerRunnerImage,
+		CPULimit:                    defaultDockerCPULimit,
+		MemoryLimit:                 defaultDockerMemoryLimit,
+		PidsLimit:                   defaultDockerPidsLimit,
+		RunnerServerURL:             strings.TrimSpace(siteURL),
+		RunnerWSEndpointURL:         strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
+		AntigravityCliChannel:       effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		BackgroundCompactionEnabled: model.SafeDereference(harness.EnableBackgroundCompaction),
+		AutoUpdateProviders:         model.SafeDereference(harness.AutoUpdateProviders),
+		Logger:                      logger,
 	}
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerSocketPath)); v != "" {
 		cfg.SocketPath = v
@@ -305,7 +311,14 @@ func (p *DockerProvisioner) EnsureEnvironment(ctx context.Context, env *model.Ag
 }
 
 // EnsureRunning starts the user's container (0 -> 1), preserving its persistent workspace volume.
+// Running containers are left undisturbed so active turns are never interrupted; stopped containers
+// are recreated before starting whenever the runner image or provider policy env vars
+// (BM_AUTO_UPDATE_PROVIDERS, BM_ANTIGRAVITY_CLI_CHANNEL) have changed.
 func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentEnvironment) error {
+	return p.ensureRunning(ctx, env, false)
+}
+
+func (p *DockerProvisioner) ensureRunning(ctx context.Context, env *model.AgentEnvironment, hardRecreate bool) error {
 	names, err := resolveDockerResourceNames(env)
 	if err != nil {
 		return err
@@ -313,13 +326,14 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 	unlock := p.lockContainer(names.container)
 	defer unlock()
 
-	// A stopped container keeps the image it was created with; recreate it (preserving token,
-	// user secrets and the volume) so waking applies the currently configured runner image.
+	// A stopped container keeps the image and env it was created with; recreate it (preserving
+	// token, user secrets and the volume) so waking applies the currently configured runner image
+	// and provider update policy. When hardRecreate is set, recreate even if already running.
 	existing, err := p.inspectContainer(ctx, names.container)
 	if err != nil && !isDockerNotFound(err) {
 		return fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
-	if existing != nil && !existing.State.Running && existing.Config.Image != p.cfg.RunnerImage {
+	if existing != nil && (hardRecreate || (!existing.State.Running && p.containerNeedsPolicyReconcile(existing))) {
 		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 		if err := p.recreateContainer(ctx, env, names, curToken, userSecrets, true); err != nil {
 			return fmt.Errorf("recreate docker container %s with image %s: %w", names.container, p.cfg.RunnerImage, err)
@@ -329,8 +343,33 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 	return p.startContainer(ctx, names.container)
 }
 
-func (p *DockerProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment) error {
-	return p.EnsureRunning(ctx, env)
+func (p *DockerProvisioner) containerNeedsPolicyReconcile(existing *dockerContainerInspect) bool {
+	if existing.Config.Image != p.cfg.RunnerImage {
+		return true
+	}
+	autoUpdate, ok := dockerEnvVarValue(existing.Config.Env, autoUpdateProvidersEnvKey)
+	if !ok || autoUpdate != strconv.FormatBool(p.cfg.AutoUpdateProviders) {
+		return true
+	}
+	channel, ok := dockerEnvVarValue(existing.Config.Env, antigravityCliChannelEnvKey)
+	if !ok || channel != effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel) {
+		return true
+	}
+	return false
+}
+
+func dockerEnvVarValue(envList []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range envList {
+		if strings.HasPrefix(entry, prefix) {
+			return entry[len(prefix):], true
+		}
+	}
+	return "", false
+}
+
+func (p *DockerProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment, opts ...WakeOption) error {
+	return p.ensureRunning(ctx, env, resolveWakeOptions(opts).HardRecreate)
 }
 
 // Suspend stops the user's container (1 -> 0) without removing the container or its persistent volume.
@@ -525,6 +564,8 @@ func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawTo
 		"BETTERMOST_WORKSPACE_ROOT=" + k8sWorkspaceMountPath,
 		"HARNESS_STATE_DIR=" + stateDir,
 		antigravityCliChannelEnvKey + "=" + effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel),
+		backgroundCompactionEnabledEnvKey + "=" + effectiveBackgroundCompactionEnvValue(p.cfg.BackgroundCompactionEnabled),
+		autoUpdateProvidersEnvKey + "=" + strconv.FormatBool(p.cfg.AutoUpdateProviders),
 		"CODEX_HOME=" + codexHome,
 		"CLAUDE_CONFIG_DIR=" + claudeConfigDir,
 		"OPENCODE_HOME=" + opencodeHome,
@@ -932,7 +973,18 @@ func (c *dockerHTTPClient) doJSON(ctx context.Context, method, reqPath string, r
 	return nil
 }
 
-const antigravityCliChannelEnvKey = "BM_ANTIGRAVITY_CLI_CHANNEL"
+const (
+	antigravityCliChannelEnvKey       = "BM_ANTIGRAVITY_CLI_CHANNEL"
+	backgroundCompactionEnabledEnvKey = "BM_BACKGROUND_COMPACTION_ENABLED"
+	autoUpdateProvidersEnvKey         = "BM_AUTO_UPDATE_PROVIDERS"
+)
+
+func effectiveBackgroundCompactionEnvValue(enabled bool) string {
+	if enabled {
+		return "true"
+	}
+	return "false"
+}
 
 // effectiveAntigravityCliChannel normalizes the configured channel: anything other than "latest" is "pinned".
 func effectiveAntigravityCliChannel(v string) string {

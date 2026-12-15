@@ -26,7 +26,7 @@ import type {
   WireEnvelope,
 } from "./types.js";
 
-const VALID_DRIVERS = new Set<string>(["codex", "claude", "opencode", "antigravity"]);
+const VALID_DRIVERS = new Set<string>(["codex", "claude", "opencode", "antigravity", "acp"]);
 const VALID_AUTH_METHODS = new Set<string>([
   "device_code",
   "browser_callback",
@@ -63,6 +63,17 @@ function optionalString(obj: Record<string, unknown>, field: string): string | u
   }
   if (typeof val !== "string") {
     throw new Error(`Protocol validation error: field "${field}" must be a string`);
+  }
+  return val;
+}
+
+function optionalBoolean(obj: Record<string, unknown>, field: string): boolean | undefined {
+  const val = obj[field];
+  if (val === undefined || val === null) {
+    return undefined;
+  }
+  if (typeof val !== "boolean") {
+    throw new Error(`Protocol validation error: field "${field}" must be a boolean`);
   }
   return val;
 }
@@ -254,6 +265,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
         ...(optionalString(payload, "provider_instance_id")
           ? { provider_instance_id: optionalString(payload, "provider_instance_id") }
           : {}),
+        ...(optionalString(payload, "instance_key")
+          ? { instance_key: optionalString(payload, "instance_key") }
+          : {}),
         ...(optionalString(payload, "native_thread_id")
           ? { native_thread_id: optionalString(payload, "native_thread_id") }
           : {}),
@@ -279,6 +293,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
           : {}),
         ...(optionalString(payload, "mcp_url")
           ? { mcp_url: optionalString(payload, "mcp_url") }
+          : {}),
+        ...(optionalBoolean(payload, "background_compaction_enabled") !== undefined
+          ? { background_compaction_enabled: optionalBoolean(payload, "background_compaction_enabled") }
           : {}),
       };
       return { ...base, type: "server.start_turn", payload: startPayload };
@@ -326,6 +343,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
       const unloadPayload: ServerUnloadThreadPayload = {
         thread_id: requireString(payload, "thread_id"),
         driver_kind: requireDriverKind(payload),
+        ...(optionalString(payload, "instance_key")
+          ? { instance_key: optionalString(payload, "instance_key") }
+          : {}),
         ...(optionalString(payload, "native_thread_id")
           ? { native_thread_id: optionalString(payload, "native_thread_id") }
           : {}),
@@ -341,6 +361,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
       const titlePayload: ServerGenerateTitlePayload = {
         thread_id: requireString(payload, "thread_id"),
         driver_kind: requireDriverKind(payload),
+        ...(optionalString(payload, "instance_key")
+          ? { instance_key: optionalString(payload, "instance_key") }
+          : {}),
         ...(optionalString(payload, "model") ? { model: optionalString(payload, "model") } : {}),
         prompt_excerpt: promptExcerpt,
         response_excerpt: responseExcerpt,

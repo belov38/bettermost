@@ -1,3 +1,8 @@
+import type {
+  BackgroundCompactionUsage,
+  CompactionDriverAdapter,
+  PreparedCompaction,
+} from "./backgroundCompaction.js";
 import type { TurnMcpConfig } from "./mcp.js";
 import type {
   AgentDriverKind,
@@ -28,6 +33,7 @@ export interface DriverCapabilities {
   readonly supportsReasoning: boolean;
   readonly supportsResume: boolean;
   readonly supportsAttachments: boolean;
+  readonly supportsBackgroundCompaction?: boolean;
   readonly authRequired?: boolean;
   readonly authEnv?: Readonly<Record<string, string>>;
   readonly authMethods?: ReadonlyArray<ProviderAuthMethod>;
@@ -55,6 +61,7 @@ export interface ProviderSnapshot {
 export interface StartTurnParams {
   readonly runId: string;
   readonly threadId: string;
+  readonly instanceKey?: string;
   readonly nativeThreadId?: string;
   readonly model?: string;
   readonly reasoningEffort?: string;
@@ -90,17 +97,45 @@ export interface RespondRequestParams {
 
 export interface UnloadThreadParams {
   readonly threadId: string;
+  readonly instanceKey?: string;
+  readonly nativeThreadId?: string;
+  readonly reason?: "explicit" | "idle_timeout";
+}
+
+export interface BackgroundWorkCheckParams {
+  readonly threadId?: string;
   readonly nativeThreadId?: string;
 }
 
 export interface GenerateTitleParams {
   readonly threadId: string;
+  readonly instanceKey?: string;
   readonly model?: string;
   readonly promptExcerpt: string;
   readonly responseExcerpt: string;
 }
 
 export type DriverEventListener = (event: RunnerEventPayload) => void;
+
+export interface DriverCompactionObserver {
+  onTokenUsage(event: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly driverKind: AgentDriverKind;
+    readonly nativeThreadId: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+    readonly cwd: string;
+    readonly usage: BackgroundCompactionUsage;
+  }): void;
+  onNativeCompaction(event: {
+    readonly threadId: string;
+    readonly runId?: string;
+    readonly driverKind: AgentDriverKind;
+    readonly nativeThreadId?: string;
+  }): void;
+  onSessionReset?(event: { readonly driverKind: AgentDriverKind }): void;
+}
 
 export interface DriverAuthRuntimeConfig {
   readonly driverKind: AgentDriverKind;
@@ -114,11 +149,14 @@ export interface DriverAuthRuntimeConfig {
   readonly externalServerUrl?: string;
 }
 
-export interface HarnessDriver {
+export interface HarnessDriver extends CompactionDriverAdapter {
   readonly driverKind: AgentDriverKind;
   readonly capabilities: DriverCapabilities;
   setEventListener(listener: DriverEventListener): void;
+  setCompactionObserver?(observer: DriverCompactionObserver): void;
+  setBackgroundCompactionEnabled?(enabled: boolean): void;
   probe(): Promise<ProviderSnapshot>;
+  probeAll?(opts?: { readonly force?: boolean }): Promise<ReadonlyArray<ProviderSnapshot>>;
   ensureSession(): Promise<void>;
   startTurn(params: StartTurnParams): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }>;
   steerTurn(params: SteerTurnParams): Promise<void>;
@@ -128,10 +166,26 @@ export interface HarnessDriver {
   generateTitle(params: GenerateTitleParams): Promise<string>;
   getAuthRuntimeConfig?(): DriverAuthRuntimeConfig;
   refreshAfterAuthChange?(): Promise<void>;
+  prepareForUpdate?(): Promise<void>;
   hasActiveTurns?(): boolean;
+  /**
+   * Returns true if this driver currently owns background work (such as an
+   * agent-spawned listening dev server) that would be disrupted by releasing an
+   * idle thread or stopping a long-lived harness process.
+   */
+  hasPendingBackgroundWork?(params?: BackgroundWorkCheckParams): Promise<boolean>;
+  /**
+   * Releases idle driver-level resources (e.g. stopping an idle `codex app-server`
+   * or local `opencode serve`) once zero threads remain loaded and zero turns are
+   * active. Returns true when released (or already stopped), or false if release
+   * was deferred due to concurrent activity or a running agent dev server.
+   */
+  releaseIdleSession?(): Promise<boolean>;
   beginAuthExclusive?(): (() => void) | undefined;
   shutdown(): Promise<void>;
 }
+
+export type { PreparedCompaction };
 
 export function toWireCapabilities(cap: DriverCapabilities): ProviderCapabilities {
   return {
@@ -143,6 +197,9 @@ export function toWireCapabilities(cap: DriverCapabilities): ProviderCapabilitie
     supports_reasoning: cap.supportsReasoning,
     supports_resume: cap.supportsResume,
     supports_attachments: cap.supportsAttachments,
+    ...(cap.supportsBackgroundCompaction !== undefined
+      ? { supports_background_compaction: cap.supportsBackgroundCompaction }
+      : {}),
     ...(cap.authRequired !== undefined ? { auth_required: cap.authRequired } : {}),
     ...(cap.authEnv && Object.keys(cap.authEnv).length > 0 ? { auth_env: { ...cap.authEnv } } : {}),
     ...(cap.authMethods ? { auth_methods: [...cap.authMethods] } : {}),

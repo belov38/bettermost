@@ -1,0 +1,51 @@
+export {
+  appendAcpStderrTail,
+  openAcpConnection,
+  type AcpConnectionHandle,
+  type AcpProcessExitInfo,
+  type OpenAcpConnectionOptions,
+} from "./acpConnection.js";
+export {
+  AcpTurnRuntime,
+  fallbackTitleFromPrompt,
+  formatHandoffPromptPrefix,
+  getJsonRpcErrorCode,
+  isEnoentError,
+  isMethodNotFoundAcpError,
+  isSessionNotFoundAcpError,
+  isUnauthenticatedAcpError,
+  mapAcpPermissionMode,
+  raceWithAbort,
+  selectAcpPermissionOutcome,
+  type AcpApprovalDecision,
+  type AcpLogFn,
+  type AcpPermissionMode,
+  type AcpSpawnSpec,
+  type AcpTurnFailure,
+  type AcpTurnOutcomeWatcher,
+  type AcpTurnRuntimeOptions,
+} from "./acpTurnRuntime.js";
+export {
+  extractCommandFromInput,
+  extractMcpToolCallIdentity,
+  flushActiveReasoning,
+  flushAllPendingStreams,
+  flushTextStream,
+  mapAcpSessionUpdate,
+  terminalizeOpenToolCalls,
+  type AcpEventMapperContext,
+  type ActiveReasoningState,
+  type McpToolCallIdentity,
+  type StreamRedactorState,
+  type TrackedAcpToolCall,
+} from "./eventMapper.js";
+export { buildAcpPromptBlocks } from "./promptBlocks.js";
+export {
+  findDefaultModeId,
+  findPlanModeId,
+  flattenSelectOptions,
+  isAcpThoughtLevelOption,
+  parseAcpSessionConfig,
+  type AcpSessionModeOption,
+  type ParsedAcpSessionConfig,
+} from "./sessionConfig.js";

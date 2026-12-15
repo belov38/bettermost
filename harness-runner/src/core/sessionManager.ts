@@ -1,15 +1,18 @@
+import { DEFAULT_IDLE_SESSION_TTL_MS } from "../config.js";
 import {
   AttachmentError,
   cleanupRunAttachments,
   formatAttachedFilesPromptBlock,
   materializeTurnAttachments,
 } from "./attachments.js";
+import { BackgroundCompactionCoordinator } from "./backgroundCompaction.js";
 import { DeltaCoalescer } from "./deltaCoalescer.js";
 import {
   toWireProviderInstance,
   type HarnessDriver,
   type ProviderSnapshot,
 } from "./driver.js";
+import type { ProviderInstallationGate } from "./installationGate.js";
 import { buildTurnMcpConfig, McpConfigError, type TurnMcpConfig } from "./mcp.js";
 import { LocalMcpProxy } from "./mcpProxy.js";
 import { ProviderAuthManager } from "./providerAuthManager.js";
@@ -38,10 +41,16 @@ export interface SessionManagerOptions {
   readonly workspaceRoot: string;
   readonly stateDir?: string;
   readonly allowInsecureHttp?: boolean;
+  readonly backgroundCompactionEnabled?: boolean;
   readonly fetchImpl?: typeof fetch;
   readonly deltaFlushMs: number;
+  readonly idleSessionTtlMs?: number;
+  readonly warmThreadTtlMs?: number;
+  readonly nowImpl?: () => number;
   readonly drivers: ReadonlyArray<HarnessDriver>;
   readonly sink: RunnerEventSink;
+  readonly installationGate?: ProviderInstallationGate;
+  readonly onActiveWorkChange?: (active: boolean) => void;
   readonly log?: (
     level: "info" | "warn" | "error",
     message: string,
@@ -58,12 +67,19 @@ interface ActiveRunEntry {
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: string[];
   accumulatedText: string;
+  compactedFromNativeThreadId?: string;
+  compactionAfterTokenCount?: number;
+  releaseGatePermit?: () => void;
 }
 
 interface LoadedThreadEntry {
   readonly threadId: string;
-  readonly driverKind: AgentDriverKind;
+  driverKind: AgentDriverKind;
+  instanceKey?: string;
   nativeThreadId?: string;
+  lastActivityAt: number;
+  generation: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 const BARRIER_EVENT_KINDS: ReadonlySet<RunnerEventKind> = new Set([
@@ -84,11 +100,23 @@ export class SessionManager {
   private readonly stateDir?: string;
   private readonly allowInsecureHttp: boolean;
   private readonly fetchImpl?: typeof fetch;
+  private readonly idleSessionTtlMs: number;
+  private readonly warmThreadTtlMs: number;
+  private readonly nowImpl: () => number;
   private readonly drivers = new Map<AgentDriverKind, HarnessDriver>();
-  private readonly cachedSnapshots = new Map<AgentDriverKind, ProviderSnapshot>();
+  private readonly cachedSnapshots = new Map<AgentDriverKind, ReadonlyArray<ProviderSnapshot>>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly settledRunIds = new Set<string>();
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
+  private readonly pendingRequestsByThread = new Map<string, Map<string, AgentDriverKind>>();
+  private readonly mruThreadByDriver = new Map<AgentDriverKind, string>();
+  private readonly inFlightThreadUnloads = new Map<
+    string,
+    { readonly driverKind: AgentDriverKind; readonly promise: Promise<void> }
+  >();
+  private readonly driverIdleTimers = new Map<AgentDriverKind, ReturnType<typeof setTimeout>>();
+  private readonly driverActivityGen = new Map<AgentDriverKind, number>();
+  private readonly inFlightDriverReleases = new Map<AgentDriverKind, Promise<void>>();
   private readonly runAttachmentDirs = new Map<string, { readonly threadId: string; readonly dir: string }>();
   private readonly threadAttachmentDirs = new Map<string, Set<string>>();
   private readonly shutdownAbort = new AbortController();
@@ -96,8 +124,13 @@ export class SessionManager {
   private readonly sink: RunnerEventSink;
   private readonly coalescer: DeltaCoalescer;
   private readonly providerAuthManager: ProviderAuthManager;
+  private readonly backgroundCompaction: BackgroundCompactionCoordinator;
   private readonly mcpProxy: LocalMcpProxy;
+  private readonly installationGate?: ProviderInstallationGate;
+  private readonly onActiveWorkChange?: (active: boolean) => void;
+  private lastReportedWorkActive = false;
   private readonly log?: SessionManagerOptions["log"];
+  private shuttingDown = false;
 
   constructor(options: SessionManagerOptions) {
     this.environmentId = options.environmentId;
@@ -105,8 +138,23 @@ export class SessionManager {
     this.stateDir = options.stateDir;
     this.allowInsecureHttp = options.allowInsecureHttp ?? false;
     this.fetchImpl = options.fetchImpl;
+    this.idleSessionTtlMs =
+      options.idleSessionTtlMs !== undefined
+        ? Math.max(0, options.idleSessionTtlMs)
+        : DEFAULT_IDLE_SESSION_TTL_MS;
+    this.warmThreadTtlMs =
+      options.warmThreadTtlMs !== undefined ? Math.max(0, options.warmThreadTtlMs) : 0;
+    this.nowImpl = options.nowImpl ?? (() => Date.now());
     this.sink = options.sink;
+    this.installationGate = options.installationGate;
+    this.onActiveWorkChange = options.onActiveWorkChange;
     this.log = options.log;
+
+    this.backgroundCompaction = new BackgroundCompactionCoordinator({
+      enabled: options.backgroundCompactionEnabled ?? false,
+      getDriver: (kind) => this.drivers.get(kind),
+      ...(options.log ? { log: options.log } : {}),
+    });
 
     this.mcpProxy = new LocalMcpProxy({
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
@@ -150,6 +198,48 @@ export class SessionManager {
   registerDriver(driver: HarnessDriver): void {
     this.drivers.set(driver.driverKind, driver);
     driver.setEventListener((event) => this.handleDriverEvent(event));
+    driver.setBackgroundCompactionEnabled?.(this.backgroundCompaction.isEnabled());
+    driver.setCompactionObserver?.({
+      onTokenUsage: (evt) => {
+        if (this.settledRunIds.has(evt.runId)) {
+          // Still observe terminal run usage right before settle, or post-turn observation.
+        }
+        this.backgroundCompaction.observeUsage({
+          threadId: evt.threadId,
+          runId: evt.runId,
+          driverKind: evt.driverKind,
+          nativeThreadId: evt.nativeThreadId,
+          ...(evt.model ? { model: evt.model } : {}),
+          ...(evt.reasoningEffort ? { reasoningEffort: evt.reasoningEffort } : {}),
+          cwd: evt.cwd,
+          usage: evt.usage,
+        });
+      },
+      onNativeCompaction: (evt) => {
+        this.backgroundCompaction.invalidate({
+          type: "thread.compacted",
+          threadId: evt.threadId,
+          ...(evt.runId ? { runId: evt.runId } : {}),
+        });
+      },
+      onSessionReset: (evt) => {
+        this.backgroundCompaction.invalidate({
+          type: "driver.session_reset",
+          driverKind: evt.driverKind,
+        });
+      },
+    });
+  }
+
+  getBackgroundCompactionCoordinator(): BackgroundCompactionCoordinator {
+    return this.backgroundCompaction;
+  }
+
+  setBackgroundCompactionEnabled(enabled: boolean): void {
+    this.backgroundCompaction.setEnabled(enabled);
+    for (const driver of this.drivers.values()) {
+      driver.setBackgroundCompactionEnabled?.(enabled);
+    }
   }
 
   getHeartbeatState(): HeartbeatState {
@@ -159,9 +249,116 @@ export class SessionManager {
     };
   }
 
+  hasActiveTurns(driverKind?: AgentDriverKind): boolean {
+    if (driverKind !== undefined) {
+      for (const active of this.activeRuns.values()) {
+        if (active.driverKind === driverKind) {
+          return true;
+        }
+      }
+      return this.drivers.get(driverKind)?.hasActiveTurns?.() ?? false;
+    }
+    if (this.activeRuns.size > 0) {
+      return true;
+    }
+    for (const driver of this.drivers.values()) {
+      if (driver.hasActiveTurns?.()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async prepareDriverForUpdate(driverKind: AgentDriverKind): Promise<void> {
+    const driver = this.drivers.get(driverKind);
+    if (!driver) {
+      return;
+    }
+    await driver.prepareForUpdate?.();
+  }
+
+  private buildInstallingSnapshots(driver: HarnessDriver): ReadonlyArray<ProviderSnapshot> {
+    const cached = this.cachedSnapshots.get(driver.driverKind);
+    const now = Date.now();
+    if (cached && cached.length > 0) {
+      return cached.map((entry) => ({
+        ...entry,
+        status: "installing" as const,
+        updatedAt: now,
+      }));
+    }
+    return [
+      {
+        driverKind: driver.driverKind,
+        instanceKey: "default",
+        displayName: driver.driverKind,
+        enabled: true,
+        status: "installing",
+        authStatus: "unknown",
+        capabilities: driver.capabilities,
+        models: [],
+        updatedAt: now,
+      },
+    ];
+  }
+
+  private async probeSingleDriver(
+    driver: HarnessDriver,
+    force: boolean,
+  ): Promise<ReadonlyArray<ProviderSnapshot>> {
+    this.bumpDriverActivity(driver.driverKind);
+    const pendingRelease = this.inFlightDriverReleases.get(driver.driverKind);
+    if (pendingRelease) {
+      await pendingRelease;
+    }
+
+    let releasePermit: (() => Promise<void>) | undefined;
+    if (this.installationGate) {
+      releasePermit = await this.installationGate.tryAcquireExecutionPermit(driver.driverKind);
+      if (!releasePermit) {
+        const snapshots = this.buildInstallingSnapshots(driver);
+        this.cachedSnapshots.set(driver.driverKind, snapshots);
+        this.scheduleDriverIdleRelease(driver.driverKind);
+        return snapshots;
+      }
+    }
+
+    try {
+      const snapshots = driver.probeAll
+        ? await driver.probeAll({ force })
+        : [await driver.probe()];
+      this.cachedSnapshots.set(driver.driverKind, snapshots);
+      return snapshots;
+    } catch (err) {
+      this.log?.("warn", "Driver probe failed", {
+        driverKind: driver.driverKind,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      const fallback: ReadonlyArray<ProviderSnapshot> = [
+        {
+          driverKind: driver.driverKind,
+          instanceKey: "default",
+          displayName: driver.driverKind,
+          enabled: true,
+          status: "error",
+          authStatus: "error",
+          capabilities: driver.capabilities,
+          models: [],
+          updatedAt: Date.now(),
+        },
+      ];
+      this.cachedSnapshots.set(driver.driverKind, fallback);
+      return fallback;
+    } finally {
+      await releasePermit?.();
+      this.scheduleDriverIdleRelease(driver.driverKind);
+    }
+  }
+
   async probeProviders(
     requestedDrivers?: ReadonlyArray<AgentDriverKind>,
   ): Promise<ReadonlyArray<AgentProviderInstance>> {
+    const force = Boolean(requestedDrivers && requestedDrivers.length > 0);
     const targets: HarnessDriver[] =
       requestedDrivers && requestedDrivers.length > 0
         ? requestedDrivers
@@ -169,39 +366,17 @@ export class SessionManager {
             .filter((d): d is HarnessDriver => d !== undefined)
         : [...this.drivers.values()];
 
-    await Promise.all(
-      targets.map(async (driver) => {
-        try {
-          const snapshot = await driver.probe();
-          this.cachedSnapshots.set(driver.driverKind, snapshot);
-        } catch (err) {
-          this.log?.("warn", "Driver probe failed", {
-            driverKind: driver.driverKind,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          this.cachedSnapshots.set(driver.driverKind, {
-            driverKind: driver.driverKind,
-            instanceKey: "default",
-            displayName: driver.driverKind,
-            enabled: true,
-            status: "error",
-            authStatus: "error",
-            capabilities: driver.capabilities,
-            models: [],
-            updatedAt: Date.now(),
-          });
-        }
-      }),
-    );
+    await Promise.all(targets.map((driver) => this.probeSingleDriver(driver, force)));
 
     const inventory: AgentProviderInstance[] = [];
     for (const driver of this.drivers.values()) {
-      let snapshot = this.cachedSnapshots.get(driver.driverKind);
-      if (!snapshot) {
-        snapshot = await driver.probe();
-        this.cachedSnapshots.set(driver.driverKind, snapshot);
+      let snapshots = this.cachedSnapshots.get(driver.driverKind);
+      if (!snapshots) {
+        snapshots = await this.probeSingleDriver(driver, false);
       }
-      inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
+      for (const snapshot of snapshots) {
+        inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
+      }
     }
     return inventory;
   }
@@ -225,6 +400,9 @@ export class SessionManager {
 
       case "server.start_turn": {
         const p = frame.payload;
+        if (p.background_compaction_enabled !== undefined) {
+          this.setBackgroundCompactionEnabled(p.background_compaction_enabled);
+        }
         const driver = this.drivers.get(p.driver_kind);
         if (!driver) {
           this.emitTerminalOnce({
@@ -239,7 +417,24 @@ export class SessionManager {
           return;
         }
 
-        // Register run synchronously BEFORE any await so concurrent interrupt/steer commands are captured
+        const prevLoaded = this.loadedThreads.get(p.thread_id);
+        if (prevLoaded && prevLoaded.driverKind !== p.driver_kind) {
+          this.backgroundCompaction.invalidate({
+            type: "thread.driver_changed",
+            threadId: p.thread_id,
+            driverKind: p.driver_kind,
+          });
+        }
+        this.backgroundCompaction.invalidate({
+          type: "run.started",
+          threadId: p.thread_id,
+          driverKind: p.driver_kind,
+          ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
+          ...(p.model ? { model: p.model } : {}),
+          ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
+        });
+
+        // Register run synchronously BEFORE any await so concurrent interrupt/steer/idle-release are captured
         const runEntry: ActiveRunEntry = {
           runId: p.run_id,
           threadId: p.thread_id,
@@ -250,11 +445,39 @@ export class SessionManager {
           accumulatedText: "",
         };
         this.activeRuns.set(p.run_id, runEntry);
-        this.loadedThreads.set(p.thread_id, {
+        this.notifyWorkState();
+        this.bumpDriverActivity(p.driver_kind);
+
+        const prevDriverKind = prevLoaded?.driverKind;
+        if (prevLoaded?.idleTimer) {
+          clearTimeout(prevLoaded.idleTimer);
+          prevLoaded.idleTimer = undefined;
+        }
+        const now = this.nowImpl();
+        const loadedEntry: LoadedThreadEntry = {
           threadId: p.thread_id,
           driverKind: p.driver_kind,
-          ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
-        });
+          ...(p.instance_key
+            ? { instanceKey: p.instance_key }
+            : prevLoaded && prevLoaded.driverKind === p.driver_kind && prevLoaded.instanceKey
+              ? { instanceKey: prevLoaded.instanceKey }
+              : {}),
+          ...(p.native_thread_id
+            ? { nativeThreadId: p.native_thread_id }
+            : prevLoaded && prevLoaded.driverKind === p.driver_kind && prevLoaded.nativeThreadId
+              ? { nativeThreadId: prevLoaded.nativeThreadId }
+              : {}),
+          lastActivityAt: now,
+          generation: (prevLoaded?.generation ?? 0) + 1,
+        };
+        this.loadedThreads.set(p.thread_id, loadedEntry);
+        if (prevDriverKind && prevDriverKind !== p.driver_kind) {
+          if (this.mruThreadByDriver.get(prevDriverKind) === p.thread_id) {
+            this.mruThreadByDriver.delete(prevDriverKind);
+          }
+          this.scheduleDriverIdleRelease(prevDriverKind);
+        }
+        this.markThreadMostRecent(p.thread_id, p.driver_kind);
 
         let resolvedCwd: string;
         try {
@@ -276,6 +499,10 @@ export class SessionManager {
           });
           return;
         }
+
+        // Wait for any in-flight idle unload of this thread or idle stop of this driver
+        // before touching attachments or starting the driver session.
+        await this.awaitPendingReleasesForStart(p.thread_id, p.driver_kind);
 
         const earlyInterrupt = this.consumePendingInterrupt(runEntry);
         if (earlyInterrupt) {
@@ -314,6 +541,7 @@ export class SessionManager {
             allowInsecureHttp: this.allowInsecureHttp,
             signal: combinedSignal,
             ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+            ...(this.log ? { log: this.log } : {}),
           });
           this.pendingMaterializations.add(matPromise);
           try {
@@ -329,6 +557,7 @@ export class SessionManager {
               mime_type: f.mimeType,
               size: f.size,
               path: f.localPath,
+              ...(f.extractedTextPath ? { extracted_text_path: f.extractedTextPath } : {}),
             }));
           } catch (err) {
             const abortedInterrupt = this.consumePendingInterrupt(runEntry);
@@ -401,6 +630,38 @@ export class SessionManager {
         }
 
         try {
+          if (this.installationGate) {
+            const gateSignal = AbortSignal.any([
+              this.shutdownAbort.signal,
+              runEntry.abortController.signal,
+            ]);
+            try {
+              const releasePermit = await this.installationGate.acquireExecutionPermit(
+                p.driver_kind,
+                { signal: gateSignal },
+              );
+              if (this.settledRunIds.has(p.run_id)) {
+                await releasePermit();
+                return;
+              }
+              runEntry.releaseGatePermit = releasePermit;
+            } catch (err) {
+              const gateInterrupt = this.consumePendingInterrupt(runEntry);
+              if (gateInterrupt) {
+                this.emitTerminalOnce({
+                  kind: "run.interrupted",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  data: {
+                    ...(gateInterrupt.reason ? { reason: gateInterrupt.reason } : {}),
+                  },
+                });
+                return;
+              }
+              throw err;
+            }
+          }
+
           await driver.ensureSession();
 
           const ensureInterrupt = this.consumePendingInterrupt(runEntry);
@@ -416,9 +677,116 @@ export class SessionManager {
             return;
           }
 
+          let effectiveNativeThreadId = p.native_thread_id;
+          // Note: Control Plane attaches a compact fallback handoff (reason="session_lost") on every
+          // resumed turn; only an explicit driver_switch or missing native_thread_id is a real pending handoff.
+          const hasPendingHandoff =
+            !effectiveNativeThreadId || p.handoff?.reason === "driver_switch";
+          if (effectiveNativeThreadId) {
+            const applied = await this.backgroundCompaction.tryApplyBeforeTurn({
+              threadId: p.thread_id,
+              runId: p.run_id,
+              driverKind: p.driver_kind,
+              nativeThreadId: effectiveNativeThreadId,
+              ...(p.model ? { model: p.model } : {}),
+              ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
+              cwd: resolvedCwd,
+              prompt: p.prompt,
+              hasPendingHandoff,
+            });
+            const compactionInterrupt = this.consumePendingInterrupt(runEntry);
+            if (compactionInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(compactionInterrupt.reason ? { reason: compactionInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
+            if (applied.status === "settled_command" || applied.status === "switched") {
+              effectiveNativeThreadId = applied.nativeThreadId;
+              runEntry.compactedFromNativeThreadId = applied.previousNativeThreadId;
+              if (applied.afterTokenCount !== undefined) {
+                runEntry.compactionAfterTokenCount = applied.afterTokenCount;
+              }
+              const loaded = this.loadedThreads.get(p.thread_id);
+              if (loaded) {
+                loaded.nativeThreadId = effectiveNativeThreadId;
+              }
+              this.sink.sendRunlessEvent({
+                kind: "thread.compacted",
+                thread_id: p.thread_id,
+                native_thread_id: effectiveNativeThreadId,
+                data: {
+                  driver_kind: p.driver_kind,
+                  previous_native_thread_id: applied.previousNativeThreadId,
+                  ...(applied.afterTokenCount !== undefined
+                    ? { after_token_count: applied.afterTokenCount }
+                    : {}),
+                },
+              });
+              if (applied.status === "settled_command") {
+                this.sink.sendRunEvent({
+                  kind: "run.started",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  native_thread_id: effectiveNativeThreadId,
+                  data: {
+                    compacted: true,
+                    compacted_from_native_thread_id: applied.previousNativeThreadId,
+                  },
+                });
+                this.sink.sendRunEvent({
+                  kind: "item.upsert",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  native_thread_id: effectiveNativeThreadId,
+                  data: {
+                    native_item_id: `compaction_${p.run_id}`,
+                    kind: "annotation",
+                    status: "completed",
+                    title: "Context compacted",
+                    payload: {
+                      kind: "compaction",
+                      previous_native_thread_id: applied.previousNativeThreadId,
+                      ...(applied.afterTokenCount !== undefined
+                        ? { after_token_count: applied.afterTokenCount }
+                        : {}),
+                    },
+                  },
+                });
+                this.emitTerminalOnce({
+                  kind: "run.completed",
+                  thread_id: p.thread_id,
+                  run_id: p.run_id,
+                  native_thread_id: effectiveNativeThreadId,
+                  data: {
+                    final_text: "Context compacted.",
+                  },
+                });
+                return;
+              }
+            }
+          }
+
           let driverMcp: TurnMcpConfig | undefined;
           if (turnMcp) {
             driverMcp = await this.mcpProxy.activateTurn(p.thread_id, p.run_id, turnMcp);
+            const mcpInterrupt = this.consumePendingInterrupt(runEntry);
+            if (mcpInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(mcpInterrupt.reason ? { reason: mcpInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
           } else {
             this.mcpProxy.clearThreadActiveTurn(p.thread_id);
           }
@@ -427,7 +795,8 @@ export class SessionManager {
           const started = await driver.startTurn({
             runId: p.run_id,
             threadId: p.thread_id,
-            ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
+            ...(p.instance_key ? { instanceKey: p.instance_key } : {}),
+            ...(effectiveNativeThreadId ? { nativeThreadId: effectiveNativeThreadId } : {}),
             ...(p.model ? { model: p.model } : {}),
             ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
             runtimeMode: p.runtime_mode,
@@ -511,6 +880,7 @@ export class SessionManager {
           this.log?.("warn", "Cannot steer unknown or inactive run", { runId: p.run_id });
           return;
         }
+        this.touchThreadActivity(p.thread_id);
         if (active.phase !== "running") {
           active.pendingSteers.push(p.message);
           return;
@@ -529,11 +899,17 @@ export class SessionManager {
 
       case "server.interrupt_turn": {
         const p = frame.payload;
+        this.backgroundCompaction.invalidate({
+          type: "run.interrupted",
+          threadId: p.thread_id,
+          runId: p.run_id,
+        });
         const active = this.activeRuns.get(p.run_id);
         if (!active) {
           this.log?.("warn", "Cannot interrupt unknown or inactive run", { runId: p.run_id });
           return;
         }
+        this.touchThreadActivity(p.thread_id);
         if (active.phase === "preparing") {
           active.pendingInterrupt = { ...(p.reason ? { reason: p.reason } : {}) };
           active.abortController.abort(new Error(p.reason ?? "turn interrupted"));
@@ -562,6 +938,7 @@ export class SessionManager {
           });
           return;
         }
+        this.touchThreadActivity(p.thread_id);
         await driver.respondRequest({
           requestId: p.request_id,
           runId: p.run_id,
@@ -570,23 +947,48 @@ export class SessionManager {
           status: p.status,
           response: p.response,
         });
+        this.clearPendingRequest(p.thread_id, p.run_id, p.native_request_id);
+        this.touchThreadActivity(p.thread_id);
         return;
       }
 
       case "server.unload_thread": {
         const p = frame.payload;
+        this.backgroundCompaction.invalidate({
+          type: "thread.unloaded",
+          threadId: p.thread_id,
+        });
         const driver = this.drivers.get(p.driver_kind);
         const loaded = this.loadedThreads.get(p.thread_id);
         const nativeThreadId = p.native_thread_id ?? loaded?.nativeThreadId;
+        const instanceKey = p.instance_key ?? loaded?.instanceKey;
+        if (loaded?.idleTimer) {
+          clearTimeout(loaded.idleTimer);
+          loaded.idleTimer = undefined;
+        }
+        if (loaded) {
+          loaded.generation += 1;
+        }
         this.loadedThreads.delete(p.thread_id);
+        this.pendingRequestsByThread.delete(p.thread_id);
+        if (this.mruThreadByDriver.get(p.driver_kind) === p.thread_id) {
+          this.mruThreadByDriver.delete(p.driver_kind);
+        }
+        const pendingIdleUnload = this.inFlightThreadUnloads.get(p.thread_id);
+        if (pendingIdleUnload) {
+          await pendingIdleUnload.promise;
+        }
         this.mcpProxy.releaseThread(p.thread_id);
         await this.cleanupThreadAttachments(p.thread_id);
         if (driver) {
           await driver.unloadThread({
             threadId: p.thread_id,
+            ...(instanceKey ? { instanceKey } : {}),
             ...(nativeThreadId ? { nativeThreadId } : {}),
+            reason: "explicit",
           });
         }
+        this.scheduleDriverIdleRelease(p.driver_kind);
         return;
       }
 
@@ -596,12 +998,34 @@ export class SessionManager {
         if (!driver) {
           return;
         }
-        const title = await driver.generateTitle({
-          threadId: p.thread_id,
-          ...(p.model ? { model: p.model } : {}),
-          promptExcerpt: p.prompt_excerpt,
-          responseExcerpt: p.response_excerpt,
-        });
+        this.bumpDriverActivity(p.driver_kind);
+        const pendingRelease = this.inFlightDriverReleases.get(p.driver_kind);
+        if (pendingRelease) {
+          await pendingRelease;
+        }
+        const runGenerate = () =>
+          driver.generateTitle({
+            threadId: p.thread_id,
+            ...(p.instance_key ? { instanceKey: p.instance_key } : {}),
+            ...(p.model ? { model: p.model } : {}),
+            promptExcerpt: p.prompt_excerpt,
+            responseExcerpt: p.response_excerpt,
+          });
+        let title: string;
+        try {
+          title = this.installationGate
+            ? await this.installationGate.execute(p.driver_kind, runGenerate, {
+                signal: this.shutdownAbort.signal,
+              })
+            : await runGenerate();
+        } catch (err) {
+          if (this.shutdownAbort.signal.aborted) {
+            return;
+          }
+          throw err;
+        } finally {
+          this.scheduleDriverIdleRelease(p.driver_kind);
+        }
         this.sink.sendRunlessEvent({
           kind: "title.generated",
           thread_id: p.thread_id,
@@ -616,7 +1040,12 @@ export class SessionManager {
       }
 
       case "server.provider_auth.start": {
-        await this.providerAuthManager.handleStart(frame.payload);
+        this.bumpDriverActivity(frame.payload.driver_kind);
+        try {
+          await this.providerAuthManager.handleStart(frame.payload);
+        } finally {
+          this.scheduleDriverIdleRelease(frame.payload.driver_kind);
+        }
         return;
       }
 
@@ -668,6 +1097,8 @@ export class SessionManager {
   }
 
   async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    this.clearAllIdleTimers();
     this.providerAuthManager.shutdown();
     this.shutdownAbort.abort(new Error("runner shutdown"));
     for (const active of this.activeRuns.values()) {
@@ -675,6 +1106,14 @@ export class SessionManager {
     }
     if (this.pendingMaterializations.size > 0) {
       await Promise.allSettled([...this.pendingMaterializations]);
+    }
+    // Discard prepared compactions while drivers (e.g. OpenCode server) are still reachable.
+    await this.backgroundCompaction.shutdown();
+    if (this.inFlightThreadUnloads.size > 0 || this.inFlightDriverReleases.size > 0) {
+      await Promise.allSettled([
+        ...[...this.inFlightThreadUnloads.values()].map((u) => u.promise),
+        ...this.inFlightDriverReleases.values(),
+      ]);
     }
     this.coalescer.flushAll();
     this.coalescer.close();
@@ -690,8 +1129,23 @@ export class SessionManager {
         }
       }),
     );
+    const permitReleases: Array<Promise<void>> = [];
+    for (const active of this.activeRuns.values()) {
+      const release = active.releaseGatePermit;
+      active.releaseGatePermit = undefined;
+      if (release) {
+        permitReleases.push(Promise.resolve(release()));
+      }
+    }
     this.activeRuns.clear();
+    this.notifyWorkState();
     this.loadedThreads.clear();
+    if (permitReleases.length > 0) {
+      await Promise.allSettled(permitReleases);
+    }
+    this.pendingRequestsByThread.clear();
+    this.mruThreadByDriver.clear();
+    this.driverActivityGen.clear();
     await this.mcpProxy.close();
     await this.cleanupAllAttachments();
   }
@@ -813,9 +1267,57 @@ export class SessionManager {
       };
     }
     this.markRunSettled(runId);
+    const releasePermit = active?.releaseGatePermit;
+    if (active) {
+      active.releaseGatePermit = undefined;
+    }
     this.activeRuns.delete(runId);
+    releasePermit?.();
+    this.notifyWorkState();
+    if (threadId) {
+      this.clearPendingRequestsForRun(threadId, runId);
+    }
     this.cleanupRunAttachmentsByRunId(runId);
+    if (event.kind === "run.completed") {
+      this.backgroundCompaction.recordRunCompleted({ threadId, runId });
+    } else if (event.kind === "run.interrupted") {
+      this.backgroundCompaction.invalidate({
+        type: "run.interrupted",
+        threadId,
+        runId,
+      });
+      this.backgroundCompaction.recordRunEndedWithoutSuccess(runId);
+    } else {
+      this.backgroundCompaction.recordRunEndedWithoutSuccess(runId);
+    }
     this.sink.sendRunEvent(outEvent);
+
+    if (threadId) {
+      const loaded = this.loadedThreads.get(threadId);
+      if (loaded) {
+        if (event.native_thread_id) {
+          loaded.nativeThreadId = event.native_thread_id;
+        }
+        loaded.lastActivityAt = this.nowImpl();
+        loaded.generation += 1;
+        this.scheduleThreadIdleRelease(loaded);
+      }
+    }
+  }
+
+  private notifyWorkState(): void {
+    const active = this.activeRuns.size > 0;
+    if (active === this.lastReportedWorkActive) {
+      return;
+    }
+    this.lastReportedWorkActive = active;
+    try {
+      this.onActiveWorkChange?.(active);
+    } catch (err) {
+      this.log?.("warn", "Active work change listener failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   private markRunSettled(runId: string): void {
@@ -833,6 +1335,10 @@ export class SessionManager {
 
     if (runId && this.settledRunIds.has(runId)) {
       return;
+    }
+
+    if (event.thread_id) {
+      this.touchThreadActivity(event.thread_id);
     }
 
     if ((event.kind === "text.delta" || event.kind === "reasoning.delta") && runId) {
@@ -869,14 +1375,521 @@ export class SessionManager {
     if (event.native_thread_id && event.thread_id) {
       const loaded = this.loadedThreads.get(event.thread_id);
       if (loaded) {
+        if (loaded.nativeThreadId && loaded.nativeThreadId !== event.native_thread_id) {
+          this.backgroundCompaction.invalidate({
+            type: "thread.native_session_changed",
+            threadId: event.thread_id,
+            nativeThreadId: event.native_thread_id,
+          });
+        }
         loaded.nativeThreadId = event.native_thread_id;
       }
     }
 
+    let outgoingEvent = event;
+    let compactedAnnotation: RunnerEventPayload | undefined;
+    if (event.kind === "run.started" && runId) {
+      const active = this.activeRuns.get(runId);
+      if (active?.compactedFromNativeThreadId && event.data.session_lost !== true) {
+        const previousId = active.compactedFromNativeThreadId;
+        const afterTokens = active.compactionAfterTokenCount;
+        active.compactedFromNativeThreadId = undefined;
+        active.compactionAfterTokenCount = undefined;
+        outgoingEvent = {
+          ...event,
+          data: {
+            ...event.data,
+            compacted: true,
+            compacted_from_native_thread_id: previousId,
+          },
+        };
+        compactedAnnotation = {
+          kind: "item.upsert",
+          thread_id: event.thread_id,
+          run_id: runId,
+          ...(event.native_thread_id ? { native_thread_id: event.native_thread_id } : {}),
+          data: {
+            native_item_id: `compaction_${runId}`,
+            kind: "annotation",
+            status: "completed",
+            title: "Context compacted",
+            payload: {
+              kind: "compaction",
+              previous_native_thread_id: previousId,
+              ...(afterTokens !== undefined ? { after_token_count: afterTokens } : {}),
+            },
+          },
+        };
+      }
+    }
+
+    if (event.thread_id && runId) {
+      const nativeRequestId =
+        typeof event.data.native_request_id === "string" ? event.data.native_request_id : undefined;
+      if (event.kind === "request.opened" && nativeRequestId) {
+        const active = this.activeRuns.get(runId);
+        const loaded = this.loadedThreads.get(event.thread_id);
+        const driverKind = active?.driverKind ?? loaded?.driverKind;
+        if (driverKind) {
+          this.recordPendingRequest(event.thread_id, runId, nativeRequestId, driverKind);
+        }
+      } else if (event.kind === "request.expired" && nativeRequestId) {
+        this.clearPendingRequest(event.thread_id, runId, nativeRequestId);
+        const loaded = this.loadedThreads.get(event.thread_id);
+        if (loaded) {
+          this.scheduleThreadIdleRelease(loaded);
+        }
+      }
+    }
+
     if (runId) {
-      this.sink.sendRunEvent(event);
+      this.sink.sendRunEvent(outgoingEvent);
+      if (compactedAnnotation) {
+        this.sink.sendRunEvent(compactedAnnotation);
+      }
     } else {
-      this.sink.sendRunlessEvent(event);
+      this.sink.sendRunlessEvent(outgoingEvent);
+    }
+  }
+
+  private clearAllIdleTimers(): void {
+    for (const entry of this.loadedThreads.values()) {
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+      }
+    }
+    for (const timer of this.driverIdleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.driverIdleTimers.clear();
+  }
+
+  private bumpDriverActivity(driverKind: AgentDriverKind): number {
+    const timer = this.driverIdleTimers.get(driverKind);
+    if (timer) {
+      clearTimeout(timer);
+      this.driverIdleTimers.delete(driverKind);
+    }
+    const next = (this.driverActivityGen.get(driverKind) ?? 0) + 1;
+    this.driverActivityGen.set(driverKind, next);
+    return next;
+  }
+
+  private touchThreadActivity(threadId: string): void {
+    const loaded = this.loadedThreads.get(threadId);
+    if (!loaded) {
+      return;
+    }
+    loaded.lastActivityAt = this.nowImpl();
+  }
+
+  private pendingRequestKey(runId: string, nativeRequestId: string): string {
+    return `${runId}\u0000${nativeRequestId}`;
+  }
+
+  private recordPendingRequest(
+    threadId: string,
+    runId: string,
+    nativeRequestId: string,
+    driverKind: AgentDriverKind,
+  ): void {
+    let threadRequests = this.pendingRequestsByThread.get(threadId);
+    if (!threadRequests) {
+      threadRequests = new Map<string, AgentDriverKind>();
+      this.pendingRequestsByThread.set(threadId, threadRequests);
+    }
+    threadRequests.set(this.pendingRequestKey(runId, nativeRequestId), driverKind);
+    const loaded = this.loadedThreads.get(threadId);
+    if (loaded?.idleTimer) {
+      clearTimeout(loaded.idleTimer);
+      loaded.idleTimer = undefined;
+    }
+  }
+
+  private clearPendingRequest(threadId: string, runId: string, nativeRequestId: string): void {
+    const threadRequests = this.pendingRequestsByThread.get(threadId);
+    if (!threadRequests) {
+      return;
+    }
+    threadRequests.delete(this.pendingRequestKey(runId, nativeRequestId));
+    if (threadRequests.size === 0) {
+      this.pendingRequestsByThread.delete(threadId);
+    }
+  }
+
+  private clearPendingRequestsForRun(threadId: string, runId: string): void {
+    const threadRequests = this.pendingRequestsByThread.get(threadId);
+    if (!threadRequests) {
+      return;
+    }
+    const prefix = `${runId}\u0000`;
+    for (const key of [...threadRequests.keys()]) {
+      if (key.startsWith(prefix)) {
+        threadRequests.delete(key);
+      }
+    }
+    if (threadRequests.size === 0) {
+      this.pendingRequestsByThread.delete(threadId);
+    }
+  }
+
+  private hasActiveRunForThread(threadId: string): boolean {
+    for (const run of this.activeRuns.values()) {
+      if (run.threadId === threadId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasActiveRunForDriver(driverKind: AgentDriverKind): boolean {
+    for (const run of this.activeRuns.values()) {
+      if (run.driverKind === driverKind) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasPendingRequestsForThread(threadId: string): boolean {
+    const reqs = this.pendingRequestsByThread.get(threadId);
+    return reqs !== undefined && reqs.size > 0;
+  }
+
+  private hasPendingRequestsForDriver(driverKind: AgentDriverKind): boolean {
+    for (const reqs of this.pendingRequestsByThread.values()) {
+      for (const kind of reqs.values()) {
+        if (kind === driverKind) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private hasLoadedThreadsForDriver(driverKind: AgentDriverKind): boolean {
+    for (const entry of this.loadedThreads.values()) {
+      if (entry.driverKind === driverKind) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasInFlightUnloadsForDriver(driverKind: AgentDriverKind): boolean {
+    for (const entry of this.inFlightThreadUnloads.values()) {
+      if (entry.driverKind === driverKind) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private markThreadMostRecent(threadId: string, driverKind: AgentDriverKind): void {
+    const previousMru = this.mruThreadByDriver.get(driverKind);
+    this.mruThreadByDriver.set(driverKind, threadId);
+    if (previousMru && previousMru !== threadId) {
+      const prevEntry = this.loadedThreads.get(previousMru);
+      if (
+        prevEntry &&
+        prevEntry.driverKind === driverKind &&
+        !this.hasActiveRunForThread(previousMru) &&
+        !this.hasPendingRequestsForThread(previousMru)
+      ) {
+        // Previous MRU thread is demoted to the standard idle TTL.
+        this.scheduleThreadIdleRelease(prevEntry);
+      }
+    }
+  }
+
+  private effectiveThreadIdleTtlMs(entry: LoadedThreadEntry): number {
+    if (this.idleSessionTtlMs <= 0) {
+      return 0;
+    }
+    const driver = this.drivers.get(entry.driverKind);
+    if (!driver || !driver.capabilities.supportsResume) {
+      return 0;
+    }
+    if (
+      this.warmThreadTtlMs > this.idleSessionTtlMs &&
+      this.mruThreadByDriver.get(entry.driverKind) === entry.threadId
+    ) {
+      return this.warmThreadTtlMs;
+    }
+    return this.idleSessionTtlMs;
+  }
+
+  private scheduleThreadIdleRelease(entry: LoadedThreadEntry, minDelayMs?: number): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    if (this.shuttingDown) {
+      return;
+    }
+    if (
+      this.hasActiveRunForThread(entry.threadId) ||
+      this.hasPendingRequestsForThread(entry.threadId)
+    ) {
+      return;
+    }
+    const ttlMs = this.effectiveThreadIdleTtlMs(entry);
+    if (ttlMs <= 0) {
+      return;
+    }
+    const elapsed = Math.max(0, this.nowImpl() - entry.lastActivityAt);
+    const delayMs = Math.max(minDelayMs ?? 0, ttlMs - elapsed);
+    const scheduledGen = entry.generation;
+    const timer = setTimeout(() => {
+      if (entry.idleTimer === timer) {
+        entry.idleTimer = undefined;
+      }
+      void this.releaseIdleThread(entry.threadId, scheduledGen);
+    }, delayMs);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  }
+
+  private async releaseIdleThread(threadId: string, expectedGeneration: number): Promise<void> {
+    if (this.shuttingDown) {
+      return;
+    }
+    const entry = this.loadedThreads.get(threadId);
+    if (!entry || entry.generation !== expectedGeneration) {
+      return;
+    }
+    if (
+      this.hasActiveRunForThread(threadId) ||
+      this.hasPendingRequestsForThread(threadId) ||
+      this.inFlightThreadUnloads.has(threadId)
+    ) {
+      return;
+    }
+    const ttlMs = this.effectiveThreadIdleTtlMs(entry);
+    if (ttlMs <= 0) {
+      return;
+    }
+    if (this.nowImpl() - entry.lastActivityAt < ttlMs) {
+      this.scheduleThreadIdleRelease(entry);
+      return;
+    }
+    const driver = this.drivers.get(entry.driverKind);
+    if (!driver || !driver.capabilities.supportsResume) {
+      return;
+    }
+
+    if (driver.hasPendingBackgroundWork) {
+      let hasBackgroundWork = false;
+      try {
+        hasBackgroundWork = await driver.hasPendingBackgroundWork({
+          threadId,
+          ...(entry.nativeThreadId ? { nativeThreadId: entry.nativeThreadId } : {}),
+        });
+      } catch (err) {
+        this.log?.("warn", "Failed to probe driver background work before idle release", {
+          threadId,
+          driverKind: entry.driverKind,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      if (hasBackgroundWork) {
+        const stillEntry = this.loadedThreads.get(threadId);
+        if (
+          !this.shuttingDown &&
+          stillEntry === entry &&
+          stillEntry.generation === expectedGeneration &&
+          !this.hasActiveRunForThread(threadId) &&
+          !this.hasPendingRequestsForThread(threadId)
+        ) {
+          this.log?.("info", "Deferring idle thread release while agent background server is active", {
+            threadId,
+            driverKind: entry.driverKind,
+          });
+          this.scheduleThreadIdleRelease(stillEntry, this.idleSessionTtlMs);
+        }
+        return;
+      }
+    }
+
+    // Re-check synchronously after any await so a concurrent start_turn is never raced.
+    if (this.shuttingDown) {
+      return;
+    }
+    const current = this.loadedThreads.get(threadId);
+    if (
+      current !== entry ||
+      current.generation !== expectedGeneration ||
+      this.hasActiveRunForThread(threadId) ||
+      this.hasPendingRequestsForThread(threadId) ||
+      this.inFlightThreadUnloads.has(threadId)
+    ) {
+      return;
+    }
+
+    const { driverKind, instanceKey, nativeThreadId } = current;
+    if (current.idleTimer) {
+      clearTimeout(current.idleTimer);
+      current.idleTimer = undefined;
+    }
+    this.loadedThreads.delete(threadId);
+    if (this.mruThreadByDriver.get(driverKind) === threadId) {
+      this.mruThreadByDriver.delete(driverKind);
+    }
+    this.mcpProxy.releaseThread(threadId);
+
+    const unloadTask: Promise<void> = (async () => {
+      try {
+        await this.cleanupThreadAttachments(threadId);
+        await driver.unloadThread({
+          threadId,
+          ...(instanceKey ? { instanceKey } : {}),
+          ...(nativeThreadId ? { nativeThreadId } : {}),
+          reason: "idle_timeout",
+        });
+        this.log?.("info", "Released idle thread session", {
+          threadId,
+          driverKind,
+        });
+      } catch (err) {
+        this.log?.("warn", "Failed to unload idle thread cleanly", {
+          threadId,
+          driverKind,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })().finally(() => {
+      if (this.inFlightThreadUnloads.get(threadId)?.promise === unloadTask) {
+        this.inFlightThreadUnloads.delete(threadId);
+      }
+    });
+
+    this.inFlightThreadUnloads.set(threadId, { driverKind, promise: unloadTask });
+    await unloadTask;
+    if (!this.shuttingDown) {
+      await this.tryReleaseIdleDriver(driverKind);
+    }
+  }
+
+  private scheduleDriverIdleRelease(
+    driverKind: AgentDriverKind,
+    delayMs = this.idleSessionTtlMs,
+  ): void {
+    const existing = this.driverIdleTimers.get(driverKind);
+    if (existing) {
+      clearTimeout(existing);
+      this.driverIdleTimers.delete(driverKind);
+    }
+    if (this.shuttingDown || this.idleSessionTtlMs <= 0 || delayMs <= 0) {
+      return;
+    }
+    const driver = this.drivers.get(driverKind);
+    if (!driver || !driver.releaseIdleSession || !driver.capabilities.supportsResume) {
+      return;
+    }
+    if (
+      this.hasLoadedThreadsForDriver(driverKind) ||
+      this.hasActiveRunForDriver(driverKind) ||
+      this.hasPendingRequestsForDriver(driverKind)
+    ) {
+      return;
+    }
+    const expectedGen = this.driverActivityGen.get(driverKind) ?? 0;
+    const timer = setTimeout(() => {
+      if (this.driverIdleTimers.get(driverKind) === timer) {
+        this.driverIdleTimers.delete(driverKind);
+      }
+      void this.tryReleaseIdleDriver(driverKind, expectedGen);
+    }, delayMs);
+    timer.unref?.();
+    this.driverIdleTimers.set(driverKind, timer);
+  }
+
+  private async tryReleaseIdleDriver(
+    driverKind: AgentDriverKind,
+    expectedGen?: number,
+  ): Promise<void> {
+    if (this.shuttingDown) {
+      return;
+    }
+    if (
+      expectedGen !== undefined &&
+      (this.driverActivityGen.get(driverKind) ?? 0) !== expectedGen
+    ) {
+      return;
+    }
+    if (this.inFlightDriverReleases.has(driverKind)) {
+      return;
+    }
+    if (
+      this.hasLoadedThreadsForDriver(driverKind) ||
+      this.hasActiveRunForDriver(driverKind) ||
+      this.hasPendingRequestsForDriver(driverKind) ||
+      this.hasInFlightUnloadsForDriver(driverKind)
+    ) {
+      return;
+    }
+    if (this.providerAuthManager.hasActiveAttempt(driverKind)) {
+      this.scheduleDriverIdleRelease(driverKind);
+      return;
+    }
+    const driver = this.drivers.get(driverKind);
+    if (!driver || !driver.releaseIdleSession || !driver.capabilities.supportsResume) {
+      return;
+    }
+    if (driver.hasActiveTurns?.()) {
+      return;
+    }
+
+    let deferred = false;
+    const releaseTask: Promise<void> = (async () => {
+      try {
+        const released = await driver.releaseIdleSession!();
+        if (!released) {
+          deferred = true;
+        } else {
+          this.log?.("info", "Released idle harness driver session", { driverKind });
+        }
+      } catch (err) {
+        this.log?.("warn", "Failed to release idle driver session", {
+          driverKind,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })().finally(() => {
+      if (this.inFlightDriverReleases.get(driverKind) === releaseTask) {
+        this.inFlightDriverReleases.delete(driverKind);
+      }
+    });
+
+    this.inFlightDriverReleases.set(driverKind, releaseTask);
+    await releaseTask;
+
+    if (
+      deferred &&
+      !this.shuttingDown &&
+      !this.hasLoadedThreadsForDriver(driverKind) &&
+      !this.hasActiveRunForDriver(driverKind) &&
+      !this.hasPendingRequestsForDriver(driverKind)
+    ) {
+      this.scheduleDriverIdleRelease(driverKind);
+    }
+  }
+
+  private async awaitPendingReleasesForStart(
+    threadId: string,
+    driverKind: AgentDriverKind,
+  ): Promise<void> {
+    while (true) {
+      const pendingUnload = this.inFlightThreadUnloads.get(threadId)?.promise;
+      const pendingDriverRelease = this.inFlightDriverReleases.get(driverKind);
+      if (!pendingUnload && !pendingDriverRelease) {
+        return;
+      }
+      await Promise.allSettled([
+        ...(pendingUnload ? [pendingUnload] : []),
+        ...(pendingDriverRelease ? [pendingDriverRelease] : []),
+      ]);
     }
   }
 }
