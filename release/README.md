@@ -35,6 +35,9 @@ stable tag (since the previous tag of any kind for a nightly), then the full PR 
 
 `.github/workflows/release.yml` runs on a pushed `vX.Y.Z` tag, or from Actions → Release →
 Run workflow with the tag (to retry; it refuses a tag whose release is already published).
+A tag push starts it only when the tagged commit already contains `release.yml`; for a tag on
+an older commit (a nightly from before the workflow existed), run it from `main` with the tag:
+`gh workflow run release.yml --ref main -f tag=vX.Y.Z`.
 It requires a green `CI Gate` on the tag's commit, checks out the tag and overlays `release/`
 from the workflow's commit, then builds in parallel:
 

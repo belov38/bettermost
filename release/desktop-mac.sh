@@ -13,7 +13,10 @@ if [[ -n ${MAC_NOTARY_PROFILE:-} ]]; then
 else
   need APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
   [[ -f $APPLE_API_KEY ]] || { echo "APPLE_API_KEY must be the path of the .p8 file" >&2; exit 1; }
-  # electron-builder notarizes the apps with the same three variables.
+  APPLE_API_KEY=$(cd "$(dirname "$APPLE_API_KEY")" && pwd)/$(basename "$APPLE_API_KEY")
+  # electron-builder notarizes the apps with the same three variables (local.env does not export).
+  export APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+  unset APPLE_KEYCHAIN_PROFILE
   notary=(--key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
 fi
 cd "$ROOT/desktop"

@@ -12,6 +12,8 @@ name: Release
 #
 # Triggers: pushing a stable tag vX.Y.Z (`make tag-stable`, which promotes a nightly's commit),
 # or Actions -> Release -> Run workflow with that tag (rebuilds; a published release is refused).
+# A tag push starts Release only if the tagged commit contains this file: for a tag on an older
+# commit (a nightly from before this workflow existed), run it from main with the tag instead.
 # The jobs check out the tag and overlay release/ from this workflow's commit, like Nightly,
 # so script fixes on main also apply to older tags.
 #
@@ -72,8 +74,10 @@ jobs:
           set -euo pipefail
           version=${INPUT_TAG:-$GITHUB_REF_NAME}
           [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$version is not a stable tag vX.Y.Z"; exit 1; }
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$version" --jq .sha) ||
+          # The tag itself (not a branch of the same name), dereferenced to its commit.
+          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$version" --jq '.object | "\(.type) \(.sha)"') ||
             { echo "::error::tag $version is not on GitHub"; exit 1; }
+          if [[ $type == tag ]]; then sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha); fi
           gate=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=CI%20Gate" \
             --jq '[.check_runs[] | .conclusion] | first // ""')
           [[ $gate == success ]] || { echo "::error::CI Gate for $sha is '${gate:-missing}'; refusing to release it"; exit 1; }
@@ -92,9 +96,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.version }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - name: Use this workflow's release scripts
-        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        # Build the commit `resolve` checked, even if the tag moves meanwhile; release/lib.sh and
+        # git archive read the tag, so point a local one at that commit.
+        run: |
+          git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+          git tag -f "$VERSION" HEAD
       - uses: jdx/mise-action@v2
         with:
           working_directory: server
@@ -127,9 +135,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.version }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - name: Use this workflow's release scripts
-        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        # Build the commit `resolve` checked, even if the tag moves meanwhile; release/lib.sh and
+        # git archive read the tag, so point a local one at that commit.
+        run: |
+          git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+          git tag -f "$VERSION" HEAD
       - name: Write signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -184,9 +196,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.version }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - name: Use this workflow's release scripts
-        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        # Build the commit `resolve` checked, even if the tag moves meanwhile; release/lib.sh and
+        # git archive read the tag, so point a local one at that commit.
+        run: |
+          git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+          git tag -f "$VERSION" HEAD
       - run: release/desktop-linux.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -205,9 +221,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.version }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - name: Use this workflow's release scripts
-        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        # Build the commit `resolve` checked, even if the tag moves meanwhile; release/lib.sh and
+        # git archive read the tag, so point a local one at that commit.
+        run: |
+          git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+          git tag -f "$VERSION" HEAD
       - name: Import Developer ID identity and notary key
         env:
           P12_B64: ${{ secrets.MAC_CERT_P12_BASE64 }}
@@ -273,10 +293,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.version }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - name: Use this workflow's release scripts
         shell: bash
-        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        # Build the commit `resolve` checked, even if the tag moves meanwhile; release/lib.sh and
+        # git archive read the tag, so point a local one at that commit.
+        run: |
+          git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+          git tag -f "$VERSION" HEAD
       - uses: actions/setup-node@v4
         with:
           node-version-file: desktop/.nvmrc
@@ -320,10 +344,12 @@ jobs:
           WIN_SIGN_PUBLISHER: ${{ vars.WIN_SIGN_PUBLISHER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./release/desktop-win.ps1 -Src $PWD -SystemNode -Dlib $env:SIGN_DLIB -Metadata $env:SIGN_METADATA -Publisher $env:WIN_SIGN_PUBLISHER
-          $out = "release/out/$env:VERSION"
+          $ws = $env:GITHUB_WORKSPACE
+          & "$ws/release/desktop-win.ps1" -Src $ws -SystemNode -Dlib $env:SIGN_DLIB -Metadata $env:SIGN_METADATA -Publisher $env:WIN_SIGN_PUBLISHER
+          # desktop-win.ps1 leaves the session in desktop\, so use absolute paths from here on.
+          $out = "$ws/release/out/$env:VERSION"
           New-Item -ItemType Directory -Force $out | Out-Null
-          Get-ChildItem desktop/release -Recurse -Include *.zip,*.msi | Copy-Item -Destination $out
+          Get-ChildItem "$ws/desktop/release" -Recurse -Include *.zip,*.msi | Copy-Item -Destination $out
           Get-ChildItem $out
       - uses: actions/upload-artifact@v4
         with:
@@ -336,6 +362,11 @@ jobs:
     name: Publish
     needs: [resolve, server, android, desktop-linux, desktop-mac, desktop-win]
     runs-on: ubuntu-latest
+    # One publish at a time across all tags, so :latest and the GitHub "Latest" release always
+    # move together.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     timeout-minutes: 60
     permissions:
       contents: write
@@ -347,11 +378,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.version }}
+          ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
           fetch-tags: true
       - name: Use this workflow's release scripts
-        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        # Build the commit `resolve` checked, even if the tag moves meanwhile; release/lib.sh and
+        # git archive read the tag, so point a local one at that commit.
+        run: |
+          git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+          git tag -f "$VERSION" HEAD
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*

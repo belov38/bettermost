@@ -24,9 +24,11 @@ if (-not $SystemNode) {
 }
 if ($Kit) {
   $env:WIN_SIGN_KIT = $Kit
+  Remove-Item Env:WIN_SIGN_DLIB -ErrorAction SilentlyContinue
   $Metadata = "$Kit\metadata.json"
 } elseif ($Dlib -and $Metadata) {
   $env:WIN_SIGN_DLIB = $Dlib
+  Remove-Item Env:WIN_SIGN_KIT -ErrorAction SilentlyContinue
 } else {
   throw 'pass -Kit, or -Dlib and -Metadata'
 }

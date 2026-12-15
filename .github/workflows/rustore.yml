@@ -122,7 +122,10 @@ jobs:
             sha=$GITHUB_SHA
             if [[ -n $INPUT_TAG ]]; then
               [[ $INPUT_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must be a stable vX.Y.Z tag"; exit 1; }
-              sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$INPUT_TAG" --jq .sha)
+              # The tag itself (not a branch of the same name), dereferenced to its commit.
+              read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$INPUT_TAG" --jq '.object | "\(.type) \(.sha)"') ||
+                { echo "::error::tag $INPUT_TAG is not on GitHub"; exit 1; }
+              if [[ $type == tag ]]; then sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha); fi
             fi
           fi
 
