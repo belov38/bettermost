@@ -141,25 +141,84 @@ describe('components/preparing_workspace/preparing_workspace', () => {
         });
     });
 
-    test('keeps the entered URL when the new team is created after the admin has left the Organization step', async () => {
-        const state = makeState();
+    const noTeamsState = (config: Record<string, string> = {}) => {
+        const state = makeState(config);
         state.entities!.teams = {currentTeamId: '', teams: {}, myMembers: {}};
+        return state;
+    };
+
+    test('stays on the Organization step until the team is created', async () => {
         let resolveCreateTeam: (result: unknown) => void = () => {};
         const createTeam = jest.fn(() => new Promise((resolve) => {
             resolveCreateTeam = resolve;
         }));
-        renderWizard(state, createTeam);
+        renderWizard(noTeamsState(), createTeam);
         await waitForConfigs();
-        await completeOrganization();
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(createTeam).toHaveBeenCalledTimes(1);
+        expect(screen.getByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Continue'})).toBeDisabled();
+
+        await act(async () => resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}}));
+        await waitFor(() => expect(screen.queryByPlaceholderText('Organization name')).not.toBeInTheDocument());
 
         await userEvent.clear(screen.getByRole('textbox'));
         await userEvent.type(screen.getByRole('textbox'), 'https://chat.example.com');
         await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
         expect(await screen.findByText(inviteTitle)).toBeInTheDocument();
-
-        await act(async () => resolveCreateTeam({data: {id: 'team1', invite_id: 'invite1'}}));
-
         expect(screen.getByTestId('shareLinkInput')).toHaveValue('https://chat.example.com/signup_user_complete/?id=invite1');
+    });
+
+    test('creates the team with an ASCII URL for a Cyrillic organization name', async () => {
+        const createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}});
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Компания');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(await screen.findByText(inviteTitle)).toBeInTheDocument();
+        expect(createTeam).toHaveBeenCalledWith(expect.objectContaining({display_name: 'Компания', name: 'kompaniya'}));
+    });
+
+    test('does not advance and shows the reason when the organization name is invalid', async () => {
+        const createTeam = jest.fn().mockResolvedValue({data: {id: 'team1', invite_id: 'invite1'}});
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'A');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(await screen.findByText(/Organization name must be between 2 and 64 characters/)).toBeInTheDocument();
+        expect(screen.getByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(screen.queryByText(inviteTitle)).not.toBeInTheDocument();
+        expect(createTeam).not.toHaveBeenCalled();
+    });
+
+    test('does not advance and shows an error when the team cannot be created', async () => {
+        const createTeam = jest.fn().mockResolvedValue({error: new Error('failed')});
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}), createTeam);
+
+        await userEvent.type(await screen.findByPlaceholderText('Organization name'), 'Acme');
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+
+        expect(await screen.findByText('There was an error, please try again.')).toBeInTheDocument();
+        expect(screen.getByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(screen.queryByText(inviteTitle)).not.toBeInTheDocument();
+        expect(completeSetup).not.toHaveBeenCalled();
+    });
+
+    test('does not complete setup when no team exists', async () => {
+        // The create call reports success, but no team reaches the store.
+        renderWizard(noTeamsState({SiteURL: 'https://chat.example.com'}));
+        await completeOrganization();
+
+        await userEvent.click(await screen.findByRole('button', {name: 'Finish setup'}));
+
+        expect(await screen.findByText('Your workspace wasn’t created. Check the organization name and try again.')).toBeInTheDocument();
+        expect(await screen.findByPlaceholderText('Organization name')).toBeInTheDocument();
+        expect(completeSetup).not.toHaveBeenCalled();
     });
 
     test('shows the step when the Site URL is the default localhost URL', async () => {

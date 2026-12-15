@@ -2,10 +2,13 @@
 // See LICENSE.txt for license information.
 
 import {
+    BadUrlReasons,
+    fallbackTeamSlug,
     getRelativeChannelURL,
     getSiteURL,
     getSiteURLFromWindowObject,
     isPermalinkURL,
+    teamNameToUrl,
     validateChannelUrl,
 } from 'utils/url';
 
@@ -131,6 +134,41 @@ describe('Utils.URL', () => {
             ['https://example.com/teamname-1/pl/affe2344234', false],
         ])('is permalink for %s should return %s', (url, expected) => {
             expect(isPermalinkURL(url)).toBe(expected);
+        });
+    });
+
+    describe('teamNameToUrl', () => {
+        test.each([
+            ['Acme Corp', 'acme-corp'],
+            ['Café Été', 'cafe-ete'],
+            ['Компания', 'kompaniya'],
+            ['Моя Команда 2026', 'moya-komanda-2026'],
+            ['Щука и Ёж', 'shchuka-i-yozh'],
+            ['Київська Їжа', 'kiyivska-yizha'],
+            ['Acme Компания', 'acme-kompaniya'],
+        ])('builds an ASCII URL for %s', (name, expected) => {
+            expect(teamNameToUrl(name)).toEqual({url: expected, error: false});
+        });
+
+        test.each(['公司', 'شركة', '!!!'])('falls back to a generated, stable URL for %s', (name) => {
+            const result = teamNameToUrl(name);
+            expect(result.error).toBe(false);
+            expect(result.url).toMatch(/^team-[a-z0-9]+$/);
+            expect(teamNameToUrl(name).url).toBe(result.url);
+            expect(result.url).toBe(fallbackTeamSlug(name));
+        });
+
+        test('gives different names different fallback URLs', () => {
+            expect(fallbackTeamSlug('公司')).not.toBe(fallbackTeamSlug('会社'));
+        });
+
+        test('rejects an empty name', () => {
+            expect(teamNameToUrl('   ')).toEqual({url: '', error: BadUrlReasons.Empty});
+        });
+
+        test('still rejects names that are too short or reserved', () => {
+            expect(teamNameToUrl('A').error).toBe(BadUrlReasons.Length);
+            expect(teamNameToUrl('Логин').error).toBe(BadUrlReasons.Reserved);
         });
     });
 });

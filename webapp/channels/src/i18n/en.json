@@ -28899,6 +28899,10 @@
     "defaultMessage": "Something went wrong. Please try again.",
     "description": "Generic error shown in the workspace setup wizard when submitting a step fails."
   },
+  "onboarding_wizard.submit_error.no_team": {
+    "defaultMessage": "Your workspace wasn’t created. Check the organization name and try again.",
+    "description": "Error shown in the workspace setup wizard when the admin reaches the last step but the team for their organization was never created."
+  },
   "onboardingTask.checklist.completed_subtitle": {
     "defaultMessage": "We hope Bettermost is more familiar now.",
     "description": "Subtitle on the onboarding task list completion screen after all tasks are done; 'Mattermost' is the product name."

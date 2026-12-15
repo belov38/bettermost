@@ -239,6 +239,19 @@ const PreparingWorkspace = ({
         const sendFormStart = Date.now();
         setSubmissionState(SubmissionStates.Submitting);
 
+        // Completing setup without a team leaves the admin on a blank workspace, so send them
+        // back to the step that creates it.
+        if (!team) {
+            redirectWithError(
+                stepOrder.includes(WizardSteps.Organization) ? WizardSteps.Organization : WizardSteps.InviteMembers,
+                intl.formatMessage({
+                    id: 'onboarding_wizard.submit_error.no_team',
+                    defaultMessage: 'Your workspace wasn’t created. Check the organization name and try again.',
+                }),
+            );
+            return;
+        }
+
         if (!form.teamMembers.skipped && !isConfigSiteUrlDefault && !isSelfHosted) {
             try {
                 const inviteResult = await dispatch(sendEmailInvitesToTeamGracefully(team.id, form.teamMembers.invites));
@@ -284,7 +297,7 @@ const PreparingWorkspace = ({
 
         const goToChannels = () => {
             dispatch({type: GeneralTypes.SHOW_LAUNCHING_WORKSPACE, open: true});
-            history.push(`/${team.name}/channels/${Constants.DEFAULT_CHANNEL}`);
+            history.push(team ? `/${team.name}/channels/${Constants.DEFAULT_CHANNEL}` : '/create_team');
         };
 
         const sendFormEnd = Date.now();
