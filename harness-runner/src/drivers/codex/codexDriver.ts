@@ -5,7 +5,9 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 
 import { isCodexAuthOwnedByBettermost } from "../../core/authOwnership.js";
+import { hasListeningDescendantServer } from "../../core/backgroundServers.js";
 import type {
+  BackgroundWorkCheckParams,
   DriverAuthRuntimeConfig,
   DriverCapabilities,
   DriverEventListener,
@@ -44,6 +46,7 @@ const execFileAsync = promisify(execFile);
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const CONTROL_RPC_TIMEOUT_MS = 15_000;
+const THREAD_CLOSE_WAIT_TIMEOUT_MS = 5_000;
 const TITLE_EXEC_TIMEOUT_MS = 10_000;
 const MAX_TITLE_STDOUT_BYTES = 64 * 1024;
 
@@ -73,6 +76,7 @@ export interface CodexDriverOptions {
   readonly rpcTimeoutMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
+  readonly hasListeningDescendantServerImpl?: typeof hasListeningDescendantServer;
   readonly log?: (
     level: "debug" | "info" | "warn" | "error",
     message: string,
@@ -364,6 +368,7 @@ export class CodexDriver implements HarnessDriver {
   private readonly rpcTimeoutMs: number;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
+  private readonly hasListeningDescendantServerImpl: typeof hasListeningDescendantServer;
   private readonly log?: CodexDriverOptions["log"];
 
   private listener: DriverEventListener | undefined;
@@ -371,6 +376,9 @@ export class CodexDriver implements HarnessDriver {
   private rpc: JsonRpcClient | undefined;
   private initializeResult: Record<string, unknown> | undefined;
   private sessionPromise: Promise<void> | undefined;
+  private idleReleasePromise: Promise<boolean> | undefined;
+  private activeProbes = 0;
+  private pendingTurnStarts = 0;
   private cachedDefaultModel: string | undefined;
   private pendingAuthRefresh = false;
 
@@ -380,6 +388,10 @@ export class CodexDriver implements HarnessDriver {
   private readonly pendingRequests = new Map<string, PendingServerRequest>();
   private readonly activeTitleHandles = new Set<TrackedProcessHandle>();
   private readonly threadsWithMcp = new Map<string, string>();
+  private readonly threadClosings = new Map<
+    string,
+    { readonly promise: Promise<void>; readonly resolve: () => void }
+  >();
 
   constructor(options: CodexDriverOptions) {
     this.binaryPath = options.binaryPath || "codex";
@@ -393,6 +405,8 @@ export class CodexDriver implements HarnessDriver {
     this.rpcTimeoutMs = Math.max(1_000, options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
+    this.hasListeningDescendantServerImpl =
+      options.hasListeningDescendantServerImpl ?? hasListeningDescendantServer;
     this.log = options.log;
   }
 
@@ -400,7 +414,85 @@ export class CodexDriver implements HarnessDriver {
     this.listener = listener;
   }
 
+  hasActiveTurns(): boolean {
+    return (
+      this.activeTurnsByRunId.size > 0 ||
+      this.pendingRequests.size > 0 ||
+      this.pendingTurnStarts > 0
+    );
+  }
+
+  async hasPendingBackgroundWork(_params?: BackgroundWorkCheckParams): Promise<boolean> {
+    const handle = this.processHandle;
+    if (!handle) {
+      return false;
+    }
+    return this.hasListeningDescendantServerImpl(handle.child.pid, handle.pgid);
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    if (this.idleReleasePromise) {
+      return this.idleReleasePromise;
+    }
+    if (
+      this.activeTurnsByRunId.size > 0 ||
+      this.pendingRequests.size > 0 ||
+      this.pendingTurnStarts > 0 ||
+      this.activeProbes > 0 ||
+      this.sessionPromise !== undefined
+    ) {
+      return false;
+    }
+    const handle = this.processHandle;
+    if (!handle) {
+      return true;
+    }
+
+    const task = (async (): Promise<boolean> => {
+      const hasBgServer = await this.hasPendingBackgroundWork();
+      if (hasBgServer) {
+        this.log?.(
+          "info",
+          "Deferring idle Codex app-server shutdown while background server is listening",
+        );
+        return false;
+      }
+      if (
+        this.activeTurnsByRunId.size > 0 ||
+        this.pendingRequests.size > 0 ||
+        this.pendingTurnStarts > 0 ||
+        this.activeProbes > 0 ||
+        this.sessionPromise !== undefined ||
+        this.processHandle !== handle
+      ) {
+        return false;
+      }
+      this.processHandle = undefined;
+      this.rpc = undefined;
+      this.initializeResult = undefined;
+      this.threadsWithMcp.clear();
+      this.resolveAllThreadClosings();
+      try {
+        handle.child.stdin?.end();
+      } catch {
+        // ignore
+      }
+      await handle.stop(2_000).catch(() => {});
+      return true;
+    })().finally(() => {
+      if (this.idleReleasePromise === task) {
+        this.idleReleasePromise = undefined;
+      }
+    });
+
+    this.idleReleasePromise = task;
+    return task;
+  }
+
   async ensureSession(): Promise<void> {
+    while (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
     if (this.rpc && !this.rpc.isTerminated()) {
       return;
     }
@@ -415,6 +507,15 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async probe(): Promise<ProviderSnapshot> {
+    this.activeProbes += 1;
+    try {
+      return await this.probeInternal();
+    } finally {
+      this.activeProbes -= 1;
+    }
+  }
+
+  private async probeInternal(): Promise<ProviderSnapshot> {
     const now = Date.now();
     try {
       await this.ensureSession();
@@ -530,11 +631,18 @@ export class CodexDriver implements HarnessDriver {
   async startTurn(
     params: StartTurnParams,
   ): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }> {
-    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
-      await this.recycleAppServerForAuth();
+    this.pendingTurnStarts += 1;
+    let rpc: JsonRpcClient;
+    try {
+      if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+        await this.recycleAppServerForAuth();
+      }
+      await this.ensureSession();
+      rpc = this.rpc!;
+    } catch (err) {
+      this.pendingTurnStarts -= 1;
+      throw err;
     }
-    await this.ensureSession();
-    const rpc = this.rpc!;
 
     // Register run context immediately so concurrent interruptTurn is captured even during thread/start
     const turnCtx: ActiveTurnContext = {
@@ -550,6 +658,7 @@ export class CodexDriver implements HarnessDriver {
       planMarkdownByItem: new Map(),
     };
     this.activeTurnsByRunId.set(params.runId, turnCtx);
+    this.pendingTurnStarts -= 1;
 
     try {
       let nativeThreadId: string | undefined;
@@ -855,21 +964,58 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.reason === "idle_timeout") {
+      for (const ctx of this.activeTurnsByRunId.values()) {
+        if (
+          !ctx.settled &&
+          (ctx.threadId === params.threadId ||
+            (params.nativeThreadId !== undefined && ctx.nativeThreadId === params.nativeThreadId))
+        ) {
+          return;
+        }
+      }
+    }
     if (params.nativeThreadId) {
       this.threadsWithMcp.delete(params.nativeThreadId);
     }
     if (!this.rpc || this.rpc.isTerminated() || !params.nativeThreadId) {
       return;
     }
+    const nativeThreadId = params.nativeThreadId;
+    const existingClosing = this.threadClosings.get(nativeThreadId);
+    let resolveClosing!: () => void;
+    const closing =
+      existingClosing ??
+      (() => {
+        const promise = new Promise<void>((resolve) => {
+          resolveClosing = resolve;
+        });
+        return { promise, resolve: resolveClosing };
+      })();
+    this.threadClosings.set(nativeThreadId, closing);
+
     try {
-      await this.rpc.request(
+      const res = (await this.rpc.request(
         "thread/unsubscribe",
-        { threadId: params.nativeThreadId },
+        { threadId: nativeThreadId },
         CONTROL_RPC_TIMEOUT_MS,
-      );
+      )) as { status?: string } | undefined;
+      const status = asString(res?.status);
+      // Only wait for a subsequent `thread/closed` notification when the server explicitly
+      // reports `"unsubscribed"` (Codex refuses `thread/resume` until `thread/closed` arrives).
+      if (status !== "unsubscribed") {
+        if (this.threadClosings.get(nativeThreadId) === closing) {
+          this.threadClosings.delete(nativeThreadId);
+        }
+        closing.resolve();
+      }
     } catch (err) {
+      if (this.threadClosings.get(nativeThreadId) === closing) {
+        this.threadClosings.delete(nativeThreadId);
+      }
+      closing.resolve();
       this.log?.("debug", "Codex thread/unsubscribe ignored error", {
-        nativeThreadId: params.nativeThreadId,
+        nativeThreadId,
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
       });
     }
@@ -1005,6 +1151,7 @@ export class CodexDriver implements HarnessDriver {
     this.processHandle = undefined;
     this.rpc = undefined;
     this.initializeResult = undefined;
+    this.resolveAllThreadClosings();
     if (handle) {
       await handle.stop(1_000).catch(() => {});
     }
@@ -1023,6 +1170,9 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async shutdown(): Promise<void> {
+    if (this.idleReleasePromise) {
+      await this.idleReleasePromise.catch(() => {});
+    }
     for (const pending of this.pendingRequests.values()) {
       pending.reject(new Error("Codex driver shutting down"));
     }
@@ -1031,6 +1181,7 @@ export class CodexDriver implements HarnessDriver {
     this.activeTurnsByNativeTurnId.clear();
     this.pendingTurnByNativeThread.clear();
     this.threadsWithMcp.clear();
+    this.resolveAllThreadClosings();
 
     const titleHandles = [...this.activeTitleHandles];
     this.activeTitleHandles.clear();
@@ -1136,6 +1287,7 @@ export class CodexDriver implements HarnessDriver {
     this.processHandle = undefined;
     this.initializeResult = undefined;
     this.threadsWithMcp.clear();
+    this.resolveAllThreadClosings();
     void exitedHandle.stop(500).catch(() => {});
 
     for (const pending of this.pendingRequests.values()) {
@@ -1259,6 +1411,34 @@ export class CodexDriver implements HarnessDriver {
     return models;
   }
 
+  private resolveAllThreadClosings(): void {
+    for (const closing of this.threadClosings.values()) {
+      closing.resolve();
+    }
+    this.threadClosings.clear();
+  }
+
+  private async awaitThreadClosing(nativeThreadId: string): Promise<void> {
+    const closing = this.threadClosings.get(nativeThreadId);
+    if (!closing) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        closing.promise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, THREAD_CLOSE_WAIT_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
   private async resumeThread(
     rpc: JsonRpcClient,
     nativeThreadId: string,
@@ -1266,6 +1446,7 @@ export class CodexDriver implements HarnessDriver {
     model?: string,
     config?: Record<string, unknown>,
   ): Promise<string> {
+    await this.awaitThreadClosing(nativeThreadId);
     const resumeParams = {
       threadId: nativeThreadId,
       excludeTurns: true,
@@ -1284,6 +1465,17 @@ export class CodexDriver implements HarnessDriver {
         /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(err.message)
       ) {
         await rpc.request("thread/unarchive", { threadId: nativeThreadId }, CONTROL_RPC_TIMEOUT_MS);
+        const res = (await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs)) as {
+          thread?: { id?: string };
+        };
+        return res?.thread?.id ?? nativeThreadId;
+      }
+      if (err instanceof JsonRpcError && /\bthread \S+ is closing\b/i.test(err.message)) {
+        if (this.threadClosings.has(nativeThreadId)) {
+          await this.awaitThreadClosing(nativeThreadId);
+        } else {
+          await new Promise<void>((resolve) => setTimeout(resolve, 100));
+        }
         const res = (await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs)) as {
           thread?: { id?: string };
         };
@@ -1350,6 +1542,18 @@ export class CodexDriver implements HarnessDriver {
     const params = isRecord(rawParams) ? rawParams : {};
 
     switch (method) {
+      case "thread/closed": {
+        const nativeThreadId = asString(params.threadId);
+        if (nativeThreadId) {
+          const closing = this.threadClosings.get(nativeThreadId);
+          if (closing) {
+            this.threadClosings.delete(nativeThreadId);
+            closing.resolve();
+          }
+        }
+        return;
+      }
+
       case "turn/started": {
         const turnObj = isRecord(params.turn) ? params.turn : {};
         const nativeTurnId = asString(turnObj.id) ?? asString(params.turnId);

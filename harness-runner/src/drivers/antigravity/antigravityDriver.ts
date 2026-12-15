@@ -494,7 +494,27 @@ export class AntigravityDriver implements HarnessDriver {
   }
 
   hasActiveTurns(): boolean {
-    return this.activeTurnsByRunId.size > 0;
+    return this.activeTurnsByRunId.size > 0 || this.pendingRequests.size > 0;
+  }
+
+  async hasPendingBackgroundWork(): Promise<boolean> {
+    // Antigravity spawns a fresh `agy acp` process per turn and closes it in finalizeTurn().
+    return false;
+  }
+
+  async releaseIdleSession(): Promise<boolean> {
+    if (
+      this.hasActiveTurns() ||
+      this.authExclusivePromise !== undefined ||
+      this.authQueuedTurns.size > 0 ||
+      this.inflightOpens.size > 0
+    ) {
+      return false;
+    }
+    if (this.pendingClosePromises.size > 0) {
+      await Promise.allSettled([...this.pendingClosePromises]);
+    }
+    return true;
   }
 
   beginAuthExclusive(): (() => void) | undefined {
@@ -1230,6 +1250,13 @@ export class AntigravityDriver implements HarnessDriver {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.reason === "idle_timeout") {
+      // Idle Antigravity threads already closed their per-turn ACP process in finalizeTurn().
+      if (this.pendingClosePromises.size > 0 && !this.hasActiveTurns()) {
+        await Promise.allSettled([...this.pendingClosePromises]);
+      }
+      return;
+    }
     const matchingTurns = [...this.activeTurnsByRunId.values()].filter(
       (ctx) =>
         ctx.threadId === params.threadId ||

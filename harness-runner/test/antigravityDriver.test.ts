@@ -2257,4 +2257,52 @@ describe("AntigravityDriver", () => {
     expect(joinedText).toContain("[REDACTED]");
     expect(joinedText.endsWith(" done")).toBe(true);
   });
+
+  it("reports idle state accurately and does not interrupt active turns on idle_timeout unloadThread", async () => {
+    const slowBin = path.join(tmpDir, "slowIdleAgy.mjs");
+    await fs.writeFile(
+      slowBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-agy-idle' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    setTimeout(() => {",
+        "      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "    }, 120);",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: slowBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run-agy-idle",
+      threadId: "thread-agy-idle",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "work",
+    });
+
+    expect(driver.hasActiveTurns()).toBe(true);
+    await driver.unloadThread({ threadId: "thread-agy-idle", reason: "idle_timeout" });
+    expect(await driver.releaseIdleSession()).toBe(false);
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+    expect(driver.hasActiveTurns()).toBe(false);
+    expect(await driver.hasPendingBackgroundWork()).toBe(false);
+    expect(await driver.releaseIdleSession()).toBe(true);
+  });
 });
