@@ -105,10 +105,11 @@ function nextCode(list, floor) {
 async function upload(token, apk, opts) {
     const appPath = `/public/v1/application/${PACKAGE}/version`;
 
-    // RuStore keeps one draft per app. A draft left by an earlier failed run would block
-    // the new one, so remove it first.
+    // RuStore keeps one release draft per app and replaces it when a new one is created.
+    // Delete it explicitly so the log says what was dropped. Alpha and beta drafts are
+    // left alone.
     for (const v of await versions(token)) {
-        if (v.versionStatus === 'DRAFT') {
+        if (v.versionStatus === 'DRAFT' && !v.testingType) {
             console.log(`Deleting existing draft ${v.versionId} (versionCode ${v.versionCode ?? '-'})`);
             await call('DELETE', `${appPath}/${v.versionId}`, {token});
         }
