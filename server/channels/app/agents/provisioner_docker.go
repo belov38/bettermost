@@ -39,6 +39,7 @@ const (
 	dockerResourceNamePrefix = "bettermost-agent-"
 	dockerSecretsHashLabel   = "bettermost.io/secrets-hash"
 	dockerSecretKeysLabel    = "bettermost.io/secret-keys"
+	dockerAdminEnvHashLabel  = "bettermost.io/admin-env-hash"
 	dockerEnvironmentIDLabel = "bettermost.io/environment-id"
 	dockerOwnerUserIDLabel   = "bettermost.io/owner-user-id"
 	dockerAppNameLabel       = "app.bettermost.io/name"
@@ -126,7 +127,9 @@ type DockerProvisionerConfig struct {
 	BackgroundCompactionEnabled bool
 	// AutoUpdateProviders enables opt-in 24h-soaked automatic CLI updates inside runners as BM_AUTO_UPDATE_PROVIDERS.
 	AutoUpdateProviders bool
-	Logger              mlog.LoggerIFace
+	// AdminEnv returns admin-managed shared env and secret templates from the live config.
+	AdminEnv RunnerAdminEnvFunc
+	Logger   mlog.LoggerIFace
 }
 
 // DockerProvisionerConfigFromModel builds a DockerProvisionerConfig from model.HarnessSettings and SiteURL.
@@ -371,6 +374,9 @@ func (p *DockerProvisioner) containerNeedsPolicyReconcile(existing *dockerContai
 	if existing.Config.Image != p.cfg.RunnerImage {
 		return true
 	}
+	if existing.Config.Labels[dockerAdminEnvHashLabel] != resolveRunnerAdminEnv(p.cfg.AdminEnv).hash() {
+		return true
+	}
 	autoUpdate, ok := dockerEnvVarValue(existing.Config.Env, autoUpdateProvidersEnvKey)
 	if !ok || autoUpdate != strconv.FormatBool(p.cfg.AutoUpdateProviders) {
 		return true
@@ -418,15 +424,9 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 		return nil, err
 	}
 
-	for k := range set {
-		if err := validateSecretKey(k); err != nil {
-			return nil, err
-		}
-	}
-	for _, k := range del {
-		if err := validateSecretKey(k); err != nil {
-			return nil, err
-		}
+	adminEnv := resolveRunnerAdminEnv(p.cfg.AdminEnv)
+	if err := validateUserSecretChanges(set, del, adminEnv); err != nil {
+		return nil, err
 	}
 
 	if len(set) > 0 || len(del) > 0 {
@@ -448,7 +448,7 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 
 	// Read-only key listing when neither setting nor deleting secrets.
 	if len(set) == 0 && len(del) == 0 {
-		return sortedUserSecretKeys(userSecrets), nil
+		return sortedUserSecretKeys(effectiveUserSecrets(userSecrets, adminEnv)), nil
 	}
 
 	for _, k := range del {
@@ -462,7 +462,7 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 		return nil, fmt.Errorf("recreate docker container %s for secret sync: %w", names.container, err)
 	}
 
-	return sortedUserSecretKeys(userSecrets), nil
+	return sortedUserSecretKeys(effectiveUserSecrets(userSecrets, adminEnv)), nil
 }
 
 // RotateRunnerToken replaces BETTERMOST_RUNNER_TOKEN in the user's container while preserving
@@ -586,7 +586,9 @@ func buildDockerLabels(env *model.AgentEnvironment, secretsHash string) map[stri
 	return labels
 }
 
-func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawToken string, userSecrets map[string]string) ([]string, string) {
+// buildContainerEnv returns the container env and the secrets hash. userSecrets must already
+// exclude admin-managed keys (see effectiveUserSecrets).
+func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawToken string, userSecrets map[string]string, adminEnv RunnerAdminEnv) ([]string, string) {
 	stateDir := path.Join(k8sWorkspaceMountPath, ".bettermost-runner")
 	codexHome := path.Join(k8sWorkspaceMountPath, ".codex")
 	claudeConfigDir := path.Join(k8sWorkspaceMountPath, ".claude")
@@ -616,6 +618,9 @@ func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawTo
 		v := userSecrets[k]
 		envList = append(envList, k+"="+v)
 		hashInput[k] = v
+	}
+	for _, pair := range adminEnv.envPairs() {
+		envList = append(envList, pair[0]+"="+pair[1])
 	}
 
 	return envList, computeSecretsHash(hashInput)
@@ -706,9 +711,14 @@ func (p *DockerProvisioner) ensureRunnerImage(ctx context.Context) error {
 // createContainer expects the runner image on the host: callers run ensureRunnerImage first,
 // before they stop or remove anything.
 func (p *DockerProvisioner) createContainer(ctx context.Context, env *model.AgentEnvironment, names dockerResourceNames, rawToken string, userSecrets map[string]string) error {
-	envVars, secretsHash := p.buildContainerEnv(env, rawToken, userSecrets)
+	adminEnv := resolveRunnerAdminEnv(p.cfg.AdminEnv)
+	userSecrets = effectiveUserSecrets(userSecrets, adminEnv)
+	envVars, secretsHash := p.buildContainerEnv(env, rawToken, userSecrets, adminEnv)
 	labels := buildDockerLabels(env, secretsHash)
 	labels[dockerSecretKeysLabel] = strings.Join(sortedUserSecretKeys(userSecrets), ",")
+	if h := adminEnv.hash(); h != "" {
+		labels[dockerAdminEnvHashLabel] = h
+	}
 
 	pidsLimit := p.cfg.PidsLimit
 	req := dockerContainerCreateRequest{

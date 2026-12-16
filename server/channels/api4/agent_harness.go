@@ -41,6 +41,7 @@ func (api *API) InitAgentHarness() {
 	api.BaseRoutes.Harness.Handle("/environment", api.APISessionRequired(updateHarnessEnvironment)).Methods(http.MethodPut)
 	api.BaseRoutes.Harness.Handle("/environment", api.APISessionRequired(deleteHarnessEnvironment)).Methods(http.MethodDelete)
 	api.BaseRoutes.Harness.Handle("/environment/token/rotate", api.APISessionRequired(rotateHarnessEnvironmentToken)).Methods(http.MethodPost)
+	api.BaseRoutes.Harness.Handle("/environment/secrets", api.APISessionRequired(getHarnessEnvironmentSecrets)).Methods(http.MethodGet)
 	api.BaseRoutes.Harness.Handle("/environment/secrets", api.APISessionRequired(syncHarnessEnvironmentSecrets)).Methods(http.MethodPut)
 	api.BaseRoutes.Harness.Handle("/environment/wake", api.APISessionRequired(wakeHarnessEnvironment)).Methods(http.MethodPost)
 	api.BaseRoutes.Harness.Handle("/environment/suspend", api.APISessionRequired(suspendHarnessEnvironment)).Methods(http.MethodPost)
@@ -1053,12 +1054,36 @@ func syncHarnessEnvironmentSecrets(c *Context, w http.ResponseWriter, r *http.Re
 		c.Err = model.NewAppError("Api4.syncHarnessEnvironmentSecrets", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
 		return
 	}
+	auditRec := c.MakeAuditRecord("syncHarnessEnvironmentSecrets", model.AuditStatusFail)
+	defer c.LogAuditRec(auditRec)
+	// Keys only: values must never reach the audit log.
+	setKeys := make([]string, 0, len(body.Set))
+	for k := range body.Set {
+		setKeys = append(setKeys, k)
+	}
+	sort.Strings(setKeys)
+	auditRec.AddMeta("set_keys", setKeys)
+	auditRec.AddMeta("delete_keys", body.Delete)
+
 	keys, err := c.App.AgentHarness().SyncEnvironmentSecrets(c.AppContext, c.AppContext.Session().UserId, body.Set, body.Delete)
 	if err != nil {
 		c.Err = mapHarnessError("Api4.syncHarnessEnvironmentSecrets", err)
 		return
 	}
+	auditRec.Success()
 	writeJSONResponse(c, w, http.StatusOK, map[string]any{"keys": keys})
+}
+
+func getHarnessEnvironmentSecrets(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !requireHarnessEnabled(c) {
+		return
+	}
+	keys, err := c.App.AgentHarness().SyncEnvironmentSecrets(c.AppContext, c.AppContext.Session().UserId, nil, nil)
+	if err != nil {
+		c.Err = mapHarnessError("Api4.getHarnessEnvironmentSecrets", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, model.NewAgentEnvironmentSecrets(keys, c.App.Config().HarnessSettings))
 }
 
 func wakeHarnessEnvironment(c *Context, w http.ResponseWriter, r *http.Request) {

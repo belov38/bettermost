@@ -10,6 +10,7 @@ import type {
     AdminUsersHarnessAccessListResponse,
     AgentEnvironment,
     AgentEnvironmentPatch,
+    AgentEnvironmentSecrets,
     AgentHarnessUserAccessOverride,
     AgentProviderAuthAttempt,
     AgentProviderInstance,
@@ -3989,6 +3990,13 @@ export default class Client4 {
         return this.doFetch<AgentEnvironment>(
             `${this.getHarnessRoute()}/environment/suspend`,
             {method: 'post', body: JSON.stringify({force})},
+        );
+    };
+
+    getHarnessEnvironmentSecrets = () => {
+        return this.doFetch<AgentEnvironmentSecrets>(
+            `${this.getHarnessRoute()}/environment/secrets`,
+            {method: 'get'},
         );
     };
 

@@ -121,6 +121,27 @@ agents:
   extraPath: /opt/shared/bin
 ```
 
+To give every runner the same non-secret settings and ask each user for their own credentials (for example, a company CLI that connects to internal servers with per-user logins), use `agents.sharedEnv` and `agents.secretTemplates`:
+
+```yaml
+agents:
+  enabled: true
+  sharedEnv:
+    TOOL_SERVER_A_URL: tcp://server-a.internal/base
+  secretTemplates:
+    - Group: Server A
+      Key: TOOL_SERVER_A_USER
+      Label: Login
+      Required: true
+    - Group: Server A
+      Key: TOOL_SERVER_A_PASSWORD
+      Label: Password
+      Sensitive: true
+      Required: true
+```
+
+Shared env keys cannot be overridden by user secrets. Template values live in each user's own workspace secrets; runners get the template list without values in `BETTERMOST_SECRET_TEMPLATES`. Values set here lock the matching System Console fields.
+
 Every extra mount is enforced `readOnly: true` and resolved inside `agents.runnersNamespace` without granting the server extra RBAC permissions. Suspended runner StatefulSets pick up mount or `extraPath` changes on next wake; running pods can be rolled immediately via `POST /api/v4/harness/environment/wake?hard_recreate=true`.
 
 ## Built-in S3 notes

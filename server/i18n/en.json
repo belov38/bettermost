@@ -18925,6 +18925,16 @@
     "description": "Config validation error shown to system admins configuring HarnessSettings.ProvisionerMode; 'external', 'k8s', and 'docker' are literal mode identifiers and must not be translated."
   },
   {
+    "id": "model.config.is_valid.harness.secret_templates.app_error",
+    "translation": "Agent secret templates are invalid. Each template needs a unique, non-reserved key in uppercase letters, digits and underscores, a label, and a valid pattern, and must not reuse a shared environment key.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.SecretTemplates (System Console > AI Agents)."
+  },
+  {
+    "id": "model.config.is_valid.harness.shared_env.app_error",
+    "translation": "Agent shared environment is invalid. Keys must use uppercase letters, digits and underscores, must not be reserved for the agent runner, and values must be at most 4096 bytes.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.SharedEnv (System Console > AI Agents)."
+  },
+  {
     "id": "model.config.is_valid.harness.tailscale.control_url.app_error",
     "translation": "Invalid Tailscale control server URL.",
     "description": "Config validation error shown to system admins configuring HarnessSettings.Tailscale.ControlURL with a malformed HTTP/HTTPS URL."

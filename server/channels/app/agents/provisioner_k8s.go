@@ -84,46 +84,6 @@ var (
 	k8sReasonRegexp    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
-// reservedSecretKeyPrefixes blocks users from injecting or overriding runner control-plane,
-// security, runtime, binary-path, or Kubernetes-injected environment variables via envFrom.
-var reservedSecretKeyPrefixes = []string{
-	"BETTERMOST_",
-	"HARNESS_",
-	"BM_",
-	"POD_",
-	"KUBERNETES_",
-	"NODE_",
-	"LD_",
-	"XDG_",
-	"CODEX_BINARY",
-	"CODEX_LAUNCH",
-	"CODEX_HOME",
-	"CLAUDE_BIN",
-	"CLAUDE_CONFIG_DIR",
-	"OPENCODE_BIN",
-	"OPENCODE_SERVER_",
-	"OPENCODE_START_",
-	"OPENCODE_HOME",
-}
-
-// reservedSecretKeys lists exact system/runtime environment variables forbidden in user secrets.
-var reservedSecretKeys = map[string]struct{}{
-	"WORKSPACE_ROOT": {},
-	"PATH":           {},
-	"HOME":           {},
-	"SHELL":          {},
-	"USER":           {},
-	"UID":            {},
-	"GID":            {},
-	"TMPDIR":         {},
-	"HTTP_PROXY":     {},
-	"HTTPS_PROXY":    {},
-	"ALL_PROXY":      {},
-	"NO_PROXY":       {},
-	"SSL_CERT_FILE":  {},
-	"SSL_CERT_DIR":   {},
-}
-
 // UnavailableK8sProvisioner is a fail-closed EnvironmentProvisioner returned when
 // HarnessSettings.K8s.Enable is true but K8s client initialization fails.
 // It preserves Kind() == "k8s" and rejects every lifecycle call instead of silently
@@ -219,6 +179,8 @@ type K8sProvisionerConfig struct {
 
 	// ExtraReadOnlyMounts are optional read-only ConfigMap or PVC volumes mounted into every runner pod.
 	ExtraReadOnlyMounts []model.HarnessK8sReadOnlyMount
+	// AdminEnv returns admin-managed shared env and secret templates from the live config.
+	AdminEnv RunnerAdminEnvFunc
 	// ExtraPATH is an optional colon-separated list of clean absolute read-only directories
 	// exported to the runner as BETTERMOST_EXTRA_PATH and appended to PATH for harness child processes.
 	ExtraPATH string
@@ -499,15 +461,9 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 		return nil, err
 	}
 
-	for k := range set {
-		if err := validateSecretKey(k); err != nil {
-			return nil, err
-		}
-	}
-	for _, k := range del {
-		if err := validateSecretKey(k); err != nil {
-			return nil, err
-		}
+	adminEnv := resolveRunnerAdminEnv(p.cfg.AdminEnv)
+	if err := validateUserSecretChanges(set, del, adminEnv); err != nil {
+		return nil, err
 	}
 
 	secretPath := p.secretPath(names.secret)
@@ -519,7 +475,7 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &current); err != nil {
 			return nil, fmt.Errorf("get k8s secret %s: %w", names.secret, err)
 		}
-		return sortedUserSecretKeys(current.Data), nil
+		return userSecretKeys(current.Data, adminEnv), nil
 	}
 
 	var finalData map[string]string
@@ -568,7 +524,7 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 		return nil, err
 	}
 
-	return sortedUserSecretKeys(finalData), nil
+	return userSecretKeys(finalData, adminEnv), nil
 }
 
 // RotateRunnerToken updates BETTERMOST_RUNNER_TOKEN inside the environment's Secret while preserving
@@ -861,15 +817,7 @@ func ValidateWorkspaceRoot(raw string) (string, error) {
 }
 
 func isReservedSecretKey(key string) bool {
-	if _, exact := reservedSecretKeys[key]; exact {
-		return true
-	}
-	for _, prefix := range reservedSecretKeyPrefixes {
-		if strings.HasPrefix(key, prefix) {
-			return true
-		}
-	}
-	return false
+	return model.IsReservedHarnessEnvKey(key)
 }
 
 func validateSecretKey(key string) error {
@@ -1113,6 +1061,11 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 			Name:  "BETTERMOST_EXTRA_PATH",
 			Value: p.cfg.ExtraPATH,
 		})
+	}
+	// Container env takes precedence over envFrom, so admin shared env also wins over a user
+	// secret with the same key stored before the admin reserved it.
+	for _, pair := range resolveRunnerAdminEnv(p.cfg.AdminEnv).envPairs() {
+		envVars = append(envVars, k8sEnvVar{Name: pair[0], Value: pair[1]})
 	}
 	envVars = append(envVars,
 		// Downward API metadata

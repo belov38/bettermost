@@ -122,6 +122,8 @@ func TestAgentHarnessE2EWithMockRunnerAndOwnershipIsolation(t *testing.T) {
 	require.Equal(t, http.StatusNotImplemented, resp.StatusCode, string(raw))
 	assert.NotContains(t, string(raw), "sk-secret-test")
 	assert.Contains(t, string(raw), "api.agent_harness.secrets_not_supported.app_error")
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/environment/secrets", nil)
+	require.Equal(t, http.StatusNotImplemented, resp.StatusCode, string(raw))
 
 	// 3. Connect MockRunner over real WSS to /api/v4/harness/runner/ws.
 	wsURL := "ws" + strings.TrimPrefix(clientA.URL, "http") + "/api/v4/harness/runner/ws"

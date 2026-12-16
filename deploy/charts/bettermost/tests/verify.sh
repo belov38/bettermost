@@ -170,6 +170,14 @@ server_ro="$(only agents-values.yaml server-deployment.yaml \
 has "extra read-only mounts env serialized" "$server_ro" "MM_HARNESSSETTINGS_K8S_EXTRAREADONLYMOUNTS"
 has "extra read-only mounts env contains configMapName" "$server_ro" "bettermost-shared-skills"
 [[ "$(env_value "$server_ro" MM_HARNESSSETTINGS_K8S_EXTRAPATH)" == 'value: "/opt/shared/bin"' ]] && ok "extra path env wired" || bad "extra path env wired"
+lacks "omits shared env when unset" "$server" "MM_HARNESSSETTINGS_SHAREDENV"
+lacks "omits secret templates when unset" "$server" "MM_HARNESSSETTINGS_SECRETTEMPLATES"
+server_tpl="$(only agents-values.yaml server-deployment.yaml \
+	--set 'agents.sharedEnv.TOOL_SERVER_A_URL=tcp://server-a.internal/base' \
+	--set 'agents.secretTemplates[0].Key=TOOL_SERVER_A_USER' \
+	--set 'agents.secretTemplates[0].Label=Login')"
+[[ "$(env_value "$server_tpl" MM_HARNESSSETTINGS_SHAREDENV)" == 'value: "{\"TOOL_SERVER_A_URL\":\"tcp://server-a.internal/base\"}"' ]] && ok "shared env serialized as JSON" || bad "shared env serialized as JSON"
+[[ "$(env_value "$server_tpl" MM_HARNESSSETTINGS_SECRETTEMPLATES)" == 'value: "[{\"Key\":\"TOOL_SERVER_A_USER\",\"Label\":\"Login\"}]"' ]] && ok "secret templates serialized as JSON" || bad "secret templates serialized as JSON"
 agent_cms="$(only agents-values.yaml agents-configmaps.yaml \
 	--set 'agents.extraConfigMaps.bettermost-shared-skills.data.skill\.md=hello')"
 has "extra agent ConfigMap rendered in runners namespace" "$agent_cms" "namespace: bettermost-runners"

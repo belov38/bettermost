@@ -231,6 +231,27 @@ agents:
   # Optional colon-separated read-only directories appended to PATH inside runner pods
   # (e.g. "/opt/shared/bin"). Must be clean absolute paths outside /workspace.
   extraPath: ""
+  # Optional non-secret env vars added to every runner (Docker or Kubernetes), e.g. the
+  # addresses of internal servers a company-wide agent tool connects to. Users cannot override
+  # these keys with their own workspace secrets. When set here, the System Console field is
+  # read-only. Example:
+  #   TOOL_SERVER_A_URL: tcp://server-a.internal/base
+  sharedEnv: {}
+  # Optional workspace secrets every user is asked to fill in. Values stay in each user's
+  # own workspace secrets; agents see this list, without values, in the
+  # BETTERMOST_SECRET_TEMPLATES env var. When set here, the System Console field is read-only.
+  # Example:
+  #   - Group: Server A
+  #     Key: TOOL_SERVER_A_USER
+  #     Label: Login
+  #     Required: true
+  #   - Group: Server A
+  #     Key: TOOL_SERVER_A_PASSWORD
+  #     Label: Password
+  #     Sensitive: true
+  #     Required: true
+  #     Description: Password of your account on Server A
+  secretTemplates: []
   # Optional chart-managed ConfigMaps rendered in agents.runnersNamespace so admins can
   # ship shared skills or non-secret harness configs directly from Helm values.
   # Example:
