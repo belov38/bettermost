@@ -118,7 +118,7 @@ export const languages = {
     },
     uk: {
         value: 'uk',
-        name: 'Yкраїнська',
+        name: 'Українська',
         order: 16,
         url: langFiles.uk,
     },
