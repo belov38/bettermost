@@ -436,14 +436,65 @@ describe('MobileQRLoginModal', () => {
             expect(screen.getByRole('button', {name: 'Not you? Sign out that device'})).toBeVisible();
         });
 
-        test.each(['other_tab', undefined])('a delayed sign-in for %s cannot retire the code displayed in this tab', async (codeId) => {
+        test('a session-only notice from an older node confirms the phone without consuming or matching this tab’s code', async () => {
+            const create = jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('LOCAL', 60), code_id: 'here', can_revoke: true});
+            const cancel = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
+            const revoke = jest.spyOn(Client4, 'revokeSession').mockResolvedValue({status: 'OK'});
+            const view = renderWithContext(<MobileQRLoginModal/>, {entities: {users: {currentUserId: 'user1'}}});
+            fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+            await flush();
+            act(() => {
+                view.store.dispatch(mobileQRLoginRedeemed(redeemed));
+            });
+
+            expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone');
+            expect(screen.getByText(/code from another tab/)).toBeVisible();
+            expect(screen.queryByRole('img')).not.toBeInTheDocument();
+            expect(cancel).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByRole('button', {name: 'Not you? Sign out that device'}));
+            await flush();
+            expect(revoke).toHaveBeenCalledWith('user1', redeemed.sessionId);
+            expect(screen.getByText('Device signed out.')).toBeVisible();
+
+            fireEvent.click(screen.getByRole('button', {name: 'Back to my code'}));
+            expect(screen.queryByRole('img')).not.toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+            expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,LOCAL');
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(cancel).not.toHaveBeenCalled();
+            view.unmount();
+            expect(cancel.mock.calls).toEqual([['LOCAL']]);
+        });
+
+        test('prefers an exact device match even when a session-only notice arrives later', async () => {
+            jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('LOCAL', 60), code_id: 'here', can_revoke: true});
+            const cancel = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
+            const view = renderWithContext(<MobileQRLoginModal/>);
+            act(() => {
+                view.store.dispatch(mobileQRLoginRedeemed(redeemed));
+            });
+            fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+            await flush();
+            expect(screen.getByRole('img')).toBeVisible();
+            act(() => {
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, sessionId: 'matched', codeId: 'here'}));
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, sessionId: 'other', platform: 'Android'}));
+            });
+            expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone');
+            expect(screen.queryByText(/code from another tab/)).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'Back to my code'})).not.toBeInTheDocument();
+            view.unmount();
+            expect(cancel).not.toHaveBeenCalled();
+        });
+
+        test('a delayed sign-in for a different code cannot retire the code displayed in this tab', async () => {
             jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('LOCAL_CODE', 60), code_id: 'here', can_revoke: true});
             const revoke = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
             const view = renderWithContext(<MobileQRLoginModal/>);
             fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
             await flush();
             act(() => {
-                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId}));
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId: 'other_tab'}));
             });
             expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,LOCAL_CODE');
             expect(screen.queryByText(/Signed in on/)).not.toBeInTheDocument();

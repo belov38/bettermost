@@ -77,13 +77,20 @@ function formatCountdown(totalSeconds: number) {
     return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+type CodeSource = {
+    sessionId: string;
+    codeKey?: string;
+    priorDeviceSessionId?: string;
+};
+
 type RedeemedStageProps = {
     redeemed: MobileQRLoginRedeemed;
+    onBackToCode?: () => void;
 };
 
 type RevokeStatus = 'idle' | 'pending' | 'done' | 'error';
 
-function RedeemedStage({redeemed}: RedeemedStageProps) {
+function RedeemedStage({redeemed, onBackToCode}: RedeemedStageProps) {
     const dispatch = useDispatch();
     const currentUserId = useSelector(getCurrentUserId);
     const [revokeStatus, setRevokeStatus] = useState<RevokeStatus>('idle');
@@ -126,6 +133,15 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
                     values={{variant, platform: redeemed.platform, os: redeemed.os}}
                 />
             </p>
+            {onBackToCode && (
+                <p className='MobileQRLoginModal__instructions'>
+                    <FormattedMessage
+                        id='mobile_qr_login_modal.unknown_code'
+                        defaultMessage='This phone may have used a code from another tab. Check the device before signing it out.'
+                        description='A phone signed in on this workstation but an older server did not identify the code'
+                    />
+                </p>
+            )}
             {revokeStatus === 'done' ? (
                 <p
                     role='status'
@@ -147,6 +163,20 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
                     <FormattedMessage
                         id='mobile_qr_login_modal.sign_out_device'
                         defaultMessage='Not you? Sign out that device'
+                    />
+                </Button>
+            )}
+            {onBackToCode && (
+                <Button
+                    type='button'
+                    emphasis='secondary'
+                    onClick={onBackToCode}
+                    disabled={revokeStatus === 'pending'}
+                >
+                    <FormattedMessage
+                        id='mobile_qr_login_modal.back_to_code'
+                        defaultMessage='Back to my code'
+                        description='Return to the private sign-in dialog after a device notice without a matching code'
                     />
                 </Button>
             )}
@@ -172,19 +202,26 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
 
     const [state, setState] = useState<State>({status: 'private'});
     const [concealed, setConcealed] = useState(false);
-    const [source, setSource] = useState<{key: string; priorDeviceSessionId?: string} | null>(null);
+    const [source, setSource] = useState<CodeSource | null>(null);
     const [now, setNow] = useState(() => Date.now());
     const requestId = useRef(0);
     const unusedCode = useRef<UnusedCode | null>(null);
     const [cancellation, setCancellation] = useState<'pending' | 'failed' | null>(null);
 
-    const redeemed = useSelector((globalState: GlobalState) => {
+    const redeemed = useSelector((globalState: GlobalState) => (
+        source?.codeKey ? globalState.views.mobileQRLogin.redemptions[source.codeKey] : undefined
+    ));
+
+    // During a rolling upgrade an older node can redeem a newer node's code.
+    // The session-only event identifies the phone, never the tab or its code.
+    const deviceNotice = useSelector((globalState: GlobalState) => {
         if (!source) {
-            return null;
+            return undefined;
         }
-        const event = globalState.views.mobileQRLogin.redemptions[source.key];
-        return event && event.sessionId !== source.priorDeviceSessionId ? event : null;
+        const event = globalState.views.mobileQRLogin.redemptions[source.sessionId];
+        return event?.sessionId === source.priorDeviceSessionId ? undefined : event;
     });
+    const device = redeemed ?? deviceNotice;
 
     useEffect(() => {
         if (!redeemed || state.status !== 'ready') {
@@ -258,11 +295,12 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         const expiresAt = hasExpiresIn ? startedAt + (token.expires_in! * 1000) : token.expires_at;
         const totalSeconds = hasExpiresIn ? Math.ceil(token.expires_in!) : Math.max(1, secondsUntil(token.expires_at, receivedAt));
 
-        // Old servers identify a device notice by session alone. Ignore a
-        // notice already present when the new code arrived in that case.
-        const key = mobileQRLoginKey(token.session_id, token.code_id);
-        const prior = token.code_id ? undefined : store.getState().views.mobileQRLogin.redemptions[key];
-        setSource({key, priorDeviceSessionId: prior?.sessionId});
+        const prior = store.getState().views.mobileQRLogin.redemptions[token.session_id];
+        setSource({
+            sessionId: token.session_id,
+            codeKey: token.code_id ? mobileQRLoginKey(token.session_id, token.code_id) : undefined,
+            priorDeviceSessionId: prior?.sessionId,
+        });
         setNow(receivedAt);
         setState({status: 'ready', token, expiresAt, totalSeconds});
     }, [dispatch, discardUnusedCode, store]);
@@ -476,7 +514,13 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         dispatch(closeModal(ModalIdentifiers.MOBILE_QR_LOGIN));
     }, [dispatch]);
 
-    const doneButton = redeemed && (
+    const backToCode = !redeemed && source && deviceNotice ? () => {
+        setSource({...source, priorDeviceSessionId: deviceNotice.sessionId});
+        setConcealed(true);
+        setNow(Date.now());
+    } : undefined;
+
+    const doneButton = device && (
         <Button
             type='button'
             emphasis='primary'
@@ -507,10 +551,11 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
             footerContent={doneButton}
         >
             <div className='MobileQRLoginModal__body'>
-                {redeemed ? (
+                {device ? (
                     <RedeemedStage
-                        key={redeemed.sessionId}
-                        redeemed={redeemed}
+                        key={device.sessionId}
+                        redeemed={device}
+                        onBackToCode={backToCode}
                     />
                 ) : (
                     <>

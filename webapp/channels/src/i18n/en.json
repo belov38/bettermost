@@ -27835,6 +27835,10 @@
     "defaultMessage": "Multi-factor Authentication Setup",
     "description": "Page heading for the multi-factor authentication setup flow shown after login when MFA is required."
   },
+  "mobile_qr_login_modal.back_to_code": {
+    "defaultMessage": "Back to my code",
+    "description": "Return to the private sign-in dialog after a device notice without a matching code"
+  },
   "mobile_qr_login_modal.cancel_code": {
     "defaultMessage": "Cancel code",
     "description": "Immediately disable this unused QR sign-in code"
@@ -27926,6 +27930,10 @@
   "mobile_qr_login_modal.title": {
     "defaultMessage": "Sign in on your phone",
     "description": "Personal sign-in on a second device, separate from inviting a coworker"
+  },
+  "mobile_qr_login_modal.unknown_code": {
+    "defaultMessage": "This phone may have used a code from another tab. Check the device before signing it out.",
+    "description": "A phone signed in on this workstation but an older server did not identify the code"
   },
   "mobile.set_status.away.icon": {
     "defaultMessage": "Away",

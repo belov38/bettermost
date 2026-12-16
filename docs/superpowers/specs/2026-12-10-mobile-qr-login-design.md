@@ -79,7 +79,7 @@ Port the server half of `mattermost/mattermost#40437` with the following Betterm
     - Re-runs full validation (generic `401` on any failure).
     - Calls `a.DoLogin` with `IsMobile: true`, preserving `sourceSession.IsSaml()` and `sourceSession.IsOAuthUser()`.
     - Records `mobile_qr_source_session_id` on the new session (revokes session if `SetExtraSessionProps` fails), clears user session cache.
-    - Publishes `mobile_qr_login_redeemed` WebSocket event to `user.Id` with `{source_session_id, session_id, platform, os}`.
+    - Publishes `mobile_qr_login_redeemed` to the user. The redeeming node echoes the public code identifier when present. Older nodes can sign in the phone without echoing it during rolling upgrades and rollbacks.
     - Sends background email notification (`SendMobileQRLoginEmail`) with device description and UTC time; send failure is logged without failing login.
     - Returns `{token, csrf}` (plus standard `Token` header set by `DoLogin`).
   - OpenAPI docs describe `bettermost://` scheme.
@@ -98,13 +98,14 @@ Port the webapp half of `mattermost/mattermost#40437` with Bettermost adaptation
 - **QR Modal (`webapp/channels/src/components/mobile_qr_login_modal/`):**
   - Closing the dialog requests cancellation of an outstanding code when the server supports it. A successful response to an explicit cancellation is the only confirmation of cancellation. With an older server or a lost connection, the code may remain valid until expiry.
   - Sign-in and cancellation compete for the same single-use token. Only the issuing workstation session may cancel that token. Revoking an established device session remains a separate action.
-  - Tabs can share a workstation session. Match sign-in and device sign-out to the public identifier of the code displayed in that tab. Notifications can arrive out of order, so a different code's notification must never cancel or replace the current code. WebSocket events omit the login credential.
+  - Tabs can share a workstation session. Only a matching source session and public code identifier confirm use of a specific code. A notification for a different code must never cancel or replace the current code. WebSocket events omit the login credential.
+  - A session-only notification identifies a signed-in phone, even when a different tab issued its code. Show the device and its own sign-out action separately. Leave the local code concealed and allow the user to return to it. Peer membership at issuance cannot predict which server version will redeem the code.
   - A cached browser page must never reveal a discarded code. If the user requested cancellation and confirmation is missing, keep the code hidden and offer a retry until expiry.
   - Rebrand user-visible copy: `"Mattermost mobile app"` → `"Bettermost mobile app"`.
   - Works identically inside Bettermost Desktop (`WebContentsView`).
 - **Redux / Client4 / WebSocket (`webapp/platform/client/`, `webapp/platform/types/`, `webapp/channels/src/packages/mattermost-redux/`, `reducers/views/`, `actions/websocket_actions.ts`):**
   - Add `createMobileQRLoginToken()` to `Client4` and `mattermost-redux/actions/users.ts`.
-  - Add `mobile_qr_login_redeemed` WS event and `views.mobileQRLogin` reducer. Match on the source session and public code identifier, falling back to the session alone for older servers. Clear notifications on modal open, close or logout.
+  - Add `mobile_qr_login_redeemed` WS event and `views.mobileQRLogin` reducer. Keep device notices separate from code confirmations. Clear notifications on modal open, close or logout.
 - **System Console (`webapp/channels/src/components/admin_console/admin_definition.tsx`):**
   - **Bettermost adaptation (unlicensed visibility):** remove `it.not(it.minLicenseTier(LicenseSkus.Enterprise))` from `environment.subsections.mobile_security.isHidden` (keep permission check `it.not(it.userHasReadPermissionOnResource(RESOURCE_KEYS.ENVIRONMENT.MOBILE_SECURITY))`), hide `mobile_security_feature_discovery` (or keep it hidden when `mobile_security` is visible so there is no duplicate sidebar entry — specifically, set `mobile_security_feature_discovery.isHidden` to `true` or gate the Enterprise-only `General` section on `minLicenseTier(LicenseSkus.Enterprise)` while `Intune` and `EphemeralMode` keep their existing `LicensedSectionContainer` / `EnterpriseAdvanced` gating!).
     - Specifically:

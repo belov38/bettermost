@@ -1889,13 +1889,13 @@
                     description: The number of seconds until the code expires
                     type: integer
                   code_id:
-                    description: Public identifier for matching this code to the mobile_qr_login_redeemed event across browser tabs. It cannot be used to sign in.
+                    description: Public identifier for matching this code to a mobile_qr_login_redeemed event when both include it. An older node may omit it during a rolling upgrade or rollback. A session-only event identifies the signed-in device but cannot confirm use of this code. The identifier cannot be used to sign in.
                     type: string
                   can_revoke:
                     description: Whether the workstation can cancel this code before use.
                     type: boolean
                   session_id:
-                    description: The ID of the session that created the code. The `source_session_id` of the resulting `mobile_qr_login_redeemed` WebSocket event is the same ID, so a client can tell whether the event belongs to the code it created.
+                    description: The workstation session that created the code. Several tabs may share this session. Match both source_session_id and code_id before attributing a sign-in to a specific code.
                     type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
