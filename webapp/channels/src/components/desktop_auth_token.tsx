@@ -90,7 +90,10 @@ const DesktopAuthToken: React.FC<Props> = ({href, onLogin}: Props) => {
     };
 
     useEffect(() => {
-        if (currentUser) {
+        // On the browser leg of the flow (server_token present) the browser may already hold its own web
+        // session. Redirecting it to the team would abandon the hand-off to the desktop app, so only leave
+        // this page when the app itself is already logged in.
+        if (currentUser && !serverToken) {
             if (redirectTo && redirectTo.match(/^\/([^/]|$)/)) {
                 history.push(redirectTo);
                 return;
