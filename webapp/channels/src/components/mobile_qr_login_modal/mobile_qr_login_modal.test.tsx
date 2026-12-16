@@ -621,6 +621,61 @@ describe('MobileQRLoginModal', () => {
             expect(cancel.mock.calls).toEqual([['LOCAL']]);
         });
 
+        test.each(['legacy', 'earlier'])('lets the user cancel the hidden code and retry during a slow %s device sign-out', async (kind) => {
+            let finishSignOut: (value: StatusOK) => void = () => {};
+            const revoke = jest.spyOn(Client4, 'revokeSession').mockReturnValue(new Promise((resolve) => {
+                finishSignOut = resolve;
+            }));
+            const create = jest.spyOn(Client4, 'createMobileQRLoginToken');
+            if (kind === 'earlier') {
+                create.mockResolvedValueOnce({...makeToken('FIRST', 60), code_id: 'first', can_revoke: true});
+            }
+            create.mockImplementationOnce(async () => ({...makeToken('CURRENT', 60), code_id: 'here', can_revoke: true}));
+            const cancel = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
+            const view = renderWithContext(<MobileQRLoginModal/>, {entities: {users: {currentUserId: 'user1'}}});
+            fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+            await flush();
+            if (kind === 'earlier') {
+                await act(async () => {
+                    jest.advanceTimersByTime(60_000);
+                });
+                fireEvent.click(screen.getByRole('button', {name: 'Generate new code'}));
+                await flush();
+                cancel.mockClear();
+            }
+            act(() => {
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId: kind === 'earlier' ? 'first' : undefined}));
+            });
+            fireEvent.click(screen.getByRole('button', {name: 'Not you? Sign out that device'}));
+            await flush();
+            expect(revoke).toHaveBeenCalledWith('user1', redeemed.sessionId);
+            expect(screen.queryByRole('img')).not.toBeInTheDocument();
+
+            cancel.mockRejectedValueOnce(new Error('offline'));
+            fireEvent.click(screen.getByRole('button', {name: 'Cancel code'}));
+            expect(screen.getByText('Cancelling code…')).toBeVisible();
+            await flush();
+            expect(screen.getByRole('alert')).toHaveTextContent('may still work');
+            fireEvent.click(screen.getByRole('button', {name: 'Cancel code'}));
+            await flush();
+            expect(cancel.mock.calls).toEqual([['CURRENT'], ['CURRENT']]);
+            expect(screen.getByText('This code has been cancelled.')).toBeVisible();
+            expect(screen.queryByRole('button', {name: 'Cancel code'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('img')).not.toBeInTheDocument();
+            expect(screen.getByRole('button', {name: /Sign out that device/})).toBeDisabled();
+
+            finishSignOut({status: 'OK'});
+            await flush();
+            expect(screen.getByText('Device signed out.')).toBeVisible();
+            expect(screen.getByText('This code has been cancelled.')).toBeVisible();
+            expect(screen.queryByRole('button', {name: 'Back to my code'})).not.toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', {name: 'Back to sign-in'}));
+            expect(screen.queryByRole('img')).not.toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'Generate new code'})).toBeEnabled();
+            view.unmount();
+            expect(cancel).toHaveBeenCalledTimes(2);
+        });
+
         test('keeps the exact match confirmed alongside a later session-only notice', async () => {
             jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('LOCAL', 60), code_id: 'here', can_revoke: true});
             const cancel = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
@@ -635,6 +690,7 @@ describe('MobileQRLoginModal', () => {
             expect(screen.getByText(/Signed in on iPhone/)).toBeVisible();
             expect(screen.getByText(/Signed in on Android/)).toBeVisible();
             expect(screen.getAllByText(/code from another tab/)).toHaveLength(1);
+            expect(screen.queryByRole('button', {name: 'Cancel code'})).not.toBeInTheDocument();
             expect(screen.queryByRole('button', {name: 'Back to my code'})).not.toBeInTheDocument();
             view.unmount();
             expect(cancel).not.toHaveBeenCalled();

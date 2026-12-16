@@ -27839,6 +27839,10 @@
     "defaultMessage": "Back to my code",
     "description": "Return to the private sign-in dialog after a device notice without a matching code"
   },
+  "mobile_qr_login_modal.back_to_sign_in": {
+    "defaultMessage": "Back to sign-in",
+    "description": "Return to mobile sign-in when there is no active code"
+  },
   "mobile_qr_login_modal.cancel_code": {
     "defaultMessage": "Cancel code",
     "description": "Immediately disable this unused QR sign-in code"
@@ -27858,6 +27862,10 @@
   "mobile_qr_login_modal.countdown": {
     "defaultMessage": "Scan within {time}",
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; countdown under the QR code, {time} is minutes:seconds remaining such as 1:05."
+  },
+  "mobile_qr_login_modal.current_code": {
+    "defaultMessage": "Your code in this window is hidden. It may still work.",
+    "description": "A separate code can still be cancelled while reviewing a phone sign-in"
   },
   "mobile_qr_login_modal.device_signed_out": {
     "defaultMessage": "Device signed out.",
