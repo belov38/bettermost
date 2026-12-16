@@ -433,7 +433,6 @@ export type AgentSecretTemplate = {
     placeholder?: string;
 
     // Whole-value regular expression, checked by the server with Go (RE2) syntax.
-    pattern?: string;
     sensitive: boolean;
     required: boolean;
 };

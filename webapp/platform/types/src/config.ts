@@ -1202,7 +1202,6 @@ export type HarnessSecretTemplate = {
     Group?: string;
     Description?: string;
     Placeholder?: string;
-    Pattern?: string;
     Sensitive?: boolean;
     Required?: boolean;
 };

@@ -1075,6 +1075,7 @@ func syncHarnessEnvironmentSecrets(c *Context, w http.ResponseWriter, r *http.Re
 }
 
 func getHarnessEnvironmentSecrets(c *Context, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !requireHarnessEnabled(c) {
 		return
 	}

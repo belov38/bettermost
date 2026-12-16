@@ -32,7 +32,7 @@ func TestValidateHarnessSharedEnv(t *testing.T) {
 func TestValidateHarnessSecretTemplates(t *testing.T) {
 	valid := []HarnessSecretTemplate{
 		{Group: "Server A", Key: "TOOL_SERVER_A_USER", Label: "Login", Required: true},
-		{Group: "Server A", Key: "TOOL_SERVER_A_PASSWORD", Label: "Password", Sensitive: true, Pattern: `\S{8,}`},
+		{Group: "Server A", Key: "TOOL_SERVER_A_PASSWORD", Label: "Password", Sensitive: true},
 	}
 	require.NoError(t, ValidateHarnessSecretTemplates(valid, nil))
 	require.NoError(t, ValidateHarnessSecretTemplates(nil, nil))
@@ -42,28 +42,19 @@ func TestValidateHarnessSecretTemplates(t *testing.T) {
 		"invalid key":    {{Key: "tool", Label: "x"}},
 		"missing label":  {{Key: "A", Label: "  "}},
 		"duplicate key":  {{Key: "A", Label: "x"}, {Key: "A", Label: "y"}},
-		"bad pattern":    {{Key: "A", Label: "x", Pattern: "("}},
-		"RE2 lookahead":  {{Key: "A", Label: "x", Pattern: "(?=a)"}},
 		"long label":     {{Key: "A", Label: strings.Repeat("x", 121)}},
 		"long desc":      {{Key: "A", Label: "x", Description: strings.Repeat("x", 1001)}},
 		"shared env key": {{Key: "TOOL_URL", Label: "x"}},
-		"group escape":   {{Key: "A", Label: "x", Pattern: "a)|(?:b"}},
 	}
 	var huge []HarnessSecretTemplate
-	for i := 0; i < 40; i++ {
-		huge = append(huge, HarnessSecretTemplate{Key: fmt.Sprintf("K_%d", i), Label: "x", Description: strings.Repeat("d", 1000)})
+	for i := 0; i < 6; i++ {
+		// 1000 "<" pass the per-field cap but expand to \u003c in JSON.
+		huge = append(huge, HarnessSecretTemplate{Key: fmt.Sprintf("K_%d", i), Label: "x", Description: strings.Repeat("<", 1000)})
 	}
-	cases["manifest too large"] = huge
+	cases["too large as JSON"] = huge
 	for name, templates := range cases {
 		assert.Error(t, ValidateHarnessSecretTemplates(templates, map[string]string{"TOOL_URL": "u"}), name)
 	}
-
-	re, err := CompileHarnessSecretTemplatePattern(`[0-9]{4}|x`)
-	require.NoError(t, err)
-	assert.True(t, re.MatchString("1234"))
-	assert.True(t, re.MatchString("x"))
-	assert.False(t, re.MatchString("12345"), "pattern must match the whole value")
-	assert.False(t, re.MatchString("1234x"))
 }
 
 func TestHarnessSettingsIsValid_SecretTemplatesAndSharedEnv(t *testing.T) {
@@ -92,9 +83,9 @@ func TestNewAgentEnvironmentSecrets(t *testing.T) {
 	assert.Equal(t, []string{}, got.SharedEnvKeys)
 
 	hs.SharedEnv = map[string]string{"B_URL": "secret-ish", "A_URL": "x"}
-	hs.SecretTemplates = []HarnessSecretTemplate{{Key: "TOKEN", Label: "Token", Sensitive: true, Pattern: "x+"}}
+	hs.SecretTemplates = []HarnessSecretTemplate{{Key: "TOKEN", Label: "Token", Sensitive: true}}
 	got = NewAgentEnvironmentSecrets([]string{"TOKEN"}, hs)
 	assert.Equal(t, []string{"A_URL", "B_URL"}, got.SharedEnvKeys)
 	require.Len(t, got.Templates, 1)
-	assert.Equal(t, AgentSecretTemplate{Key: "TOKEN", Label: "Token", Sensitive: true, Pattern: "x+"}, got.Templates[0])
+	assert.Equal(t, AgentSecretTemplate{Key: "TOKEN", Label: "Token", Sensitive: true}, got.Templates[0])
 }

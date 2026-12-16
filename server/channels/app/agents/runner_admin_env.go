@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -63,16 +62,6 @@ func resolveRunnerAdminEnv(fn RunnerAdminEnvFunc) RunnerAdminEnv {
 func (e RunnerAdminEnv) IsSharedKey(key string) bool {
 	_, ok := e.SharedEnv[key]
 	return ok
-}
-
-// Template returns the secret template for key, if any.
-func (e RunnerAdminEnv) Template(key string) (model.HarnessSecretTemplate, bool) {
-	for _, t := range e.SecretTemplates {
-		if t.Key == key {
-			return t, true
-		}
-	}
-	return model.HarnessSecretTemplate{}, false
 }
 
 type secretTemplateManifestEntry struct {
@@ -136,26 +125,16 @@ func (e RunnerAdminEnv) hash() string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// ErrSecretValuePattern is returned when a templated secret value does not match the
-// template's Pattern.
-var ErrSecretValuePattern = errors.New("secret value does not match the template pattern")
-
 // validateUserSecretChanges checks a user secret update against the static key rules and the
 // admin-managed env: shared env keys cannot be set (they may be deleted, to clean up a value
-// stored before the admin reserved the key), and templated values must match their Pattern.
+// stored before the admin reserved the key).
 func validateUserSecretChanges(set map[string]string, del []string, adminEnv RunnerAdminEnv) error {
-	for k, v := range set {
+	for k := range set {
 		if err := validateSecretKey(k); err != nil {
 			return err
 		}
 		if adminEnv.IsSharedKey(k) {
 			return fmt.Errorf("%w: %w", ErrReservedSecretKey, store.NewErrInvalidInput("AgentEnvironmentSecret", "key", k))
-		}
-		if t, ok := adminEnv.Template(k); ok && t.Pattern != "" {
-			re, err := model.CompileHarnessSecretTemplatePattern(t.Pattern)
-			if err != nil || !re.MatchString(v) {
-				return fmt.Errorf("%w: %w", ErrSecretValuePattern, store.NewErrInvalidInput("AgentEnvironmentSecret", "value", k))
-			}
 		}
 	}
 	for _, k := range del {
@@ -164,4 +143,19 @@ func validateUserSecretChanges(set map[string]string, del []string, adminEnv Run
 		}
 	}
 	return nil
+}
+
+// effectiveUserSecrets drops user secrets whose key the admin's shared env now reserves: the
+// shared value wins, as container env beats envFrom on Kubernetes.
+func effectiveUserSecrets(userSecrets map[string]string, adminEnv RunnerAdminEnv) map[string]string {
+	if len(adminEnv.SharedEnv) == 0 {
+		return userSecrets
+	}
+	out := make(map[string]string, len(userSecrets))
+	for k, v := range userSecrets {
+		if !adminEnv.IsSharedKey(k) {
+			out[k] = v
+		}
+	}
+	return out
 }

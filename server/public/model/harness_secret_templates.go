@@ -4,6 +4,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -20,11 +21,8 @@ type HarnessSecretTemplate struct {
 	Group       string `json:"Group,omitempty"`
 	Description string `json:"Description,omitempty"`
 	Placeholder string `json:"Placeholder,omitempty"`
-	// Pattern is a regular expression the whole value must match. It is checked by the
-	// server with Go (RE2) syntax, so it must not use lookarounds or backreferences.
-	Pattern   string `json:"Pattern,omitempty"`
-	Sensitive bool   `json:"Sensitive"`
-	Required  bool   `json:"Required"`
+	Sensitive   bool   `json:"Sensitive"`
+	Required    bool   `json:"Required"`
 }
 
 const (
@@ -37,10 +35,11 @@ const (
 	harnessMaxSecretTemplateGroup     = 80
 	harnessMaxSecretTemplateDesc      = 1000
 	harnessMaxSecretTemplatePlacehold = 120
-	harnessMaxSecretTemplatePattern   = 500
-	// Linux caps a single env string at 128 KiB; the manifest is one env var.
-	harnessMaxSharedEnvTotalBytes          = 64 * 1024
-	harnessMaxSecretTemplatesManifestBytes = 32 * 1024
+	// Linux caps a single env string at 128 KiB. Each setting reaches processes as one env
+	// var (the Helm server env, and the runner's BETTERMOST_SECRET_TEMPLATES manifest, which
+	// is a subset of the templates), so the caps apply to the serialized JSON.
+	harnessMaxSharedEnvJSONBytes       = 64 * 1024
+	harnessMaxSecretTemplatesJSONBytes = 32 * 1024
 )
 
 var harnessEnvKeyRegexp = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
@@ -122,9 +121,7 @@ func ValidateHarnessSharedEnv(env map[string]string) error {
 	if len(env) > harnessMaxSharedEnv {
 		return fmt.Errorf("SharedEnv: at most %d entries are allowed", harnessMaxSharedEnv)
 	}
-	total := 0
 	for key, value := range env {
-		total += len(key) + len(value)
 		if err := validateHarnessEnvKey("SharedEnv", key); err != nil {
 			return err
 		}
@@ -135,9 +132,8 @@ func ValidateHarnessSharedEnv(env map[string]string) error {
 			return fmt.Errorf("SharedEnv: value of %q must be valid UTF-8 without NUL bytes", key)
 		}
 	}
-	// Runners get these as env vars; keep them well under the per-process env size limits.
-	if total > harnessMaxSharedEnvTotalBytes {
-		return fmt.Errorf("SharedEnv: keys and values together are longer than %d bytes", harnessMaxSharedEnvTotalBytes)
+	if data, err := json.Marshal(env); err != nil || len(data) > harnessMaxSharedEnvJSONBytes {
+		return fmt.Errorf("SharedEnv: is longer than %d bytes as JSON", harnessMaxSharedEnvJSONBytes)
 	}
 	return nil
 }
@@ -152,16 +148,6 @@ func checkHarnessTemplateText(key, field, value string, maxLen int, required boo
 	return nil
 }
 
-// CompileHarnessSecretTemplatePattern compiles a template Pattern so it matches the whole value.
-// The pattern must compile on its own first: otherwise "a)|(?:b" would close the wrapping group
-// and match any value containing "b".
-func CompileHarnessSecretTemplatePattern(pattern string) (*regexp.Regexp, error) {
-	if _, err := regexp.Compile(pattern); err != nil {
-		return nil, err
-	}
-	return regexp.Compile(`^(?:` + pattern + `)$`)
-}
-
 // ValidateHarnessSecretTemplates checks admin-defined secret templates. Template keys must be
 // valid secret keys, unique, and must not collide with shared env keys.
 func ValidateHarnessSecretTemplates(templates []HarnessSecretTemplate, sharedEnv map[string]string) error {
@@ -169,13 +155,7 @@ func ValidateHarnessSecretTemplates(templates []HarnessSecretTemplate, sharedEnv
 		return fmt.Errorf("SecretTemplates: at most %d templates are allowed", harnessMaxSecretTemplates)
 	}
 	seen := make(map[string]struct{}, len(templates))
-	manifestBytes := 0
 	for _, t := range templates {
-		// The agent-visible fields go into one env var with the templates manifest.
-		manifestBytes += len(t.Key) + len(t.Label) + len(t.Group) + len(t.Description)
-		if manifestBytes > harnessMaxSecretTemplatesManifestBytes {
-			return fmt.Errorf("SecretTemplates: keys, labels, groups and descriptions together are longer than %d bytes", harnessMaxSecretTemplatesManifestBytes)
-		}
 		if err := validateHarnessEnvKey("SecretTemplates", t.Key); err != nil {
 			return err
 		}
@@ -198,14 +178,9 @@ func ValidateHarnessSecretTemplates(templates []HarnessSecretTemplate, sharedEnv
 		if err := checkHarnessTemplateText(t.Key, "Placeholder", t.Placeholder, harnessMaxSecretTemplatePlacehold, false); err != nil {
 			return err
 		}
-		if t.Pattern != "" {
-			if err := checkHarnessTemplateText(t.Key, "Pattern", t.Pattern, harnessMaxSecretTemplatePattern, false); err != nil {
-				return err
-			}
-			if _, err := CompileHarnessSecretTemplatePattern(t.Pattern); err != nil {
-				return fmt.Errorf("SecretTemplates: Pattern of %q is not a valid regular expression: %w", t.Key, err)
-			}
-		}
+	}
+	if data, err := json.Marshal(templates); err != nil || len(data) > harnessMaxSecretTemplatesJSONBytes {
+		return fmt.Errorf("SecretTemplates: are longer than %d bytes as JSON", harnessMaxSecretTemplatesJSONBytes)
 	}
 	return nil
 }
@@ -227,7 +202,6 @@ type AgentSecretTemplate struct {
 	Group       string `json:"group,omitempty"`
 	Description string `json:"description,omitempty"`
 	Placeholder string `json:"placeholder,omitempty"`
-	Pattern     string `json:"pattern,omitempty"`
 	Sensitive   bool   `json:"sensitive"`
 	Required    bool   `json:"required"`
 }

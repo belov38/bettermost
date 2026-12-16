@@ -24,7 +24,7 @@ func testAdminEnv() RunnerAdminEnv {
 		SharedEnv: map[string]string{"TOOL_SERVER_A_URL": "tcp://server-a.internal/base"},
 		SecretTemplates: []model.HarnessSecretTemplate{
 			{Group: "Server A", Key: "TOOL_SERVER_A_USER", Label: "Login", Required: true},
-			{Group: "Server A", Key: "TOOL_SERVER_A_PIN", Label: "PIN", Sensitive: true, Pattern: `[0-9]{4}`},
+			{Group: "Server A", Key: "TOOL_SERVER_A_PIN", Label: "PIN", Sensitive: true},
 		},
 	}
 }
@@ -76,11 +76,6 @@ func TestValidateUserSecretChanges(t *testing.T) {
 
 	// Deleting a value stored before the admin reserved the key is allowed.
 	require.NoError(t, validateUserSecretChanges(nil, []string{"TOOL_SERVER_A_URL"}, adminEnv))
-
-	err = validateUserSecretChanges(map[string]string{"TOOL_SERVER_A_PIN": "12345"}, nil, adminEnv)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrSecretValuePattern)
-	assert.NotContains(t, err.Error(), "12345", "errors must not echo secret values")
 
 	require.NoError(t, validateUserSecretChanges(map[string]string{"TOOL_SERVER_A_PIN": "1234", "TOOL_SERVER_A_USER": "alice", "OTHER": "v"}, nil, adminEnv))
 
@@ -138,12 +133,11 @@ func TestDockerProvisioner_AdminEnv(t *testing.T) {
 	require.NotNil(t, ctr)
 	assert.True(t, ctr.running)
 	assert.Contains(t, ctr.req.Env, "TOOL_SERVER_A_URL=tcp://server-a.internal/base")
-	assert.NotContains(t, ctr.req.Env, "TOOL_SERVER_A_URL=user-value", "shared env wins over the shadowed user secret")
-	assert.Contains(t, ctr.req.Env, dockerShadowedSecretEnvPrefix+"TOOL_SERVER_A_URL=user-value", "the shadowed user value is kept")
+	assert.NotContains(t, ctr.req.Env, "TOOL_SERVER_A_URL=user-value", "shared env replaces the shadowed user secret")
 	assert.Contains(t, ctr.req.Env, "FOO=bar")
 	assert.Contains(t, ctr.req.Env, "BETTERMOST_RUNNER_TOKEN=tok-admin-env")
 	assert.Contains(t, ctr.req.Env, AgentEnvKeysEnvKey+"=TOOL_SERVER_A_PIN,TOOL_SERVER_A_URL,TOOL_SERVER_A_USER")
-	assert.Equal(t, "FOO,TOOL_SERVER_A_URL", ctr.req.Labels[dockerSecretKeysLabel])
+	assert.Equal(t, "FOO", ctr.req.Labels[dockerSecretKeysLabel])
 	assert.Equal(t, adminEnv.hash(), ctr.req.Labels[dockerAdminEnvHashLabel])
 	foundManifest := false
 	for _, e := range ctr.req.Env {
@@ -155,28 +149,21 @@ func TestDockerProvisioner_AdminEnv(t *testing.T) {
 
 	keys, err := prov.SyncSecrets(ctx, env, nil, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"FOO", "TOOL_SERVER_A_URL"}, keys, "shadowed keys stay listed so users can delete them")
+	assert.Equal(t, []string{"FOO"}, keys)
 
 	_, err = prov.SyncSecrets(ctx, env, map[string]string{"TOOL_SERVER_A_URL": "again"}, nil)
 	assert.ErrorIs(t, err, ErrReservedSecretKey)
 
-	// Another secret update recreates the container and must keep the shadowed value.
-	_, err = prov.SyncSecrets(ctx, env, map[string]string{"BAR": "baz"}, nil)
-	require.NoError(t, err)
-	assert.Contains(t, container().req.Env, dockerShadowedSecretEnvPrefix+"TOOL_SERVER_A_URL=user-value")
-
-	// When the admin drops the key, the user's value comes back on the next recreate.
+	// When the admin drops the key, the runner loses the shared value and keeps user secrets.
 	require.NoError(t, prov.Suspend(ctx, env))
 	adminEnv = RunnerAdminEnv{}
 	require.NoError(t, prov.EnsureRunning(ctx, env))
 	ctr = container()
-	assert.Contains(t, ctr.req.Env, "TOOL_SERVER_A_URL=user-value")
+	assert.Contains(t, ctr.req.Env, "FOO=bar")
+	for _, e := range ctr.req.Env {
+		assert.False(t, strings.HasPrefix(e, "TOOL_SERVER_A_URL="), e)
+	}
 	assert.NotContains(t, ctr.req.Labels, dockerAdminEnvHashLabel)
-
-	// Deleting a shadowed key is allowed.
-	keys, err = prov.SyncSecrets(ctx, env, nil, []string{"TOOL_SERVER_A_URL"})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"BAR", "FOO"}, keys)
 }
 
 func TestK8sProvisioner_AdminEnv(t *testing.T) {
@@ -221,8 +208,6 @@ func TestK8sProvisioner_AdminEnv(t *testing.T) {
 
 	_, err = p.SyncSecrets(context.Background(), env, map[string]string{"TOOL_SERVER_A_URL": "evil"}, nil)
 	assert.ErrorIs(t, err, ErrReservedSecretKey)
-	_, err = p.SyncSecrets(context.Background(), env, map[string]string{"TOOL_SERVER_A_PIN": "abcd"}, nil)
-	assert.ErrorIs(t, err, ErrSecretValuePattern)
 
 	mock.mu.Lock()
 	assert.Empty(t, mock.requests, "rejected updates must not reach the Kubernetes API")

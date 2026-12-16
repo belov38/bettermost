@@ -1096,8 +1096,8 @@
     "description": "Validation error under System Console > AI Agents > Shared Workspace Environment when the value is valid JSON but not an object."
   },
   "admin.aiAgents.secretTemplatesDesc": {
-    "defaultMessage": "Secrets every user is asked to fill in for their managed (Docker or Kubernetes) agent workspace, as a JSON array. Each entry needs \"Key\" and \"Label\", and may set \"Group\", \"Description\", \"Placeholder\", \"Pattern\" (a regular expression the whole value must match, in Go RE2 syntax), \"Sensitive\" and \"Required\". Values stay in each user’s own workspace secrets and are never shown to administrators. Agents see the list, without values, in the BETTERMOST_SECRET_TEMPLATES environment variable.",
-    "description": "Help text for the Workspace Secret Templates JSON setting in System Console > AI Agents. Keep the JSON field names (Key, Label, Group, Description, Placeholder, Pattern, Sensitive, Required) and BETTERMOST_SECRET_TEMPLATES untranslated."
+    "defaultMessage": "Secrets every user is asked to fill in for their managed (Docker or Kubernetes) agent workspace, as a JSON array. Each entry needs \"Key\" and \"Label\", and may set \"Group\", \"Description\", \"Placeholder\", \"Sensitive\" and \"Required\". Values stay in each user’s own workspace secrets and are never shown to administrators. Agents see the list, without values, in the BETTERMOST_SECRET_TEMPLATES environment variable.",
+    "description": "Help text for the Workspace Secret Templates JSON setting in System Console > AI Agents. Keep the JSON field names (Key, Label, Group, Description, Placeholder, Sensitive, Required) and BETTERMOST_SECRET_TEMPLATES untranslated."
   },
   "admin.aiAgents.secretTemplatesPlaceholder": {
     "defaultMessage": "['{\"Group\": \"Server A\", \"Key\": \"TOOL_SERVER_A_USER\", \"Label\": \"Login\", \"Required\": true}']",

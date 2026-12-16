@@ -18926,12 +18926,12 @@
   },
   {
     "id": "model.config.is_valid.harness.secret_templates.app_error",
-    "translation": "Agent secret templates are invalid. Each template needs a unique, non-reserved key in uppercase letters, digits and underscores, a label, and a valid pattern, and must not reuse a shared environment key.",
+    "translation": "Agent secret templates are invalid. Each template needs a unique, non-reserved key in uppercase letters, digits and underscores and a label, must not reuse a shared environment key, and all templates together must stay under 32 KiB as JSON.",
     "description": "Config validation error shown to system admins configuring HarnessSettings.SecretTemplates (System Console > AI Agents)."
   },
   {
     "id": "model.config.is_valid.harness.shared_env.app_error",
-    "translation": "Agent shared environment is invalid. Keys must use uppercase letters, digits and underscores, must not be reserved for the agent runner, and values must be at most 4096 bytes.",
+    "translation": "Agent shared environment is invalid. Keys must use uppercase letters, digits and underscores, must not be reserved for the agent runner, values must be at most 4096 bytes, and the whole map must stay under 64 KiB as JSON.",
     "description": "Config validation error shown to system admins configuring HarnessSettings.SharedEnv (System Console > AI Agents)."
   },
   {
