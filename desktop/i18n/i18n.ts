@@ -130,7 +130,7 @@ export const languages: Record<string, Language> = {
     },
     uk: {
         value: 'uk',
-        name: 'Yкраїнська (Alpha)',
+        name: 'Українська (Alpha)',
         order: 16,
         url: uk,
     },

@@ -1,6 +1,6 @@
 module github.com/mattermost/mattermost-push-proxy
 
-go 1.27.4
+go 1.27.5
 
 require (
 	firebase.google.com/go/v4 v4.18.0
