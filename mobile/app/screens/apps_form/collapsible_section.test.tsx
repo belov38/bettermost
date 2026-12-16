@@ -5,6 +5,7 @@ import {fireEvent} from '@testing-library/react-native';
 import React from 'react';
 import {StyleSheet, Text} from 'react-native';
 
+import chatSkins from '@constants/chat_skins.json';
 import Preferences from '@constants/preferences';
 import {ThemeContext} from '@context/theme';
 import {renderWithIntl, renderWithIntlAndTheme} from '@test/intl-test-helper';
@@ -35,11 +36,10 @@ function getProps(overrides: Partial<React.ComponentProps<typeof CollapsibleSect
     };
 }
 
-// The five core themes the PR checklist requires us to verify against.
-const CORE_THEME_KEYS = Object.keys(Preferences.THEMES) as Array<keyof typeof Preferences.THEMES>;
+const THEME_KEYS = Object.keys(Preferences.THEMES) as Array<keyof typeof Preferences.THEMES>;
 
 // renderWithIntlAndTheme is pinned to the default theme, so drive the theme
-// explicitly through the context to exercise each core theme in turn.
+// explicitly through the context to exercise each theme in turn.
 function renderInTheme(theme: Theme, props: React.ComponentProps<typeof CollapsibleSection>) {
     return renderWithIntl(
         <ThemeContext.Provider value={theme}>
@@ -352,13 +352,11 @@ describe('CollapsibleSection theme consistency', () => {
         mockUseReducedMotion.mockReturnValue(false);
     });
 
-    // Fails loudly if the shipped set of core themes changes, so this suite can't
-    // silently stop covering all five.
-    it('exercises the five core themes', () => {
-        expect(CORE_THEME_KEYS).toEqual(['denim', 'sapphire', 'quartz', 'indigo', 'onyx']);
+    it('exercises the five core themes and every registered chat skin', () => {
+        expect(THEME_KEYS).toEqual(['denim', 'sapphire', 'quartz', 'indigo', 'onyx', ...Object.keys(chatSkins)]);
     });
 
-    it.each(CORE_THEME_KEYS)('renders with theme-derived colors in the %s theme', (key) => {
+    it.each(THEME_KEYS)('renders with theme-derived colors in the %s theme', (key) => {
         const theme = Preferences.THEMES[key];
         const {getByText} = renderInTheme(theme, getProps({initiallyExpanded: true}));
 
@@ -366,12 +364,12 @@ describe('CollapsibleSection theme consistency', () => {
         expect(getByText(CHILD)).toBeTruthy();
 
         // ...and the header label pulls its color from the theme token rather than a
-        // hardcoded value, so it stays legible across the light themes and dark (onyx).
+        // hardcoded value, so it stays legible across light and dark themes.
         const labelColor = StyleSheet.flatten(getByText('Section').props.style).color;
         expect(labelColor).toBe(theme.centerChannelColor);
     });
 
-    it.each(CORE_THEME_KEYS)('keeps the collapsed error affordance available in the %s theme', (key) => {
+    it.each(THEME_KEYS)('keeps the collapsed error affordance available in the %s theme', (key) => {
         const theme = Preferences.THEMES[key];
         const {getByLabelText} = renderInTheme(theme, getProps({initiallyExpanded: false, hasError: true}));
 
