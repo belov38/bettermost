@@ -38,6 +38,9 @@ const (
 	harnessMaxSecretTemplateDesc      = 1000
 	harnessMaxSecretTemplatePlacehold = 120
 	harnessMaxSecretTemplatePattern   = 500
+	// Linux caps a single env string at 128 KiB; the manifest is one env var.
+	harnessMaxSharedEnvTotalBytes          = 64 * 1024
+	harnessMaxSecretTemplatesManifestBytes = 32 * 1024
 )
 
 var harnessEnvKeyRegexp = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
@@ -119,7 +122,9 @@ func ValidateHarnessSharedEnv(env map[string]string) error {
 	if len(env) > harnessMaxSharedEnv {
 		return fmt.Errorf("SharedEnv: at most %d entries are allowed", harnessMaxSharedEnv)
 	}
+	total := 0
 	for key, value := range env {
+		total += len(key) + len(value)
 		if err := validateHarnessEnvKey("SharedEnv", key); err != nil {
 			return err
 		}
@@ -129,6 +134,10 @@ func ValidateHarnessSharedEnv(env map[string]string) error {
 		if strings.ContainsRune(value, 0) || !utf8.ValidString(value) {
 			return fmt.Errorf("SharedEnv: value of %q must be valid UTF-8 without NUL bytes", key)
 		}
+	}
+	// Runners get these as env vars; keep them well under the per-process env size limits.
+	if total > harnessMaxSharedEnvTotalBytes {
+		return fmt.Errorf("SharedEnv: keys and values together are longer than %d bytes", harnessMaxSharedEnvTotalBytes)
 	}
 	return nil
 }
@@ -144,7 +153,12 @@ func checkHarnessTemplateText(key, field, value string, maxLen int, required boo
 }
 
 // CompileHarnessSecretTemplatePattern compiles a template Pattern so it matches the whole value.
+// The pattern must compile on its own first: otherwise "a)|(?:b" would close the wrapping group
+// and match any value containing "b".
 func CompileHarnessSecretTemplatePattern(pattern string) (*regexp.Regexp, error) {
+	if _, err := regexp.Compile(pattern); err != nil {
+		return nil, err
+	}
 	return regexp.Compile(`^(?:` + pattern + `)$`)
 }
 
@@ -155,7 +169,13 @@ func ValidateHarnessSecretTemplates(templates []HarnessSecretTemplate, sharedEnv
 		return fmt.Errorf("SecretTemplates: at most %d templates are allowed", harnessMaxSecretTemplates)
 	}
 	seen := make(map[string]struct{}, len(templates))
+	manifestBytes := 0
 	for _, t := range templates {
+		// The agent-visible fields go into one env var with the templates manifest.
+		manifestBytes += len(t.Key) + len(t.Label) + len(t.Group) + len(t.Description)
+		if manifestBytes > harnessMaxSecretTemplatesManifestBytes {
+			return fmt.Errorf("SecretTemplates: keys, labels, groups and descriptions together are longer than %d bytes", harnessMaxSecretTemplatesManifestBytes)
+		}
 		if err := validateHarnessEnvKey("SecretTemplates", t.Key); err != nil {
 			return err
 		}

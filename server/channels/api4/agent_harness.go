@@ -1078,7 +1078,7 @@ func getHarnessEnvironmentSecrets(c *Context, w http.ResponseWriter, r *http.Req
 	if !requireHarnessEnabled(c) {
 		return
 	}
-	keys, err := c.App.AgentHarness().SyncEnvironmentSecrets(c.AppContext, c.AppContext.Session().UserId, nil, nil)
+	keys, err := c.App.AgentHarness().ListEnvironmentSecretKeys(c.AppContext, c.AppContext.Session().UserId)
 	if err != nil {
 		c.Err = mapHarnessError("Api4.getHarnessEnvironmentSecrets", err)
 		return

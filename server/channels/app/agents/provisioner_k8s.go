@@ -475,7 +475,7 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &current); err != nil {
 			return nil, fmt.Errorf("get k8s secret %s: %w", names.secret, err)
 		}
-		return userSecretKeys(current.Data, adminEnv), nil
+		return sortedUserSecretKeys(current.Data), nil
 	}
 
 	var finalData map[string]string
@@ -524,7 +524,7 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 		return nil, err
 	}
 
-	return userSecretKeys(finalData, adminEnv), nil
+	return sortedUserSecretKeys(finalData), nil
 }
 
 // RotateRunnerToken updates BETTERMOST_RUNNER_TOKEN inside the environment's Secret while preserving
@@ -1063,9 +1063,10 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 		})
 	}
 	// Container env takes precedence over envFrom, so admin shared env also wins over a user
-	// secret with the same key stored before the admin reserved it.
+	// secret with the same key stored before the admin reserved it. Kubernetes expands $(VAR)
+	// in env values, so "$" is doubled to keep admin values literal.
 	for _, pair := range resolveRunnerAdminEnv(p.cfg.AdminEnv).envPairs() {
-		envVars = append(envVars, k8sEnvVar{Name: pair[0], Value: pair[1]})
+		envVars = append(envVars, k8sEnvVar{Name: pair[0], Value: strings.ReplaceAll(pair[1], "$", "$$")})
 	}
 	envVars = append(envVars,
 		// Downward API metadata

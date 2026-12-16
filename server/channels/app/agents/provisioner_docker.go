@@ -39,14 +39,18 @@ const (
 	dockerResourceNamePrefix = "bettermost-agent-"
 	dockerSecretsHashLabel   = "bettermost.io/secrets-hash"
 	dockerSecretKeysLabel    = "bettermost.io/secret-keys"
-	dockerAdminEnvHashLabel  = "bettermost.io/admin-env-hash"
-	dockerEnvironmentIDLabel = "bettermost.io/environment-id"
-	dockerOwnerUserIDLabel   = "bettermost.io/owner-user-id"
-	dockerAppNameLabel       = "app.bettermost.io/name"
-	dockerManagedByLabel     = "app.bettermost.io/managed-by"
-	dockerRunnerTokenEnvKey  = "BETTERMOST_RUNNER_TOKEN"
-	dockerRequestTimeout     = 30 * time.Second
-	dockerDialTimeout        = 10 * time.Second
+	// dockerShadowedSecretEnvPrefix stores a user secret whose key the admin's shared env
+	// overrides. The value is kept so it comes back if the admin drops the key; the runner
+	// strips BETTERMOST_* vars from agent processes, so it never reaches agents.
+	dockerShadowedSecretEnvPrefix = "BETTERMOST_SHADOWED_"
+	dockerAdminEnvHashLabel       = "bettermost.io/admin-env-hash"
+	dockerEnvironmentIDLabel      = "bettermost.io/environment-id"
+	dockerOwnerUserIDLabel        = "bettermost.io/owner-user-id"
+	dockerAppNameLabel            = "app.bettermost.io/name"
+	dockerManagedByLabel          = "app.bettermost.io/managed-by"
+	dockerRunnerTokenEnvKey       = "BETTERMOST_RUNNER_TOKEN"
+	dockerRequestTimeout          = 30 * time.Second
+	dockerDialTimeout             = 10 * time.Second
 	// A runner image is about 1 GB; pulls get their own deadline instead of dockerRequestTimeout.
 	dockerPullTimeout = 15 * time.Minute
 )
@@ -312,7 +316,7 @@ func (p *DockerProvisioner) EnsureEnvironment(ctx context.Context, env *model.Ag
 	// Container already exists: if a new rawToken was provided (e.g. retry from error),
 	// recreate preserving existing user secrets and volume data.
 	if rawToken != "" {
-		curToken, userSecrets := parseDockerEnvVars(existing.Config.Env)
+		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 		if curToken != rawToken {
 			if err := p.recreateContainer(ctx, env, names, rawToken, userSecrets, true); err != nil {
 				return fmt.Errorf("recreate docker container %s: %w", names.container, err)
@@ -448,7 +452,7 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 
 	// Read-only key listing when neither setting nor deleting secrets.
 	if len(set) == 0 && len(del) == 0 {
-		return sortedUserSecretKeys(effectiveUserSecrets(userSecrets, adminEnv)), nil
+		return sortedUserSecretKeys(userSecrets), nil
 	}
 
 	for _, k := range del {
@@ -462,7 +466,7 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 		return nil, fmt.Errorf("recreate docker container %s for secret sync: %w", names.container, err)
 	}
 
-	return sortedUserSecretKeys(effectiveUserSecrets(userSecrets, adminEnv)), nil
+	return sortedUserSecretKeys(userSecrets), nil
 }
 
 // RotateRunnerToken replaces BETTERMOST_RUNNER_TOKEN in the user's container while preserving
@@ -586,8 +590,9 @@ func buildDockerLabels(env *model.AgentEnvironment, secretsHash string) map[stri
 	return labels
 }
 
-// buildContainerEnv returns the container env and the secrets hash. userSecrets must already
-// exclude admin-managed keys (see effectiveUserSecrets).
+// buildContainerEnv returns the container env and the secrets hash. A user secret whose key is
+// in the admin's shared env is stored under dockerShadowedSecretEnvPrefix, so the shared value
+// wins without losing the user's value.
 func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawToken string, userSecrets map[string]string, adminEnv RunnerAdminEnv) ([]string, string) {
 	stateDir := path.Join(k8sWorkspaceMountPath, ".bettermost-runner")
 	codexHome := path.Join(k8sWorkspaceMountPath, ".codex")
@@ -616,8 +621,12 @@ func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawTo
 	userKeys := sortedUserSecretKeys(userSecrets)
 	for _, k := range userKeys {
 		v := userSecrets[k]
-		envList = append(envList, k+"="+v)
-		hashInput[k] = v
+		envKey := k
+		if adminEnv.IsSharedKey(k) {
+			envKey = dockerShadowedSecretEnvPrefix + k
+		}
+		envList = append(envList, envKey+"="+v)
+		hashInput[envKey] = v
 	}
 	for _, pair := range adminEnv.envPairs() {
 		envList = append(envList, pair[0]+"="+pair[1])
@@ -632,6 +641,12 @@ func parseDockerEnvVarsForContainer(envList []string, labels map[string]string) 
 	if !hasLabel {
 		return runnerToken, allParsed
 	}
+	shadowed := make(map[string]string)
+	for _, entry := range envList {
+		if k, v, ok := strings.Cut(entry, "="); ok && strings.HasPrefix(k, dockerShadowedSecretEnvPrefix) {
+			shadowed[strings.TrimPrefix(k, dockerShadowedSecretEnvPrefix)] = v
+		}
+	}
 	userSecrets = make(map[string]string)
 	if strings.TrimSpace(rawKeys) == "" {
 		return runnerToken, userSecrets
@@ -641,7 +656,9 @@ func parseDockerEnvVarsForContainer(envList []string, labels map[string]string) 
 		if k == "" {
 			continue
 		}
-		if v, ok := allParsed[k]; ok {
+		if v, ok := shadowed[k]; ok {
+			userSecrets[k] = v
+		} else if v, ok := allParsed[k]; ok {
 			userSecrets[k] = v
 		}
 	}
@@ -712,7 +729,6 @@ func (p *DockerProvisioner) ensureRunnerImage(ctx context.Context) error {
 // before they stop or remove anything.
 func (p *DockerProvisioner) createContainer(ctx context.Context, env *model.AgentEnvironment, names dockerResourceNames, rawToken string, userSecrets map[string]string) error {
 	adminEnv := resolveRunnerAdminEnv(p.cfg.AdminEnv)
-	userSecrets = effectiveUserSecrets(userSecrets, adminEnv)
 	envVars, secretsHash := p.buildContainerEnv(env, rawToken, userSecrets, adminEnv)
 	labels := buildDockerLabels(env, secretsHash)
 	labels[dockerSecretKeysLabel] = strings.Join(sortedUserSecretKeys(userSecrets), ",")

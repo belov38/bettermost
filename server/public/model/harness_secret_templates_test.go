@@ -4,6 +4,7 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -20,6 +21,12 @@ func TestValidateHarnessSharedEnv(t *testing.T) {
 	}
 	assert.Error(t, ValidateHarnessSharedEnv(map[string]string{"A": strings.Repeat("x", 4097)}))
 	assert.Error(t, ValidateHarnessSharedEnv(map[string]string{"A": "a\x00b"}))
+
+	big := map[string]string{}
+	for i := 0; i < 20; i++ {
+		big[fmt.Sprintf("K_%d", i)] = strings.Repeat("x", 4000)
+	}
+	assert.Error(t, ValidateHarnessSharedEnv(big), "total size is capped")
 }
 
 func TestValidateHarnessSecretTemplates(t *testing.T) {
@@ -40,7 +47,13 @@ func TestValidateHarnessSecretTemplates(t *testing.T) {
 		"long label":     {{Key: "A", Label: strings.Repeat("x", 121)}},
 		"long desc":      {{Key: "A", Label: "x", Description: strings.Repeat("x", 1001)}},
 		"shared env key": {{Key: "TOOL_URL", Label: "x"}},
+		"group escape":   {{Key: "A", Label: "x", Pattern: "a)|(?:b"}},
 	}
+	var huge []HarnessSecretTemplate
+	for i := 0; i < 40; i++ {
+		huge = append(huge, HarnessSecretTemplate{Key: fmt.Sprintf("K_%d", i), Label: "x", Description: strings.Repeat("d", 1000)})
+	}
+	cases["manifest too large"] = huge
 	for name, templates := range cases {
 		assert.Error(t, ValidateHarnessSecretTemplates(templates, map[string]string{"TOOL_URL": "u"}), name)
 	}

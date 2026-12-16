@@ -178,6 +178,9 @@ server_tpl="$(only agents-values.yaml server-deployment.yaml \
 	--set 'agents.secretTemplates[0].Label=Login')"
 [[ "$(env_value "$server_tpl" MM_HARNESSSETTINGS_SHAREDENV)" == 'value: "{\"TOOL_SERVER_A_URL\":\"tcp://server-a.internal/base\"}"' ]] && ok "shared env serialized as JSON" || bad "shared env serialized as JSON"
 [[ "$(env_value "$server_tpl" MM_HARNESSSETTINGS_SECRETTEMPLATES)" == 'value: "[{\"Key\":\"TOOL_SERVER_A_USER\",\"Label\":\"Login\"}]"' ]] && ok "secret templates serialized as JSON" || bad "secret templates serialized as JSON"
+server_dollar="$(only agents-values.yaml server-deployment.yaml \
+	--set 'agents.sharedEnv.TOOL_PASS=a$(HOME)b')"
+[[ "$(env_value "$server_dollar" MM_HARNESSSETTINGS_SHAREDENV)" == 'value: "{\"TOOL_PASS\":\"a$$(HOME)b\"}"' ]] && ok "shared env escapes dollar signs for Kubernetes" || bad "shared env escapes dollar signs for Kubernetes"
 agent_cms="$(only agents-values.yaml agents-configmaps.yaml \
 	--set 'agents.extraConfigMaps.bettermost-shared-skills.data.skill\.md=hello')"
 has "extra agent ConfigMap rendered in runners namespace" "$agent_cms" "namespace: bettermost-runners"

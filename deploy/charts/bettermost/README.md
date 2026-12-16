@@ -140,7 +140,9 @@ agents:
       Required: true
 ```
 
-Shared env keys cannot be overridden by user secrets. Template values live in each user's own workspace secrets; runners get the template list without values in `BETTERMOST_SECRET_TEMPLATES`. Values set here lock the matching System Console fields.
+Shared env keys cannot be overridden by user secrets. Template values live in each user's own workspace secrets; runners get the template list without values in `BETTERMOST_SECRET_TEMPLATES`, and pass shared and template keys to agent processes. Values set here lock the matching System Console fields. Both settings apply to managed (Docker or Kubernetes) runners only.
+
+The baseline `agents.networkPolicy` blocks runner egress to private ranges (RFC1918, CGNAT, link-local). If the servers in `sharedEnv` are internal, add a NetworkPolicy in `agents.runnersNamespace` that allows egress from runner pods to them, or set `agents.networkPolicy.enabled: false`.
 
 Every extra mount is enforced `readOnly: true` and resolved inside `agents.runnersNamespace` without granting the server extra RBAC permissions. Suspended runner StatefulSets pick up mount or `extraPath` changes on next wake; running pods can be rolled immediately via `POST /api/v4/harness/environment/wake?hard_recreate=true`.
 

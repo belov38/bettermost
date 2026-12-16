@@ -4,9 +4,13 @@
 package agents
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
@@ -16,6 +20,10 @@ import (
 // into every runner, so agents and skills can tell which credentials exist and check which are
 // missing by looking for the env var of each key.
 const SecretTemplatesManifestEnvKey = "BETTERMOST_SECRET_TEMPLATES"
+
+// AgentEnvKeysEnvKey lists, comma-separated, the shared env and secret template keys. The
+// runner passes only allowlisted vars to agent processes, and adds these keys to the list.
+const AgentEnvKeysEnvKey = "BETTERMOST_AGENT_ENV_KEYS"
 
 // RunnerAdminEnv is the admin-managed part of a runner's environment.
 type RunnerAdminEnv struct {
@@ -77,10 +85,11 @@ type secretTemplateManifestEntry struct {
 }
 
 // envPairs returns the admin-managed env vars in a stable order: shared env sorted by key,
-// then the secret templates manifest when templates are defined.
+// then the secret templates manifest when templates are defined, then the agent key list.
 func (e RunnerAdminEnv) envPairs() [][2]string {
-	pairs := make([][2]string, 0, len(e.SharedEnv)+1)
-	for _, k := range model.SortedHarnessSharedEnvKeys(e.SharedEnv) {
+	pairs := make([][2]string, 0, len(e.SharedEnv)+2)
+	sharedKeys := model.SortedHarnessSharedEnvKeys(e.SharedEnv)
+	for _, k := range sharedKeys {
 		pairs = append(pairs, [2]string{k, e.SharedEnv[k]})
 	}
 	if len(e.SecretTemplates) > 0 {
@@ -99,6 +108,14 @@ func (e RunnerAdminEnv) envPairs() [][2]string {
 			pairs = append(pairs, [2]string{SecretTemplatesManifestEnvKey, string(data)})
 		}
 	}
+	agentKeys := append([]string(nil), sharedKeys...)
+	for _, t := range e.SecretTemplates {
+		agentKeys = append(agentKeys, t.Key)
+	}
+	if len(agentKeys) > 0 {
+		sort.Strings(agentKeys)
+		pairs = append(pairs, [2]string{AgentEnvKeysEnvKey, strings.Join(agentKeys, ",")})
+	}
 	return pairs
 }
 
@@ -110,11 +127,13 @@ func (e RunnerAdminEnv) hash() string {
 	if len(pairs) == 0 {
 		return ""
 	}
-	m := make(map[string]string, len(pairs))
-	for _, p := range pairs {
-		m[p[0]] = p[1]
+	// JSON keeps the encoding unambiguous for values containing "=" or newlines.
+	data, err := json.Marshal(pairs)
+	if err != nil {
+		return ""
 	}
-	return computeSecretsHash(m)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:16])
 }
 
 // ErrSecretValuePattern is returned when a templated secret value does not match the
@@ -145,33 +164,4 @@ func validateUserSecretChanges(set map[string]string, del []string, adminEnv Run
 		}
 	}
 	return nil
-}
-
-// effectiveUserSecrets drops user secrets shadowed by admin shared env.
-func effectiveUserSecrets(userSecrets map[string]string, adminEnv RunnerAdminEnv) map[string]string {
-	if len(adminEnv.SharedEnv) == 0 {
-		return userSecrets
-	}
-	out := make(map[string]string, len(userSecrets))
-	for k, v := range userSecrets {
-		if !adminEnv.IsSharedKey(k) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// userSecretKeys lists the user's secret keys, hiding reserved and admin-managed keys.
-func userSecretKeys(data map[string]string, adminEnv RunnerAdminEnv) []string {
-	keys := sortedUserSecretKeys(data)
-	if len(adminEnv.SharedEnv) == 0 {
-		return keys
-	}
-	out := keys[:0]
-	for _, k := range keys {
-		if !adminEnv.IsSharedKey(k) {
-			out = append(out, k)
-		}
-	}
-	return out
 }

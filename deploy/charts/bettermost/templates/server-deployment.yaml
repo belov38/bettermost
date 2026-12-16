@@ -216,13 +216,14 @@ spec:
             - name: MM_HARNESSSETTINGS_K8S_EXTRAPATH
               value: {{ . | quote }}
             {{- end }}
+            {{- /* Kubernetes expands $(VAR) in env values; "$$" keeps "$" literal. */}}
             {{- with .Values.agents.sharedEnv }}
             - name: MM_HARNESSSETTINGS_SHAREDENV
-              value: {{ . | toJson | quote }}
+              value: {{ . | toJson | replace "$" "$$" | quote }}
             {{- end }}
             {{- with .Values.agents.secretTemplates }}
             - name: MM_HARNESSSETTINGS_SECRETTEMPLATES
-              value: {{ . | toJson | quote }}
+              value: {{ . | toJson | replace "$" "$$" | quote }}
             {{- end }}
             {{- end }}
             {{- if .Values.plugins.enableUploads }}

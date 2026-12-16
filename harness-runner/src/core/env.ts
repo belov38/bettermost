@@ -51,6 +51,39 @@ const ALWAYS_STRIPPED_ENV_VARS: ReadonlyArray<string> = [
   "BETTERMOST_WSS_URL",
 ];
 
+/**
+ * Comma-separated env keys the server marks for agent processes: the admin's shared env and
+ * the keys of admin-defined secret templates. Each key still has to pass the forbidden-prefix
+ * and always-stripped checks, so a tampered list cannot leak runner internals.
+ */
+export const AGENT_ENV_KEYS_ENV = "BETTERMOST_AGENT_ENV_KEYS";
+
+/** Values-free JSON manifest of the admin-defined secret templates, passed to agents as is. */
+export const SECRET_TEMPLATES_MANIFEST_ENV = "BETTERMOST_SECRET_TEMPLATES";
+
+const AGENT_ENV_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
+
+export function parseAgentEnvKeys(raw: string | undefined): Set<string> {
+  const keys = new Set<string>();
+  if (!raw) {
+    return keys;
+  }
+  for (const part of raw.split(",")) {
+    const key = part.trim();
+    if (
+      key.length === 0 ||
+      key.length > 128 ||
+      !AGENT_ENV_KEY_RE.test(key) ||
+      isForbiddenEnvKey(key) ||
+      ALWAYS_STRIPPED_ENV_VARS.includes(key)
+    ) {
+      continue;
+    }
+    keys.add(key);
+  }
+  return keys;
+}
+
 export interface SanitizedChildEnvOptions {
   readonly sourceEnv?: NodeJS.ProcessEnv;
   readonly allowedVars?: ReadonlyArray<string>;
@@ -165,8 +198,14 @@ export function buildSanitizedChildEnv(
   const extraAllowedSet = options.extraAllowedEnv ? new Set(options.extraAllowedEnv) : undefined;
   const forbiddenVarSet = options.forbiddenVars ? new Set(options.forbiddenVars) : undefined;
   const extraPrefixes = options.allowedPrefixes ?? [];
+  const agentEnvKeys = parseAgentEnvKeys(source[AGENT_ENV_KEYS_ENV]);
 
   const out: NodeJS.ProcessEnv = {};
+
+  const manifest = source[SECRET_TEMPLATES_MANIFEST_ENV];
+  if (manifest !== undefined && !forbiddenVarSet?.has(SECRET_TEMPLATES_MANIFEST_ENV)) {
+    out[SECRET_TEMPLATES_MANIFEST_ENV] = manifest;
+  }
 
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
@@ -176,6 +215,7 @@ export function buildSanitizedChildEnv(
       BASE_ALLOWED_ENV_VARS.has(key) ||
       Boolean(allowedVarSet?.has(key)) ||
       Boolean(extraAllowedSet?.has(key)) ||
+      agentEnvKeys.has(key) ||
       BASE_ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
       extraPrefixes.some((prefix) => key.startsWith(prefix));
 
