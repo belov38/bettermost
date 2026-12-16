@@ -74,16 +74,18 @@ verify() {
 
 backup() { # current server version, for the file name
   mkdir -p "$BACKUP_DIR"
-  rm -f "$BACKUP_DIR"/*.partial # left by an interrupted run
+  # Partial dumps older than a Job may live (activeDeadlineSeconds 1800) were abandoned; a
+  # newer one may belong to a Job running right now.
+  find "$BACKUP_DIR" -maxdepth 1 -name '*.partial' -mmin +40 -exec rm -f {} +
+  # Make room first: keep KEEP_BACKUPS - 1 old dumps, so the new one fits beside them.
+  # shellcheck disable=SC2012 # our own timestamped names
+  ls -1t "$BACKUP_DIR"/*.dump 2>/dev/null | tail -n +"$KEEP_BACKUPS" | while read -r old; do rm -f "$old"; done
   file="$BACKUP_DIR/bettermost-$1-to-$TAG-$(date -u +%Y%m%dT%H%M%SZ).dump"
   pg_dump --format=custom --file="$file.partial" "$DATABASE_URI" || { rm -f "$file.partial"; die "pg_dump failed"; }
   tables=$(pg_restore --list "$file.partial" | grep -c 'TABLE DATA' || true)
   [ "$tables" -gt 0 ] || { rm -f "$file.partial"; die "dump of $1 has no table data"; }
   mv "$file.partial" "$file"
   log "database dumped to $file ($tables tables, $(du -h "$file" | cut -f1))"
-  # Keep the newest KEEP_BACKUPS dumps.
-  # shellcheck disable=SC2012 # our own timestamped names
-  ls -1t "$BACKUP_DIR"/*.dump | tail -n +"$((KEEP_BACKUPS + 1))" | while read -r old; do rm -f "$old"; done
 }
 
 # True if Deployment $1 runs image $3 in container $2 (index) on every replica, rolled out.
