@@ -177,3 +177,9 @@ Signing settings live in `release/local.env` (gitignored); start from `local.env
 - **Docker**: `docker login ghcr.io` with a token that has `write:packages`. A new package is
   private until its visibility is changed on GitHub. For the nightly workflow, give this repo
   write access in the package settings (Manage Actions access), or set a `GHCR_TOKEN` secret.
+
+### External TestFlight testing
+
+For Bettermost Chat, complete the beta review contact information, app description and any required demo login in App Store Connect before the first external submission. Each new CI upload targets the external group `irk` and enables tester notifications. Apple controls review and availability. Set the repository variable `PAUSE_IOS_EXTERNAL=true` to pause distribution while keeping uploads enabled.
+
+If Apple requires more information or another build is still awaiting review, resolve the issue in App Store Connect and rerun the failed distribution job in GitHub Actions. It uses the original archive version and build number. Existing uploads are not backfilled.

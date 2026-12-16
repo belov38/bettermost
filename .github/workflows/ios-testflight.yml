@@ -261,6 +261,9 @@ jobs:
   # Privileged upload job: only runs on verified green main commits.
   publish:
     name: Upload iOS to TestFlight
+    outputs:
+      build: ${{ steps.upload.outputs.build }}
+      version: ${{ steps.upload.outputs.version }}
     needs: resolve
     if: needs.resolve.outputs.due == 'true' && needs.resolve.outputs.upload == 'true'
     runs-on: macos-latest
@@ -373,6 +376,7 @@ jobs:
           make setup-mobile setup-ios
 
       - name: Archive and upload to TestFlight
+        id: upload
         if: steps.shipped.outputs.unchanged != 'true'
         env:
           VERSION: dev
@@ -389,6 +393,10 @@ jobs:
         run: |
           set -euo pipefail
           XCODE_CAS_PATH="$HOME/Library/Caches/bettermost-ios-xcode-cas" release/ios.sh
+          plist="$ARCHIVE_PATH/Info.plist"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$plist")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           {
             echo "### iOS TestFlight uploaded"
             echo "- Bundle ID: \`org.bettermost.mobile\`"
@@ -418,3 +426,26 @@ jobs:
           path: release/out/ios-testflight-upload
           enableCrossOsArchive: true
           key: ios-testflight-upload-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  distribute:
+    name: Distribute iOS to irk
+    needs: [resolve, publish]
+    if: needs.publish.outputs.build != '' && vars.PAUSE_IOS_EXTERNAL != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Wait for processing and submit for external testing
+        env:
+          BUILD_NUMBER: ${{ needs.publish.outputs.build }}
+          MARKETING_VERSION: ${{ needs.publish.outputs.version }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: node release/asc-distribute.mjs
