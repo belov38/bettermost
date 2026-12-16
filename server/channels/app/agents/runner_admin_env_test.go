@@ -263,4 +263,8 @@ func TestOrchestratorListEnvironmentSecretKeysDoesNotProvision(t *testing.T) {
 	defer byo.Shutdown()
 	_, err = byo.ListEnvironmentSecretKeys(rctx, ownerID)
 	assert.ErrorIs(t, err, ErrSecretsNotSupported)
+	_, _, err = byo.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+	_, err = byo.ListEnvironmentSecretKeys(rctx, ownerID)
+	assert.ErrorIs(t, err, ErrSecretsNotSupported, "an existing external workspace still reports not supported")
 }

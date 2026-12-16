@@ -1387,7 +1387,7 @@ func (o *Orchestrator) ListEnvironmentSecretKeys(rctx request.CTX, ownerUserID s
 		}
 		return []string{}, nil
 	}
-	if env.Status == model.AgentEnvStatusProvisioning {
+	if env.Status == model.AgentEnvStatusProvisioning && isManagedProvisionerKind(o.provisioner.Kind()) {
 		// The runner may not exist yet; it has no secrets beyond what the next save writes.
 		return []string{}, nil
 	}
