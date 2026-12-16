@@ -16,6 +16,7 @@
     "./actions": "./lib/actions/index.js",
     "./client": "./lib/client/index.js",
     "./constants": "./lib/constants/index.js",
+    "./constants/*.json": "./lib/constants/*.json",
     "./reducers": "./lib/reducers/index.js",
     "./reducers/entities": "./lib/reducers/entities/index.js",
     "./reducers/entities/threads": "./lib/reducers/entities/threads/index.js",

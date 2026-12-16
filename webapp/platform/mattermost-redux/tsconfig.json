@@ -27,7 +27,8 @@
         }
     },
     "include": [
-        "../../channels/src/packages/mattermost-redux/src/**/*"
+        "../../channels/src/packages/mattermost-redux/src/**/*",
+        "../../channels/src/packages/mattermost-redux/src/constants/*.json"
     ],
     "exclude": [
         "../../**/*.test.*"
