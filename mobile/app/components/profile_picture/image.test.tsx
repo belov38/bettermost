@@ -46,6 +46,21 @@ describe('ProfilePicture Image', () => {
         expect(getComponents(style.backgroundColor).alpha).toBe(1);
     });
 
+    it('uses the chosen layout for the profile shape independently of the palette', () => {
+        const mixed = {...Preferences.THEMES.telegramlight, skin: JSON.stringify({layout: 'linear'})};
+        const {getByTestId} = renderWithIntlAndTheme(
+            <CustomThemeProvider theme={mixed}>
+                <Image
+                    author={author}
+                    size={40}
+                    url='https://server.example.com'
+                />
+            </CustomThemeProvider>,
+        );
+
+        expect(getByTestId('profile_picture.image').props.style.borderRadius).toBe(9);
+    });
+
     it('should use the sidebar-visible fill when not on center bg', () => {
         const sidebarTheme = Preferences.THEMES.quartz;
         const {getByTestId} = renderWithIntlAndTheme(

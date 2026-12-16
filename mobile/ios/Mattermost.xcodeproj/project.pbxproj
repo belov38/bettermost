@@ -16,6 +16,11 @@
 		27C667AA295241B600E590D5 /* Sentry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27C667A8295241B600E590D5 /* Sentry.swift */; };
 		32A3F3AD8F4368BB084B42E2 /* ringback.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 7EA84AC8A268F71872C0B505 /* ringback.mp3 */; };
 		536CC6C323E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.m in Sources */ = {isa = PBXBuildFile; fileRef = 536CC6C123E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.m */; };
+		173A4D62939E4B5CA2F8F537 /* Inter-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D8EFBE9F3D6B42A2B7675B6F /* Inter-Regular.ttf */; };
+		0246CDF6CF39419A9240851E /* Inter-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E2102F5A3C2B4117BB4BBA1D /* Inter-Medium.ttf */; };
+		FAE9EBAB17FF47C5BC044AF7 /* Inter-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E7B14BCD1A8C43D48FB49C1F /* Inter-SemiBold.ttf */; };
+		CC4F6EB20D69498D8C415651 /* Inter-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 433151AB64244806933F2D6E /* Inter-Bold.ttf */; };
+		DB329CAFD61F4F5A9DE1C755 /* Inter-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = CB71E30E11E94B04AEE8C628 /* Inter-OFL.txt */; };
 		14216745B6AFD725FB24F7F4 /* GolosText-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 40D035AE9FDF391A1188E757 /* GolosText-Regular.ttf */; };
 		BF42C14B6D70FE6AF6B928EE /* GolosText-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 5803E184F290398B947996A7 /* GolosText-SemiBold.ttf */; };
 		14A45B0B9AAABA313DE895C5 /* OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 06B5FF42539C0700A0343FD2 /* OFL.txt */; };
@@ -251,6 +256,11 @@
 		531BEBC52513E93C00BC05B1 /* compass-icons.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "compass-icons.ttf"; path = "../assets/fonts/compass-icons.ttf"; sourceTree = "<group>"; };
 		536CC6C123E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "RNNotificationEventHandler+HandleReplyAction.m"; sourceTree = "<group>"; };
 		536CC6C223E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "RNNotificationEventHandler+HandleReplyAction.h"; sourceTree = "<group>"; };
+		D8EFBE9F3D6B42A2B7675B6F /* Inter-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Inter-Regular.ttf"; path = "../assets/fonts/Inter-Regular.ttf"; sourceTree = "<group>"; };
+		E2102F5A3C2B4117BB4BBA1D /* Inter-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Inter-Medium.ttf"; path = "../assets/fonts/Inter-Medium.ttf"; sourceTree = "<group>"; };
+		E7B14BCD1A8C43D48FB49C1F /* Inter-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Inter-SemiBold.ttf"; path = "../assets/fonts/Inter-SemiBold.ttf"; sourceTree = "<group>"; };
+		433151AB64244806933F2D6E /* Inter-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Inter-Bold.ttf"; path = "../assets/fonts/Inter-Bold.ttf"; sourceTree = "<group>"; };
+		CB71E30E11E94B04AEE8C628 /* Inter-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Inter-OFL.txt"; path = "../assets/fonts/Inter-OFL.txt"; sourceTree = "<group>"; };
 		40D035AE9FDF391A1188E757 /* GolosText-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "GolosText-Regular.ttf"; path = "../assets/fonts/GolosText-Regular.ttf"; sourceTree = "<group>"; };
 		5803E184F290398B947996A7 /* GolosText-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "GolosText-SemiBold.ttf"; path = "../assets/fonts/GolosText-SemiBold.ttf"; sourceTree = "<group>"; };
 		06B5FF42539C0700A0343FD2 /* OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "OFL.txt"; path = "../assets/fonts/golos-text/OFL.txt"; sourceTree = "<group>"; };
@@ -474,6 +484,11 @@
 				531BEBC52513E93C00BC05B1 /* compass-icons.ttf */,
 				7F25B626270F666D00F32373 /* Metropolis-Light.ttf */,
 				7F25B628270F666D00F32373 /* Metropolis-Regular.ttf */,
+				D8EFBE9F3D6B42A2B7675B6F /* Inter-Regular.ttf */,
+				E2102F5A3C2B4117BB4BBA1D /* Inter-Medium.ttf */,
+				E7B14BCD1A8C43D48FB49C1F /* Inter-SemiBold.ttf */,
+				433151AB64244806933F2D6E /* Inter-Bold.ttf */,
+				CB71E30E11E94B04AEE8C628 /* Inter-OFL.txt */,
 				40D035AE9FDF391A1188E757 /* GolosText-Regular.ttf */,
 				5803E184F290398B947996A7 /* GolosText-SemiBold.ttf */,
 				06B5FF42539C0700A0343FD2 /* OFL.txt */,
@@ -1241,6 +1256,11 @@
 				32A3F3AD8F4368BB084B42E2 /* ringback.mp3 in Resources */,
 				7FB31F8B2710996D0032E2E5 /* OpenSans-Regular.ttf in Resources */,
 				7FB31F8E2710996D0032E2E5 /* compass-icons.ttf in Resources */,
+				173A4D62939E4B5CA2F8F537 /* Inter-Regular.ttf in Resources */,
+				0246CDF6CF39419A9240851E /* Inter-Medium.ttf in Resources */,
+				FAE9EBAB17FF47C5BC044AF7 /* Inter-SemiBold.ttf in Resources */,
+				CC4F6EB20D69498D8C415651 /* Inter-Bold.ttf in Resources */,
+				DB329CAFD61F4F5A9DE1C755 /* Inter-OFL.txt in Resources */,
 				14216745B6AFD725FB24F7F4 /* GolosText-Regular.ttf in Resources */,
 				BF42C14B6D70FE6AF6B928EE /* GolosText-SemiBold.ttf in Resources */,
 				14A45B0B9AAABA313DE895C5 /* OFL.txt in Resources */,

@@ -10,6 +10,7 @@ import {storeScheduledPostTutorial} from '@actions/app/global';
 import CompassIcon from '@components/compass_icon';
 import ScheduledPostTooltip from '@components/post_draft/send_button/scheduled_post_tooltip';
 import TouchableWithFeedback from '@components/touchable_with_feedback';
+import {resolveSkin} from '@constants/skin_engine';
 import {staticStyles} from '@constants/tooltip';
 import {useTheme} from '@context/theme';
 import useDidMount from '@hooks/did_mount';
@@ -27,12 +28,13 @@ type Props = {
 }
 
 const getStyleSheet = makeStyleSheetFromTheme((theme) => {
+    const skin = resolveSkin(theme);
     return {
         compactButtonContainer: {
             padding: 4,
         },
         compactButton: {
-            borderRadius: 18,
+            borderRadius: skin?.radius ?? 18,
             height: 36,
             width: 36,
         },
@@ -48,7 +50,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
         },
         sendButton: {
             backgroundColor: theme.buttonBg,
-            borderRadius: 4,
+            borderRadius: skin?.radius ?? 4,
             height: 32,
             width: 80,
             alignItems: 'center',

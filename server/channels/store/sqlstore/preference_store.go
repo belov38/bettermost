@@ -21,7 +21,8 @@ func newSqlPreferenceStore(sqlStore *SqlStore) store.PreferenceStore {
 	s := &SqlPreferenceStore{SqlStore: sqlStore}
 
 	s.preferenceSelectQuery = s.getQueryBuilder().
-		Select("UserId", "Category", "Name", "Value").
+		Select("UserId", "Category", "Name", "Value",
+			"CASE WHEN Category = 'theme' AND Name <> '' THEN xmin::text ELSE '' END AS Revision").
 		From("Preferences")
 
 	return s
@@ -41,6 +42,72 @@ func (s SqlPreferenceStore) deleteUnusedFeatures() {
 	}
 }
 
+// SaveGlobalTheme locks only submitted overrides and removes only versions the user
+// saw at submission. A concurrent writer either wins before the lock or writes
+// after the transaction commits. The first remaining preference is the default.
+func (s SqlPreferenceStore) SaveGlobalTheme(theme model.Preference, snapshot model.Preferences) (remaining model.Preferences, deleted model.Preferences, err error) {
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer finalizeTransactionX(tx, &err)
+	if err = s.saveTx(tx, &theme); err != nil {
+		return nil, nil, err
+	}
+	remaining = model.Preferences{theme}
+	if len(snapshot) == 0 {
+		return remaining, nil, tx.Commit()
+	}
+	submitted := make(map[string]model.Preference, len(snapshot))
+	keys := make([]string, 0, len(snapshot))
+	for _, pref := range snapshot {
+		submitted[pref.Name] = pref
+		keys = append(keys, pref.Name)
+	}
+	query, args, err := s.preferenceSelectQuery.
+		Where(sq.Eq{"UserId": theme.UserId, "Category": model.PreferenceCategoryTheme, "Name": keys}).
+		OrderBy("Name").Suffix("FOR UPDATE").ToSql()
+	if err != nil {
+		return nil, nil, err
+	}
+	var current model.Preferences
+	if err = tx.Select(&current, query, args...); err != nil {
+		return nil, nil, err
+	}
+	var names []string
+	for _, pref := range current {
+		original, ok := submitted[pref.Name]
+		delete(submitted, pref.Name)
+		if ok && original.Value != pref.Value {
+			// The web client may still hold the pre-normalization JSON from a preference event.
+			original.PreUpdate()
+		}
+		if ok && original.Revision == pref.Revision && original.Value == pref.Value {
+			names = append(names, pref.Name)
+			deleted = append(deleted, pref)
+		} else {
+			remaining = append(remaining, pref)
+		}
+	}
+	if len(names) > 0 {
+		query, args, err = s.getQueryBuilder().Delete("Preferences").Where(sq.Eq{"UserId": theme.UserId, "Category": model.PreferenceCategoryTheme, "Name": names}).ToSql()
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err = tx.Exec(query, args...); err != nil {
+			return nil, nil, err
+		}
+	}
+	// Replaying a committed request should repair a missed deletion event. Only
+	// absent rows are left here. Never replay a deletion for a retained override.
+	for name, original := range submitted {
+		if original.Revision != "" {
+			deleted = append(deleted, model.Preference{UserId: theme.UserId, Category: model.PreferenceCategoryTheme, Name: name, Revision: original.Revision})
+		}
+	}
+	return remaining, deleted, tx.Commit()
+}
+
 func (s SqlPreferenceStore) Save(preferences model.Preferences) (err error) {
 	// wrap in a transaction so that if one fails, everything fails
 	transaction, err := s.GetMaster().Begin()
@@ -49,9 +116,12 @@ func (s SqlPreferenceStore) Save(preferences model.Preferences) (err error) {
 	}
 
 	defer finalizeTransactionX(transaction, &err)
-	for _, preference := range preferences {
+	for i, preference := range preferences {
 		if upsertErr := s.saveTx(transaction, &preference); upsertErr != nil {
 			return upsertErr
+		}
+		if preference.Category == model.PreferenceCategoryTheme {
+			preferences[i].Revision = preference.Revision
 		}
 	}
 
@@ -99,6 +169,15 @@ func (s SqlPreferenceStore) saveTx(transaction *sqlxTxWrapper, preference *model
 		Values(preference.UserId, preference.Category, preference.Name, preference.Value).
 		SuffixExpr(sq.Expr("ON CONFLICT (userid, category, name) DO UPDATE SET Value = ?", preference.Value))
 
+	preference.Revision = ""
+	if preference.Category == model.PreferenceCategoryTheme && preference.Name != "" {
+		// Return the same row version used by snapshot reads to WebSocket subscribers.
+		sql, args, err := query.Suffix("RETURNING xmin::text").ToSql()
+		if err != nil {
+			return err
+		}
+		return transaction.Get(&preference.Revision, sql, args...)
+	}
 	queryString, args, err := query.ToSql()
 	if err != nil {
 		return errors.Wrap(err, "failed to generate sqlquery")

@@ -6,7 +6,9 @@ import {TouchableOpacity, View} from 'react-native';
 
 import AnimatedNumbers from '@components/animated_number';
 import Emoji from '@components/emoji';
+import {resolveSkin} from '@constants/skin_engine';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 type ReactionProps = {
@@ -22,10 +24,12 @@ const MIN_WIDTH = 50;
 const DIGIT_WIDTH = 5;
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const skin = resolveSkin(theme);
     return {
         count: {
             color: changeOpacity(theme.centerChannelColor, 0.56),
             ...typography('Body', 100, 'SemiBold'),
+            ...skinFont(skin, true),
         },
         countContainer: {marginRight: 8},
         countHighlight: {
@@ -40,7 +44,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
         },
         reaction: {
             alignItems: 'center',
-            borderRadius: 4,
+            borderRadius: skin?.radius ?? 4,
             backgroundColor: changeOpacity(theme.centerChannelColor, 0.08),
             flexDirection: 'row',
             height: 32,

@@ -8,6 +8,7 @@ import {addReaction, removeReaction, toggleReaction} from '@actions/remote/react
 import CompassIcon from '@components/compass_icon';
 import {Screens} from '@constants';
 import {MAX_ALLOWED_REACTIONS} from '@constants/emoji';
+import {resolveSkin} from '@constants/skin_engine';
 import {useServerUrl} from '@context/server';
 import useDidUpdate from '@hooks/did_update';
 import {usePreventDoubleTap} from '@hooks/utils';
@@ -32,6 +33,7 @@ type ReactionsProps = {
 }
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const skin = resolveSkin(theme);
     return {
         addReaction: {
             color: changeOpacity(theme.centerChannelColor, 0.5),
@@ -39,7 +41,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
         reaction: {
             alignItems: 'center',
             justifyContent: 'center',
-            borderRadius: 4,
+            borderRadius: skin?.radius ?? 4,
             backgroundColor: changeOpacity(theme.centerChannelColor, 0.08),
             flexDirection: 'row',
             height: 32,

@@ -62,6 +62,7 @@ import * as Keyboard from 'utils/keyboard';
 import {FOCUS_REPLY_POST, isPopoutWindow, sendToParent} from 'utils/popouts/popout_windows';
 
 import {joinPrivateChannelPrompt} from './channel_utils';
+import {applyChatSkin} from './chat_skin';
 
 const CLICKABLE_ELEMENTS = [
     'a',
@@ -356,7 +357,9 @@ export function toRgbValues(hexStr: string): string {
     return rgbaStr;
 }
 
-export function applyTheme(theme: Theme) {
+export function applyTheme(base: Theme, allowed?: string[]) {
+    const theme = applyChatSkin(base, () => applyTheme(base, allowed), allowed);
+
     DesktopApp.updateTheme({...theme, isUsingSystemTheme: false});
 
     if (theme.centerChannelColor) {

@@ -7,8 +7,6 @@ import {Preferences} from 'mattermost-redux/constants';
 import type {Theme, ThemeKey} from 'mattermost-redux/selectors/entities/preferences';
 import {changeOpacity} from 'mattermost-redux/utils/theme_utils';
 
-import {toTitleCase} from 'utils/utils';
-
 import ThemeThumbnail from '../theme_thumbnail';
 
 type Props = {
@@ -59,7 +57,7 @@ const PremadeThemeChooser = ({theme, updateTheme, allowedThemes = []}: Props) =>
                                 newMessageSeparator={premadeTheme.newMessageSeparator}
                                 buttonBg={premadeTheme.buttonBg}
                             />
-                            <div className='theme-label'>{toTitleCase(premadeTheme.type || '')}</div>
+                            <div className='theme-label'>{premadeTheme.type?.replace(/(Light|Dark)$/, ' $1')}</div>
                         </label>
                     </button>
                 </div>,

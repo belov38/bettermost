@@ -5,6 +5,7 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {useSelector} from 'react-redux';
 
 import {Preferences} from 'mattermost-redux/constants';
+import {getConfig} from 'mattermost-redux/selectors/entities/general';
 import {getTheme} from 'mattermost-redux/selectors/entities/preferences';
 
 import {applyTheme} from 'utils/utils';
@@ -27,9 +28,10 @@ export default function ThemeProvider({children}: {children: React.ReactNode}) {
         return Preferences.THEMES.denim;
     });
 
+    const allowed = useSelector((state: GlobalState) => getConfig(state).AllowedThemes);
     useEffect(() => {
-        applyTheme(theme);
-    }, [theme]);
+        applyTheme(theme, allowed?.split(',').map((name) => name.trim()).filter(Boolean));
+    }, [theme, allowed]);
 
     const context = useMemo(() => ({
         startUsingUserTheme: () => setUsingUserTheme((count) => count + 1),

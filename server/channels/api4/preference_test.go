@@ -1070,3 +1070,125 @@ func TestUpdateLimitVisibleDMsGMs(t *testing.T) {
 		CheckBadRequestStatus(t, resp)
 	})
 }
+
+func TestSaveGlobalTheme(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := Setup(t)
+	th.LoginBasic(t)
+	ctx := context.Background()
+	id := th.BasicUser.Id
+	route := "/users/" + id + "/preferences/theme"
+	pref := func(name, value string) model.Preference {
+		return model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Name: name, Value: value}
+	}
+	original := pref("", `{"type":"Denim"}`)
+	unchanged := pref(model.NewId(), `{"type":"Onyx"}`)
+	changed := pref(model.NewId(), `{"type":"TelegramDark"}`)
+	added := pref(model.NewId(), `{"type":"DiscordLight"}`)
+	before := model.Preferences{original, unchanged, changed, added}
+	_, err := th.Client.UpdatePreferences(ctx, id, before)
+	require.NoError(t, err)
+	stored, _, err := th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	for _, row := range stored {
+		if row.Name == unchanged.Name {
+			unchanged = row
+		}
+		if row.Name == changed.Name {
+			changed = row
+		}
+	}
+	require.NotEmpty(t, unchanged.Revision)
+	for _, invalid := range []model.Preferences{
+		{}, {unchanged}, {original, unchanged, unchanged}, {pref("", "not-json"), unchanged}, {pref("", `{"skin":"invalid"}`), unchanged},
+		{original, {UserId: model.NewId(), Category: model.PreferenceCategoryTheme, Name: model.NewId()}},
+		{original, {UserId: id, Category: "other", Name: model.NewId()}},
+		make(model.Preferences, model.MaxGlobalThemePreferences+1),
+	} {
+		_, err = th.Client.DoAPIPutJSON(ctx, route, invalid)
+		require.Error(t, err)
+	}
+	after, _, err := th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	require.ElementsMatch(t, stored, after)
+
+	// A new row with the same value must survive the original snapshot.
+	_, err = th.Client.DeletePreferences(ctx, id, model.Preferences{changed})
+	require.NoError(t, err)
+	_, err = th.Client.UpdatePreferences(ctx, id, model.Preferences{changed})
+	require.NoError(t, err)
+	next := pref("", `{"skin":"{\"size\":18}","type":"LinearDark"}`)
+	save := func(snapshot model.Preferences) model.Preferences {
+		res, err := th.Client.DoAPIPutJSON(ctx, route, snapshot)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		var remaining model.Preferences
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&remaining))
+		return remaining
+	}
+	require.Equal(t, model.Preferences{next}, save(model.Preferences{next}))
+	remaining := save(model.Preferences{next, unchanged, changed})
+	require.Len(t, remaining, 2)
+	require.Equal(t, next, remaining[0])
+	require.Equal(t, changed.Name, remaining[1].Name)
+	require.NotEqual(t, changed.Revision, remaining[1].Revision)
+	stored, _, err = th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	require.Len(t, stored, 3)
+	require.Contains(t, stored, remaining[1])
+	require.Contains(t, stored, next)
+	require.NotContains(t, stored, unchanged)
+}
+
+func TestSaveGlobalThemeReplay(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := Setup(t)
+	th.LoginBasic(t)
+	ctx := context.Background()
+	id := th.BasicUser.Id
+	route := "/users/" + id + "/preferences"
+	team := model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Name: model.NewId(), Value: `{"type":"Onyx"}`}
+	res, err := th.Client.DoAPIPutJSON(ctx, route, model.Preferences{team})
+	require.NoError(t, err)
+	var status map[string]string
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&status))
+	res.Body.Close()
+	require.Equal(t, model.StatusOk, status[model.STATUS])
+	team.Revision = status["theme_revision"]
+	require.NotEmpty(t, team.Revision)
+
+	snapshot := model.Preferences{{UserId: id, Category: model.PreferenceCategoryTheme, Value: `{"type":"Denim"}`}, team}
+	for len(snapshot) < model.MaxGlobalThemePreferences {
+		snapshot = append(snapshot, model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Name: model.NewId()})
+	}
+	save := func() {
+		resp, err := th.Client.DoAPIPutJSON(ctx, route+"/theme", snapshot)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var remaining model.Preferences
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&remaining))
+		require.Equal(t, snapshot[:1], remaining)
+	}
+	save()
+	// A session that missed the first event must receive the retry.
+	ws := th.CreateConnectedWebSocketClient(t)
+	save()
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case event, ok := <-ws.EventChannel:
+			require.True(t, ok)
+			if event.EventType() != model.WebsocketEventPreferencesDeleted {
+				continue
+			}
+			var removed model.Preferences
+			require.NoError(t, json.Unmarshal([]byte(event.GetData()["preferences"].(string)), &removed))
+			require.Len(t, removed, 1)
+			require.Equal(t, team.Name, removed[0].Name)
+			require.Equal(t, team.Revision, removed[0].Revision)
+			return
+		case <-timeout:
+			t.Fatal("missing replayed theme deletion")
+		}
+	}
+}

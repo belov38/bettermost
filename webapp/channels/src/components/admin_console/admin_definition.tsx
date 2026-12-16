@@ -11,6 +11,7 @@ import semver from 'semver';
 import {AccountMultipleOutlineIcon, ChartBarIcon, CogOutlineIcon, CreationOutlineIcon, CreditCardOutlineIcon, FlaskOutlineIcon, FormatListBulletedIcon, InformationOutlineIcon, PowerPlugOutlineIcon, ServerVariantIcon, ShieldOutlineIcon, SitemapIcon, TableLargeIcon} from '@mattermost/compass-icons/components';
 
 import {Posts} from 'mattermost-redux/constants';
+import chatSkins from 'mattermost-redux/constants/chat_skins.json';
 import {RESOURCE_KEYS} from 'mattermost-redux/constants/permissions_sysconsole';
 
 import {
@@ -2813,7 +2814,7 @@ const AdminDefinition: AdminDefinitionType = {
                             key: 'ThemeSettings.AllowedThemes',
                             multiple: true,
                             label: defineMessage({id: 'admin.customization.allowedThemesTitle', defaultMessage: 'Allowed Themes:'}),
-                            help_text: defineMessage({id: 'admin.customization.allowedThemesDesc', defaultMessage: 'Restrict the themes users can select in **Display > Theme** to a comma-separated list of theme names. Valid names are `denim`, `sapphire`, `quartz`, `indigo`, and `onyx`. Leave this field blank to allow all themes.'}),
+                            help_text: defineMessage({id: 'admin.customization.allowedThemesDesc', defaultMessage: 'Restrict the themes users can select in **Display > Theme** to a comma-separated list of theme names. Use lowercase names without spaces, such as `denim`, `onyx`, `telegramlight`, or `whatsappdark`. Leave this field blank to allow all themes.'}),
                             help_text_markdown: true,
                             placeholder: defineMessage({id: 'admin.customization.allowedThemesPlaceholder', defaultMessage: 'E.g.: "denim,onyx"'}),
                             isHidden: it.any(
@@ -2852,6 +2853,10 @@ const AdminDefinition: AdminDefinitionType = {
                                     value: 'onyx',
                                     display_name: defineMessage({id: 'admin.customization.defaultTheme.options.onyx', defaultMessage: 'Onyx'}),
                                 },
+                                ...Object.entries(chatSkins).map(([value, skin]) => ({
+                                    value,
+                                    display_name: skin.type.replace(/(Light|Dark)$/, ' $1'),
+                                })),
                             ],
                             isHidden: it.any(
                                 it.not(it.licensed),

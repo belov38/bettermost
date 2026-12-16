@@ -7,7 +7,9 @@ import {type StyleProp, StyleSheet, Text, type TextStyle, View, type ViewStyle, 
 
 import CompassIcon, {type CompassIconName} from '@components/compass_icon';
 import Loading from '@components/loading';
+import {resolveSkin} from '@constants/skin_engine';
 import {buttonBackgroundStyle, buttonTextStyle} from '@utils/buttonStyles';
+import {skinFont} from '@utils/theme/chat_skin';
 
 import ButtonMarkdownText from './button_markdown_text';
 
@@ -70,6 +72,7 @@ const Button = ({
     isDestructive = false,
     renderLabelAsMarkdown = false,
 }: Props) => {
+    const skin = resolveSkin(theme);
     let buttonType: ButtonType = 'default';
     if (isDestructive) {
         buttonType = 'destructive';
@@ -79,23 +82,27 @@ const Button = ({
 
     const bgStyle = useMemo(() => [
         buttonBackgroundStyle(theme, size, emphasis, buttonType),
+        skin && {borderRadius: skin.radius},
         backgroundStyle,
-    ], [theme, backgroundStyle, size, emphasis, buttonType]);
+    ], [theme, skin, backgroundStyle, size, emphasis, buttonType]);
 
     const bgDisabledStyle = useMemo(() => [
         buttonBackgroundStyle(theme, size, emphasis, 'disabled'),
+        skin && {borderRadius: skin.radius},
         backgroundStyle,
-    ], [theme, backgroundStyle, size, emphasis]);
+    ], [theme, skin, backgroundStyle, size, emphasis]);
 
     const txtStyle = useMemo(() => StyleSheet.flatten([
         buttonTextStyle(theme, size, emphasis, buttonType),
+        skinFont(skin, true),
         textStyle,
-    ]), [theme, textStyle, size, emphasis, buttonType]);
+    ]), [theme, skin, textStyle, size, emphasis, buttonType]);
 
     const txtDisabledStyle = useMemo(() => StyleSheet.flatten([
         buttonTextStyle(theme, size, emphasis, 'disabled'),
+        skinFont(skin, true),
         textStyle,
-    ]), [theme, textStyle, size, emphasis]);
+    ]), [theme, skin, textStyle, size, emphasis]);
 
     const txtStyleToUse = disabled ? txtDisabledStyle : txtStyle;
 

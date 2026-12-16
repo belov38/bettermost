@@ -117,3 +117,36 @@ func TestPreferencePreUpdate(t *testing.T) {
 
 	require.NotEqual(t, "invalid", props["invalid"], "should have changed invalid prop")
 }
+
+func TestPreferenceSkinOptions(t *testing.T) {
+	for _, options := range []string{`{"font":"inter","size":16}`, `null`, `[]`, `not json`, `{"x":"` + strings.Repeat("x", 4096) + `"}`} {
+		b, err := json.Marshal(map[string]string{"skin": options, "centerChannelBg": "#abc"})
+		require.NoError(t, err)
+		p := Preference{UserId: NewId(), Category: PreferenceCategoryTheme, Value: string(b)}
+		p.PreUpdate()
+		var saved map[string]string
+		require.NoError(t, json.Unmarshal([]byte(p.Value), &saved))
+		require.Equal(t, "#abc", saved["centerChannelBg"])
+		if strings.Contains(options, "inter") {
+			require.Nil(t, p.IsValid())
+			require.Equal(t, options, saved["skin"])
+		} else {
+			require.NotNil(t, p.IsValid())
+		}
+	}
+}
+
+func TestPreferenceImportedTheme(t *testing.T) {
+	for _, raw := range []string{`"#ffffff"`, `"[]"`, `null`, `{}`, `"` + strings.Repeat("x", 4097) + `"`} {
+		value := `{"type":"TelegramLight","centerChannelBg":"#abc","skin":` + raw + `}`
+		for _, name := range []string{"", NewId()} {
+			p := Preference{UserId: NewId(), Name: name, Category: PreferenceCategoryTheme, Value: NormalizeImportedTheme(value)}
+			p.PreUpdate()
+			require.Nil(t, p.IsValid())
+			require.JSONEq(t, `{"type":"TelegramLight","centerChannelBg":"#abc"}`, p.Value)
+		}
+	}
+	for _, value := range []string{`{"type":"Denim"}`, `{"skin":"{\"future\":true}"}`, `not json`} {
+		require.Equal(t, value, NormalizeImportedTheme(value))
+	}
+}

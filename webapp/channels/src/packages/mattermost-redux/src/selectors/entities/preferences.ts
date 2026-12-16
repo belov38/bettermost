@@ -6,6 +6,7 @@ import type {PreferencesType, PreferenceType} from '@mattermost/types/preference
 import type {GlobalState} from '@mattermost/types/store';
 
 import {General, Preferences} from 'mattermost-redux/constants';
+import type chatSkins from 'mattermost-redux/constants/chat_skins.json';
 import {createSelector} from 'mattermost-redux/selectors/create_selector';
 import {getConfig, getFeatureFlagValue, getLicense} from 'mattermost-redux/selectors/entities/general';
 import {createIdsSelector, createShallowSelector} from 'mattermost-redux/utils/helpers';
@@ -133,15 +134,17 @@ const getThemePreference = createSelector(
     },
 );
 
-export type ThemeKey = 'denim' | 'sapphire' | 'quartz' | 'indigo' | 'onyx';
+export type SkinType = `${string}Light` | `${string}Dark`;
+export type ThemeKey = keyof typeof chatSkins | 'denim' | 'sapphire' | 'quartz' | 'indigo' | 'onyx';
 
 export type LegacyThemeType = 'Mattermost' | 'Organization' | 'Mattermost Dark' | 'Windows Dark';
 
-export type ThemeType = 'Denim' | 'Sapphire' | 'Quartz' | 'Indigo' | 'Onyx';
+export type ThemeType = SkinType | 'Denim' | 'Sapphire' | 'Quartz' | 'Indigo' | 'Onyx';
 
 export type Theme = {
     [key: string]: string | undefined;
     type?: ThemeType | 'custom';
+    skin?: string;
     sidebarBg: string;
     sidebarText: string;
     sidebarUnreadText: string;

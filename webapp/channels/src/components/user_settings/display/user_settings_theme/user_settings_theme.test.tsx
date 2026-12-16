@@ -24,8 +24,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         updateSection: jest.fn(),
         setRequireConfirm: jest.fn(),
         actions: {
-            saveTheme: jest.fn().mockResolvedValue({data: true}),
-            deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: true}),
+            saveTheme: jest.fn().mockResolvedValue({data: []}),
             openModal: jest.fn(),
         },
         allowCustomThemes: true,
@@ -33,6 +32,105 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         applyToAllTeams: true,
         areAllSectionsInactive: false,
     };
+
+    it('uses the latest saved theme for confirmation after reopening', async () => {
+        const props = {...requiredProps, selected: true, setRequireConfirm: jest.fn()};
+        const {rerender} = renderWithContext(<UserSettingsTheme {...props}/>);
+        const remote = {...props, theme: Preferences.THEMES.onyx};
+        rerender(
+            <UserSettingsTheme
+                {...remote}
+                selected={false}
+            />,
+        );
+        rerender(<UserSettingsTheme {...remote}/>);
+        await userEvent.click(screen.getByRole('button', {name: /Denim$/}));
+        expect(props.setRequireConfirm).toHaveBeenLastCalledWith(true);
+    });
+
+    it('keeps team overrides and the editor open if the global write fails', async () => {
+        const actions = {
+            ...requiredProps.actions,
+            saveTheme: jest.fn().mockResolvedValue({error: new Error('rejected')}),
+        };
+        const updateSection = jest.fn();
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                selected={true}
+                actions={actions}
+                updateSection={updateSection}
+            />,
+        );
+        await userEvent.click(screen.getByText('Save'));
+        expect(await screen.findByText('Could not apply the theme. Please try again.')).toBeVisible();
+        expect(updateSection).not.toHaveBeenCalled();
+        expect(screen.getByText('Save')).toBeEnabled();
+    });
+
+    it('locks the theme and team scope until saving completes', async () => {
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        const actions = {
+            ...requiredProps.actions,
+            saveTheme: jest.fn(async () => {
+                await pending;
+                return {data: []};
+            }),
+        };
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                selected={true}
+                actions={actions}
+            />,
+        );
+        await userEvent.click(screen.getByText('Save'));
+        const onyx = screen.getByRole('button', {name: /Onyx$/});
+        expect(onyx).toBeDisabled();
+        expect(screen.getByRole('checkbox')).toBeDisabled();
+        finish();
+        await waitFor(() => expect(onyx).toBeEnabled());
+    });
+
+    it('names teams with newer overrides and clears the apply-to-all checkbox', async () => {
+        const actions = {
+            ...requiredProps.actions,
+            saveTheme: jest.fn().mockResolvedValue({data: ['Design', 'Support']}),
+        };
+        const updateSection = jest.fn();
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                selected={true}
+                actions={actions}
+                updateSection={updateSection}
+            />,
+        );
+        await userEvent.click(screen.getByText('Save'));
+        expect(await screen.findByText(/Design, Support/)).toBeVisible();
+        expect(screen.getByRole('checkbox')).not.toBeChecked();
+        expect(updateSection).not.toHaveBeenCalled();
+    });
+
+    it('offers a team-only save above the atomic override limit', async () => {
+        const actions = {...requiredProps.actions, saveTheme: jest.fn().mockResolvedValue({data: []})};
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                actions={actions}
+                selected={true}
+                exceedsThemeLimit={true}
+                applyToAllTeams={false}
+            />,
+        );
+        expect(screen.getByRole('checkbox')).toBeDisabled();
+        expect(screen.getByText(/more than 100 team themes/)).toBeVisible();
+        await userEvent.click(screen.getByText('Save'));
+        expect(actions.saveTheme).toHaveBeenCalledWith('teamId', expect.anything(), false);
+    });
 
     it('should saveTheme', async () => {
         const props = {
@@ -107,13 +205,12 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         expect(document.querySelectorAll('.premade-themes').length).toBeGreaterThan(0);
     });
 
-    it('should deleteTeamSpecificThemes if applyToAllTeams is enabled', async () => {
+    it('requests an atomic global save when applyToAllTeams is enabled', async () => {
         const props = {
             ...requiredProps,
             selected: true,
             actions: {
-                saveTheme: jest.fn().mockResolvedValue({data: true}),
-                deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: true}),
+                saveTheme: jest.fn().mockResolvedValue({data: []}),
                 openModal: jest.fn(),
             },
         };
@@ -131,7 +228,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         await userEvent.click(saveButton);
 
         await waitFor(() => {
-            expect(props.actions.deleteTeamSpecificThemes).toHaveBeenCalled();
+            expect(props.actions.saveTheme).toHaveBeenCalledWith('', expect.anything(), true);
         });
     });
 });

@@ -1,0 +1,40 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import {defineMessages} from 'react-intl';
+
+export default defineMessages({
+    auto: {id: 'settings_display.skin.auto', defaultMessage: 'System'},
+    light: {id: 'settings_display.skin.light', defaultMessage: 'Light'},
+    dark: {id: 'settings_display.skin.dark', defaultMessage: 'Dark'},
+    mode: {id: 'settings_display.skin.mode', defaultMessage: 'Appearance'},
+    customize: {id: 'settings_display.skin.customize', defaultMessage: 'Customize skin'},
+    close: {id: 'settings_display.skin.close', defaultMessage: 'Close editor'},
+    lightPalette: {id: 'settings_display.skin.lightPalette', defaultMessage: 'Light palette'},
+    darkPalette: {id: 'settings_display.skin.darkPalette', defaultMessage: 'Dark palette'},
+    layout: {id: 'settings_display.skin.layout', defaultMessage: 'Layout'},
+    chat: {id: 'settings_display.skin.chat', defaultMessage: 'Messages'},
+    font: {id: 'settings_display.skin.font', defaultMessage: 'Typeface'},
+    systemFont: {id: 'settings_display.skin.systemFont', defaultMessage: 'Device font'},
+    default: {id: 'settings_display.skin.default', defaultMessage: 'Default'},
+    size: {id: 'settings_display.skin.size', defaultMessage: 'Message text'},
+    codeSize: {id: 'settings_display.skin.codeSize', defaultMessage: 'Code text'},
+    composerSize: {id: 'settings_display.skin.composerSize', defaultMessage: 'Input text'},
+    density: {id: 'settings_display.skin.density', defaultMessage: 'Spacing'},
+    compact: {id: 'settings_display.skin.compact', defaultMessage: 'Compact'},
+    normal: {id: 'settings_display.skin.normal', defaultMessage: 'Normal'},
+    relaxed: {id: 'settings_display.skin.relaxed', defaultMessage: 'Relaxed'},
+    radius: {id: 'settings_display.skin.radius', defaultMessage: 'Corner radius'},
+    wallpaper: {id: 'settings_display.skin.wallpaper', defaultMessage: 'Chat wallpaper'},
+    apply: {id: 'settings_display.skin.apply', defaultMessage: 'Apply'},
+    reset: {id: 'settings_display.skin.reset', defaultMessage: 'Reset'},
+    copy: {id: 'settings_display.skin.copy', defaultMessage: 'Copy JSON'},
+    import: {id: 'settings_display.skin.import', defaultMessage: 'Paste JSON'},
+    copied: {id: 'settings_display.skin.copied', defaultMessage: 'Skin copied'},
+    invalid: {id: 'settings_display.skin.invalid', defaultMessage: 'Could not import this skin. Check the JSON and the themes allowed on this server.'},
+    copyError: {id: 'settings_display.skin.copyError', defaultMessage: 'Could not copy this skin.'},
+    saveError: {id: 'settings_display.skin.saveError', defaultMessage: 'Could not save your theme. Try again.'},
+    sample: {id: 'settings_display.skin.sample', defaultMessage: 'How about this version?'},
+    reply: {id: 'settings_display.skin.reply', defaultMessage: 'Looks great!'},
+    input: {id: 'settings_display.skin.input', defaultMessage: 'Write a message'},
+});

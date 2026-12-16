@@ -5,10 +5,11 @@ import nock from 'nock';
 
 import {CollapsedThreads} from '@mattermost/types/config';
 
-import {UserTypes} from 'mattermost-redux/action_types';
+import {PreferenceTypes, UserTypes} from 'mattermost-redux/action_types';
 import * as Actions from 'mattermost-redux/actions/preferences';
 import {loadMe} from 'mattermost-redux/actions/users';
 import {Client4} from 'mattermost-redux/client';
+import {Preferences} from 'mattermost-redux/constants';
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
 
 import TestHelper from '../../test/test_helper';
@@ -221,7 +222,7 @@ describe('Actions.Preferences', () => {
         } as unknown as Theme;
         nock(Client4.getUsersRoute()).
             put(`/${TestHelper.basicUser!.id}/preferences`).
-            reply(200, OK_RESPONSE);
+            reply(200, {...OK_RESPONSE, theme_revision: '42'});
         await store.dispatch(Actions.saveTheme(team.id, newTheme));
 
         const state = store.getState();
@@ -229,10 +230,55 @@ describe('Actions.Preferences', () => {
 
         // theme preference doesn't exist
         expect(myPreferences[`theme--${team.id}`]).toBeTruthy();
-        expect(myPreferences[`theme--${team.id}`].value).toEqual(JSON.stringify(newTheme));
+        const saved = myPreferences[`theme--${team.id}`];
+        expect(saved.value).toEqual(JSON.stringify(newTheme));
+        expect(saved.revision).toBe('42');
+
+        store.dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: [{...saved, revision: '41'}]});
+        expect(store.getState().entities.preferences.myPreferences[`theme--${team.id}`]).toEqual(saved);
+
+        const global = {...saved, name: '', value: JSON.stringify(Preferences.THEMES.denim)};
+        const request = nock(Client4.getUsersRoute()).
+            put(`/${user.id}/preferences/theme`, (body) => body[1]?.revision === '42').
+            reply(200, [global]);
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.denim, true));
+        expect(request.isDone()).toBe(true);
+        expect(result.data).toEqual([]);
     });
 
-    it('deleteTeamSpecificThemes', async () => {
+    it('reports a rejected theme write without replacing the saved preferences', async () => {
+        const before = store.getState().entities.preferences.myPreferences;
+        nock(Client4.getUsersRoute()).
+            put(`/${TestHelper.basicUser!.id}/preferences/theme`).
+            reply(404, {message: 'Unsupported route'});
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
+        expect(result.error).toBeTruthy();
+        expect(store.getState().entities.preferences.myPreferences).toEqual(before);
+    });
+
+    it('keeps newer WebSocket edits and deletions when a global save response arrives late', async () => {
+        const user = TestHelper.basicUser!;
+        const old = {user_id: user.id, category: 'theme', name: 'updated', value: '{}', revision: '1'};
+        const removed = {...old, name: 'removed'};
+        const recreated = {...old, name: 'recreated'};
+        const newer = {...old, revision: '2'};
+        const replacement = {...recreated, revision: '3'};
+        store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [old, removed, recreated]});
+        jest.spyOn(Client4, 'saveGlobalTheme').mockImplementationOnce(async (_, theme) => {
+            store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [newer, replacement]});
+            store.dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: [removed]});
+            return [theme, old, removed];
+        });
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
+        expect(result.data).toEqual(['updated', 'recreated']);
+        const prefs = store.getState().entities.preferences.myPreferences;
+        expect(prefs['theme--removed']).toBeUndefined();
+        expect(prefs['theme--updated']).toEqual(newer);
+        expect(prefs['theme--recreated']).toEqual(replacement);
+        jest.restoreAllMocks();
+    });
+
+    it('only removes team themes unchanged since the global save started', async () => {
         const user = TestHelper.basicUser!;
         TestHelper.mockLogin();
         store.dispatch({
@@ -278,17 +324,24 @@ describe('Actions.Preferences', () => {
             reply(200, existingPreferences);
         await store.dispatch(Actions.getMyPreferences());
 
+        const added = {...existingPreferences[1], name: TestHelper.generateId()};
+        const changed = {...existingPreferences[2], value: JSON.stringify({type: 'DiscordDark'})};
+        const next = {...existingPreferences[0], value: JSON.stringify(Preferences.THEMES.telegramlight)};
         nock(Client4.getUsersRoute()).
-            post(`/${user.id}/preferences/delete`).
-            reply(200, OK_RESPONSE);
-        await store.dispatch(Actions.deleteTeamSpecificThemes());
+            put(`/${user.id}/preferences/theme`, [next, ...existingPreferences.slice(1)]).
+            reply(200, [next, changed]);
+        const saving = store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
+        store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [added]});
+        const result = await saving;
+        expect(result.data).toEqual(expect.arrayContaining([existingPreferences[2].name, added.name]));
+        expect(result.data).toHaveLength(2);
 
         const state = store.getState();
         const {myPreferences} = state.entities.preferences;
 
-        expect(Object.entries(myPreferences).length).toBe(1);
-
-        // theme preference doesn't exist
         expect(myPreferences['theme--']).toBeTruthy();
+        expect(myPreferences[`theme--${existingPreferences[1].name}`]).toBeUndefined();
+        expect(myPreferences[`theme--${existingPreferences[2].name}`]).toEqual(changed);
+        expect(myPreferences[`theme--${added.name}`]).toEqual(added);
     });
 });

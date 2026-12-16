@@ -7,6 +7,7 @@ import {PreferenceTypes} from 'mattermost-redux/action_types';
 import {Client4} from 'mattermost-redux/client';
 import {getMyPreferences as getMyPreferencesSelector, getThemePreferences} from 'mattermost-redux/selectors/entities/preferences';
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
+import {getTeam} from 'mattermost-redux/selectors/entities/teams';
 import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 import type {ActionFuncAsync, ThunkActionFunc} from 'mattermost-redux/types/actions';
 import {getPreferenceKey} from 'mattermost-redux/utils/preference_utils';
@@ -96,7 +97,7 @@ export function savePreferences(userId: string, preferences: PreferenceType[]): 
     };
 }
 
-export function saveTheme(teamId: string, theme: Theme): ActionFuncAsync {
+export function saveTheme(teamId: string, theme: Theme, applyToAllTeams = false): ActionFuncAsync<string[]> {
     return async (dispatch, getState) => {
         const state = getState();
         const currentUserId = getCurrentUserId(state);
@@ -107,23 +108,39 @@ export function saveTheme(teamId: string, theme: Theme): ActionFuncAsync {
             value: JSON.stringify(theme),
         };
 
-        await dispatch(savePreferences(currentUserId, [preference]));
-        return {data: true};
-    };
-}
+        // A WebSocket event can arrive before the HTTP response. Only update entries
+        // that still reference the same Redux objects we started with.
+        const before = getMyPreferencesSelector(state);
+        const unchanged = (pref: PreferenceType) => {
+            const key = getPreferenceKey(pref.category, pref.name);
+            return before[key] === getMyPreferencesSelector(getState())[key];
+        };
+        try {
+            if (!applyToAllTeams) {
+                const result = await Client4.savePreferences(currentUserId, [preference]);
+                if (result.theme_revision) {
+                    preference.revision = result.theme_revision;
+                }
+                if (unchanged(preference)) {
+                    dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [preference]});
+                }
+                return {data: []};
+            }
 
-export function deleteTeamSpecificThemes(): ActionFuncAsync {
-    return async (dispatch, getState) => {
-        const state = getState();
-
-        const themePreferences: PreferenceType[] = getThemePreferences(state);
-        const currentUserId = getCurrentUserId(state);
-
-        const toDelete = themePreferences.filter((pref) => pref.name !== '');
-        if (toDelete.length > 0) {
-            await dispatch(deletePreferences(currentUserId, toDelete));
+            // Never fall back to separate save/delete requests on older servers.
+            const overrides = getThemePreferences(state).filter((pref) => pref.name !== '');
+            const remaining = await Client4.saveGlobalTheme(currentUserId, preference, overrides);
+            const names = new Set(remaining.map((pref) => pref.name));
+            const deleted = overrides.filter((pref) => !names.has(pref.name) && unchanged(pref));
+            dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: remaining.filter(unchanged)});
+            if (deleted.length) {
+                dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: deleted});
+            }
+            const current = getState();
+            const retained = getThemePreferences(current).filter((pref) => pref.name !== '');
+            return {data: retained.map((pref) => getTeam(current, pref.name)?.display_name || pref.name)};
+        } catch (error) {
+            return {error};
         }
-
-        return {data: true};
     };
 }

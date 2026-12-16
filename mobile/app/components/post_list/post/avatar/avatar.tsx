@@ -10,8 +10,10 @@ import ExpoImage from '@components/expo_image';
 import ProfilePicture from '@components/profile_picture';
 import {View as ViewConstant} from '@constants';
 import {useServerUrl} from '@context/server';
+import {useTheme} from '@context/theme';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {openUserProfile} from '@utils/navigation';
+import {avatarRadius} from '@utils/theme/chat_skin';
 import {ensureString} from '@utils/types';
 
 import type PostModel from '@typings/database/models/servers/post';
@@ -34,6 +36,7 @@ const style = StyleSheet.create({
 
 const Avatar = ({author, enablePostIconOverride, isAutoReponse, location, post}: AvatarProps) => {
     const serverUrl = useServerUrl();
+    const theme = useTheme();
 
     const fromWebHook = post.props?.from_webhook === 'true';
     const iconOverride = enablePostIconOverride && post.props?.use_user_icon !== 'true';
@@ -44,7 +47,7 @@ const Avatar = ({author, enablePostIconOverride, isAutoReponse, location, post}:
         const isEmoji = Boolean(post.props?.override_icon_emoji);
         const frameSize = ViewConstant.PROFILE_PICTURE_SIZE;
         const pictureSize = isEmoji ? ViewConstant.PROFILE_PICTURE_EMOJI_SIZE : ViewConstant.PROFILE_PICTURE_SIZE;
-        const borderRadius = isEmoji ? 0 : ViewConstant.PROFILE_PICTURE_SIZE / 2;
+        const borderRadius = isEmoji ? 0 : avatarRadius(theme, frameSize);
         const overrideIconUrl = buildAbsoluteUrl(serverUrl, propsIconUrl);
 
         let iconComponent: ReactNode;

@@ -12,6 +12,7 @@ import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
 import {removePost} from '@actions/local/post';
 import {fetchPostThread, refreshPostsForChannel} from '@actions/remote/post';
 import {useAgentConversation} from '@agents/screens/agent_conversation/context';
+import ChatWallpaper from '@components/post_list/chat_wallpaper';
 import CombinedUserActivity from '@components/post_list/combined_user_activity';
 import DateSeparator from '@components/post_list/date_separator';
 import NewMessagesLine from '@components/post_list/new_message_line';
@@ -563,6 +564,7 @@ const PostList = ({
         <>
             <PostConfigProvider>
                 <Animated.View style={[styles.flex, androidExtra]}>
+                    {location === Screens.CHANNEL && <ChatWallpaper theme={theme}/>}
                     <GestureDetector gesture={composedGesture}>
                         <Animated.FlatList
                             animatedProps={animatedProps}

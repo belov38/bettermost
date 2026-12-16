@@ -9,10 +9,12 @@ import Animated from 'react-native-reanimated';
 import Markdown from '@components/markdown';
 import {isChannelMentions} from '@components/markdown/channel_mention/channel_mention';
 import {Screens} from '@constants';
+import {resolveSkin} from '@constants/skin_engine';
 import {usePostConfig} from '@context/post_config';
 import {useShowMoreAnimatedStyle} from '@hooks/show_more';
 import {getPostTranslatedMessage, getPostTranslation, isFromBot, isFromPlugin, isFromWebhook, isPostEphemeral} from '@utils/post';
 import {makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 import ShowMoreButton from './show_more_button';
@@ -43,6 +45,7 @@ const EMPTY_CHANNEL_MENTIONS = {};
 const EMPTY_IMAGES_METADATA = undefined;
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const skin = resolveSkin(theme);
     return {
         messageContainer: {
             width: '100%',
@@ -53,6 +56,8 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
         message: {
             color: theme.centerChannelColor,
             ...typography('Body', 200),
+            ...skinFont(skin),
+            ...(skin && {fontSize: skin.size}),
             lineHeight: undefined, // remove line height, not needed and causes problems with md images
         },
         pendingPost: {

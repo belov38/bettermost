@@ -125,9 +125,59 @@ type Preference struct {
 	Category string `json:"category"`
 	Name     string `json:"name"`
 	Value    string `json:"value"`
+	Revision string `json:"revision,omitempty"`
 }
 
 type Preferences []Preference
+
+// MaxGlobalThemePreferences allows one default plus a full batch of team overrides.
+const MaxGlobalThemePreferences = 1 + 100
+
+func (prefs Preferences) ValidGlobalThemeSnapshot(userID string) bool {
+	if len(prefs) == 0 || len(prefs) > MaxGlobalThemePreferences || prefs[0].Name != "" {
+		return false
+	}
+	var theme map[string]string
+	if json.Unmarshal([]byte(prefs[0].Value), &theme) != nil || theme == nil {
+		return false
+	}
+	seen := make(map[string]bool, len(prefs))
+	for _, pref := range prefs {
+		if pref.UserId != userID || pref.Category != PreferenceCategoryTheme || seen[pref.Name] {
+			return false
+		}
+		seen[pref.Name] = true
+	}
+	return true
+}
+
+func validSkinOptions(value string) bool {
+	var options map[string]json.RawMessage
+	return len(value) <= 4096 && json.Unmarshal([]byte(value), &options) == nil && options != nil
+}
+
+// NormalizeImportedTheme drops incompatible optional skin data, including the
+// color placeholder written by older servers. Interactive saves remain strict.
+func NormalizeImportedTheme(value string) string {
+	var props map[string]json.RawMessage
+	if json.Unmarshal([]byte(value), &props) != nil {
+		return value
+	}
+	raw, ok := props["skin"]
+	if !ok {
+		return value
+	}
+	var skin string
+	if json.Unmarshal(raw, &skin) == nil && validSkinOptions(skin) {
+		return value
+	}
+	delete(props, "skin")
+	normalized, err := json.Marshal(props)
+	if err != nil {
+		return value
+	}
+	return string(normalized)
+}
 
 func (o *Preference) IsValid() *AppError {
 	if !IsValidId(o.UserId) {
@@ -147,9 +197,13 @@ func (o *Preference) IsValid() *AppError {
 	}
 
 	if o.Category == PreferenceCategoryTheme {
-		var unused map[string]string
-		if err := json.NewDecoder(strings.NewReader(o.Value)).Decode(&unused); err != nil {
+		var props map[string]string
+		if err := json.NewDecoder(strings.NewReader(o.Value)).Decode(&props); err != nil {
 			return NewAppError("Preference.IsValid", "model.preference.is_valid.theme.app_error", nil, "value="+o.Value, http.StatusBadRequest).Wrap(err)
+		}
+		// Reject invalid writes so clients do not receive a successful save for discarded options.
+		if value, ok := props["skin"]; ok && !validSkinOptions(value) {
+			return NewAppError("Preference.IsValid", "model.preference.is_valid.theme.app_error", nil, "invalid skin options", http.StatusBadRequest)
 		}
 	}
 
@@ -174,7 +228,7 @@ func (o *Preference) PreUpdate() {
 
 		// blank out any invalid theme values
 		for name, value := range props {
-			if name == "image" || name == "type" || name == "codeTheme" {
+			if name == "skin" || name == "image" || name == "type" || name == "codeTheme" {
 				continue
 			}
 

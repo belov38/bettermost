@@ -19,6 +19,7 @@ import SystemAvatar from '@components/system_avatar';
 import SystemHeader from '@components/system_header';
 import {Screens} from '@constants';
 import {POST_TIME_TO_FAIL} from '@constants/post';
+import {resolveSkin} from '@constants/skin_engine';
 import {PROFILE_PICTURE_SIZE} from '@constants/view';
 import {useKeyboardState} from '@context/keyboard_state';
 import {usePostConfig} from '@context/post_config';
@@ -94,7 +95,35 @@ type PostProps = {
 };
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const skin = resolveSkin(theme);
+    const topTail = skin?.tail === 'top';
+    const tailRadius = Math.min(skin?.bubbleRadius ?? 0, topTail ? 2 : 3);
+    const gap = skin?.density === 'compact' ? 2 : 4;
     return {
+        bubble: {
+            paddingHorizontal: 10,
+            paddingBottom: 6,
+            marginVertical: gap,
+            borderRadius: skin?.bubbleRadius,
+        },
+        sent: {
+            backgroundColor: skin?.own,
+            marginLeft: 48,
+            ...(topTail ? {borderTopRightRadius: tailRadius} : {borderBottomRightRadius: tailRadius}),
+        },
+        received: {
+            backgroundColor: skin?.received,
+            ...(topTail ? {borderTopLeftRadius: tailRadius} : {borderBottomLeftRadius: tailRadius}),
+        },
+        incomingRow: {marginRight: 16},
+        outgoingRow: {flexDirection: 'row-reverse'},
+        outgoingAvatar: {marginLeft: 10, marginRight: 0},
+        glass: {
+            borderColor: changeOpacity(theme.centerChannelColor, 0.16),
+            borderWidth: 1,
+        },
+        glassSent: {backgroundColor: skin?.own},
+        glassReceived: {backgroundColor: skin?.received},
         agentAnswer: {paddingVertical: 8},
         userMessage: {
             alignSelf: 'flex-end',
@@ -123,7 +152,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             backgroundColor: changeOpacity(theme.mentionHighlightBg, 0.2),
         },
         pendingPost: {opacity: 0.5},
-        postContent: {paddingHorizontal: 16},
+        postContent: {paddingHorizontal: skin?.density === 'compact' ? 12 : 16, paddingVertical: skin?.density === 'relaxed' ? 3 : 0},
         postStyle: {
             overflow: 'hidden',
             flex: 1,
@@ -131,7 +160,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
         profilePictureContainer: {
             marginBottom: 5,
             marginRight: 10,
-            marginTop: 10,
+            marginTop: skin?.density === 'compact' ? 4 : 10,
         },
         rightColumn: {
             flex: 1,
@@ -323,7 +352,18 @@ const Post = ({
     const highlightSaved = isSaved && !skipSavedHeader;
     const hightlightPinned = post.isPinned && !skipPinnedHeader;
     const itemTestID = `${testID}.${post.id}`;
-    const rightColumnStyle: StyleProp<ViewStyle> = [styles.rightColumn, (Boolean(post.rootId) && isLastReply && styles.rightColumnPadding)];
+    const skin = location === Screens.CHANNEL && !isSystemPost ? resolveSkin(theme) : undefined;
+    const sent = isOwnPost && !isWebHook;
+    const bubble = skin?.layout === 'bubbles';
+    const glass = skin?.layout === 'glass';
+    const rightColumnStyle: StyleProp<ViewStyle> = [
+        styles.rightColumn,
+        Boolean(post.rootId) && isLastReply && styles.rightColumnPadding,
+        (bubble || glass) && styles.bubble,
+        bubble && (sent ? styles.sent : styles.received),
+        glass && styles.glass,
+        glass && (sent ? styles.glassSent : styles.glassReceived),
+    ];
     const pendingPostStyle: StyleProp<ViewStyle> | undefined = isPendingOrFailed ? styles.pendingPost : undefined;
 
     let highlightedStyle: StyleProp<ViewStyle>;
@@ -350,7 +390,7 @@ const Post = ({
         postAvatar = <View style={styles.consecutivePostContainer}/>;
     } else {
         postAvatar = (
-            <View style={[styles.profilePictureContainer, pendingPostStyle]}>
+            <View style={[styles.profilePictureContainer, bubble && sent && styles.outgoingAvatar, pendingPostStyle]}>
                 {(isAutoResponder || (isSystemPost && !showEphemeralAuthor)) ? (
                     <SystemAvatar theme={theme}/>
                 ) : (
@@ -513,10 +553,10 @@ const Post = ({
                         skipPinnedHeader={skipPinnedHeader}
                     />
                     <View
-                        style={[styles.container, consecutiveStyle]}
+                        style={[styles.container, consecutiveStyle, bubble && (sent ? styles.outgoingRow : styles.incomingRow)]}
                         testID={isConversationMessage ? `agent_conversation.${isPrompt ? 'prompt' : 'answer'}.${post.id}` : undefined}
                     >
-                        {postAvatar}
+                        {!(skin?.hideOwnAvatar && sent) && postAvatar}
                         <View style={rightColumnStyle}>
                             {header}
                             {body}

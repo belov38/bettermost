@@ -431,6 +431,20 @@ describe('Utils.applyTheme code theme', () => {
         jest.restoreAllMocks();
     });
 
+    test('switching skins clears wallpaper and restores the original post layout', () => {
+        const root = document.documentElement;
+        applyTheme(Preferences.THEMES.telegramlight);
+        expect(root.dataset.chatSkin).toBe('telegramlight');
+        expect(root.style.getPropertyValue('--chat-wallpaper')).toContain('data:image/svg+xml');
+
+        applyTheme(Preferences.THEMES.norddark);
+        expect(root.dataset.chatSkin).toBe('norddark');
+        expect(root.style.getPropertyValue('--chat-wallpaper')).toBe('');
+
+        applyTheme(Preferences.THEMES.denim);
+        expect(root.dataset.chatSkin).toBeUndefined();
+    });
+
     test('should keep the latest code theme when an earlier request finishes last', () => {
         applyTheme(githubTheme);
         applyTheme(monokaiTheme);

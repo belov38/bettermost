@@ -8,6 +8,7 @@ import {StyleSheet, useWindowDimensions, View} from 'react-native';
 import {buildFilePreviewUrl, buildFileUrl} from '@actions/remote/file';
 import CompassIcon from '@components/compass_icon';
 import ProgressiveImage from '@components/progressive_image';
+import {resolveSkin} from '@constants/skin_engine';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import EphemeralStore from '@store/ephemeral_store';
@@ -42,7 +43,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         paddingBottom: '100%',
     },
     fileImageWrapper: {
-        borderRadius: 5,
+        borderRadius: resolveSkin(theme)?.radius ?? 5,
         overflow: 'hidden',
     },
     failed: {
@@ -77,6 +78,7 @@ const ImageFile = ({
     const isGif = useMemo(() => isGifImage(file), [file]);
     const [failed, setFailed] = useState(false);
     const style = getStyleSheet(theme);
+    const brightness = resolveSkin(theme)?.imageBrightness ?? 1;
     let image;
 
     const getImageDimensions = () => {
@@ -186,6 +188,12 @@ const ImageFile = ({
         >
             {!isSingleImage && <View style={style.boxPlaceholder}/>}
             {image}
+            {!failed && brightness < 1 && (
+                <View
+                    pointerEvents='none'
+                    style={[StyleSheet.absoluteFill, {backgroundColor: changeOpacity('#000000', 1 - brightness)}]}
+                />
+            )}
             {gifIndicator}
         </View>
     );

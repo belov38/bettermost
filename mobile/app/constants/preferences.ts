@@ -1,6 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import chatSkins from './chat_skins.json';
+
 export const CATEGORIES_TO_KEEP = {
     ADVANCED_SETTINGS: 'advanced_settings',
     AGENTS: 'agents',
@@ -200,6 +202,7 @@ const Preferences = {
             mentionHighlightLink: '#d1ffec',
             codeTheme: 'monokai',
         },
+        ...chatSkins as Record<keyof typeof chatSkins, Theme>,
     } as Record<ThemeKey, Theme>,
 };
 

@@ -308,6 +308,45 @@ func (_m *PreferenceStore) Save(preferences model.Preferences) error {
 	return r0
 }
 
+// SaveGlobalTheme provides a mock function with given fields: theme, snapshot
+func (_m *PreferenceStore) SaveGlobalTheme(theme model.Preference, snapshot model.Preferences) (model.Preferences, model.Preferences, error) {
+	ret := _m.Called(theme, snapshot)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveGlobalTheme")
+	}
+
+	var r0 model.Preferences
+	var r1 model.Preferences
+	var r2 error
+	if rf, ok := ret.Get(0).(func(model.Preference, model.Preferences) (model.Preferences, model.Preferences, error)); ok {
+		return rf(theme, snapshot)
+	}
+	if rf, ok := ret.Get(0).(func(model.Preference, model.Preferences) model.Preferences); ok {
+		r0 = rf(theme, snapshot)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(model.Preferences)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(model.Preference, model.Preferences) model.Preferences); ok {
+		r1 = rf(theme, snapshot)
+	} else {
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).(model.Preferences)
+		}
+	}
+
+	if rf, ok := ret.Get(2).(func(model.Preference, model.Preferences) error); ok {
+		r2 = rf(theme, snapshot)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
 // NewPreferenceStore creates a new instance of PreferenceStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewPreferenceStore(t interface {

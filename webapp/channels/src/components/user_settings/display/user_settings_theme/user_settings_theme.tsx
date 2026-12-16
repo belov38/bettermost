@@ -9,6 +9,7 @@ import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {Radio} from '@mattermost/compass-ui/components/radio';
 
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
+import type {ActionResult} from 'mattermost-redux/types/actions';
 
 import ExternalLink from 'components/external_link';
 import SettingItemMax from 'components/setting_item_max';
@@ -22,6 +23,7 @@ import type {ModalData} from 'types/actions';
 
 import CustomThemeChooser from './custom_theme_chooser/custom_theme_chooser';
 import PremadeThemeChooser from './premade_theme_chooser';
+import SkinEditor from './skin_editor';
 
 type Props = {
     currentTeamId: string;
@@ -30,12 +32,13 @@ type Props = {
     areAllSectionsInactive: boolean;
     updateSection: (section: string) => void;
     setRequireConfirm?: (requireConfirm: boolean) => void;
+    allowedThemes?: string[];
     allowCustomThemes: boolean;
+    exceedsThemeLimit?: boolean;
     showAllTeamsCheckbox: boolean;
     applyToAllTeams: boolean;
     actions: {
-        saveTheme: (teamId: string, theme: Theme) => void;
-        deleteTeamSpecificThemes: () => void;
+        saveTheme: (teamId: string, theme: Theme, applyToAllTeams: boolean) => Promise<ActionResult<string[]>>;
         openModal: <P>(modalData: ModalData<P>) => void;
     };
 };
@@ -45,7 +48,8 @@ type State = {
     type: string;
     showAllTeamsCheckbox: boolean;
     applyToAllTeams: boolean;
-    serverError: string;
+    saveFailed: boolean;
+    retainedTeams: string[];
     theme: Theme;
 };
 
@@ -58,7 +62,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
         this.state = {
             ...this.getStateFromProps(props),
             isSaving: false,
-            serverError: '',
+            saveFailed: false,
         };
 
         this.originalTheme = Object.assign({}, this.state.theme);
@@ -76,7 +80,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
 
     componentWillUnmount() {
         if (this.props.selected) {
-            applyTheme(this.props.theme);
+            applyTheme(this.props.theme, this.props.allowedThemes);
         }
     }
 
@@ -91,7 +95,8 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
             type: theme.type || 'premade',
             showAllTeamsCheckbox: props.showAllTeamsCheckbox,
             applyToAllTeams: props.applyToAllTeams,
-            serverError: '',
+            saveFailed: false,
+            retainedTeams: [],
             isSaving: false,
         };
     }
@@ -101,14 +106,23 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
     }
 
     submitTheme = async (): Promise<void> => {
-        const teamId = this.state.applyToAllTeams ? '' : this.props.currentTeamId;
+        const {theme, applyToAllTeams} = this.state;
+        if (applyToAllTeams && this.props.exceedsThemeLimit) {
+            this.setState({saveFailed: true});
+            return;
+        }
+        const teamId = applyToAllTeams ? '' : this.props.currentTeamId;
+        this.setState({isSaving: true, saveFailed: false, retainedTeams: []});
 
-        this.setState({isSaving: true});
-
-        await this.props.actions.saveTheme(teamId, this.state.theme);
-
-        if (this.state.applyToAllTeams) {
-            await this.props.actions.deleteTeamSpecificThemes();
+        const {data: retainedTeams} = await this.props.actions.saveTheme(teamId, theme, applyToAllTeams);
+        if (!retainedTeams) {
+            this.setState({isSaving: false, saveFailed: true});
+            return;
+        }
+        if (retainedTeams.length) {
+            this.resetFields();
+            this.setState({retainedTeams, applyToAllTeams: false});
+            return;
         }
 
         this.props.setRequireConfirm?.(false);
@@ -118,32 +132,21 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
     };
 
     updateTheme = (theme: Theme): void => {
-        let themeChanged = this.state.theme.length === theme.length;
-        if (!themeChanged) {
-            for (const field in theme) {
-                if (Object.hasOwn(theme, field)) {
-                    if (this.state.theme[field] !== theme[field]) {
-                        themeChanged = true;
-                        break;
-                    }
-                }
-            }
-        }
-
+        const themeChanged = Object.keys({...this.originalTheme, ...theme}).some((field) => theme[field] !== this.originalTheme[field]);
         this.props.setRequireConfirm?.(themeChanged);
 
         this.setState({theme});
-        applyTheme(theme);
+        applyTheme(theme, this.props.allowedThemes);
     };
 
     updateType = (type: string): void => this.setState({type});
 
     resetFields = (): void => {
         const state = this.getStateFromProps();
-        state.serverError = '';
+        this.originalTheme = {...state.theme};
         this.setState(state);
 
-        applyTheme(state.theme);
+        applyTheme(state.theme, this.props.allowedThemes);
 
         this.props.setRequireConfirm?.(false);
     };
@@ -151,10 +154,18 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
     handleUpdateSection = (section: string): void => this.props.updateSection(section);
 
     render() {
-        let serverError;
-        if (this.state.serverError) {
-            serverError = this.state.serverError;
-        }
+        const serverError = this.state.retainedTeams.length > 0 ? (
+            <FormattedMessage
+                id='user.settings.display.theme.retainedTeams'
+                defaultMessage='Default theme saved. These teams kept their recently changed themes: {teams}.'
+                values={{teams: this.state.retainedTeams.join(', ')}}
+            />
+        ) : this.state.saveFailed && (
+            <FormattedMessage
+                id='user.settings.display.theme.saveError'
+                defaultMessage='Could not apply the theme. Please try again.'
+            />
+        );
 
         const displayCustom = this.state.type === 'custom';
 
@@ -173,6 +184,13 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
             premade = (
                 <div key='premadeThemeChooser'>
                     <br/>
+                    {this.props.allowCustomThemes && (
+                        <SkinEditor
+                            theme={this.state.theme}
+                            allowed={this.props.allowedThemes || []}
+                            updateTheme={this.updateTheme}
+                        />
+                    )}
                     <PremadeThemeChooser
                         theme={this.state.theme}
                         updateTheme={this.updateTheme}
@@ -240,11 +258,12 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
             }
 
             let allTeamsCheckbox = null;
-            if (this.state.showAllTeamsCheckbox) {
+            if (this.state.showAllTeamsCheckbox || this.props.exceedsThemeLimit) {
                 allTeamsCheckbox = (
                     <div className='checkbox no-padding user-settings__submit-checkbox'>
                         <Checkbox
                             id='applyThemeToAllTeams'
+                            disabled={this.state.isSaving || (this.props.exceedsThemeLimit && !this.state.applyToAllTeams)}
                             checked={this.state.applyToAllTeams}
                             onChange={(e) => this.setState({applyToAllTeams: e.target.checked})}
                         >
@@ -253,6 +272,12 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
                                 defaultMessage='Apply new theme to all my teams'
                             />
                         </Checkbox>
+                        {this.props.exceedsThemeLimit && (
+                            <FormattedMessage
+                                id='user.settings.display.theme.limit'
+                                defaultMessage='You have more than 100 team themes. Leave this option unchecked to save for the current team only.'
+                            />
+                        )}
                     </div>
                 );
             }
@@ -266,7 +291,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
                         />
                     }
                     inputs={
-                        <fieldset>
+                        <fieldset disabled={this.state.isSaving}>
                             <legend className='hidden-label'>
                                 <FormattedMessage
                                     id='user.settings.display.theme.title'

@@ -6,6 +6,7 @@ export type PreferenceType = {
     name: string;
     user_id: string;
     value: string;
+    revision?: string;
 };
 
 export type PreferencesType = {

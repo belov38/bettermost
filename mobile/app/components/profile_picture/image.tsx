@@ -13,6 +13,7 @@ import {ACCOUNT_OUTLINE_IMAGE} from '@constants/profile';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {changeOpacity, getProfileImageBackground, makeStyleSheetFromTheme} from '@utils/theme';
+import {avatarRadius} from '@utils/theme/chat_skin';
 import {getLastPictureUpdate} from '@utils/user';
 
 import type UserModel from '@typings/database/models/servers/user';
@@ -44,7 +45,7 @@ const Image = ({author, forwardRef, iconSize, imageBackgroundColor, isOnCenterBg
     const style = getStyleSheet(theme);
     const lastPictureUpdateAt = author ? getLastPictureUpdate(author) : 0;
     const fIStyle = useMemo(() => ({
-        borderRadius: size / 2,
+        borderRadius: avatarRadius(theme, size),
         backgroundColor: imageBackgroundColor ?? getProfileImageBackground(theme, isOnCenterBg),
         height: size,
         width: size,

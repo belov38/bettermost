@@ -14,12 +14,14 @@ import CompassIcon from '@components/compass_icon';
 import EditedIndicator from '@components/edited_indicator';
 import Emoji from '@components/emoji';
 import FormattedText from '@components/formatted_text';
+import {resolveSkin} from '@constants/skin_engine';
 import {useServerUrl} from '@context/server';
 import {golosFonts, golosMarkdownStyles} from '@utils/golos_typography';
 import {logError} from '@utils/log';
 import {computeTextStyle, getMarkdownBlockStyles, getMarkdownTextStyles} from '@utils/markdown';
 import PostListPerformance from '@utils/performance/post_list_performance';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 import {getScheme, isUrlSafe, isValidAutoLink} from '@utils/url';
 
@@ -93,6 +95,31 @@ export type MarkdownProps = {
     integrationFormat?: PostActionIntegrationFormat;
     isUnsafeLinksPost?: boolean;
 }
+
+// Keep inline code monospaced and preserve the original shared styles for agent chat.
+const getSkinTextStyles = makeStyleSheetFromTheme((theme) => {
+    const skin = resolveSkin(theme);
+    const styles: MarkdownTextStyles = getMarkdownTextStyles(theme);
+    if (!skin) {
+        return styles;
+    }
+
+    const result = {...styles};
+
+    // Inherit the surrounding face so links inside strong spans keep their weight.
+    if (skin.font !== 'default') {
+        result.link = {color: theme.linkColor};
+    }
+    for (const key of ['mention', 'error']) {
+        result[key] = {...styles[key], ...skinFont(skin)};
+    }
+    for (const key of ['strong', 'table_header_row', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6']) {
+        result[key] = {...styles[key], ...skinFont(skin, true)};
+    }
+    result.code = {...styles.code, fontSize: skin.codeSize};
+    result.codeBlock = {...styles.codeBlock, fontSize: skin.codeSize, lineHeight: Math.round(skin.codeSize * 1.4)};
+    return result;
+});
 
 const getAgentTextStyles = makeStyleSheetFromTheme((theme) => golosMarkdownStyles(getMarkdownTextStyles(theme)));
 
@@ -208,7 +235,7 @@ const Markdown = ({
     const blockStyles = useMemo<MarkdownBlockStyles>(() => getMarkdownBlockStyles(theme), [theme]);
     const agentChat = Boolean(useAgentConversation());
     const baseTextStyle = useMemo<StyleProp<TextStyle>>(() => (agentChat ? [inheritedTextStyle, golosFonts.regular] : inheritedTextStyle), [agentChat, inheritedTextStyle]);
-    const textStyles: MarkdownTextStyles = agentChat ? getAgentTextStyles(theme) : getMarkdownTextStyles(theme);
+    const textStyles: MarkdownTextStyles = agentChat ? getAgentTextStyles(theme) : getSkinTextStyles(theme);
     const managedConfig = useManagedConfig<ManagedConfig>();
     const serverUrl = useServerUrl();
 
