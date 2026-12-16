@@ -789,4 +789,17 @@ describe("buildAcpRegistryChildEnv with secret templates", () => {
     expect(knownSecrets).toContain("alice-credential");
     expect(knownSecrets).not.toContain("http://tool.internal");
   });
+
+  it("redacts an agent override of a templated key", () => {
+    const { env, knownSecrets } = buildAcpRegistryChildEnv({
+      sourceEnv: {
+        BETTERMOST_AGENT_ENV_KEYS: "TOOL_LOGIN",
+        BETTERMOST_SECRET_TEMPLATES: '[{"key":"TOOL_LOGIN","label":"Login"}]',
+        TOOL_LOGIN: "alice-credential",
+      },
+      agentEnv: { TOOL_LOGIN: "override-credential" },
+    });
+    expect(env.TOOL_LOGIN).toBe("override-credential");
+    expect(knownSecrets).toEqual(expect.arrayContaining(["alice-credential", "override-credential"]));
+  });
 });

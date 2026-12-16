@@ -424,9 +424,10 @@ export function buildAcpRegistryChildEnv(opts: {
 
   // Template values reach the child through BETTERMOST_AGENT_ENV_KEYS whatever their names.
   for (const key of secretTemplateKeys(source)) {
-    const val = source[key];
-    if (typeof val === "string" && val.length >= 4) {
-      secretSet.add(val);
+    for (const val of [source[key], overrides[key]]) {
+      if (typeof val === "string" && val.length >= 4) {
+        secretSet.add(val);
+      }
     }
   }
 
