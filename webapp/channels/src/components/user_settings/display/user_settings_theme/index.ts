@@ -17,11 +17,13 @@ import type {GlobalState} from 'types/store';
 import UserSettingsTheme from './user_settings_theme';
 
 function mapStateToProps(state: GlobalState) {
+    const themePreferences = getThemePreferences(state);
     return {
+        themePreferences,
         currentTeamId: getCurrentTeamId(state),
         theme: getTheme(state),
         allowedThemes: getConfig(state).AllowedThemes?.split(',').map((name) => name.trim()).filter(Boolean),
-        applyToAllTeams: getThemePreferences(state).length <= 1,
+        applyToAllTeams: themePreferences.length <= 1,
         showAllTeamsCheckbox: getMyTeamsCount(state) > 1,
     };
 }

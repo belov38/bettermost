@@ -7,6 +7,7 @@ import {FormattedMessage} from 'react-intl';
 
 import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {Radio} from '@mattermost/compass-ui/components/radio';
+import type {PreferenceType} from '@mattermost/types/preferences';
 
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
 import type {ActionResult} from 'mattermost-redux/types/actions';
@@ -27,6 +28,7 @@ import SkinEditor from './skin_editor';
 
 type Props = {
     currentTeamId: string;
+    themePreferences: PreferenceType[];
     theme: Theme;
     selected: boolean;
     areAllSectionsInactive: boolean;
@@ -38,7 +40,7 @@ type Props = {
     applyToAllTeams: boolean;
     actions: {
         saveTheme: (teamId: string, theme: Theme) => Promise<ActionResult>;
-        deleteTeamSpecificThemes: () => Promise<ActionResult>;
+        deleteTeamSpecificThemes: (snapshot: PreferenceType[]) => Promise<ActionResult>;
         openModal: <P>(modalData: ModalData<P>) => void;
     };
 };
@@ -104,14 +106,15 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
     }
 
     submitTheme = async (): Promise<void> => {
-        const teamId = this.state.applyToAllTeams ? '' : this.props.currentTeamId;
+        const {themePreferences, currentTeamId} = this.props;
+        const teamId = this.state.applyToAllTeams ? '' : currentTeamId;
 
         const {theme, applyToAllTeams} = this.state;
         this.setState({isSaving: true, saveFailed: false});
 
         let result = await this.props.actions.saveTheme(teamId, theme);
         if (result.data && applyToAllTeams) {
-            result = await this.props.actions.deleteTeamSpecificThemes();
+            result = await this.props.actions.deleteTeamSpecificThemes(themePreferences);
         }
         if (!result.data) {
             this.setState({isSaving: false, saveFailed: true});
@@ -250,6 +253,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
                     <div className='checkbox no-padding user-settings__submit-checkbox'>
                         <Checkbox
                             id='applyThemeToAllTeams'
+                            disabled={this.state.isSaving}
                             checked={this.state.applyToAllTeams}
                             onChange={(e) => this.setState({applyToAllTeams: e.target.checked})}
                         >
@@ -271,7 +275,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
                         />
                     }
                     inputs={
-                        <fieldset>
+                        <fieldset disabled={this.state.isSaving}>
                             <legend className='hidden-label'>
                                 <FormattedMessage
                                     id='user.settings.display.theme.title'

@@ -5,7 +5,7 @@ import nock from 'nock';
 
 import {CollapsedThreads} from '@mattermost/types/config';
 
-import {UserTypes} from 'mattermost-redux/action_types';
+import {PreferenceTypes, UserTypes} from 'mattermost-redux/action_types';
 import * as Actions from 'mattermost-redux/actions/preferences';
 import {loadMe} from 'mattermost-redux/actions/users';
 import {Client4} from 'mattermost-redux/client';
@@ -243,7 +243,7 @@ describe('Actions.Preferences', () => {
         expect(store.getState().entities.preferences.myPreferences).toEqual(before);
     });
 
-    it('deleteTeamSpecificThemes', async () => {
+    it('only removes team themes unchanged since the global save started', async () => {
         const user = TestHelper.basicUser!;
         TestHelper.mockLogin();
         store.dispatch({
@@ -289,17 +289,24 @@ describe('Actions.Preferences', () => {
             reply(200, existingPreferences);
         await store.dispatch(Actions.getMyPreferences());
 
+        const snapshot = [
+            existingPreferences[0],
+            existingPreferences[1],
+            {...existingPreferences[2], value: 'previous'},
+        ];
+        const added = {...existingPreferences[1], name: TestHelper.generateId()};
+        store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [added]});
         nock(Client4.getUsersRoute()).
-            post(`/${user.id}/preferences/delete`).
+            post(`/${user.id}/preferences/delete`, [existingPreferences[1]]).
             reply(200, OK_RESPONSE);
-        await store.dispatch(Actions.deleteTeamSpecificThemes());
+        await store.dispatch(Actions.deleteTeamSpecificThemes(snapshot));
 
         const state = store.getState();
         const {myPreferences} = state.entities.preferences;
 
-        expect(Object.entries(myPreferences).length).toBe(1);
-
-        // theme preference doesn't exist
         expect(myPreferences['theme--']).toBeTruthy();
+        expect(myPreferences[`theme--${existingPreferences[1].name}`]).toBeUndefined();
+        expect(myPreferences[`theme--${existingPreferences[2].name}`]).toEqual(existingPreferences[2]);
+        expect(myPreferences[`theme--${added.name}`]).toEqual(added);
     });
 });

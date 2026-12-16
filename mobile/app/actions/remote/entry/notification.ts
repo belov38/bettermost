@@ -1,6 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {firstValueFrom} from 'rxjs';
+
 import {fetchMyChannel, switchToChannelById} from '@actions/remote/channel';
 import {fetchPostById} from '@actions/remote/post';
 import {openChannelIfNeeded} from '@actions/remote/preference';
@@ -16,7 +18,7 @@ import {getServer} from '@queries/app/servers';
 import {getMyChannel} from '@queries/servers/channel';
 import {getPostById} from '@queries/servers/post';
 import {queryThemePreferences} from '@queries/servers/preference';
-import {getCurrentTeamId, getCurrentUserId} from '@queries/servers/system';
+import {getCurrentTeamId, getCurrentUserId, observeAllowedThemesKeys} from '@queries/servers/system';
 import {getMyTeamById} from '@queries/servers/team';
 import {getIsCRTEnabled} from '@queries/servers/thread';
 import EphemeralStore from '@store/ephemeral_store';
@@ -66,7 +68,8 @@ export async function pushNotificationEntry(serverUrl: string, notification: Not
         const themes = await queryThemePreferences(database, teamId).fetch();
         let theme = getDefaultThemeByAppearance();
         if (themes.length) {
-            theme = parseThemePreference(themes[0].value) ?? theme;
+            const allowed = await firstValueFrom(observeAllowedThemesKeys(database));
+            theme = parseThemePreference(themes[0].value, undefined, allowed) ?? theme;
         }
         updateThemeIfNeeded(theme, true);
     }

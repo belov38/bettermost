@@ -20,6 +20,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
     const requiredProps: ComponentProps<typeof UserSettingsTheme> = {
         theme: Preferences.THEMES.denim,
         currentTeamId: 'teamId',
+        themePreferences: [],
         selected: false,
         updateSection: jest.fn(),
         setRequireConfirm: jest.fn(),
@@ -69,6 +70,33 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         expect(actions.deleteTeamSpecificThemes).not.toHaveBeenCalled();
         expect(updateSection).not.toHaveBeenCalled();
         expect(screen.getByText('Save')).toBeEnabled();
+    });
+
+    it('locks the theme and team scope until saving completes', async () => {
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        const actions = {
+            ...requiredProps.actions,
+            saveTheme: jest.fn(async () => {
+                await pending;
+                return {data: true};
+            }),
+        };
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                selected={true}
+                actions={actions}
+            />,
+        );
+        await userEvent.click(screen.getByText('Save'));
+        const onyx = screen.getByRole('button', {name: /Onyx$/});
+        expect(onyx).toBeDisabled();
+        expect(screen.getByRole('checkbox')).toBeDisabled();
+        finish();
+        await waitFor(() => expect(onyx).toBeEnabled());
     });
 
     it('should saveTheme', async () => {

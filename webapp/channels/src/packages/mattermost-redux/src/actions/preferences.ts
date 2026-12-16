@@ -118,14 +118,16 @@ export function saveTheme(teamId: string, theme: Theme): ActionFuncAsync {
     };
 }
 
-export function deleteTeamSpecificThemes(): ActionFuncAsync {
+export function deleteTeamSpecificThemes(snapshot: PreferenceType[]): ActionFuncAsync {
     return async (dispatch, getState) => {
         const state = getState();
 
         const themePreferences: PreferenceType[] = getThemePreferences(state);
         const currentUserId = getCurrentUserId(state);
 
-        const toDelete = themePreferences.filter((pref) => pref.name !== '');
+        // A concurrent session may have added or edited a team theme during the global save.
+        const submitted = new Map(snapshot.map((pref) => [pref.name, pref.value]));
+        const toDelete = themePreferences.filter((pref) => pref.name !== '' && pref.user_id === currentUserId && submitted.get(pref.name) === pref.value);
         if (toDelete.length > 0) {
             try {
                 await Client4.deletePreferences(currentUserId, toDelete);

@@ -4,10 +4,12 @@
 import {waitFor} from '@testing-library/react-native';
 
 import {ActionType, Preferences} from '@constants';
+import {getDefaultThemeByAppearance} from '@context/theme';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
 import {prepareThreadsFromReceivedPosts} from '@queries/servers/thread';
+import EphemeralStore from '@store/ephemeral_store';
 import {NavigationStore} from '@store/navigation_store';
 import {mockApiClient} from '@test/mock_api_client';
 import TestHelper from '@test/test_helper';
@@ -94,6 +96,40 @@ describe('Performance metrics are set correctly', () => {
         await TestHelper.tearDown();
         NetworkManager.invalidateClient(serverUrl);
         mockEmitNotificationError.mockClear();
+    });
+
+    it.each([
+        ['denim', getDefaultThemeByAppearance()],
+        ['telegramlight', Preferences.THEMES.telegramlight],
+    ] as const)('respects AllowedThemes=%s on notification startup', async (allowed, expected) => {
+        const teamId = TestHelper.basicTeam!.id;
+        await operator.handleConfigs({configs: [{id: 'AllowedThemes', value: allowed}], configsToDelete: [], prepareRecordsOnly: false});
+        await operator.handlePreferences({
+            preferences: [{
+                user_id: TestHelper.basicUser!.id,
+                category: Preferences.CATEGORIES.THEME,
+                name: teamId,
+                value: JSON.stringify(Preferences.THEMES.telegramlight),
+            }],
+            prepareRecordsOnly: false,
+        });
+
+        const getTheme = jest.spyOn(EphemeralStore, 'getTheme').mockImplementationOnce(jest.fn());
+        const setTheme = jest.spyOn(EphemeralStore, 'setTheme').mockImplementation(jest.fn());
+        try {
+            await pushNotificationEntry(serverUrl, {
+                channel_id: TestHelper.basicChannel!.id,
+                team_id: teamId,
+                isCRTEnabled: false,
+                post_id: '',
+                type: '',
+                version: '',
+            });
+            expect(setTheme).toHaveBeenCalledWith(expected);
+        } finally {
+            getTheme.mockRestore();
+            setTheme.mockRestore();
+        }
     });
 
     it('channel notification', async () => {
