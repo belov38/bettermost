@@ -5,6 +5,7 @@ import {createIntl} from 'react-intl';
 
 import AdminDefinition from 'components/admin_console/admin_definition';
 
+import ru from 'i18n/ru.json';
 import {samplePlugin1, samplePlugin2} from 'tests/helpers/admin_console_plugin_index_sample_pluings';
 
 import {generateIndex} from './admin_console_index';
@@ -82,9 +83,29 @@ describe('AdminConsoleIndex.generateIndex', () => {
         expect(idx.search('Guest Filter')).toContain('authentication/ldap');
 
         // Section title, subtitle and navigation title
-        expect(idx.search('Synchronise user account properties')).toContain('authentication/ldap');
-        expect(idx.search('Tell Mattermost how to identify your users')).toContain('authentication/ldap');
+        expect(idx.search('Synchronize user account properties')).toContain('authentication/ldap');
+        expect(idx.search('Tell Bettermost how to identify your users')).toContain('authentication/ldap');
         expect(idx.search('Sync History')).toContain('authentication/ldap');
+    });
+
+    it.each([
+        {locale: 'en', messages: {}, name: 'AI Agents'},
+        {locale: 'ru', messages: ru, name: 'Агенты'},
+    ])('should find agent settings by section name and Runner in $locale', ({locale, messages, name}) => {
+        const idx = generateIndex(AdminDefinition, createIntl({locale, messages}), {});
+
+        expect(idx.search(name)).toContain('ai_agents/configuration');
+        expect(idx.search('Runner')).toContain('ai_agents/configuration');
+    });
+
+    it('should index the translated AD/LDAP wizard headings in Russian', () => {
+        const intl = createIntl({locale: 'ru', messages: ru});
+        const idx = generateIndex(AdminDefinition, intl, {});
+
+        expect(idx.search(ru['admin.ldap_wizard.sections.properties.title'])).toContain('authentication/ldap');
+        expect(idx.search(ru['admin.ldap_wizard.sections.filters.subtitle'])).toContain('authentication/ldap');
+        expect(idx.search(ru['admin.ldap_wizard.sections.history.short'])).toContain('authentication/ldap');
+        expect(idx.search('история синхронизации')).toContain('authentication/ldap');
     });
 
     xit('should generate a index where I can search in other language', () => {

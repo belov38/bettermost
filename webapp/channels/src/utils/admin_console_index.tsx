@@ -111,6 +111,7 @@ export function adminDefinitionsToUrlsAndTexts(adminDefinition: typeof AdminDefi
         adminDefinition.environment,
         adminDefinition.site,
         adminDefinition.authentication,
+        adminDefinition.ai_agents,
         adminDefinition.plugins,
         adminDefinition.integrations,
         adminDefinition.compliance,
@@ -128,7 +129,8 @@ export function adminDefinitionsToUrlsAndTexts(adminDefinition: typeof AdminDefi
 }
 
 export function generateIndex(adminDefinition: typeof AdminDefinition, intl: IntlShape, plugins?: Record<string, PluginRedux>) {
-    const idx: Index = new FlexSearch();
+    // FlexSearch's default /\W+/ treats Cyrillic letters as word separators.
+    const idx: Index = new FlexSearch({split: /[^\p{L}\p{M}\p{N}_]+/u});
 
     addToIndex(adminDefinitionsToUrlsAndTexts(adminDefinition, intl), idx);
 
