@@ -359,6 +359,96 @@ tracked_prs:
     title: "Fix code theme reverting to GitHub after reload in Firefox"
     notes: "Test imports adjusted (copyToClipboard from unported #40467 absent)."
 
+  - repo: mattermost/mattermost
+    pr: 40870
+    status: cherry-picked
+    category: a11y
+    upstream_state_at_import: merged
+    bettermost_commit: 8b57bd36
+    date: "2026-12-16"
+    title: "Only open Search on Enter/Space or F6 region navigation"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40499
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 85e47685
+    date: "2026-12-16"
+    title: "fix(webapp): remove stale channel bookmarks on refetch"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 39833
+    status: cherry-picked
+    category: ux
+    upstream_state_at_import: merged
+    bettermost_commit: 298a7c18
+    date: "2026-12-16"
+    title: "Add TOML syntax highlighting"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40946
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 365e3b39
+    date: "2026-12-16"
+    title: "Show post authors right away instead of \"Someone\" when a channel or thread loads"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40952
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 332c6c44
+    date: "2026-12-16"
+    title: "Unhandled NotAllowedError shows a JS error bar on Call join"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 41041
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: b071048c
+    date: "2026-12-16"
+    title: "MM-73031 Hide U+FFFC when rendering post messages"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 41076
+    status: cherry-picked
+    category: i18n
+    upstream_state_at_import: merged
+    bettermost_commit: db9408c4
+    date: "2026-12-16"
+    title: "Spell the Russian and Ukrainian language names with Cyrillic letters"
+    notes: "Applied with git am (author preserved). Also fixes the Ukrainian name, which Bettermost #129 had not."
+
+  - repo: mattermost/mattermost
+    pr: 40808
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: ebcd5914
+    date: "2026-12-16"
+    title: "Skip loading undecodable images and stop the duplicate getFile in the preview modal"
+    notes: "Applied with 3-way merge over Bettermost voice-message changes in file_attachment_list.tsx (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40812
+    status: adapted
+    category: reliability
+    upstream_state_at_import: merged
+    bettermost_commit: 4c114dae
+    date: "2026-12-16"
+    title: "Show a reload prompt instead of a blank page when part of the web app fails to load"
+    notes: "Original author preserved. makeAsyncComponent now takes a loader, so the Bettermost agent views/links in center_channel.tsx and sidebar_list.tsx were converted too; apps_form_preview hunk dropped (#39960 not ported)."
+
   - repo: mattermost/desktop
     pr: 4128
     status: cherry-picked
@@ -1127,6 +1217,17 @@ skipped_prs:
     pr: 40614
     date: "2026-12-09"
     reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40827
+    date: "2026-12-16"
+    reason: "Deferred: builds on the Compass composer emoji picker (#40614). Port with the Compass/composer redesign chain."
+
+
+  - repo: mattermost/mattermost
+    pr: 40736
+    date: "2026-12-16"
+    reason: "Deferred: builds on the Compass composer menus (#40133, #40585). Port with the Compass/composer redesign chain."
 
   - repo: mattermost/mattermost
     pr: 40621
