@@ -44,7 +44,8 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     text: {
         color: changeOpacity(theme.centerChannelColor, 0.56),
         paddingHorizontal: 5,
-        textTransform: 'capitalize',
+        textAlign: 'center',
+        width: '100%',
         ...typography('Body', 50, 'SemiBold'),
     },
 }));
@@ -131,7 +132,7 @@ const AnimatedOptionBox = ({
                                 size={24}
                             />
                             <Text
-                                numberOfLines={1}
+                                numberOfLines={2}
                                 style={[styles.text, {color: pressed ? theme.buttonBg : changeOpacity(theme.centerChannelColor, 0.56)}]}
                                 testID={`${testID}.label`}
                             >
@@ -145,7 +146,7 @@ const AnimatedOptionBox = ({
                                 size={24}
                             />
                             <Text
-                                numberOfLines={1}
+                                numberOfLines={2}
                                 style={[styles.text, {color: animatedColor}]}
                                 testID={`${testID}.animated`}
                             >

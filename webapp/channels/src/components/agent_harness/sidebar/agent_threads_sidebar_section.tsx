@@ -40,6 +40,7 @@ import {
     unarchiveHarnessThread,
     updateHarnessThread,
 } from 'actions/agent_harness';
+import {close as closeLhs} from 'actions/views/lhs';
 import {openModal} from 'actions/views/modals';
 import {getSelectedPostId} from 'selectors/rhs';
 import {
@@ -1268,6 +1269,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
     }, [dispatch]);
 
     const handleNewThread = useCallback(() => {
+        dispatch(closeLhs());
         if (currentTeam?.name) {
             getHistory().push(getNewAgentThreadRoute(currentTeam.name));
             return;
@@ -1300,6 +1302,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
     }, [dispatch, formatMessage]);
 
     const handleOpenThread = useCallback((thread: AgentThread) => {
+        dispatch(closeLhs());
         dispatch(markAgentThreadRead(thread.id));
         const fresh = loadStoredUnreadThreadIds(unreadStorageKey);
         if (fresh[thread.id] || storedUnreadById[thread.id]) {

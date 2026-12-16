@@ -2128,10 +2128,6 @@
     "translation": "Неверный параметр {{.Name}}."
   },
   {
-    "id": "app.admin.test_email.failure",
-    "translation": "Соединение неудачно: {{.Error}}"
-  },
-  {
     "id": "app.channel.create_channel.no_team_id.app_error",
     "translation": "Для создания канала необходимо указать идентификатор команды."
   },
@@ -3393,7 +3389,7 @@
   },
   {
     "id": "model.config.is_valid.display.custom_url_schemes.app_error",
-    "translation": "The custom URL scheme {{.Scheme}} is invalid. Custom URL schemes must start with a letter and contain only letters, numbers and hyphen (-)."
+    "translation": "Недопустимая схема URL {{.Scheme}}. Схема должна начинаться с буквы и может содержать только буквы, цифры, плюс (+), точку (.) и дефис (-)."
   },
   {
     "id": "model.config.is_valid.elastic_search.aggregate_posts_after_days.app_error",
@@ -4185,7 +4181,7 @@
   },
   {
     "id": "model.user.is_valid.username.app_error",
-    "translation": "Username must begin with a letter and contain between 3 and 22 characters including numbers, lowercase letters, and the symbols \".\", \"-\", and \"_\"."
+    "translation": "Имя пользователя должно содержать от 3 до 22 символов и начинаться с буквы. Используйте только строчные латинские буквы, цифры, точки (.), дефисы (-) и знаки подчёркивания (_)."
   },
   {
     "id": "model.user_access_token.is_valid.description.app_error",
@@ -4345,7 +4341,7 @@
   },
   {
     "id": "api.license.request_trial_license.app_error",
-    "translation": "Не удалось получить пробную лицензию, попробуйте еще раз или свяжитесь с support@mattermost.com."
+    "translation": "Не удалось получить пробную лицензию. Повторите попытку или напишите на support@bettermost.org."
   },
   {
     "id": "api.admin.delete_brand_image.storage.not_found",
@@ -5053,7 +5049,7 @@
   },
   {
     "id": "web.error.unsupported_browser.min_os_version.mac",
-    "translation": "macOS 12+"
+    "translation": "macOS 15+"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
@@ -5325,7 +5321,7 @@
   },
   {
     "id": "web.error.unsupported_browser.min_os_version.windows",
-    "translation": "Windows 10+"
+    "translation": "Windows 11+"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
@@ -9813,7 +9809,7 @@
   },
   {
     "id": "api.post.fill_in_post_props.burn_on_read.bot_dm.app_error",
-    "translation": "В ЛС с ботами или агентами ИИ запрещены сообщения сгораемые при прочтении."
+    "translation": "В личных чатах с ботами и агентами нельзя отправлять сообщения, которые удаляются после прочтения."
   },
   {
     "id": "api.post.fill_in_post_props.burn_on_read.channel.app_error",
@@ -9837,7 +9833,7 @@
   },
   {
     "id": "api.post.fill_in_post_props.invalid_ai_generated_user.app_error",
-    "translation": "Пользователь, сгенерированный ИИ, должен быть либо создателем сообщения, либо ботом."
+    "translation": "В качестве автора сообщения, созданного с помощью AI, можно указать только самого отправителя или бота."
   },
   {
     "id": "api.post.get_link_metadata_for_permalink.burn_on_read.app_error",
@@ -10077,11 +10073,11 @@
   },
   {
     "id": "app.ai.summarize.agent_call_failed",
-    "translation": "Вызов агента ИИ не удался."
+    "translation": "Вызов агента AI не удался."
   },
   {
     "id": "app.ai.summarize.parse_failed",
-    "translation": "Не удалось обработать обобщающий ответ ИИ."
+    "translation": "Не удалось обработать сводку AI."
   },
   {
     "id": "app.burn_post.not_burn_on_read.app_error",
@@ -10774,7 +10770,7 @@
   },
   {
     "id": "api.templates.email_footer_v2",
-    "translation": "© 2015 - {{ .CurrentYear }} Mattermost, Inc. 2100 Geng Road, Suite 210, Palo Alto, CA, 94303"
+    "translation": "© {{ .CurrentYear }} Участники проекта Bettermost"
   },
   {
     "id": "api.templates.license_need_help.info",
@@ -10970,7 +10966,7 @@
   },
   {
     "id": "app.ai_bridge_test_helper.invalid_config",
-    "translation": "Недопустимая конфигурация тестового помощника моста ИИ."
+    "translation": "Недопустимая конфигурация тестового помощника моста AI."
   },
   {
     "id": "app.bot.update.internal_error",
@@ -11936,11 +11932,11 @@
   },
   {
     "id": "app.post.rewrite.agent_call_failed",
-    "translation": "Не удалось вызвать ИИ-агента."
+    "translation": "Не удалось вызвать агента."
   },
   {
     "id": "app.post.rewrite.empty_response",
-    "translation": "Пустой ответ от ИИ."
+    "translation": "Пустой ответ от AI."
   },
   {
     "id": "app.post.rewrite.invalid_action",
@@ -11948,7 +11944,7 @@
   },
   {
     "id": "app.post.rewrite.parse_response_failed",
-    "translation": "Не удалось разобрать ответ ИИ на переписывание."
+    "translation": "Не удалось разобрать отредактированный AI текст."
   },
   {
     "id": "app.post.save.thread_membership.app_error",
@@ -13250,31 +13246,31 @@
   },
   {
     "id": "model.config.is_valid.ai_recap.cooldown_minutes.app_error",
-    "translation": "Недопустимое значение времени ожидания между сводками ИИ в минутах. Должно быть больше или равно 0."
+    "translation": "Недопустимое значение времени ожидания между сводками AI в минутах. Должно быть больше или равно 0."
   },
   {
     "id": "model.config.is_valid.ai_recap.max_channels_per_recap.app_error",
-    "translation": "Недопустимое максимальное количество каналов на сводку ИИ. Должно быть больше или равно 1, либо -1 для неограниченного количества."
+    "translation": "Недопустимое максимальное количество каналов на сводку AI. Должно быть больше или равно 1, либо -1 для неограниченного количества."
   },
   {
     "id": "model.config.is_valid.ai_recap.max_posts_per_day.app_error",
-    "translation": "Недопустимое максимальное количество сообщений в день для сводок ИИ. Должно быть больше или равно 1, либо -1 для неограниченного количества."
+    "translation": "Недопустимое максимальное количество сообщений в день для сводок AI. Должно быть больше или равно 1, либо -1 для неограниченного количества."
   },
   {
     "id": "model.config.is_valid.ai_recap.max_posts_per_recap.app_error",
-    "translation": "Недопустимое максимальное количество сообщений на сводку ИИ. Должно быть больше или равно 1, либо -1 для неограниченного количества."
+    "translation": "Недопустимое максимальное количество сообщений на сводку AI. Должно быть больше или равно 1, либо -1 для неограниченного количества."
   },
   {
     "id": "model.config.is_valid.ai_recap.max_recaps_per_day.app_error",
-    "translation": "Недопустимое максимальное количество сводок ИИ в день. Должно быть больше или равно 1, либо -1 для неограниченного количества."
+    "translation": "Недопустимое максимальное количество сводок AI в день. Должно быть больше или равно 1, либо -1 для неограниченного количества."
   },
   {
     "id": "model.config.is_valid.ai_recap.max_scheduled_recaps.app_error",
-    "translation": "Недопустимое максимальное количество запланированных сводок ИИ. Должно быть больше или равно 1, либо -1 для неограниченного количества."
+    "translation": "Недопустимое максимальное количество запланированных сводок AI. Должно быть больше или равно 1, либо -1 для неограниченного количества."
   },
   {
     "id": "model.config.is_valid.ai_recap.max_tokens_per_recap.app_error",
-    "translation": "Недопустимое максимальное количество токенов на сводку ИИ. Должно быть больше или равно 1, либо -1 для неограниченного количества."
+    "translation": "Недопустимое максимальное количество токенов на сводку AI. Должно быть больше или равно 1, либо -1 для неограниченного количества."
   },
   {
     "id": "model.config.is_valid.atmos_camo_image_proxy_removed.app_error",
@@ -13282,7 +13278,7 @@
   },
   {
     "id": "model.config.is_valid.autotranslation.agents.llm_service_id.app_error",
-    "translation": "Недопустимая конфигурация агентов автоперевода: сервис ИИ не должен быть пустым."
+    "translation": "Недопустимая конфигурация агентов автоперевода: сервис AI не должен быть пустым."
   },
   {
     "id": "model.config.is_valid.autotranslation.libretranslate.url.app_error",
@@ -16023,18 +16019,6 @@
     "translation": "Журнал в файл пишется на уровне debug или trace"
   },
   {
-    "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile имеет значение false, поэтому сервер не записывает файл журнала. В этом случае пакеты поддержки не содержат журналов сервера, даже если внешний сборщик перехватывает stdout или journald, и диагностика вместе со службой поддержки Bettermost занимает больше времени."
-  },
-  {
-    "id": "health.rule.log_file_off.remediation",
-    "translation": "Установите для LogSettings.EnableFile значение true. Это работает вместе с выводом журнала в консоль, поэтому существующий сборщик журналов продолжит работать."
-  },
-  {
-    "id": "health.rule.log_file_off.title",
-    "translation": "Запись журнала в файл отключена"
-  },
-  {
     "id": "health.rule.log_webhook_payloads.message",
     "translation": "LogSettings.EnableWebhookDebugging имеет значение true, поэтому неудачные запросы входящих вебхуков записываются в журнал вместе с содержимым, которое может включать текст сообщений."
   },
@@ -16701,5 +16685,697 @@
   {
     "id": "plugin.api.update_post_with_options.invalid_file_creator.app_error",
     "translation": "Недопустимый создатель файла."
+  },
+  {
+    "id": "api.agent_harness.active_runs.app_error",
+    "translation": "Нельзя приостановить рабочую среду, пока агент выполняет задачи."
+  },
+  {
+    "id": "api.agent_harness.attachment.quota_exceeded.app_error",
+    "translation": "Превышен лимит вложений для этой задачи агента."
+  },
+  {
+    "id": "api.agent_harness.attachment.too_large.app_error",
+    "translation": "Размер вложения агента превышает допустимый."
+  },
+  {
+    "id": "api.agent_harness.conflict.app_error",
+    "translation": "Состояние ресурса агента изменилось. Обновите данные и повторите попытку."
+  },
+  {
+    "id": "api.agent_harness.disabled.app_error",
+    "translation": "Встроенные агенты отключены."
+  },
+  {
+    "id": "api.agent_harness.internal.app_error",
+    "translation": "При обработке запроса к агенту произошла внутренняя ошибка."
+  },
+  {
+    "id": "api.agent_harness.invalid_input.app_error",
+    "translation": "Неверные параметры запроса к агенту."
+  },
+  {
+    "id": "api.agent_harness.mcp.body_too_large.app_error",
+    "translation": "Размер запроса MCP превышает допустимый."
+  },
+  {
+    "id": "api.agent_harness.not_found.app_error",
+    "translation": "Ресурс агента не найден."
+  },
+  {
+    "id": "api.agent_harness.peer_routing_unsupported.app_error",
+    "translation": "Runner подключён к узлу кластера, который не поддерживает маршрутизацию между узлами."
+  },
+  {
+    "id": "api.agent_harness.peer_unavailable.app_error",
+    "translation": "Узел кластера, к которому подключён Runner, недоступен. Повторите попытку."
+  },
+  {
+    "id": "api.agent_harness.permission.app_error",
+    "translation": "У вас нет доступа к этому ресурсу агента."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.busy.app_error",
+    "translation": "Вход в аккаунт этого провайдера уже выполняется."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.cancel_failed.app_error",
+    "translation": "Не удалось отменить вход в рабочей среде. Повторите попытку."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.https_required.app_error",
+    "translation": "Для интерактивного входа в аккаунт провайдера нужно подключение по HTTPS."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.invalid_request.app_error",
+    "translation": "Неверный запрос на вход в аккаунт провайдера."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.node_mismatch.app_error",
+    "translation": "Ваша рабочая среда подключена к другому узлу сервера. Попробуйте войти ещё раз."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.not_found.app_error",
+    "translation": "Запрос на вход не найден."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.session_ended.app_error",
+    "translation": "Сеанс входа завершён. Начните заново, чтобы получить новую ссылку."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.unsupported.app_error",
+    "translation": "Ваша рабочая среда не поддерживает этот способ входа."
+  },
+  {
+    "id": "api.agent_harness.provider_auth_error.app_error",
+    "translation": "Не удалось проверить вход в аккаунт выбранного провайдера."
+  },
+  {
+    "id": "api.agent_harness.provider_disabled.app_error",
+    "translation": "Администратор отключил выбранного провайдера."
+  },
+  {
+    "id": "api.agent_harness.provider_error.app_error",
+    "translation": "Выбранный провайдер сообщил об ошибке в вашей рабочей среде."
+  },
+  {
+    "id": "api.agent_harness.provider_missing.app_error",
+    "translation": "Выбранный провайдер больше не доступен в вашей рабочей среде."
+  },
+  {
+    "id": "api.agent_harness.provider_no_models.app_error",
+    "translation": "В вашей рабочей среде у выбранного провайдера нет подключённых моделей."
+  },
+  {
+    "id": "api.agent_harness.provider_unauthenticated.app_error",
+    "translation": "Войдите в аккаунт выбранного провайдера, чтобы продолжить."
+  },
+  {
+    "id": "api.agent_harness.provider_unavailable.app_error",
+    "translation": "Выбранный провайдер недоступен в вашей рабочей среде."
+  },
+  {
+    "id": "api.agent_harness.provider_unknown.app_error",
+    "translation": "Не удалось проверить выбранного провайдера в вашей рабочей среде."
+  },
+  {
+    "id": "api.agent_harness.runner_auth.env_mismatch.app_error",
+    "translation": "Идентификатор рабочей среды Runner не соответствует токену."
+  },
+  {
+    "id": "api.agent_harness.runner_auth.invalid_token.app_error",
+    "translation": "Недействительный токен аутентификации Runner."
+  },
+  {
+    "id": "api.agent_harness.runner_auth.missing_env_id.app_error",
+    "translation": "Отсутствует заголовок с идентификатором рабочей среды Runner."
+  },
+  {
+    "id": "api.agent_harness.runner_auth.missing_token.app_error",
+    "translation": "Отсутствует токен аутентификации Runner."
+  },
+  {
+    "id": "api.agent_harness.runner_not_connected.app_error",
+    "translation": "Ваша рабочая среда агента не подключена."
+  },
+  {
+    "id": "api.agent_harness.runner_offline.app_error",
+    "translation": "Рабочая среда агента не в сети. Подключите её и повторите попытку."
+  },
+  {
+    "id": "api.agent_harness.schedule_limit.app_error",
+    "translation": "Достигнут лимит задач агента по расписанию."
+  },
+  {
+    "id": "api.agent_harness.scoped_token.forbidden.app_error",
+    "translation": "Токен запуска не даёт права на эту операцию."
+  },
+  {
+    "id": "api.agent_harness.scoped_token.invalid.app_error",
+    "translation": "Токен запуска недействителен, просрочен или отозван."
+  },
+  {
+    "id": "api.agent_harness.scoped_token.missing.app_error",
+    "translation": "Не указан токен доступа для этого запуска."
+  },
+  {
+    "id": "api.agent_harness.secret_request.expired.app_error",
+    "translation": "Срок действия запроса истёк. Попросите агента запросить значение ещё раз."
+  },
+  {
+    "id": "api.agent_harness.secret_request.too_large.app_error",
+    "translation": "Значение слишком велико для отправки."
+  },
+  {
+    "id": "api.agent_harness.secrets_not_supported.app_error",
+    "translation": "Для внешних экземпляров Runner синхронизация ключей доступа с сервером не поддерживается."
+  },
+  {
+    "id": "api.agent_harness.steer_not_supported.app_error",
+    "translation": "Текущий провайдер не поддерживает уточнения во время выполнения задачи."
+  },
+  {
+    "id": "api.agent_harness.system_bot_collision.app_error",
+    "translation": "Не удалось создать системного бота для агентов. Указанное имя пользователя уже занято."
+  },
+  {
+    "id": "api.agent_harness.tailscale_peer_forbidden.app_error",
+    "translation": "Этому узлу Tailscale запрещено подключаться к рабочей среде агента."
+  },
+  {
+    "id": "api.agent_harness.tailscale_unavailable.app_error",
+    "translation": "Проверка узлов Tailscale включена, но сейчас недоступна."
+  },
+  {
+    "id": "api.agent_harness.thread_cwd_immutable.app_error",
+    "translation": "После создания чата изменить рабочую папку нельзя. Чтобы работать в другой папке, начните новый чат."
+  },
+  {
+    "id": "api.agent_harness.user_access_disabled.app_error",
+    "translation": "Для вашего аккаунта доступ к агентам отключён. Обратитесь к системному администратору."
+  },
+  {
+    "id": "api.agent_harness.ws_upgrade.app_error",
+    "translation": "Не удалось установить соединение с Runner по WebSocket."
+  },
+  {
+    "id": "api.channel.create_channel.scheme_scope.error",
+    "translation": "Нельзя назначить каналу эту схему разрешений. Выберите схему для каналов."
+  },
+  {
+    "id": "api.channel.patch_update_channel.group_constrained_no_groups.app_error",
+    "translation": "Прежде чем включить group_constrained, свяжите с каналом хотя бы одну группу."
+  },
+  {
+    "id": "api.plugin.install.file_too_large.app_error",
+    "translation": "Пакет плагина слишком большой. Для установки по ссылке лимит составляет 1 ГБ или максимальный размер файла, если он больше."
+  },
+  {
+    "id": "api.server_qr.encode.app_error",
+    "translation": "Не удалось создать QR-код."
+  },
+  {
+    "id": "api.server_qr.site_url_not_set.app_error",
+    "translation": "Чтобы создать QR-код сервера, укажите его адрес в параметре SiteURL."
+  },
+  {
+    "id": "api.team.invite_qr.invite_id_missing.app_error",
+    "translation": "Для этой команды не настроена ссылка-приглашение."
+  },
+  {
+    "id": "api.templates.invite_body.qr_alt",
+    "translation": "QR-код для присоединения к Bettermost"
+  },
+  {
+    "id": "api.templates.invite_body.qr_subtitle",
+    "translation": "Наведите камеру телефона на код, чтобы открыть приглашение в Bettermost."
+  },
+  {
+    "id": "api.templates.invite_body.qr_title",
+    "translation": "Отсканируйте код телефоном, чтобы присоединиться"
+  },
+  {
+    "id": "api.templates.mobile_qr_login_body.info",
+    "translation": "В ваш аккаунт на {{.SiteName}} вошли с мобильного устройства ({{.Device}}) по QR-коду с вашего компьютера. Время входа — {{.Time}}. Если это были не вы, завершите сеанс этого устройства в разделе «Профиль» → «Безопасность» → «Просмотр и завершение активных сессий» и свяжитесь с администратором."
+  },
+  {
+    "id": "api.templates.mobile_qr_login_body.title",
+    "translation": "В ваш аккаунт вошли с мобильного устройства"
+  },
+  {
+    "id": "api.templates.mobile_qr_login_subject",
+    "translation": "[{{.SiteName}}] В ваш аккаунт вошли с мобильного устройства"
+  },
+  {
+    "id": "api.templates.mobile_qr_login_unknown_device",
+    "translation": "неизвестное устройство"
+  },
+  {
+    "id": "api.user.mobile_qr_login.create.app_error",
+    "translation": "Не удалось создать код для входа в мобильное приложение."
+  },
+  {
+    "id": "api.user.mobile_qr_login.disabled.app_error",
+    "translation": "На этом сервере отключён вход в мобильное приложение по QR-коду."
+  },
+  {
+    "id": "api.user.mobile_qr_login.invalid_token.app_error",
+    "translation": "Код для входа недействителен или срок его действия истёк."
+  },
+  {
+    "id": "api.user.mobile_qr_login.session_not_allowed.app_error",
+    "translation": "В этом сеансе нельзя войти в аккаунт с мобильного устройства."
+  },
+  {
+    "id": "api.user.mobile_qr_login.site_url.app_error",
+    "translation": "Для входа в мобильное приложение по QR-коду укажите адрес сайта в настройках сервера."
+  },
+  {
+    "id": "app.admin.test_email.send_failure",
+    "translation": "Не удалось отправить тестовое письмо. {{.Error}}"
+  },
+  {
+    "id": "ent.cluster.disconnected.error",
+    "translation": "Сервер отключён от кластера."
+  },
+  {
+    "id": "health.reason.diagnostics_failed",
+    "translation": "Серверу не удалось собрать диагностические данные для проверки. Причина указана в описании ошибки. Например, может не хватать прав или путь недоступен для чтения. Проверьте журналы сервера за это время. Если не удаётся установить причину на сервере, отправьте отчёт об ошибке вместе с журналами."
+  },
+  {
+    "id": "model.agent_environment.is_valid.auth_token_hash.app_error",
+    "translation": "Неверный хеш токена аутентификации рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.connected_node_id.app_error",
+    "translation": "Неверный идентификатор узла кластера, к которому подключена рабочая среда агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.create_at.app_error",
+    "translation": "Неверное время создания рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.id.app_error",
+    "translation": "Неверный идентификатор рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.idle_suspend_minutes.app_error",
+    "translation": "Неверное время простоя до приостановки рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.k8s_pvc_name.app_error",
+    "translation": "Неверное имя PVC рабочей среды агента в Kubernetes."
+  },
+  {
+    "id": "model.agent_environment.is_valid.k8s_secret_name.app_error",
+    "translation": "Неверное имя объекта Secret рабочей среды агента в Kubernetes."
+  },
+  {
+    "id": "model.agent_environment.is_valid.k8s_statefulset_name.app_error",
+    "translation": "Неверное имя StatefulSet рабочей среды агента в Kubernetes."
+  },
+  {
+    "id": "model.agent_environment.is_valid.name.app_error",
+    "translation": "Неверное название рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.owner_user_id.app_error",
+    "translation": "Неверный идентификатор владельца рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.provisioner_kind.app_error",
+    "translation": "Неподдерживаемый способ создания рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.status.app_error",
+    "translation": "Неизвестное состояние рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.update_at.app_error",
+    "translation": "Неверное время обновления рабочей среды агента."
+  },
+  {
+    "id": "model.agent_environment.is_valid.workspace_root.app_error",
+    "translation": "Неверный путь к корневой папке рабочей среды агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.auth_status.app_error",
+    "translation": "Неизвестный статус аутентификации у провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.display_name.app_error",
+    "translation": "Неверное отображаемое имя провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.driver_kind.app_error",
+    "translation": "Неподдерживаемый драйвер провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.environment_id.app_error",
+    "translation": "Неверный идентификатор рабочей среды провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.id.app_error",
+    "translation": "Неверный идентификатор экземпляра провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.instance_key.app_error",
+    "translation": "Неверный ключ экземпляра провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.status.app_error",
+    "translation": "Неверное состояние провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.update_at.app_error",
+    "translation": "Неверное время обновления данных о провайдере агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.usage_limits.app_error",
+    "translation": "Неверные лимиты использования провайдера агента."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.version.app_error",
+    "translation": "Неверная версия провайдера агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.agent_thread_id.app_error",
+    "translation": "Неверный идентификатор чата для запуска агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.create_at.app_error",
+    "translation": "Неверное время создания задачи агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.driver_kind.app_error",
+    "translation": "Неподдерживаемый драйвер для запуска агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.error_code.app_error",
+    "translation": "Неверный код ошибки запуска агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.id.app_error",
+    "translation": "Неверный идентификатор запуска агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.model.app_error",
+    "translation": "Неверная модель для запуска агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.native_turn_id.app_error",
+    "translation": "Неверный идентификатор шага в системе провайдера."
+  },
+  {
+    "id": "model.agent_run.is_valid.response_post_id.app_error",
+    "translation": "Неверный идентификатор сообщения с ответом агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.status.app_error",
+    "translation": "Неизвестное состояние задачи агента."
+  },
+  {
+    "id": "model.agent_run.is_valid.trigger_post_id.app_error",
+    "translation": "Неверный идентификатор сообщения, запустившего агента."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.agent_thread_id.app_error",
+    "translation": "Неверный идентификатор чата для запроса агента."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.create_at.app_error",
+    "translation": "Неверное время создания запроса агента."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.id.app_error",
+    "translation": "Неверный идентификатор запроса агента."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.kind.app_error",
+    "translation": "Неподдерживаемый тип запроса агента."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.native_request_id.app_error",
+    "translation": "Неверный идентификатор запроса в системе провайдера."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.run_id.app_error",
+    "translation": "Неверный идентификатор запуска, к которому относится запрос агента."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.status.app_error",
+    "translation": "Неизвестное состояние запроса агента."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.bot_user_id.app_error",
+    "translation": "Неверный идентификатор бота для задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.channel_id.app_error",
+    "translation": "Неверный идентификатор канала для задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.create_at.app_error",
+    "translation": "Неверное время создания задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.cron_expr.app_error",
+    "translation": "Неверное выражение cron для задачи агента."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.cwd.app_error",
+    "translation": "Неверная рабочая папка для задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.driver.app_error",
+    "translation": "Неподдерживаемый драйвер для задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.id.app_error",
+    "translation": "Неверный идентификатор задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.interval_seconds.app_error",
+    "translation": "Интервал между запусками агента должен быть не менее 5 минут."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.last_run_id.app_error",
+    "translation": "Неверный идентификатор последнего запуска задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.model.app_error",
+    "translation": "Неверное имя модели для задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.prompt.app_error",
+    "translation": "Инструкция для задачи по расписанию пуста или слишком длинна."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.provider_instance_id.app_error",
+    "translation": "Неверный идентификатор экземпляра провайдера для задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.runtime_mode.app_error",
+    "translation": "Неверный режим разрешений для задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.schedule.app_error",
+    "translation": "Укажите выражение cron или интервал запуска агента."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.title.app_error",
+    "translation": "Неверное название задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.update_at.app_error",
+    "translation": "Неверное время обновления задачи по расписанию."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.user_id.app_error",
+    "translation": "Неверный идентификатор владельца задачи по расписанию."
+  },
+  {
+    "id": "model.agent_thread.is_valid.bot_user_id.app_error",
+    "translation": "Неверный идентификатор бота для чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.channel_id.app_error",
+    "translation": "Неверный идентификатор канала для чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.create_at.app_error",
+    "translation": "Неверное время создания чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.cwd.app_error",
+    "translation": "Неверная рабочая папка чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.driver_kind.app_error",
+    "translation": "Неподдерживаемый драйвер для чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.environment_id.app_error",
+    "translation": "Неверный идентификатор рабочей среды чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.id.app_error",
+    "translation": "Неверный идентификатор чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.interaction_mode.app_error",
+    "translation": "Неподдерживаемый режим взаимодействия с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.model.app_error",
+    "translation": "Неверная модель для чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.native_thread_id.app_error",
+    "translation": "Неверный идентификатор чата в системе провайдера."
+  },
+  {
+    "id": "model.agent_thread.is_valid.owner_user_id.app_error",
+    "translation": "Неверный идентификатор владельца чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.provider_instance_id.app_error",
+    "translation": "Неверный идентификатор экземпляра провайдера для чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.reasoning_effort.app_error",
+    "translation": "Неверная глубина анализа для этого чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.root_post_id.app_error",
+    "translation": "Неверный идентификатор первого сообщения в чате с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.runtime_mode.app_error",
+    "translation": "Неверный режим разрешений для чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.title.app_error",
+    "translation": "Неверное название чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.title_source.app_error",
+    "translation": "Неизвестный источник названия чата с агентом."
+  },
+  {
+    "id": "model.agent_thread.is_valid.update_at.app_error",
+    "translation": "Неверное время обновления чата с агентом."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.create_at.app_error",
+    "translation": "Неверное время создания шага агента."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.id.app_error",
+    "translation": "Неверный идентификатор шага агента."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.kind.app_error",
+    "translation": "Неподдерживаемый тип шага агента."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.native_item_id.app_error",
+    "translation": "Неверный идентификатор действия в системе провайдера."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.run_id.app_error",
+    "translation": "Неверный идентификатор запуска, к которому относится шаг агента."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.status.app_error",
+    "translation": "Неизвестное состояние шага агента."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.title.app_error",
+    "translation": "Неверное название шага агента."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.update_at.app_error",
+    "translation": "Неверное время обновления шага агента."
+  },
+  {
+    "id": "model.channel_bookmark.is_valid.display_name.too_long.app_error",
+    "translation": "Максимальная длина названия закладки — {{.MaxLength}} симв."
+  },
+  {
+    "id": "model.config.is_valid.harness.access_mode.app_error",
+    "translation": "Неверный режим доступа к агентам. Укажите «all» или «allowlist»."
+  },
+  {
+    "id": "model.config.is_valid.harness.antigravity_cli_channel.app_error",
+    "translation": "Неверный канал обновлений Antigravity CLI. Укажите «pinned» или «latest»."
+  },
+  {
+    "id": "model.config.is_valid.harness.default_driver.app_error",
+    "translation": "Неверный драйвер агента по умолчанию. Укажите «codex», «claude», «opencode», «antigravity» или «acp»."
+  },
+  {
+    "id": "model.config.is_valid.harness.default_runtime_mode.app_error",
+    "translation": "Неверный режим разрешений по умолчанию для запуска агента."
+  },
+  {
+    "id": "model.config.is_valid.harness.docker.socket_path.app_error",
+    "translation": "Для запуска Runner в Docker укажите путь к сокету Docker."
+  },
+  {
+    "id": "model.config.is_valid.harness.heartbeat_timeout.app_error",
+    "translation": "Время ожидания сигнала от Runner должно быть не менее 10 секунд."
+  },
+  {
+    "id": "model.config.is_valid.harness.idle_suspend_minutes.app_error",
+    "translation": "Время простоя до приостановки по умолчанию должно быть не менее 1 минуты."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.extra_path.app_error",
+    "translation": "В ExtraPATH Runner Kubernetes укажите абсолютные пути за пределами /workspace без лишних разделителей и переходов между каталогами. Разделяйте пути двоеточием."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.extra_read_only_mounts.app_error",
+    "translation": "В параметре ExtraReadOnlyMounts Runner Kubernetes неверно указано подключение тома."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.namespace.app_error",
+    "translation": "Для запуска Runner в Kubernetes укажите пространство имён Kubernetes."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.workspace_size_gi.app_error",
+    "translation": "Размер рабочей среды Runner Kubernetes должен быть не менее 1 ГиБ."
+  },
+  {
+    "id": "model.config.is_valid.harness.max_active_runs.app_error",
+    "translation": "Разрешите хотя бы один одновременный запуск агента на пользователя."
+  },
+  {
+    "id": "model.config.is_valid.harness.provisioner_mode.app_error",
+    "translation": "Неверный режим создания рабочих сред агентов. Укажите «external», «k8s» или «docker»."
+  },
+  {
+    "id": "model.config.is_valid.harness.secret_templates.app_error",
+    "translation": "Проверьте шаблоны данных доступа. Для каждого шаблона нужны подпись и уникальный ключ из заглавных латинских букв, цифр и знаков подчёркивания. Зарезервированные ключи и имена общих переменных среды использовать нельзя. Общий размер шаблонов в JSON должен быть меньше 32 КиБ."
+  },
+  {
+    "id": "model.config.is_valid.harness.shared_env.app_error",
+    "translation": "Проверьте общие переменные среды агентов. Используйте в именах только заглавные латинские буквы, цифры и знаки подчёркивания. Зарезервированные для Runner имена использовать нельзя. Каждое значение должно занимать не более 4096 байт, а весь объект JSON — меньше 64 КиБ."
+  },
+  {
+    "id": "model.config.is_valid.harness.tailscale.control_url.app_error",
+    "translation": "Неверный адрес управляющего сервера Tailscale."
+  },
+  {
+    "id": "model.config.is_valid.harness.wake_timeout.app_error",
+    "translation": "Время ожидания пробуждения Runner должно быть не менее 10 секунд."
+  },
+  {
+    "id": "model.config.is_valid.service_settings.mobile_qr_login_token_expiry_seconds.app_error",
+    "translation": "Значение MobileQRLoginTokenExpirySeconds должно быть от {{.Min}} до {{.Max}} секунд."
+  },
+  {
+    "id": "plugin.api.update_post.nil_post.app_error",
+    "translation": "Не удалось обновить сообщение. Данные сообщения не переданы."
   }
 ]

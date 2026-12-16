@@ -8,14 +8,11 @@ import React from 'react';
 import {Screens} from '@constants';
 import {SNACK_BAR_TYPE} from '@constants/snack_bar';
 import {renderWithIntl} from '@test/intl-test-helper';
+import {getIntlShape} from '@utils/general';
 import {metadataToString} from '@utils/share_logs';
 import {showSnackBar} from '@utils/snack_bar';
 
 import CopyMetadata from './copy_metadata';
-
-jest.mock('@react-native-clipboard/clipboard', () => ({
-    setString: jest.fn(),
-}));
 
 jest.mock('@utils/snack_bar', () => ({
     showSnackBar: jest.fn(),
@@ -67,12 +64,26 @@ describe('screens/report_a_problem/copy_metadata', () => {
         fireEvent.press(copyButton);
 
         expect(Clipboard.setString).toHaveBeenCalledWith(
-            metadataToString(metadata),
+            metadataToString(getIntlShape(), metadata),
         );
         expect(showSnackBar).toHaveBeenCalledWith({
             barType: SNACK_BAR_TYPE.INFO_COPIED,
             sourceScreen: componentId,
         });
+    });
+
+    it('should copy the same Russian field names displayed on the screen', () => {
+        const {getByText} = renderWithIntl(
+            <CopyMetadata
+                metadata={metadata}
+                componentId={componentId}
+            />,
+            {locale: 'ru'},
+        );
+
+        expect(getByText('ID пользователя: user1')).toBeTruthy();
+        fireEvent.press(getByText('Копировать'));
+        expect(Clipboard.setString).toHaveBeenCalledWith(expect.stringContaining('ID пользователя: user1'));
     });
 
     it('handles empty metadata', () => {
@@ -103,7 +114,7 @@ describe('screens/report_a_problem/copy_metadata', () => {
         fireEvent.press(copyButton);
 
         expect(Clipboard.setString).toHaveBeenCalledWith(
-            metadataToString(emptyMetadata),
+            metadataToString(getIntlShape(), emptyMetadata),
         );
         expect(showSnackBar).toHaveBeenCalledWith({
             barType: SNACK_BAR_TYPE.INFO_COPIED,

@@ -17,6 +17,7 @@ import Avatar from 'components/widgets/users/avatar';
 
 import {Constants, A11yCustomEventTypes} from 'utils/constants';
 import {formatAsComponent, formatAsString} from 'utils/i18n';
+import {getSelectMessages} from 'utils/select_messages';
 import {imageURLForUser, getDisplayName} from 'utils/utils';
 
 import MultiSelectList from './multiselect_list';
@@ -501,6 +502,7 @@ export class MultiSelect<T extends Value> extends React.PureComponent<Props<T>, 
                             })}
                         >
                             <ReactSelect
+                                {...getSelectMessages(this.props.intl.formatMessage)}
                                 id='selectItems'
                                 ref={this.reactSelectRef as React.RefObject<any>} // type of ref on @types/react-select is outdated
                                 isMulti={true}

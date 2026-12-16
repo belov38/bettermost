@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback} from 'react';
-import {FormattedMessage} from 'react-intl';
+import {defineMessages, FormattedMessage} from 'react-intl';
 import {Text, View} from 'react-native';
 
 import {switchToGlobalDrafts} from '@actions/local/draft';
@@ -12,6 +12,17 @@ import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
+
+const messages = defineMessages({
+    thread: {
+        id: 'scheduled_post.channel_indicator.thread',
+        defaultMessage: '{count, plural, one {# scheduled message in thread.} other {# scheduled messages in thread.}}',
+    },
+    channel: {
+        id: 'scheduled_post.channel_indicator',
+        defaultMessage: '{count, plural, one {# scheduled message in channel.} other {# scheduled messages in channel.}}',
+    },
+});
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     return {
@@ -26,6 +37,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             width: '100%',
         },
         text: {
+            flexShrink: 1,
             color: changeOpacity(theme.centerChannelColor, 0.75),
             ...typography('Body', 100, 'SemiBold'),
         },
@@ -53,26 +65,6 @@ function ScheduledPostIndicator({
         switchToGlobalDrafts(serverUrl, undefined, DRAFT_SCREEN_TAB_SCHEDULED_POSTS);
     }, [serverUrl]);
 
-    const scheduledPostText = isThread ? (
-        <FormattedMessage
-            id='scheduled_post.channel_indicator.thread'
-            defaultMessage={`{count, plural,
-                one {# scheduled message in thread.}
-                other {# scheduled messages in thread.}
-            }`}
-            values={{count: scheduledPostCount}}
-        />
-    ) : (
-        <FormattedMessage
-            id='scheduled_post.channel_indicator'
-            defaultMessage={`{count, plural,
-                one {# scheduled message in channel.}
-                other {# scheduled messages in channel.}
-            }`}
-            values={{count: scheduledPostCount}}
-        />
-    );
-
     return (
         <View style={styles.container}>
             <CompassIcon
@@ -84,7 +76,10 @@ function ScheduledPostIndicator({
                 style={styles.text}
                 testID='scheduled_post_header.scheduled_post_indicator'
             >
-                {scheduledPostText}
+                <FormattedMessage
+                    {...(isThread ? messages.thread : messages.channel)}
+                    values={{count: scheduledPostCount}}
+                />
                 {' '}
                 <Text
                     style={styles.link}

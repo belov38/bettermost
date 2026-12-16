@@ -2,11 +2,12 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback, useMemo, useRef, useState} from 'react';
-import {View, type LayoutChangeEvent, type ListRenderItemInfo, Text, FlatList} from 'react-native';
+import {View, type LayoutChangeEvent, type ListRenderItemInfo, FlatList} from 'react-native';
 import Tooltip from 'react-native-walkthrough-tooltip';
 
 import {storeScheduledPostsListTutorial} from '@actions/app/global';
 import CompassIcon from '@components/compass_icon';
+import FormattedText from '@components/formatted_text';
 import {Screens} from '@constants';
 import {DRAFT_SCHEDULED_POST_LAYOUT_PADDING, DRAFT_TYPE_SCHEDULED} from '@constants/draft';
 import {staticStyles} from '@constants/tooltip';
@@ -56,9 +57,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             alignItems: 'center',
             backgroundColor: changeOpacity(theme.errorTextColor, 0.08),
             paddingHorizontal: 16,
-            height: 50,
+            minHeight: 50,
+            paddingVertical: 10,
         },
         errorText: {
+            flexShrink: 1,
             ...typography('Body', 100, 'SemiBold'),
             color: theme.centerChannelColor,
         },
@@ -166,7 +169,11 @@ const GlobalScheduledPostList: React.FC<Props> = ({
                         size={24}
                         color={theme.errorTextColor}
                     />
-                    <Text style={styles.errorText}>{'Error in scheduled posts'}</Text>
+                    <FormattedText
+                        style={styles.errorText}
+                        id='scheduled_post.send_error'
+                        defaultMessage='Some scheduled messages could not be sent'
+                    />
                 </View>
             }
             <FlatList

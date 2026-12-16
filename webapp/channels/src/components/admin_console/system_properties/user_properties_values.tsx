@@ -20,6 +20,7 @@ import {useIsFieldOrphaned} from 'components/common/hooks/use_field_orphaned';
 
 import Constants from 'utils/constants';
 import {isKeyPressed} from 'utils/keyboard';
+import {formatCreateLabel, getSelectMessages} from 'utils/select_messages';
 
 import type {GlobalState} from 'types/store';
 
@@ -288,6 +289,8 @@ const UserPropertyValues = ({
     ) : (
         <>
             <CreatableSelect<Option, true, GroupBase<Option>>
+                {...getSelectMessages(formatMessage)}
+                formatCreateLabel={formatCreateLabel}
                 components={customComponents}
                 inputValue={query}
                 isClearable={true}

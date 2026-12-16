@@ -121,7 +121,7 @@ export default function ImagePreview({fileInfo, canDownloadFiles, scale, transla
                 className={imgClassName}
                 loading='lazy'
                 data-testid='imagePreview'
-                alt={'preview url image'}
+                alt={fileInfo.name}
                 src={previewUrl}
                 style={imgStyle}
                 draggable={false}

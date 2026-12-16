@@ -2,10 +2,17 @@
 // See LICENSE.txt for license information.
 
 import {CommandArgs} from '@mattermost/types/integrations';
+import {getCurrentUserLocale} from 'mattermost-redux/selectors/entities/i18n';
 import {defineMessage} from 'react-intl';
 import {displayGenericErrorModal} from 'src/actions';
 
+import RestClient from './clients/rest';
+import * as log from './log';
 import slashCommandsHandler from './slash_commands';
+
+jest.mock('mattermost-redux/selectors/entities/i18n', () => ({
+    getCurrentUserLocale: jest.fn(),
+}));
 
 jest.mock('src/actions', () => ({
     displayGenericErrorModal: jest.fn((title, message) => ({type: 'mock/displayGenericErrorModal', title, message})),
@@ -29,6 +36,30 @@ describe('slashCommandsHandler', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+    });
+
+    describe('logs', () => {
+        afterEach(() => {
+            jest.restoreAllMocks();
+        });
+
+        it.each([
+            ['en', 'No call logs available'],
+            ['ru', 'Журналы звонков недоступны'],
+        ])('reports missing logs in %s', async (locale, message) => {
+            jest.mocked(getCurrentUserLocale).mockReturnValue(locale);
+            jest.spyOn(log, 'flushAndGetLogs').mockReturnValue('');
+            const res = await slashCommandsHandler(makeStore() as never, jest.fn(), jest.fn(), '/call logs', args);
+            expect(res).toEqual({error: {message}});
+        });
+
+        it('localizes the upload error and preserves the server detail', async () => {
+            jest.mocked(getCurrentUserLocale).mockReturnValue('ru');
+            jest.spyOn(log, 'flushAndGetLogs').mockReturnValue('sample');
+            jest.spyOn(RestClient, 'fetch').mockRejectedValue(new Error('HTTP 503'));
+            const res = await slashCommandsHandler(makeStore() as never, jest.fn(), jest.fn(), '/call logs', args);
+            expect(res).toEqual({error: {message: 'Не удалось отправить журналы звонков. HTTP 503'}});
+        });
     });
 
     describe('dial', () => {

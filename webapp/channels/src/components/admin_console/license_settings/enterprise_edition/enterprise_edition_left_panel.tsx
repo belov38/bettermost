@@ -222,7 +222,13 @@ const EnterpriseEditionLeftPanel = ({
             </div>
             <div className='licenseInformation'>
                 <div className='licenseInformation__Header'>
-                    <span className='licenseInformation__Title'>{'License details'}</span>
+                    <span className='licenseInformation__Title'>
+                        <FormattedMessage
+                            id='admin.license.details_title'
+                            defaultMessage='License details'
+                            description='Heading of the table listing license properties.'
+                        />
+                    </span>
                     <Button
                         emphasis='primary'
                         size='small'

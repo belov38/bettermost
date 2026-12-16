@@ -1,6 +1,11 @@
 .AiAgentsAccessCard {
     padding: 16px 24px 20px;
 
+    // The enclosing AdminPanel already provides the mobile gutters.
+    @media screen and (max-width: 480px) {
+        padding: 0;
+    }
+
     &__row {
         display: flex;
         flex-wrap: wrap;
@@ -11,7 +16,7 @@
 
     &__meta {
         display: flex;
-        min-width: 240px;
+        min-width: 0;
         flex: 1 1 280px;
         flex-direction: column;
         gap: 6px;
@@ -19,6 +24,8 @@
 
     &__statusLine {
         display: flex;
+        max-width: 100%;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
     }
@@ -58,13 +65,16 @@
 
     &__control {
         display: flex;
+        max-width: 100%;
+        flex-wrap: wrap;
         align-items: center;
         gap: 10px;
     }
 
     &__select {
         width: auto;
-        min-width: 220px;
+        min-width: min(100%, 220px);
+        max-width: 100%;
     }
 
     &__saved {

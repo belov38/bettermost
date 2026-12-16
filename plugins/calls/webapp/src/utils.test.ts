@@ -19,6 +19,7 @@ import {
     getCallsWindow,
     getPlatformInfo,
     getScreenStream,
+    getTranslations,
     getWebappUtils,
     hasLiveCallClient,
     isMobile,
@@ -37,6 +38,18 @@ import {
 } from './utils';
 
 describe('utils', () => {
+    test('loads localized call messages for the widget and handles Russian participant counts', () => {
+        const intl = createIntl({locale: 'ru', messages: getTranslations('ru')});
+        const participants = {id: 'tB7XUg'};
+        expect([1, 2, 5, 21].map((count) => intl.formatMessage(participants, {count}))).toEqual([
+            '1 участник', '2 участника', '5 участников', '21 участник',
+        ]);
+        const recording = {id: '1QvHUW'};
+        expect(intl.formatMessage(recording, {count: 22})).toBe('Запись завершится через 22 минуты.');
+        expect(getTranslations('ru')['6XllQM']).toContain('Bettermost');
+        expect(getTranslations('en')['6XllQM']).toBe('Allow microphone access to Bettermost.');
+    });
+
     describe('shouldRenderDesktopWidget', () => {
         const testCases = [
             {

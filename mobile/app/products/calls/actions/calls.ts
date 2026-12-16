@@ -45,7 +45,7 @@ import {
     startOutgoingCall,
 } from '@calls/state';
 import {type AudioDeviceType, type Call, type CallsConnection, type CallTarget, EndCallReturn} from '@calls/types/calls';
-import {areGroupCallsAllowed, getCallsTransport} from '@calls/utils';
+import {areGroupCallsAllowed, errorAlert, getCallsTransport} from '@calls/utils';
 import {General, Screens} from '@constants';
 import Calls from '@constants/calls';
 import DatabaseManager from '@database/manager';
@@ -741,8 +741,7 @@ const handleEndCall = async (serverUrl: string, channelId: string, currentUserId
                     try {
                         await endCall(serverUrl, channelId);
                     } catch (e) {
-                        const err = getFullErrorMessage(e);
-                        Alert.alert('Error', `Error: ${err}`);
+                        errorAlert(getFullErrorMessage(e), intl);
                     }
                 },
                 style: 'cancel',

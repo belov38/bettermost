@@ -62,7 +62,7 @@ function extractFromExplicitArtifactObject(
     if (!isValidArtifactId(id)) {
         return null;
     }
-    const title = asNonEmptyString(record.title || record.name) || 'Interactive view';
+    const title = asNonEmptyString(record.title || record.name);
     const description = asNonEmptyString(record.description || record.summary) || undefined;
     const height = clampHeight(record.height);
     return {id, title, description, height};
@@ -119,7 +119,7 @@ function extractFromMcpResultPayload(rawResult: unknown): AgentHtmlArtifact | nu
     if (typeof parsed === 'string') {
         const match = (/"artifact_id"\s*:\s*"([a-zA-Z0-9_-]{8,64})"/).exec(parsed);
         if (match?.[1]) {
-            return {id: match[1], title: 'Interactive view'};
+            return {id: match[1], title: ''};
         }
     }
 
@@ -153,9 +153,7 @@ function extractFromToolCallLike(toolCall: unknown): AgentHtmlArtifact | null {
 
     return {
         ...resultArtifact,
-        title: resultArtifact.title === 'Interactive view' && argsObj ?
-            (asNonEmptyString(argsObj.title) || resultArtifact.title) :
-            resultArtifact.title,
+        title: resultArtifact.title || asNonEmptyString(argsObj?.title),
         height: resultArtifact.height ?? (argsObj ? clampHeight(argsObj.height) : undefined),
     };
 }

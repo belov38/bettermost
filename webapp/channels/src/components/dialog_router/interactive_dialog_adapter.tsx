@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {injectIntl} from 'react-intl';
+import {defineMessages, injectIntl} from 'react-intl';
 import type {WrappedComponentProps} from 'react-intl';
 
 import type {AppForm, AppCallRequest} from '@mattermost/types/apps';
@@ -28,6 +28,31 @@ import {
 import type {DoAppCallResult} from 'types/apps';
 
 const AppsFormContainer = makeAsyncComponent('AppsFormContainer', React.lazy(() => import('components/apps_form/apps_form_container')));
+
+const errorMessages = defineMessages({
+    submit: {
+        id: 'interactive_dialog.submission_failed',
+        defaultMessage: 'Submission failed',
+    },
+    submitValidation: {
+        id: 'interactive_dialog.submission_failed_validation',
+        defaultMessage: 'Submission failed with validation errors',
+        description: 'Fallback when a plugin returns field errors on form submission.',
+    },
+    refresh: {
+        id: 'interactive_dialog.refresh_failed',
+        defaultMessage: 'Field refresh failed',
+    },
+    refreshValidation: {
+        id: 'interactive_dialog.refresh_failed_validation',
+        defaultMessage: 'Field refresh failed with validation errors',
+        description: 'Fallback when a plugin returns field errors on refresh.',
+    },
+    lookup: {
+        id: 'interactive_dialog.lookup_failed',
+        defaultMessage: 'Lookup failed',
+    },
+});
 
 // Enhanced Props interface with better type safety
 interface Props extends WrappedComponentProps {
@@ -215,16 +240,13 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
     /**
      * Common error handling for dialog submission responses
      */
-    private handleSubmissionError = (result: any, errorId: string, defaultMessage: string) => {
+    private handleSubmissionError = (result: any, operation: 'submit' | 'refresh') => {
         // Handle server-side validation errors
         if (result?.data?.error || result?.data?.errors) {
             return {
                 error: {
                     type: 'error' as const,
-                    text: result.data.error || this.props.intl.formatMessage({
-                        id: `${errorId}_validation`,
-                        defaultMessage: `${defaultMessage} with validation errors`,
-                    }),
+                    text: result.data.error || this.props.intl.formatMessage(errorMessages[`${operation}Validation`]),
                     data: {
                         errors: result.data.errors || {},
                     },
@@ -237,10 +259,7 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
             return {
                 error: {
                     type: 'error' as const,
-                    text: this.props.intl.formatMessage({
-                        id: errorId,
-                        defaultMessage,
-                    }),
+                    text: this.props.intl.formatMessage(errorMessages[operation]),
                     data: {
                         errors: {},
                     },
@@ -335,7 +354,7 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
             const result = await this.props.actions.submitInteractiveDialog(legacySubmission);
 
             // Handle errors using common error handler
-            const errorResult = this.handleSubmissionError(result, 'interactive_dialog.submission_failed', 'Submission failed');
+            const errorResult = this.handleSubmissionError(result, 'submit');
             if (errorResult) {
                 return errorResult;
             }
@@ -372,10 +391,7 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
             return {
                 error: {
                     type: 'error' as const,
-                    text: error instanceof Error ? error.message : this.props.intl.formatMessage({
-                        id: 'interactive_dialog.submission_failed',
-                        defaultMessage: 'Submission failed',
-                    }),
+                    text: error instanceof Error ? error.message : this.props.intl.formatMessage(errorMessages.submit),
                     data: {
                         errors: {
                             form: String(error),
@@ -461,7 +477,11 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
             return {
                 error: {
                     type: 'error' as const,
-                    text: 'No lookup URL provided',
+                    text: this.props.intl.formatMessage({
+                        id: 'interactive_dialog.missing_lookup_url',
+                        defaultMessage: 'No lookup URL provided',
+                        description: 'The integration did not supply a usable address to load options for a form field.',
+                    }),
                 },
             };
         }
@@ -470,7 +490,11 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
             return {
                 error: {
                     type: 'error' as const,
-                    text: 'Invalid lookup URL: must be HTTPS URL or /plugins/ path',
+                    text: this.props.intl.formatMessage({
+                        id: 'interactive_dialog.invalid_lookup_url',
+                        defaultMessage: 'Invalid lookup URL: must be HTTPS URL or /plugins/ path',
+                        description: 'The integration did not supply a usable address to load options for a form field.',
+                    }),
                 },
             };
         }
@@ -534,7 +558,7 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
                 return {
                     error: {
                         type: 'error' as const,
-                        text: response.error.message || 'Lookup failed',
+                        text: response.error.message || this.props.intl.formatMessage(errorMessages.lookup),
                     },
                 };
             }
@@ -612,7 +636,7 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
             const result = await this.props.actions.submitInteractiveDialog(refreshSubmission);
 
             // Handle errors using common error handler
-            const errorResult = this.handleSubmissionError(result, 'interactive_dialog.refresh_failed', 'Field refresh failed');
+            const errorResult = this.handleSubmissionError(result, 'refresh');
             if (errorResult) {
                 return errorResult;
             }
@@ -644,10 +668,7 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
             return {
                 error: {
                     type: 'error' as const,
-                    text: error instanceof Error ? error.message : this.props.intl.formatMessage({
-                        id: 'interactive_dialog.refresh_failed',
-                        defaultMessage: 'Field refresh failed',
-                    }),
+                    text: error instanceof Error ? error.message : this.props.intl.formatMessage(errorMessages.refresh),
                     data: {
                         errors: {
                             field_refresh: String(error),
@@ -709,10 +730,7 @@ class InteractiveDialogAdapter extends React.PureComponent<Props, State> {
         if (error instanceof Error) {
             return error.message;
         }
-        return this.props.intl.formatMessage({
-            id: 'interactive_dialog.lookup_failed',
-            defaultMessage: 'Lookup failed',
-        });
+        return this.props.intl.formatMessage(errorMessages.lookup);
     };
 
     render() {

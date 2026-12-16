@@ -18,6 +18,8 @@ import type {ActionResult} from 'mattermost-redux/types/actions';
 import InputError from 'components/input_error';
 import LoadingSpinner from 'components/widgets/loading/loading_spinner';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import {TeamFilters} from '../../constants';
 import {getDefaultSelectedTeam} from '../../utils';
 
@@ -131,6 +133,7 @@ export function SystemUsersFilterTeam(props: Props) {
                 </legend>
                 <div className='Input_wrapper'>
                     <AsyncSelect
+                        {...getSelectMessages(formatMessage)}
                         id='asyncTeamSelect'
                         inputId='asyncTeamSelectInput'
                         classNamePrefix='DropDown'

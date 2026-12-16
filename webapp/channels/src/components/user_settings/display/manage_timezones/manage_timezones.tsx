@@ -15,6 +15,7 @@ import {getTimezoneLabel} from 'mattermost-redux/utils/timezone_utils';
 
 import SettingItemMax from 'components/setting_item_max';
 
+import {getSelectMessages} from 'utils/select_messages';
 import {getBrowserTimezone} from 'utils/timezone';
 
 type Actions = {
@@ -232,6 +233,7 @@ export default class ManageTimezones extends React.PureComponent<Props, State> {
                 key={inputId.manualTimezoneInput}
             >
                 <ReactSelect
+                    {...getSelectMessages()}
                     className='react-select react-select-top'
                     classNamePrefix='react-select'
                     id='displayTimezone'

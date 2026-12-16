@@ -8,9 +8,12 @@ import type {AgentProviderAuthAttempt, AgentProviderInstance} from '@mattermost/
 
 import {Client4} from 'mattermost-redux/client';
 
+import ru from 'i18n/ru.json';
 import {renderWithContext} from 'tests/react_testing_utils';
 
 import ProviderAuthPanel from './provider_auth_panel';
+
+jest.unmock('react-intl');
 
 function makeProvider(overrides: Partial<AgentProviderInstance> = {}): AgentProviderInstance {
     return {
@@ -49,6 +52,45 @@ describe('ProviderAuthPanel', () => {
     afterEach(() => {
         jest.useRealTimers();
         jest.restoreAllMocks();
+    });
+
+    test.each([false, true])('localizes Antigravity key labels with advertised upstreams: %s', (advertised) => {
+        const provider = makeProvider({driver_kind: 'antigravity'});
+        provider.capabilities = {
+            ...provider.capabilities!,
+            auth_methods: ['upstream_api_key'],
+            auth_upstreams: advertised ? [
+                {id: 'gemini', display_name: 'Gemini API key'},
+                {id: 'vertex', display_name: 'Vertex AI API key'},
+                {id: 'custom', display_name: 'Local service'},
+            ] : undefined,
+        };
+        renderWithContext(
+            <ProviderAuthPanel
+                provider={provider}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+            {},
+            {locale: 'ru', intlMessages: ru},
+        );
+
+        const select = screen.getByTestId('agent-provider-antigravity-upstream-select');
+        expect(select).toHaveTextContent('Ключ API для Gemini');
+        if (advertised) {
+            expect(select).toHaveTextContent('Local service');
+        }
+        fireEvent.change(select, {target: {value: 'vertex'}});
+        expect(screen.getByTestId('agent-provider-antigravity-key-input')).toHaveAccessibleName('Ключ API для Vertex AI');
     });
 
     test('gates interactive credential collection over plain HTTP (P1-6)', () => {

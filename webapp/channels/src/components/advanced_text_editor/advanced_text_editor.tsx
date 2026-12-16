@@ -531,11 +531,14 @@ const AdvancedTextEditor = ({
             if (!messageStatusElement) {
                 return;
             }
-            if (messageStatusElement.textContent === 'Message Sent') {
-                messageStatusElement.textContent = 'Message Sent &nbsp;';
-            } else {
-                messageStatusElement.textContent = 'Message Sent';
-            }
+            const confirmation = formatMessage({
+                id: 'advanced_text_editor.message_sent',
+                defaultMessage: 'Message sent',
+                description: 'Screen reader announcement after sending a message.',
+            });
+
+            // Update the live region even for consecutive sends.
+            messageStatusElement.textContent = messageStatusElement.textContent === confirmation ? `${confirmation}\u00a0` : confirmation;
         };
 
         const result = handleSubmit(submittingDraft, schedulingInfo, options);
@@ -554,7 +557,7 @@ const AdvancedTextEditor = ({
             }
             return response;
         });
-    }, [errorClass, handleSubmit]);
+    }, [errorClass, formatMessage, handleSubmit]);
 
     const handleCancel = useCallback(() => {
         handleDraftChange({

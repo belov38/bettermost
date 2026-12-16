@@ -644,7 +644,7 @@ export default class AddBot extends React.PureComponent<Props, State> {
                                 <div className={'bot-img-container'}>
                                     <img
                                         className={'bot-img'}
-                                        alt={'bot image'}
+                                        alt=''
                                         src={imageURL}
                                         style={imageStyles}
                                     />

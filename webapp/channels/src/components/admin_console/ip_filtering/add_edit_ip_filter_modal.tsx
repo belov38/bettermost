@@ -99,7 +99,7 @@ export default function IPFilteringAddOrEditModal({onExited, onSave, existingRan
                                 onChange={handleCIDRChange}
                                 onBlur={validateCIDRInput}
                                 value={CIDR}
-                                placeholder={'Enter IP Range'}
+                                placeholder={formatMessage({id: 'admin.ip_filtering.range_placeholder', defaultMessage: 'Enter IP Range', description: 'Placeholder for an allowed network range in CIDR notation'})}
                                 required={true}
                                 useLegend={false}
                                 customMessage={CIDRError}

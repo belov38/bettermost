@@ -147,7 +147,13 @@ export default function CallButton({pluginCallComponents, currentChannel, channe
                         color='inherit'
                         aria-label={formatMessage({id: 'generic_icons.call', defaultMessage: 'Call icon'}).toLowerCase()}
                     />
-                    <span className='call-button-label'>{'Call'}</span>
+                    <span className='call-button-label'>
+                        <FormattedMessage
+                            id='call_button.call'
+                            defaultMessage='Call'
+                            description='Short label on the call menu button in the channel header'
+                        />
+                    </span>
                     <ChevronDownIcon
                         color='inherit'
                         aria-label={formatMessage({id: 'generic_icons.dropdown', defaultMessage: 'Dropdown Icon'}).toLowerCase()}

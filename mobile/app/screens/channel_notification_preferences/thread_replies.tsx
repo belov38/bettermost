@@ -52,6 +52,7 @@ const NotifyAbout = ({isSelected, notifyLevel, onPress}: Props) => {
     return (
         <SettingBlock headerText={THREAD_REPLIES}>
             <SettingOption
+                labelNumberOfLines={0}
                 action={onPress}
                 label={formatMessage(NOTIFY_OPTIONS_THREAD.THREAD_REPLIES)}
                 testID={NOTIFY_OPTIONS_THREAD.THREAD_REPLIES.testID}

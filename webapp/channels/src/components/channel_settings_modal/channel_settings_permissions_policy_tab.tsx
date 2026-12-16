@@ -1064,7 +1064,7 @@ function ChannelSettingsPermissionsPolicyTab({
                                 defaultMessage='Permissions'
                             />
                         </th>
-                        <th aria-label='row-controls'/>
+                        <th aria-label={formatMessage({id: 'channel_settings.permissions_policy.actions', defaultMessage: 'Row actions', description: 'Accessible heading of the column for permission policy actions'})}/>
                     </tr>
                 </thead>
                 <tbody>

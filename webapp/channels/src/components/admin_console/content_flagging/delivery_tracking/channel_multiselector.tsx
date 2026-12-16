@@ -15,6 +15,8 @@ import {Client4} from 'mattermost-redux/client';
 import ChannelIcon from 'components/channel_type_icon/channel_icon';
 import CloseCircleSolidIcon from 'components/widgets/icons/close_circle_solid_icon';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import './channel_multiselector.scss';
 
 type ChannelOption = {
@@ -213,6 +215,7 @@ export default function ChannelMultiSelector({id, channelIds, onChange, disabled
     return (
         <div className={classNames('DeliveryTrackingChannelSelector', {error: hasError})}>
             <AsyncSelect<ChannelOption, true>
+                {...getSelectMessages(formatMessage)}
                 id={id}
                 inputId={`${id}_input`}
                 classNamePrefix='DeliveryTrackingChannelSelector'

@@ -18,7 +18,7 @@ export const ChannelNameInput = ({error, onChange}: Props) => {
     const theme = useTheme();
 
     const labelDisplayName = formatMessage({id: 'channel_modal.name', defaultMessage: 'Name'});
-    const placeholder = formatMessage({id: 'channel_modal.name', defaultMessage: 'Channel Name'});
+    const placeholder = formatMessage({id: 'channel_modal.name_placeholder', defaultMessage: 'Channel Name'});
 
     return (
         <FloatingTextInput

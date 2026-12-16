@@ -53,6 +53,8 @@ const NavigationHeaderLargeTitle = ({
     return (
         <Animated.View style={[containerStyle, transform]}>
             <Text
+                adjustsFontSizeToFit={true}
+                minimumFontScale={0.85}
                 ellipsizeMode='tail'
                 numberOfLines={1}
                 style={[styles.heading]}
@@ -62,6 +64,8 @@ const NavigationHeaderLargeTitle = ({
             </Text>
             {!hasSearch && Boolean(subtitle) &&
             <Text
+                adjustsFontSizeToFit={true}
+                minimumFontScale={0.85}
                 ellipsizeMode='tail'
                 numberOfLines={1}
                 style={styles.subHeading}

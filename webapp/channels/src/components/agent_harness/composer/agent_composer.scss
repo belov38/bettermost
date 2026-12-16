@@ -1227,7 +1227,7 @@ input.AgentComposer__fileInput {
         font-size: 12px;
     }
 
-    .AgentComposer__left .AgentComposer__selectField:first-of-type .AgentComposer__controlLabel,
+    .AgentComposer__left .AgentComposer__selectField:has(.AgentComposer__controlIcon) .AgentComposer__controlLabel,
     .AgentComposer__control--static .AgentComposer__controlLabel {
         max-width: max(48px, 18cqi);
     }

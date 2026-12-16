@@ -20,6 +20,27 @@
     // shared 24px on other filter rows.
     .admin-console__filters-rows {
         padding-block-end: var(--spacing-xs);
+
+        .system-users__filter {
+            max-width: 100%;
+        }
+
+        .systemUsersSearch {
+            max-width: 100%;
+        }
+    }
+
+    // When both pinned columns fill the viewport they cover the user names.
+    @container (max-width: 640px) {
+        table.systemUsersTable .pinned {
+            position: static;
+            inset: auto;
+
+            &::before,
+            &::after {
+                display: none;
+            }
+        }
     }
 }
 

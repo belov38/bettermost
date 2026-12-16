@@ -860,13 +860,15 @@
 
 .section-min__title {
     display: flex;
-    flex-direction: row;
+    min-width: 0;
+    flex-flow: row wrap;
     padding-right: 50px;
     margin: 0 0 5px;
     font-size: 14px;
     font-weight: 600;
     gap: 8px;
     line-height: 20px;
+    overflow-wrap: anywhere;
 
     &.isDisabled {
         color: rgba(var(--center-channel-color-rgb), 0.64);

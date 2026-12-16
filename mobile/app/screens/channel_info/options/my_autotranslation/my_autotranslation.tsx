@@ -38,7 +38,7 @@ const messages = defineMessages({
     },
     turnOffDescription: {
         id: 'channel_info.turn_off_auto_translation.description',
-        defaultMessage: "Messages in this channel will revert to their original language. This will only affect how you see this channel. Other members won't be affected.",
+        defaultMessage: 'Messages in this channel will revert to their original language. This will only affect how you see this channel. Other members won’t be affected.',
     },
     turnOffCancel: {
         id: 'channel_info.turn_off_auto_translation.button.cancel',

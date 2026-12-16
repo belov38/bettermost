@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {type JSX} from 'react';
-import {defineMessage, FormattedMessage} from 'react-intl';
+import {defineMessage, FormattedMessage, useIntl} from 'react-intl';
 
 import LeonardRileyAvatar from './avatar.svg';
 import HelpLinks from './help_links';
@@ -14,6 +14,8 @@ const title = defineMessage({id: 'help.mentioning.title', defaultMessage: 'Menti
 
 const HelpMentioning = (): JSX.Element => {
     useHelpPageTitle(title);
+    const {formatTime} = useIntl();
+    const exampleTime = formatTime(Date.UTC(2000, 0, 1, 10, 43), {timeZone: 'UTC'});
 
     return (
         <div className='Help'>
@@ -72,10 +74,14 @@ const HelpMentioning = (): JSX.Element => {
                             </div>
                             <div className='Help__example-content'>
                                 <span className='Help__example-name'>{'Leonard Riley'}</span>
-                                <span className='Help__example-time'>{'10:43 AM'}</span>
+                                <span className='Help__example-time'>{exampleTime}</span>
                                 <p>
-                                    <a href='#'>{'@alice'}</a>
-                                    {' how did your interview go with the new candidate?'}
+                                    <FormattedMessage
+                                        id='help.mentioning.alice.example'
+                                        defaultMessage='{mention} how did your interview go with the new candidate?'
+                                        description='Sample channel message demonstrating a mention in the help pages.'
+                                        values={{mention: <a href='#'>{'@alice'}</a>}}
+                                    />
                                 </p>
                             </div>
                         </div>
@@ -109,10 +115,14 @@ const HelpMentioning = (): JSX.Element => {
                             </div>
                             <div className='Help__example-content'>
                                 <span className='Help__example-name'>{'Leonard Riley'}</span>
-                                <span className='Help__example-time'>{'10:43 AM'}</span>
+                                <span className='Help__example-time'>{exampleTime}</span>
                                 <p>
-                                    <a href='#'>{'@channel'}</a>
-                                    {' great work on interviews this week. I think we found some excellent potential candidates!'}
+                                    <FormattedMessage
+                                        id='help.mentioning.channel.example'
+                                        defaultMessage='{mention} great work on interviews this week. I think we found some excellent potential candidates!'
+                                        description='Sample channel message demonstrating a mention in the help pages.'
+                                        values={{mention: <a href='#'>{'@channel'}</a>}}
+                                    />
                                 </p>
                             </div>
                         </div>

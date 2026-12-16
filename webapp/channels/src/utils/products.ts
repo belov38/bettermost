@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {defineMessage} from 'react-intl';
 import {useSelector} from 'react-redux';
 import {useLocation, matchPath} from 'react-router-dom';
 
@@ -14,6 +15,12 @@ import type {ProductComponent} from 'types/store/plugins';
 
 import {RecurringIntervals} from './constants';
 import {TEAM_NAME_PATH_PATTERN} from './path';
+
+export const channelsProductName = defineMessage({
+    id: 'product_rail.channels',
+    defaultMessage: 'Channels',
+    description: 'Label under the Channels icon in the product navigation rail. Clicking it shows only channels and direct messages in the left sidebar, leaving out boards.',
+});
 
 export const isTeamScopedProduct = (product: ProductComponent): boolean => Boolean(product.isTeamScoped);
 

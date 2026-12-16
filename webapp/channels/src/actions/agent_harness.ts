@@ -1,6 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {defineMessages} from 'react-intl';
+
 import type {
     AgentEnvironment,
     AgentProviderInstance,
@@ -41,8 +43,36 @@ import UserSettingsModal from 'components/user_settings/modal';
 
 import {getHistory} from 'utils/browser_history';
 import {ActionTypes, ModalIdentifiers} from 'utils/constants';
+import {getIntl} from 'utils/i18n';
 
 import type {ActionFuncAsync, ThunkActionFunc} from 'types/store';
+
+const agentErrors = defineMessages({
+    providers: {
+        id: 'agent_harness.providers.load_failed',
+        defaultMessage: 'Couldn’t load workspace providers.',
+    },
+    threads: {
+        id: 'agent_harness.threads.load_failed',
+        defaultMessage: 'Failed to load agent threads.',
+        description: 'Fallback when the list of agent conversations cannot be loaded.',
+    },
+    changed: {
+        id: 'agent_harness.schedules.reload',
+        defaultMessage: 'Schedules changed while loading. Refresh to see the latest list.',
+        description: 'Conflicting schedule changes interrupted loading after retries.',
+    },
+    schedules: {
+        id: 'agent_harness.schedules.load_error',
+        defaultMessage: 'Failed to load schedules.',
+        description: 'Fallback when the schedule list cannot be loaded.',
+    },
+    signIn: {
+        id: 'agent_harness.schedules.sign_in',
+        defaultMessage: 'Not signed in.',
+        description: 'Cannot change a schedule without a signed-in user.',
+    },
+});
 
 let schedulesFetchSeqCounter = 0;
 let inFlightSchedulesFetch: {userId: string; fetchSeq: number; promise: Promise<{data?: AgentSchedule[]; error?: unknown}>} | null = null;
@@ -314,7 +344,7 @@ export function fetchHarnessProviders(): ActionFuncAsync<AgentProviderInstance[]
         } catch (error) {
             dispatch({
                 type: ActionTypes.AGENT_HARNESS_PROVIDERS_ERROR,
-                data: {error: (error as {message?: string})?.message || 'Failed to load providers.'},
+                data: {error: (error as {message?: string})?.message || getIntl().formatMessage(agentErrors.providers)},
             });
             return {error};
         }
@@ -408,7 +438,7 @@ export function fetchHarnessThreads(archived = false): ActionFuncAsync<AgentThre
                     type: ActionTypes.AGENT_HARNESS_THREADS_ERROR,
                     data: {
                         archived,
-                        error: (error as {message?: string})?.message || 'Failed to load agent threads.',
+                        error: (error as {message?: string})?.message || getIntl().formatMessage(agentErrors.threads),
                     },
                 });
                 return {error};
@@ -615,7 +645,7 @@ export function fetchAgentSchedules(options: {force?: boolean; mutationRetries?:
                     if (retries < 2) {
                         return dispatch(fetchAgentSchedules({force: true, mutationRetries: retries + 1}));
                     }
-                    const message = 'Schedules changed while loading. Refresh to see the latest list.';
+                    const message = getIntl().formatMessage(agentErrors.changed);
                     dispatch({
                         type: ActionTypes.AGENT_HARNESS_SCHEDULES_ERROR,
                         data: {error: message, fetchSeq, userId},
@@ -635,7 +665,7 @@ export function fetchAgentSchedules(options: {force?: boolean; mutationRetries?:
             } catch (error) {
                 const latestUserId = getCurrentUserId(getState()) || '';
                 if (latestUserId && latestUserId === userId) {
-                    const message = error instanceof Error ? error.message : 'Failed to load schedules.';
+                    const message = error instanceof Error && error.message ? error.message : getIntl().formatMessage(agentErrors.schedules);
                     dispatch({
                         type: ActionTypes.AGENT_HARNESS_SCHEDULES_ERROR,
                         data: {error: message, fetchSeq, userId},
@@ -658,7 +688,7 @@ export function createAgentScheduleAction(input: CreateAgentScheduleInput): Acti
     return async (dispatch, getState) => {
         const userId = getCurrentUserId(getState()) || '';
         if (!userId) {
-            return {error: new Error('Not signed in.')};
+            return {error: new Error(getIntl().formatMessage(agentErrors.signIn))};
         }
         try {
             const created = await createAgentScheduleApi(input);
@@ -683,7 +713,7 @@ export function updateAgentScheduleAction(
     return async (dispatch, getState) => {
         const userId = getCurrentUserId(getState()) || '';
         if (!userId) {
-            return {error: new Error('Not signed in.')};
+            return {error: new Error(getIntl().formatMessage(agentErrors.signIn))};
         }
         try {
             const updated = await updateAgentScheduleApi(scheduleId, patch);
@@ -705,7 +735,7 @@ export function deleteAgentScheduleAction(scheduleId: string): ActionFuncAsync<b
     return async (dispatch, getState) => {
         const userId = getCurrentUserId(getState()) || '';
         if (!userId) {
-            return {error: new Error('Not signed in.')};
+            return {error: new Error(getIntl().formatMessage(agentErrors.signIn))};
         }
         try {
             await deleteAgentScheduleApi(scheduleId);

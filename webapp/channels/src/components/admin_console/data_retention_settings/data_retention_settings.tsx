@@ -27,6 +27,7 @@ import AdminPanelWithButton from 'components/widgets/admin_console/admin_panel_w
 
 import {getHistory} from 'utils/browser_history';
 import {JobTypes} from 'utils/constants';
+import {getSelectMessages} from 'utils/select_messages';
 
 import './data_retention_settings.scss';
 
@@ -607,6 +608,7 @@ class DataRetentionSettings extends React.PureComponent<Props, State> {
                                         <FormattedMessage {...messages.createJob_instructions}/>
                                         {this.state.showEditJobTime ? (
                                             <ReactSelect
+                                                {...getSelectMessages(this.props.intl.formatMessage)}
                                                 id={'JobSelectTime'}
                                                 className={'JobSelectTime'}
                                                 components={{

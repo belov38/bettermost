@@ -169,7 +169,7 @@ export const showLimitRestrictedAlert = (info: LimitRestrictedInfo, intl: IntlSh
         }, {maxParticipants: info.maxParticipants});
     }
     const ok = intl.formatMessage({
-        id: 'mobile.calls_ok',
+        id: 'mobile.calls_okay',
         defaultMessage: 'Okay',
     });
 

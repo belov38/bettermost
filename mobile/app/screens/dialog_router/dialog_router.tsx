@@ -145,7 +145,10 @@ export const DialogRouter = React.memo<DialogRouterProps>(({
             return {
                 error: {
                     type: AppCallResponseTypes.ERROR,
-                    text: 'No values to submit',
+                    text: intl.formatMessage({
+                        id: 'interactive_dialog.no_values',
+                        defaultMessage: 'No values to submit',
+                    }),
                     data: {errors: {}},
                 },
             };
@@ -349,8 +352,8 @@ export const DialogRouter = React.memo<DialogRouterProps>(({
         return {form, error: result.error};
     }, [accumulatedValues, currentConfig, serverUrl]);
 
-    const makeRefreshError = useCallback((error: unknown): DoAppCallResult<FormResponseData> => {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+    const makeRefreshError = useCallback((error?: unknown): DoAppCallResult<FormResponseData> => {
+        const errorMessage = error instanceof Error ? error.message : String(error ?? '');
 
         return {
             error: {
@@ -358,7 +361,7 @@ export const DialogRouter = React.memo<DialogRouterProps>(({
                 text: intl.formatMessage({
                     id: 'interactive_dialog.refresh_failed',
                     defaultMessage: 'Failed to refresh form fields',
-                }) + ` (${errorMessage})`,
+                }) + (errorMessage ? ` (${errorMessage})` : ''),
             },
         };
     }, [intl]);
@@ -411,12 +414,7 @@ export const DialogRouter = React.memo<DialogRouterProps>(({
 
             // Handle errors from dialog submission
             if (error) {
-                return {
-                    error: {
-                        type: 'error' as AppCallResponseType,
-                        text: 'Field refresh failed',
-                    },
-                };
+                return makeRefreshError();
             }
 
             return {data: {type: 'ok'}};
@@ -454,22 +452,14 @@ export const DialogRouter = React.memo<DialogRouterProps>(({
 
             if (error) {
                 logDebug('[DialogRouter.refreshForm]', getFullErrorMessage(error));
-                return {
-                    error: {
-                        type: 'error' as AppCallResponseType,
-                        text: intl.formatMessage({
-                            id: 'interactive_dialog.refresh_failed',
-                            defaultMessage: 'Failed to refresh form fields',
-                        }),
-                    },
-                };
+                return makeRefreshError();
             }
 
             return {data: {type: 'ok'}};
         } catch (error) {
             return makeRefreshError(error);
         }
-    }, [currentConfig, requestRefresh, makeRefreshError, intl]);
+    }, [currentConfig, requestRefresh, makeRefreshError]);
 
     // Pre-populate form fields with the values kept across a field refresh.
     // Memoized because AppsFormComponent resets its values whenever the form changes.

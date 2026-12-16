@@ -26,6 +26,7 @@ import PrivateChannelIcon from 'components/widgets/icons/lock_icon';
 import LoadingSpinner from 'components/widgets/loading/loading_spinner';
 
 import {Constants} from 'utils/constants';
+import {getSelectMessages} from 'utils/select_messages';
 
 import './channels_input.scss';
 
@@ -171,6 +172,7 @@ export default class ChannelsInput<T extends Channel> extends React.PureComponen
     render() {
         return (
             <AsyncSelect
+                {...getSelectMessages()}
                 ref={this.selectRef}
                 onChange={this.onChange}
 

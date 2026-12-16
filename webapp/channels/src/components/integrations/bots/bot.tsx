@@ -827,7 +827,7 @@ export default class Bot extends React.PureComponent<Props, State> {
                 <div className={'bot-list-img-container'}>
                     <img
                         className={'bot-list-img'}
-                        alt={'bot image'}
+                        alt=''
                         src={imageURL}
                     />
                 </div>

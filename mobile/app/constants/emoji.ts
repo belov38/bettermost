@@ -1,7 +1,14 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {defineMessage} from 'react-intl';
+
 import type {CompassIconName} from '@components/compass_icon';
+
+export const DEFAULT_EMOJI_CATEGORY = defineMessage({
+    id: 'emoji_picker.default',
+    defaultMessage: 'Default',
+});
 
 export const MAX_ALLOWED_REACTIONS = 40;
 export const SORT_BY_NAME = 'name';

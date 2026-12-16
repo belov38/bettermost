@@ -99,7 +99,8 @@ export default function CallRecordingsSection(props: {settingsList: React.ReactN
                                 <HorizontalSpacer $size={16}/>
                                 <FooterText>
                                     <FormattedMessage
-                                        defaultMessage={'By selecting <b>Try free for 30 days</b>, I agree to the <linkEvaluation>Mattermost Software Evaluation Agreement</linkEvaluation>, <linkPrivacy>Privacy Policy</linkPrivacy>, and receiving product emails.'}
+                                        id='aVENjO'
+                                        defaultMessage={'By selecting <b>Try free for 30 days</b>, I agree to the <linkEvaluation>Bettermost Software Evaluation Agreement</linkEvaluation>, <linkPrivacy>Privacy Policy</linkPrivacy>, and receiving product emails.'}
                                         values={{
                                             b: (text: React.ReactNode) => <b>{text}</b>,
                                             linkEvaluation: (text: React.ReactNode) => (
@@ -144,7 +145,7 @@ export default function CallRecordingsSection(props: {settingsList: React.ReactN
                             {!cloud && <EnterprisePill>{untranslatable('Enterprise')}</EnterprisePill>}
                         </SectionTitle>
                         <div className='section-subtitle'>
-                            {formatMessage({defaultMessage: 'Recordings include the entire call window view along with participants’ audio track and any shared screen video. Recordings are stored in Bettermost'})}
+                            {formatMessage({id: 'oIy77K', defaultMessage: 'Recordings include the entire call window view along with participants’ audio track and any shared screen video. Recordings are stored in Bettermost'})}
                         </div>
                     </div>
                     <div className='section-body'>

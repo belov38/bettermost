@@ -55,7 +55,7 @@ export const CloudFreeTrialModalAdmin = (modalProps: Props) => {
     if (trialTaken) {
         headerText = formatMessage({defaultMessage: 'Upgrade to use calls in Channels'});
         confirmButtonText = formatMessage({defaultMessage: 'View plans'});
-        bodyText = formatMessage({defaultMessage: 'Calls are a quick, audio-first, way to interact with your team. Upgrade to Mattermost Professional to use calls in channels and group messages.'});
+        bodyText = formatMessage({id: 'eB0u7Z', defaultMessage: 'Calls are a quick, audio-first, way to interact with your team. Upgrade to Bettermost Professional to use calls in channels and group messages.'});
         confirmThunk = displayCloudPricing();
     }
 

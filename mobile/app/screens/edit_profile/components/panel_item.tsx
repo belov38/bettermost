@@ -3,7 +3,7 @@
 
 import {types} from '@react-native-documents/picker';
 import React, {useMemo} from 'react';
-import {type MessageDescriptor, useIntl} from 'react-intl';
+import {defineMessages, type MessageDescriptor, useIntl} from 'react-intl';
 
 import SlideUpPanelItem from '@components/slide_up_panel_item';
 import {dismissBottomSheet} from '@screens/navigation';
@@ -11,6 +11,13 @@ import {dismissBottomSheet} from '@screens/navigation';
 import type {CompassIconName} from '@components/compass_icon';
 import type FilePickerUtil from '@utils/file/file_picker';
 import type {ImageSource} from 'expo-image';
+
+const labels = defineMessages({
+    takePhoto: {id: 'mobile.edit_profile.take_photo', defaultMessage: 'Take Photo'},
+    browsePhotoLibrary: {id: 'mobile.edit_profile.photo_library', defaultMessage: 'Photo Library'},
+    browseFiles: {id: 'mobile.edit_profile.browse_files', defaultMessage: 'Browse Files'},
+    removeProfilePicture: {id: 'mobile.edit_profile.remove_profile_photo', defaultMessage: 'Remove Photo'},
+});
 
 type PanelType = {
     icon: CompassIconName | ImageSource;
@@ -37,7 +44,7 @@ const PanelItem = ({pickerAction, pictureUtils, onRemoveProfileImage}: PanelItem
                 pictureUtils?.attachFileFromCamera();
             },
             testID: 'attachment.takePhoto',
-            text: {id: 'mobile.file_upload.camera_photo', defaultMessage: 'Take Photo'},
+            text: labels.takePhoto,
         },
         browsePhotoLibrary: {
             icon: 'file-generic-outline',
@@ -46,7 +53,7 @@ const PanelItem = ({pickerAction, pictureUtils, onRemoveProfileImage}: PanelItem
                 pictureUtils?.attachFileFromPhotoGallery();
             },
             testID: 'attachment.browsePhotoLibrary',
-            text: {id: 'mobile.file_upload.library', defaultMessage: 'Photo Library'},
+            text: labels.browsePhotoLibrary,
         },
         browseFiles: {
             icon: 'file-multiple-outline',
@@ -55,7 +62,7 @@ const PanelItem = ({pickerAction, pictureUtils, onRemoveProfileImage}: PanelItem
                 pictureUtils?.attachFileFromFiles(types.images);
             },
             testID: 'attachment.browseFiles',
-            text: {id: 'mobile.file_upload.browse', defaultMessage: 'Browse Files'},
+            text: labels.browseFiles,
         },
         removeProfilePicture: {
             icon: 'trash-can-outline',
@@ -64,7 +71,7 @@ const PanelItem = ({pickerAction, pictureUtils, onRemoveProfileImage}: PanelItem
                 return onRemoveProfileImage && onRemoveProfileImage();
             },
             testID: 'attachment.removeImage',
-            text: {id: 'mobile.edit_profile.remove_profile_photo', defaultMessage: 'Remove Photo'},
+            text: labels.removeProfilePicture,
         },
     }), [pictureUtils, onRemoveProfileImage]);
 

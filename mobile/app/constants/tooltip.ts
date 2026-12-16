@@ -6,8 +6,7 @@ import {StyleSheet} from 'react-native';
 export const staticStyles = StyleSheet.create({
     tooltipContent: {
         borderRadius: 8,
-        maxWidth: 247,
+        maxWidth: 320,
         padding: 16,
-        maxHeight: 160,
     },
 });

@@ -155,20 +155,6 @@ module.exports = {
                     },
                 ],
             },
-            {
-                type: 'javascript/auto',
-                test: /\.json$/,
-                include: [
-                    path.resolve(__dirname, './i18n'),
-                    path.resolve(__dirname, '../webapp/i18n'),
-                ],
-                exclude: [/en\.json$/],
-                use: [
-                    {
-                        loader: 'file-loader?name=i18n/[name].[contenthash].[ext]',
-                    },
-                ],
-            },
         ],
     },
     devtool,

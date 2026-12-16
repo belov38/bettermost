@@ -169,7 +169,7 @@ const AiAgentsAccessCard: React.FC<Props> = ({user, disabled, onUserPropsUpdated
                             {!serverEnabled && !loading && (
                                 <FormattedMessage
                                     id='admin.userManagement.userDetail.aiAgents.serverDisabledNote'
-                                    defaultMessage='AI Agents is disabled server-wide. Configure the global policy in <link>AI Agents settings</link>.'
+                                    defaultMessage='AI Agents are disabled on this server. Configure the global policy in <link>AI Agents settings</link>.'
                                     values={{
                                         link: (chunks: React.ReactNode) => (
                                             <Link to='/admin_console/ai_agents/configuration'>{chunks}</Link>

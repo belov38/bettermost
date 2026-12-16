@@ -10,6 +10,8 @@ import type {
 
 import {Client4} from 'mattermost-redux/client';
 
+import {getIntl} from 'utils/i18n';
+
 export type {AgentSchedule};
 
 export type CreateAgentScheduleInput = {
@@ -79,7 +81,11 @@ function getCSRFTokenFromCookie(): string {
 }
 
 async function extractErrorMessage(response: Response): Promise<{message: string; id?: string}> {
-    const fallback = response.statusText || `Request failed (${response.status})`;
+    const fallback = getIntl().formatMessage({
+        id: 'agent_harness.schedules.request_error',
+        defaultMessage: 'Request failed ({status}).',
+        description: 'Error for a scheduling request with an HTTP status but no server message.',
+    }, {status: response.status});
     try {
         const text = await response.text();
         if (!text) {

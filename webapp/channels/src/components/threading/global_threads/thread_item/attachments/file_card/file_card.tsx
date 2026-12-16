@@ -58,7 +58,7 @@ function File({
         if (enableSVGs) {
             return (
                 <img
-                    alt='file preview'
+                    alt=''
                     className='file_card__image post-image small'
                     src={getFileUrl(id)}
                 />
@@ -77,7 +77,7 @@ function File({
     case FileTypes.IMAGE:
         return (
             <img
-                alt='file preview'
+                alt=''
                 className='file_card__image post-image small'
                 src={imgSrc}
             />

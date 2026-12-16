@@ -362,6 +362,10 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 
 const HTMLRenderCard: React.FC<HTMLRenderCardProps> = ({artifact}) => {
     const intl = useIntl();
+    const title = artifact.title || intl.formatMessage({
+        id: 'agents.html_render.untitled',
+        defaultMessage: 'Interactive view',
+    });
     const theme = useTheme();
     const serverUrl = useServerUrl();
     const insets = useSafeAreaInsets();
@@ -484,10 +488,10 @@ const HTMLRenderCard: React.FC<HTMLRenderCardProps> = ({artifact}) => {
                     />
                     <Text
                         style={styles.title}
-                        numberOfLines={1}
+                        numberOfLines={2}
                         testID={`agents.html_render.title.${artifact.id}`}
                     >
-                        {artifact.title}
+                        {title}
                     </Text>
                 </View>
                 <View style={styles.headerActions}>
@@ -539,9 +543,9 @@ const HTMLRenderCard: React.FC<HTMLRenderCardProps> = ({artifact}) => {
                     <View style={[styles.modalHeader, {paddingTop: Math.max(insets.top, 12)}]}>
                         <Text
                             style={styles.modalTitle}
-                            numberOfLines={1}
+                            numberOfLines={2}
                         >
-                            {artifact.title}
+                            {title}
                         </Text>
                         <Pressable
                             onPress={() => setFullscreenOpen(false)}

@@ -33,7 +33,7 @@ const MutedBox = ({channelId, containerStyle, isMuted, showSnackBar = false, tes
     return (
         <OptionBox
             activeIconName='bell-off-outline'
-            activeText={intl.formatMessage({id: 'channel_info.muted', defaultMessage: 'Muted'})}
+            activeText={intl.formatMessage({id: 'channel_info.muted_status', defaultMessage: 'Muted'})}
             containerStyle={containerStyle}
             iconName='bell-outline'
             isActive={isMuted}

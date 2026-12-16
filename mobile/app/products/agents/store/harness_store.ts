@@ -4,6 +4,8 @@
 import {useEffect, useMemo, useState} from 'react';
 import {BehaviorSubject, type Observable} from 'rxjs';
 
+import {SCHEDULE_LOAD_ERROR} from '@agents/constants';
+
 import type {
     AgentEnvironment,
     AgentEnvironmentStatusUpdatedEventData,
@@ -365,7 +367,7 @@ class HarnessStoreSingleton {
         subject.next({
             ...current,
             schedulesLoading: false,
-            schedulesError: error || 'Failed to load schedules.',
+            schedulesError: error || SCHEDULE_LOAD_ERROR.FAILED,
         });
     };
 

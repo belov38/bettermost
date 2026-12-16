@@ -152,7 +152,7 @@ const RecordingView = () => {
             <div className='RecordingView__footer'>
                 <div><Timestamp/></div>
                 <span className='RecordingView__count'>
-                    {untranslatable('• ')}{formatMessage({defaultMessage: '{count, plural, =1 {# participant} other {# participants}}'}, {count: sessions.length})}
+                    {untranslatable('• ')}{formatMessage({defaultMessage: '{count, plural, one {# participant} other {# participants}}'}, {count: sessions.length})}
                 </span>
                 {hasScreenShare && renderSpeaking()}
             </div>

@@ -9,7 +9,7 @@ import {View, StyleSheet} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {fetchCustomEmojis} from '@actions/remote/custom_emoji';
-import {EMOJI_CATEGORY_ICONS, EMOJIS_PER_PAGE, EMOJIS_PER_ROW, EMOJIS_PER_ROW_TABLET} from '@constants/emoji';
+import {DEFAULT_EMOJI_CATEGORY, EMOJI_CATEGORY_ICONS, EMOJIS_PER_PAGE, EMOJIS_PER_ROW, EMOJIS_PER_ROW_TABLET} from '@constants/emoji';
 import {useServerUrl} from '@context/server';
 import {useIsTablet, useKeyboardHeight} from '@hooks/device';
 import {setEmojiCategoryBarIcons, setEmojiCategoryBarSection, useEmojiCategoryBar} from '@hooks/emoji_category_bar';
@@ -89,8 +89,7 @@ export default function EmojiSectionList({customEmojis, customEmojisEnabled, fil
         if (imageUrl || file) {
             sectionsArray.unshift({
                 type: 'section',
-                id: 'emoji_picker.default',
-                defaultMessage: 'Default',
+                ...DEFAULT_EMOJI_CATEGORY,
                 icon: 'bookmark-outline',
                 key: 'default',
             });

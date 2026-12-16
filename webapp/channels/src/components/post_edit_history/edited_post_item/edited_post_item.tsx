@@ -92,14 +92,14 @@ const EditedPostItem = ({post, isCurrent = false, postCurrentVersion, actions, i
             dialogProps: {
                 content: {
                     icon: <CheckIcon size={18}/>,
-                    message: 'Restored Message',
+                    message: formatMessage({id: 'post_edit_history.restored', defaultMessage: 'Message restored', description: 'Confirmation after restoring an older message version'}),
                     undo: handleUndo,
                 },
             },
         };
 
         actions.openModal(infoToastModalData);
-    }, [actions, handleUndo]);
+    }, [actions, formatMessage, handleUndo]);
 
     const handleRestore = useCallback(async () => {
         if (!postCurrentVersion || !post) {
@@ -234,7 +234,7 @@ const EditedPostItem = ({post, isCurrent = false, postCurrentVersion, actions, i
                 >
                     <div className='edit-post-history__date__badge__container'>
                         <button
-                            aria-label='Toggle to see an old message.'
+                            aria-label={formatMessage({id: 'post_edit_history.toggle', defaultMessage: 'Show or hide the previous message', description: 'Toggle a previous version in the message edit history'})}
                             className='edit-post-history__icon__button toggleCollapseButton'
                         >
                             <i className={`icon ${open ? 'icon-chevron-down' : 'icon-chevron-right'}`}/>

@@ -374,7 +374,7 @@ export default class SelectTeam extends React.PureComponent<Props, State> {
                         className={'select-team__container signup-team__container'}
                     >
                         <img
-                            alt={'signup team logo'}
+                            alt='Bettermost'
                             className='signup-team-logo'
                             src={logoImage}
                         />

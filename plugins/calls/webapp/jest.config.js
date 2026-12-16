@@ -21,7 +21,6 @@ const config = {
         '^.+\\.(jpg|jpeg|png|gif|eot|otf|webp|svg|ttf|woff|woff2|mp4|webm|wav|mp3|m4a|aac|oga)$': 'identity-obj-proxy',
         '^.+\\.(css|less|scss)$': 'identity-obj-proxy',
         '^@mattermost/compass-ui/styles$': 'identity-obj-proxy',
-        '^.*i18n.*\\.(json)$': '<rootDir>/tests/i18n_mock.json',
         '^bundle-loader\\?lazy\\!(.*)$': '$1',
 
         // The standalone bundle imports webapp code through this alias.

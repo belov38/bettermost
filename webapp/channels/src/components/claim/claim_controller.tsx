@@ -53,7 +53,7 @@ export default class ClaimController extends React.PureComponent<Props> {
                 <div className='col-sm-12'>
                     <div className='signup-team__container'>
                         <img
-                            alt={'signup logo'}
+                            alt='Bettermost'
                             className='signup-team-logo'
                             src={logoImage}
                         />

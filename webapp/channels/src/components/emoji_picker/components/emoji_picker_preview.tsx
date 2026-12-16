@@ -35,7 +35,7 @@ function EmojiPickerPreview({emoji}: Props) {
             <span className='sprite-preview'>
                 <img
                     id='emojiPickerSpritePreview'
-                    alt={'emoji category image'}
+                    alt=''
                     src={imgTrans}
                     className={'emojisprite-preview emoji-category-' + emoji.category + ' emoji-' + emoji.unified.toLowerCase()}
                 />
@@ -46,7 +46,7 @@ function EmojiPickerPreview({emoji}: Props) {
         previewImage = (
             <img
                 id='emojiPickerSpritePreview'
-                alt={'emoji preview image'}
+                alt=''
                 className='emoji-picker__preview-image'
                 src={getEmojiImageUrl(emoji)}
             />

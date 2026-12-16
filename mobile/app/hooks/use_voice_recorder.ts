@@ -761,7 +761,7 @@ export function useVoiceRecorder({
             startingRef.current = false;
             await resetState(true);
             showNotice(intl.formatMessage({
-                id: 'mobile.voice_note.record_error',
+                id: 'mobile.voice_note.start_error',
                 defaultMessage: 'Unable to start voice recording. Please try again.',
             }), true);
         }

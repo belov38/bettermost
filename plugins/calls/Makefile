@@ -313,6 +313,7 @@ ifneq ($(wildcard NOTICE.txt),)
 endif
 ifneq ($(wildcard $(ASSETS_DIR)/.),)
 	cp -r server/i18n $(ASSETS_DIR)/
+	cp ../../i18n/overrides/calls/server/ru.json $(ASSETS_DIR)/i18n/
 	cp -r $(ASSETS_DIR) $(BUNDLE_DIR)/$(PLUGIN_ID)/
 endif
 ifneq ($(HAS_PUBLIC),)

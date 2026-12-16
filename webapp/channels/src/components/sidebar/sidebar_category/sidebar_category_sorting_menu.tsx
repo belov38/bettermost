@@ -33,11 +33,13 @@ import Constants from 'utils/constants';
 
 type Props = {
     category: ChannelCategory;
+    displayName?: string;
     handleOpenDirectMessagesModal: (e: MouseEvent<HTMLLIElement> | KeyboardEvent<HTMLLIElement>) => void;
 };
 
 const SidebarCategorySortingMenu = ({
     category,
+    displayName = category.display_name,
     handleOpenDirectMessagesModal,
 }: Props) => {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -192,13 +194,13 @@ const SidebarCategorySortingMenu = ({
             <Menu.Container
                 menuButton={{
                     id: `SidebarCategorySortingMenu-Button-${category.id}`,
-                    'aria-label': formatMessage({id: 'sidebar_left.sidebar_category_menu.editCategory', defaultMessage: '{name} category options'}, {name: category.display_name}),
+                    'aria-label': formatMessage({id: 'sidebar_left.sidebar_category_menu.editCategory', defaultMessage: '{name} category options'}, {name: displayName}),
                     as: SidebarMenuTrigger,
                     class: 'SidebarMenu_menuButton sortingMenu',
                     children: <Icon glyph={<DotsVerticalIcon/>}/>,
                 }}
                 menuButtonTooltip={{
-                    text: formatMessage({id: 'sidebar_left.sidebar_category_menu.editCategory', defaultMessage: '{name} category options'}, {name: category.display_name}),
+                    text: formatMessage({id: 'sidebar_left.sidebar_category_menu.editCategory', defaultMessage: '{name} category options'}, {name: displayName}),
                     class: 'hidden-xs',
                 }}
                 menu={{

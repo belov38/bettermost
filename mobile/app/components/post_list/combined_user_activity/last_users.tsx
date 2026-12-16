@@ -94,7 +94,7 @@ const LastUsers = ({actor, channelId, location, postType, theme, usernames}: Las
             >
                 <FormattedText
                     id={'last_users_message.others'}
-                    defaultMessage={'{numOthers} others '}
+                    defaultMessage={'{numOthers, plural, one {# other} other {# others}} '}
                     values={{numOthers}}
                 />
             </Text>

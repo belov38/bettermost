@@ -699,7 +699,7 @@ const Signup = ({onCustomizeHeader}: SignupProps) => {
                     {enableCustomBrand && !brandImageError ? (
                         <img
                             className={classNames('signup-body-custom-branding-image')}
-                            alt='brand image'
+                            alt={intl.formatMessage({id: 'accessibility.image.brand', defaultMessage: 'brand image', description: 'Alternative text for the custom image on the login and signup pages.'})}
                             src={Client4.getBrandImageUrl('0')}
                             onError={handleBrandImageError}
                         />

@@ -11,6 +11,7 @@ import type {Props as SelectProps, IndicatorsContainerProps, ControlProps, Optio
 import 'components/widgets/inputs/input/input.scss';
 import './dropdown_input_hybrid.scss';
 import {formatAsString} from 'utils/i18n';
+import {getSelectMessages} from 'utils/select_messages';
 
 type OptionType = {
     label: string | JSX.Element;
@@ -229,6 +230,7 @@ const DropdownInputHybrid = <T extends OptionType = OptionType>(props: Props<T>)
                     }}
                 >
                     <ReactSelect<T, false>
+                        {...getSelectMessages(intl.formatMessage)}
                         id={`DropdownInput_${name}`}
                         placeholder={focused ? '' : formatAsString(intl.formatMessage, placeholder)}
                         components={{

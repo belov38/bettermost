@@ -10,6 +10,7 @@ import {NavLink, useRouteMatch} from 'react-router-dom';
 import {ClockOutlineIcon} from '@mattermost/compass-icons/components';
 
 import {fetchAgentSchedules} from 'actions/agent_harness';
+import {close as closeLhs} from 'actions/views/lhs';
 import {getAgentSchedulesSummary, isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
 import './agent_schedules_link.scss';
@@ -92,6 +93,7 @@ function AgentSchedulesLink() {
                     className='SidebarLink sidebar-item'
                     tabIndex={0}
                     isActive={isNavLinkActive}
+                    onClick={() => dispatch(closeLhs())}
                     aria-label={ariaLabel}
                     data-testid='agent-sidebar-schedules-link'
                 >

@@ -46,7 +46,7 @@ export default function DisplayNameStep({teamDisplayName, isValidTeamName, onDis
         <div>
             <form>
                 <img
-                    alt={'signup logo'}
+                    alt='Bettermost'
                     className='signup-team-logo'
                     src={logoImage}
                 />

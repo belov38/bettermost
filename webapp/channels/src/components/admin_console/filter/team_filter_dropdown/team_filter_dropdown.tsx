@@ -12,6 +12,8 @@ import type {ActionResult} from 'mattermost-redux/types/actions';
 
 import LoadingSpinner from 'components/widgets/loading/loading_spinner';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import type {FilterOption, FilterValues} from '../filter';
 
 import type {PropsFromRedux} from './index';
@@ -112,6 +114,7 @@ function TeamFilterDropdown(props: Props) {
                 {props.option.name}
             </div>
             <AsyncSelect
+                {...getSelectMessages(formatMessage)}
                 inputId='adminConsoleTeamFilterDropdown'
                 isMulti={true}
                 isClearable={true}

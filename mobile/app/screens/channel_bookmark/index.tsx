@@ -74,6 +74,7 @@ const ChannelBookmarkScreen = ({
 }: ChannelBookmarkScreenProps) => {
     const navigation = useNavigation();
     const {formatMessage} = useIntl();
+    const deleteBookmarkText = formatMessage({id: 'channel_bookmark.delete.confirm_title', defaultMessage: 'Delete bookmark'});
     const theme = useTheme();
     const serverUrl = useServerUrl();
     const styles = getStyleSheet(theme);
@@ -248,7 +249,7 @@ const ChannelBookmarkScreen = ({
     const onDelete = useCallback(async () => {
         if (bookmark) {
             Alert.alert(
-                formatMessage({id: 'channel_bookmark.delete.confirm_title', defaultMessage: 'Delete bookmark'}),
+                deleteBookmarkText,
                 formatMessage({id: 'channel_bookmark.delete.confirm', defaultMessage: 'You sure want to delete the bookmark {displayName}?'}, {
                     displayName: bookmark.display_name,
                 }),
@@ -263,7 +264,7 @@ const ChannelBookmarkScreen = ({
                 }],
             );
         }
-    }, [bookmark, formatMessage, handleDelete]);
+    }, [bookmark, deleteBookmarkText, formatMessage, handleDelete]);
 
     useEffect(() => {
         navigation.setOptions({
@@ -319,7 +320,7 @@ const ChannelBookmarkScreen = ({
                 <View style={styles.deleteContainer}>
                     <Button
                         size='m'
-                        text='Delete bookmark'
+                        text={deleteBookmarkText}
                         iconName='trash-can-outline'
                         emphasis='tertiary'
                         onPress={onDelete}

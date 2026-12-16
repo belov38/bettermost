@@ -4,6 +4,7 @@
 import React from 'react';
 import {type StyleProp, StyleSheet, Text, type TextStyle, View, type ViewStyle} from 'react-native';
 
+import {staticStyles} from '@constants/tooltip';
 import {useTheme} from '@context/theme';
 import {makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
@@ -24,12 +25,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         justifyContent: 'center',
     },
     view: {
+        ...staticStyles.tooltipContent,
         alignItems: 'center',
         backgroundColor: theme.centerChannelBg,
-        borderRadius: 8,
-        height: 136,
-        padding: 16,
-        width: 247,
+        minHeight: 136,
+        justifyContent: 'center',
+        width: '90%',
     },
     text: {
         ...typography('Heading', 200),
@@ -50,7 +51,10 @@ const TutorialSwipeLeft = ({containerStyle, message, style, textStyles}: Props) 
             style={[styles.container, containerStyle]}
             testID='tutorial_swipe_left'
         >
-            <View style={[styles.view, style]}>
+            <View
+                style={[styles.view, style]}
+                testID='tutorial_highlight.content'
+            >
                 <HandSwipeLeft fillColor={theme.centerChannelColor}/>
                 <Text style={[styles.text, textStyles]}>
                     {message}

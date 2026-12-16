@@ -66,6 +66,7 @@
                         max-height: 100%;
 
                         > div {
+                            min-width: 0;
                             max-height: 100%;
                             flex-grow: 1;
                         }
@@ -89,6 +90,7 @@
 
                                 > div {
                                     display: flex;
+                                    min-width: 0;
                                     flex-direction: column;
                                     flex-grow: 1;
                                 }
@@ -96,6 +98,20 @@
 
                             .section-min__title {
                                 padding-right: 15px;
+                            }
+
+                            .section-min__describe {
+                                overflow-wrap: anywhere;
+                                white-space: pre-line;
+                            }
+
+                            .extraContentBeforeSettingList button:not([aria-label]) {
+                                max-width: 100%;
+                                height: auto;
+                                min-height: 32px;
+                                overflow-wrap: anywhere;
+                                padding-block: 6px;
+                                white-space: normal;
                             }
 
                             .section-min {
@@ -142,21 +158,24 @@
                         .modal-header {
                             display: flex;
                             width: 100%;
+                            align-items: center;
+                            padding: 12px 56px;
                             background-color: var(--center-channel-bg);
 
                             .modal-title {
                                 width: 100%;
-                                max-width: 100%;
-                                padding: 0 40px;
+                                padding: 0;
+                                margin: 0;
                                 text-align: center;
 
-                                >span {
+                                > span {
                                     display: block;
-                                    overflow: hidden;
                                     font-family: Metropolis, sans-serif;
+                                    font-size: clamp(17px, 5vw, 22px);
                                     font-weight: 600;
-                                    text-overflow: ellipsis;
-                                    white-space: nowrap;
+                                    line-height: 1.2;
+                                    overflow-wrap: anywhere;
+                                    white-space: normal;
                                 }
                             }
                         }
@@ -204,7 +223,7 @@
                             .user-settings {
                                 overflow: auto;
                                 max-height: 100vh;
-                                padding: 20px 30px;
+                                padding: 20px min(5vw, 30px);
                             }
                         }
 

@@ -9,6 +9,8 @@ import {TestHelper} from 'utils/test_helper';
 
 import ChannelHeaderText from './channel_header_text';
 
+jest.unmock('react-intl');
+
 describe('ChannelHeaderText', () => {
     const defaultTeamId = TestHelper.getTeamMock().id;
 
@@ -22,6 +24,25 @@ describe('ChannelHeaderText', () => {
         );
 
         expect(screen.getByText('Test Header')).toBeInTheDocument();
+    });
+
+    test.each([
+        ['bettermost-agent', 'Bettermost Native AI Agent', 'Встроенный AI-агент Bettermost'],
+        ['bettermost-agent', 'My custom bot', 'My custom bot'],
+        ['other-bot', 'Bettermost Native AI Agent', 'Bettermost Native AI Agent'],
+    ])('localizes only the default description for %s (%s)', (username, description, expected) => {
+        const channel = TestHelper.getChannelMock({type: 'D'});
+        const user = TestHelper.getUserMock({username, is_bot: true, bot_description: description});
+        renderWithContext(
+            <ChannelHeaderText
+                channel={channel}
+                dmUser={user}
+            />,
+            {},
+            {locale: 'ru', intlMessages: {'agent_harness.bot.description': 'Встроенный AI-агент Bettermost'}},
+        );
+
+        expect(screen.getByText(expected)).toBeInTheDocument();
     });
 
     test('should render channel header of bot description for bot DM channels', () => {

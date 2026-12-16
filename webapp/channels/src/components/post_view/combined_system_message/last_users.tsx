@@ -159,7 +159,7 @@ export class LastUsers extends React.PureComponent<Props, State> {
         );
 
         const otherUsersMessage = formatMessage(
-            {id: 'last_users_message.others', defaultMessage: '{numOthers} others '},
+            {id: 'last_users_message.others', defaultMessage: '{numOthers} {numOthers, plural, one {other} other {others}} '},
             {numOthers: lastIndex},
         );
 

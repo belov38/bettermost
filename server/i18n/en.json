@@ -360,6 +360,21 @@
     "description": "API error returned when an AI agent harness endpoint is called while HarnessSettings.Enable is disabled."
   },
   {
+    "id": "api.agent_harness.runner_offline.app_error",
+    "translation": "The agent workspace is offline. Reconnect it and try again.",
+    "description": "Shown when a sign-in request cannot reach the agent runner because its workspace is disconnected."
+  },
+  {
+    "id": "api.agent_harness.secret_request.expired.app_error",
+    "translation": "This request has expired. Ask the agent to request the value again.",
+    "description": "Shown when a user tries to respond to an expired request for a one-time secret in an agent chat."
+  },
+  {
+    "id": "api.agent_harness.secret_request.too_large.app_error",
+    "translation": "The value is too large to send.",
+    "description": "Shown when the encrypted response to a request for a one-time secret exceeds the size limit."
+  },
+  {
     "id": "api.agent_harness.user_access_disabled.app_error",
     "translation": "AI Agents are not enabled for your account. Contact your system administrator.",
     "description": "API error returned when a user without AI Agents access attempts to use an AI agent harness endpoint."
@@ -14158,6 +14173,11 @@
     "description": "Warning logged/surfaced to system admins of a high-availability cluster; {{ .id }} is the ID of the cluster node whose configuration diverged."
   },
   {
+    "id": "ent.cluster.disconnected.error",
+    "translation": "The server is disconnected from the cluster.",
+    "description": "Returned when a cluster node cannot check whether another server has active WebSocket connections for a user."
+  },
+  {
     "id": "ent.cluster.json_encode.error",
     "translation": "Error occurred while marshalling JSON request",
     "description": "Log/error message for admins when a high-availability cluster message cannot be serialized to JSON; 'marshalling' means serializing."
@@ -17755,6 +17775,11 @@
     "description": "Validation error when an AI agent thread references a malformed provider instance ID."
   },
   {
+    "id": "model.agent_thread.is_valid.reasoning_effort.app_error",
+    "translation": "Invalid reasoning effort for this agent chat.",
+    "description": "Validation error when a chat specifies an unsupported level of reasoning effort."
+  },
+  {
     "id": "model.agent_thread.is_valid.root_post_id.app_error",
     "translation": "Invalid agent thread root post ID.",
     "description": "Validation error when an AI agent thread references a malformed root post ID."
@@ -18871,8 +18896,8 @@
   },
   {
     "id": "model.config.is_valid.harness.default_driver.app_error",
-    "translation": "Invalid default agent harness driver. Must be 'codex', 'claude', or 'opencode'.",
-    "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultDriver; 'codex', 'claude', and 'opencode' are literal driver identifiers and must not be translated."
+    "translation": "Invalid default agent driver. Choose 'codex', 'claude', 'opencode', 'antigravity', or 'acp'.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultDriver. The five quoted driver identifiers must not be translated."
   },
   {
     "id": "model.config.is_valid.harness.default_runtime_mode.app_error",
@@ -21046,7 +21071,7 @@
   },
   {
     "id": "model.user.is_valid.username.app_error",
-    "translation": "Username must begin with a letter, and contain between 3 to 22 lowercase characters made up of numbers, letters, and the symbols \".\", \"-\", and \"_\".",
+    "translation": "Usernames must be 3 to 22 characters long and begin with a letter. Use only lowercase letters, numbers, periods (.), hyphens (-), and underscores (_).",
     "description": "Error shown on signup or username change describing the username format rules; the quoted symbols are the literal allowed characters and should stay as-is."
   },
   {

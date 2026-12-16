@@ -17,6 +17,24 @@ const TEMPLATES: AgentSecretTemplate[] = [
 ];
 
 describe('SecretTemplatesForm', () => {
+    it('should show Russian labels and pluralize the number of missing credentials', () => {
+        const {getByLabelText, getByTestId, getByText} = renderWithIntlAndTheme(
+            <SecretTemplatesForm
+                templates={TEMPLATES}
+                secretKeys={['TOOL_PIN']}
+                disabled={false}
+                onSave={jest.fn()}
+                onRemove={jest.fn()}
+            />,
+            {locale: 'ru'},
+        );
+
+        expect(getByText('Интеграции')).toBeTruthy();
+        expect(getByTestId('agent_environment.secret_templates.hint')).toHaveTextContent(/Не заполнены 2 обязательных поля/);
+        expect(getByTestId('agent_environment.secret_templates.TOOL_PIN.input').props.placeholder).toBe('Новое значение');
+        expect(getByLabelText('Удалить «PIN»')).toBeTruthy();
+    });
+
     it('should show saved and missing credentials and mask sensitive inputs', () => {
         const {getByTestId, getByText} = renderWithIntlAndTheme(
             <SecretTemplatesForm

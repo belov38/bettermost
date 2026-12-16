@@ -2,11 +2,13 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import {createIntl} from 'react-intl';
 
 import PluginState from 'mattermost-redux/constants/plugins';
 
 import {PluginManagement} from 'components/admin_console/plugin_management/plugin_management';
 
+import ru from 'i18n/ru.json';
 import {defaultIntl} from 'tests/helpers/intl-test-helper';
 import {act, createEvent, fireEvent, renderWithContext, screen, userEvent, waitFor, within} from 'tests/react_testing_utils';
 
@@ -104,6 +106,29 @@ describe('components/PluginManagement', () => {
             disablePlugin: jest.fn(),
         },
     };
+
+    test.each([
+        {update: false, confirmation: 'Плагин установлен из'},
+        {update: true, confirmation: 'Плагин обновлён из'},
+    ])('localizes a successful URL install (update: $update)', async ({update, confirmation}) => {
+        const ref = React.createRef<PluginManagement>();
+        const url = 'https://example.com/plugin.tar.gz';
+        renderWithContext(
+            <PluginManagement
+                {...defaultProps}
+                ref={ref}
+                intl={createIntl({locale: 'ru', messages: ru})}
+                actions={{
+                    ...defaultProps.actions,
+                    installPluginFromUrl: jest.fn().mockResolvedValue({}),
+                }}
+            />,
+        );
+
+        act(() => ref.current!.setState({pluginDownloadUrl: url, overwritingInstall: update}));
+        await act(async () => ref.current!.installFromUrl(update));
+        expect(screen.getByText(`${confirmation} ${url}`)).toBeVisible();
+    });
 
     const makeConflictProps = (versionDirection: string, existingVersion = '1.0.0', uploadedVersion = '2.0.0'): Record<string, string> => ({
         plugin_id: 'com.mattermost.test-plugin',

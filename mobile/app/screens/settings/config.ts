@@ -70,7 +70,7 @@ const messages = defineMessages({
         id: 'notification_settings.calls',
     },
     email: {
-        defaultMessage: 'Email',
+        defaultMessage: 'Email Notifications',
         id: 'notification_settings.email',
     },
     automatic_replies: {

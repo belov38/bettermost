@@ -91,10 +91,6 @@
     "defaultMessage": "All your team communication in one place, instantly searchable and accessible anywhere.",
     "description": "Tagline shown under the Team Edition name in the About Mattermost dialog."
   },
-  "about.teamEditiont0": {
-    "defaultMessage": "Team Edition",
-    "description": "Edition name displayed in the About Mattermost dialog for the free Team Edition."
-  },
   "about.teamEditiont1": {
     "defaultMessage": "Enterprise Edition",
     "description": "Edition name displayed in the About Mattermost dialog for licensed Enterprise Edition servers."
@@ -195,9 +191,29 @@
     "defaultMessage": "Emoji icon",
     "description": "Screen-reader label for the smiley-face emoji icon shown on emoji picker, add-reaction and custom status buttons."
   },
+  "accessibility.image.brand": {
+    "defaultMessage": "brand image",
+    "description": "Alternative text for the custom image on the login and signup pages."
+  },
+  "accessibility.image.codeTheme": {
+    "defaultMessage": "Code theme preview",
+    "description": "Preview of the selected theme for code snippets."
+  },
+  "accessibility.image.mfaCode": {
+    "defaultMessage": "QR code for your authenticator app",
+    "description": "The user scans the code to set up two-factor authentication."
+  },
+  "accessibility.image.modalIcon": {
+    "defaultMessage": "modal title icon",
+    "description": "Heading icon of an integration dialog."
+  },
   "accessibility.mobile_menu": {
     "defaultMessage": "Mobile menu",
     "description": "Screen-reader label for the slide-out main menu panel shown on mobile and narrow screens."
+  },
+  "accessibility.scrollableContent": {
+    "defaultMessage": "Scrollable content",
+    "description": "Accessible name for the scrollable content region of a panel."
   },
   "accessibility.sections.centerContent": {
     "defaultMessage": "message list main region",
@@ -1087,38 +1103,6 @@
     "defaultMessage": "Contact sales to use",
     "description": "Button on the AD/LDAP upsell banner shown when a trial was already used; opens the contact-sales page."
   },
-  "admin.aiAgents.jsonArrayError": {
-    "defaultMessage": "Enter a JSON array.",
-    "description": "Validation error under System Console > AI Agents > Workspace Secret Templates when the value is valid JSON but not an array."
-  },
-  "admin.aiAgents.jsonObjectError": {
-    "defaultMessage": "Enter a JSON object.",
-    "description": "Validation error under System Console > AI Agents > Shared Workspace Environment when the value is valid JSON but not an object."
-  },
-  "admin.aiAgents.secretTemplatesDesc": {
-    "defaultMessage": "Secrets every user is asked to fill in for their managed (Docker or Kubernetes) agent workspace, as a JSON array. Each entry needs \"Key\" and \"Label\", and may set \"Group\", \"Description\", \"Placeholder\", \"Sensitive\" and \"Required\". Values stay in each user’s own workspace secrets and are never shown to administrators. Agents see the list, without values, in the BETTERMOST_SECRET_TEMPLATES environment variable.",
-    "description": "Help text for the Workspace Secret Templates JSON setting in System Console > AI Agents. Keep the JSON field names (Key, Label, Group, Description, Placeholder, Sensitive, Required) and BETTERMOST_SECRET_TEMPLATES untranslated."
-  },
-  "admin.aiAgents.secretTemplatesPlaceholder": {
-    "defaultMessage": "['{\"Group\": \"Server A\", \"Key\": \"TOOL_SERVER_A_USER\", \"Label\": \"Login\", \"Required\": true}']",
-    "description": "Example JSON shown as the placeholder of the Workspace Secret Templates setting. Do not translate; the quotes keep the braces literal."
-  },
-  "admin.aiAgents.secretTemplatesTitle": {
-    "defaultMessage": "Workspace Secret Templates (JSON):",
-    "description": "Label of the System Console > AI Agents setting where admins define, as JSON, the workspace secrets every user should fill in."
-  },
-  "admin.aiAgents.sharedEnvDesc": {
-    "defaultMessage": "Non-secret environment variables added to every managed (Docker or Kubernetes) agent workspace, as a JSON object that maps each variable name to its value. Users cannot override these keys with their own secrets. Keys use uppercase letters, digits and underscores; runner-owned names such as PATH, HOME, proxies and BETTERMOST_* are rejected. Running workspaces pick up changes when they wake from suspend or are recreated. External runners are not affected.",
-    "description": "Help text for the Shared Workspace Environment JSON setting in System Console > AI Agents. Keep PATH, HOME and BETTERMOST_* untranslated."
-  },
-  "admin.aiAgents.sharedEnvPlaceholder": {
-    "defaultMessage": "'{\"TOOL_SERVER_URL\": \"https://tools.internal\"}'",
-    "description": "Example JSON shown as the placeholder of the Shared Workspace Environment setting. Do not translate; the quotes keep the braces literal."
-  },
-  "admin.aiAgents.sharedEnvTitle": {
-    "defaultMessage": "Shared Workspace Environment (JSON):",
-    "description": "Label of the System Console > AI Agents setting where admins define, as JSON, non-secret environment variables added to every agent workspace."
-  },
   "admin_settings.save_unsaved_changes": {
     "defaultMessage": "Please save unsaved changes first",
     "description": "Error shown to system admins when they click an action/test button in the System Console while the settings form still has unsaved changes."
@@ -1143,6 +1127,10 @@
     "defaultMessage": "Common Expression Language (CEL)",
     "description": "Title of the help modal explaining Common Expression Language; CEL is a technology name and should stay as-is."
   },
+  "admin.access_control.cel.editor": {
+    "defaultMessage": "CEL Expression Editor",
+    "description": "Accessible name of the access policy editor"
+  },
   "admin.access_control.cel.editor_aria_label": {
     "defaultMessage": "CEL expression editor",
     "description": "Accessible name read by screen readers for the code editor where admins type a CEL access rule expression (advanced mode of the access policy editors in the System Console)."
@@ -1166,6 +1154,10 @@
   "admin.access_control.cel.type_expression": {
     "defaultMessage": "Type an expression...",
     "description": "Status bar prompt in the CEL expression editor when the editor is empty."
+  },
+  "admin.access_control.cel.valid": {
+    "defaultMessage": "Valid",
+    "description": "The access policy expression is valid"
   },
   "admin.access_control.cel.validating": {
     "defaultMessage": "Validating...",
@@ -2035,6 +2027,14 @@
     "defaultMessage": "Search operators...",
     "description": "Placeholder of the search input inside the operator picker menu of the access-rule editor."
   },
+  "admin.access_control.table_editor.selector.filter_or_create": {
+    "defaultMessage": "Search or create value...",
+    "description": "Search field in an access rule where a new attribute value can also be added."
+  },
+  "admin.access_control.table_editor.selector.filter_values": {
+    "defaultMessage": "Search values...",
+    "description": "Search field for existing attribute values in an access rule."
+  },
   "admin.access_control.table_editor.selector.native_attributes": {
     "defaultMessage": "Built-in attributes",
     "description": "Section heading inside the attribute picker menu of the access-rule editor, above built-in user attributes such as email."
@@ -2114,6 +2114,10 @@
   "admin.access_control.testResults": {
     "defaultMessage": "Access Rule Test Results",
     "description": "Title of the modal showing results after testing an attribute-based access rule against real users in the System Console."
+  },
+  "admin.access_control.user_sync.no_users": {
+    "defaultMessage": "No users found",
+    "description": "Accessible name of the empty user synchronization list"
   },
   "admin.accesscontrol.enableAuditLogging.desc": {
     "defaultMessage": "When enabled, membership policy decisions are written to the server audit log. Requires server audit logging to be active.",
@@ -2199,6 +2203,122 @@
     "defaultMessage": "Performance Monitoring",
     "description": "Page name for Environment > Performance Monitoring in the System Console sidebar."
   },
+  "admin.ai_agents.user_access.banner.mode_all": {
+    "defaultMessage": "Active server policy: all active users can use AI Agents unless explicitly disabled below. Changes to individual users apply immediately.",
+    "description": "System Console, AI Agents. Policy banner when active users have access by default. Individual exceptions apply immediately."
+  },
+  "admin.ai_agents.user_access.banner.mode_allowlist": {
+    "defaultMessage": "Active server policy: allowlist mode. Only users explicitly set to Enabled below can use AI Agents. Changes to individual users apply immediately.",
+    "description": "System Console, AI Agents. Policy banner when only users explicitly granted access can use agents."
+  },
+  "admin.ai_agents.user_access.banner.server_disabled": {
+    "defaultMessage": "AI Agents are disabled on this server. You can set up access now. Changes take effect when you enable AI Agents and save the settings above.",
+    "description": "System Console, AI Agents. Policy banner when admins can prepare exceptions before enabling the feature on the server."
+  },
+  "admin.ai_agents.user_access.empty": {
+    "defaultMessage": "No matching users found.",
+    "description": "System Console, AI Agents. Empty results in the per-user agent access list."
+  },
+  "admin.ai_agents.user_access.filter.all": {
+    "defaultMessage": "All",
+    "description": "System Console, AI Agents. Filter tab showing all users regardless of individual overrides."
+  },
+  "admin.ai_agents.user_access.filter.disabled": {
+    "defaultMessage": "Explicitly disabled",
+    "description": "System Console, AI Agents. Filter tab showing users individually denied access, excluding inherited decisions."
+  },
+  "admin.ai_agents.user_access.filter.enabled": {
+    "defaultMessage": "Explicitly enabled",
+    "description": "System Console, AI Agents. Filter tab showing users individually granted access, excluding inherited decisions."
+  },
+  "admin.ai_agents.user_access.load_error": {
+    "defaultMessage": "Unable to load users.",
+    "description": "System Console, AI Agents. Error shown if fetching the user access list fails."
+  },
+  "admin.ai_agents.user_access.load_more": {
+    "defaultMessage": "Load more users",
+    "description": "System Console, AI Agents. Button to fetch another page of users in the access list."
+  },
+  "admin.ai_agents.user_access.loading": {
+    "defaultMessage": "Loading users...",
+    "description": "System Console, AI Agents. Initial loading state of the user access list."
+  },
+  "admin.ai_agents.user_access.loading_more": {
+    "defaultMessage": "Loading...",
+    "description": "System Console, AI Agents. Busy state of the button that fetches another page of users."
+  },
+  "admin.ai_agents.user_access.option.disabled": {
+    "defaultMessage": "Disabled",
+    "description": "System Console, AI Agents. User access selector option overriding the server policy to deny access."
+  },
+  "admin.ai_agents.user_access.option.enabled": {
+    "defaultMessage": "Enabled",
+    "description": "System Console, AI Agents. User access selector option overriding the server policy to allow access."
+  },
+  "admin.ai_agents.user_access.option.inherit_disabled": {
+    "defaultMessage": "Server default (Disabled)",
+    "description": "System Console, AI Agents. User access selector option inheriting the server policy that denies access by default."
+  },
+  "admin.ai_agents.user_access.option.inherit_enabled": {
+    "defaultMessage": "Server default (Enabled)",
+    "description": "System Console, AI Agents. User access selector option inheriting the server policy that grants access by default."
+  },
+  "admin.ai_agents.user_access.save_error": {
+    "defaultMessage": "Unable to update AI Agents access for this user.",
+    "description": "System Console, AI Agents. Error shown when changing one user’s access in the list fails."
+  },
+  "admin.ai_agents.user_access.search_aria": {
+    "defaultMessage": "Search users",
+    "description": "System Console, AI Agents. Accessible name of the user search field in the agent access list."
+  },
+  "admin.ai_agents.user_access.search_placeholder": {
+    "defaultMessage": "Username, name, or email",
+    "description": "System Console, AI Agents. Placeholder listing the user properties matched by the access list search."
+  },
+  "admin.ai_agents.user_access.select_aria": {
+    "defaultMessage": "AI Agents access for {username}",
+    "description": "System Console, AI Agents. Accessible name of the per-user access selector. {username} is the login name of the affected user."
+  },
+  "admin.ai_agents.user_access.status.disabled": {
+    "defaultMessage": "Disabled",
+    "description": "System Console, AI Agents. Badge showing that a user cannot currently use agents."
+  },
+  "admin.ai_agents.user_access.status.enabled": {
+    "defaultMessage": "Enabled",
+    "description": "System Console, AI Agents. Badge showing that a user can currently use agents."
+  },
+  "admin.aiAgents.accessMode.all": {
+    "defaultMessage": "All users by default",
+    "description": "System Console, AI Agents. Access policy option allowing active users except those explicitly denied."
+  },
+  "admin.aiAgents.accessMode.allowlist": {
+    "defaultMessage": "Selected users only",
+    "description": "System Console, AI Agents. Access policy option allowing only individually selected users."
+  },
+  "admin.aiAgents.accessModeDesc": {
+    "defaultMessage": "Choose whether AI Agents are enabled for all active users by default (with optional per-user exclusions) or restricted to explicitly allowed users only.",
+    "description": "System Console, AI Agents. Help text for the default policy for access to agents."
+  },
+  "admin.aiAgents.accessModeTitle": {
+    "defaultMessage": "User Access Policy:",
+    "description": "System Console, AI Agents. Label for the default policy for access to agents."
+  },
+  "admin.aiAgents.antigravityCliChannel.latest": {
+    "defaultMessage": "Latest from Google",
+    "description": "System Console, AI Agents. Release channel option following the latest Google release."
+  },
+  "admin.aiAgents.antigravityCliChannel.pinned": {
+    "defaultMessage": "Pinned (tested with this release)",
+    "description": "System Console, AI Agents. Release channel option using the version tested with this Bettermost release."
+  },
+  "admin.aiAgents.antigravityCliChannelDesc": {
+    "defaultMessage": "Pinned uses the Antigravity CLI version tested with this release. Latest follows the newest version published by Google. Requires a server restart to take effect; existing workspaces pick up the new channel when their runner container or pod is recreated.",
+    "description": "System Console, AI Agents. Help text for the release channel used by Antigravity CLI in agent workspaces."
+  },
+  "admin.aiAgents.antigravityCliChannelTitle": {
+    "defaultMessage": "Antigravity CLI Update Channel:",
+    "description": "System Console, AI Agents. Label for the release channel used by Antigravity CLI in agent workspaces."
+  },
   "admin.aiAgents.autoUpdateProvidersDesc": {
     "defaultMessage": "When true, runners periodically check for new provider CLI releases and automatically install updates after a 24-hour soak period while no turns are active. Applies to writable CLI installations (including Antigravity on the Latest channel). Requires a server restart to take effect; running workspaces are not disrupted and pick up the updated setting on their next wake from suspend (when the Docker container is recreated or the Kubernetes StatefulSet pod template is reconciled).",
     "description": "Help text for the HarnessSettings.AutoUpdateProviders toggle under System Console > AI Agents."
@@ -2207,6 +2327,26 @@
     "defaultMessage": "Automatic Provider CLI Updates:",
     "description": "Setting label for the HarnessSettings.AutoUpdateProviders toggle under System Console > AI Agents."
   },
+  "admin.aiAgents.configuration": {
+    "defaultMessage": "Configuration & Access",
+    "description": "System Console, AI Agents. Navigation link to the configuration and permissions page."
+  },
+  "admin.aiAgents.defaultDriverDesc": {
+    "defaultMessage": "Default coding agent driver assigned to new threads when a user has not selected a specific provider.",
+    "description": "System Console, AI Agents. Help text for the driver assigned to new agent chats when no provider is selected."
+  },
+  "admin.aiAgents.defaultDriverTitle": {
+    "defaultMessage": "Default Agent Driver:",
+    "description": "System Console, AI Agents. Label for the driver assigned to new agent chats when no provider is selected."
+  },
+  "admin.aiAgents.defaultRuntimeModeDesc": {
+    "defaultMessage": "Default execution approval mode for agent runs.",
+    "description": "System Console, AI Agents. Help text for the default permission level for running agent tasks."
+  },
+  "admin.aiAgents.defaultRuntimeModeTitle": {
+    "defaultMessage": "Default Runtime Permission Mode:",
+    "description": "System Console, AI Agents. Label for the default permission level for running agent tasks."
+  },
   "admin.aiAgents.driver.acp": {
     "defaultMessage": "ACP",
     "description": "Dropdown option label for the Agent Client Protocol (ACP) Registry agent driver under System Console > AI Agents > Default Driver."
@@ -2214,6 +2354,114 @@
   "admin.aiAgents.driver.antigravity": {
     "defaultMessage": "Antigravity",
     "description": "Dropdown option label for the Google Antigravity agent driver under System Console > AI Agents > Default Driver."
+  },
+  "admin.aiAgents.driver.claude": {
+    "defaultMessage": "Claude",
+    "description": "System Console, AI Agents. Name of an agent driver in the default driver dropdown. Keep this product name unchanged."
+  },
+  "admin.aiAgents.driver.codex": {
+    "defaultMessage": "Codex",
+    "description": "System Console, AI Agents. Name of an agent driver in the default driver dropdown. Keep this product name unchanged."
+  },
+  "admin.aiAgents.driver.opencode": {
+    "defaultMessage": "OpenCode",
+    "description": "System Console, AI Agents. Name of an agent driver in the default driver dropdown. Keep this product name unchanged."
+  },
+  "admin.aiAgents.enableChannelMentionsDesc": {
+    "defaultMessage": "When true, enabled users can invoke the AI Agent by mentioning it in public, private, and group channels.",
+    "description": "System Console, AI Agents. Help text for the use of @mentions to invoke agents in shared conversations."
+  },
+  "admin.aiAgents.enableChannelMentionsTitle": {
+    "defaultMessage": "Allow @mentions in Shared Channels:",
+    "description": "System Console, AI Agents. Label for the use of @mentions to invoke agents in shared conversations."
+  },
+  "admin.aiAgents.enableDesc": {
+    "defaultMessage": "When true, Bettermost native AI Agents are enabled on this server. Takes effect immediately without restarting.",
+    "description": "System Console, AI Agents. Help text for the server-wide switch for the built-in agents."
+  },
+  "admin.aiAgents.enableTitle": {
+    "defaultMessage": "Enable AI Agents:",
+    "description": "System Console, AI Agents. Label for the server-wide switch for the built-in agents."
+  },
+  "admin.aiAgents.idleSuspendDesc": {
+    "defaultMessage": "Number of idle minutes before a user agent workspace container is automatically suspended.",
+    "description": "System Console, AI Agents. Help text for the minutes of inactivity before a workspace is suspended."
+  },
+  "admin.aiAgents.idleSuspendMinError": {
+    "defaultMessage": "Idle suspend timeout must be at least 1 minute.",
+    "description": "System Console, AI Agents. Lower bound validation error for the minutes of inactivity before a workspace is suspended."
+  },
+  "admin.aiAgents.idleSuspendTitle": {
+    "defaultMessage": "Idle Environment Suspend Timeout (minutes):",
+    "description": "System Console, AI Agents. Label for the minutes of inactivity before a workspace is suspended."
+  },
+  "admin.aiAgents.jsonArrayError": {
+    "defaultMessage": "Enter a JSON array.",
+    "description": "Validation error under System Console > AI Agents > Workspace Secret Templates when the value is valid JSON but not an array."
+  },
+  "admin.aiAgents.jsonObjectError": {
+    "defaultMessage": "Enter a JSON object.",
+    "description": "Validation error under System Console > AI Agents > Shared Workspace Environment when the value is valid JSON but not an object."
+  },
+  "admin.aiAgents.maxActiveRunsDesc": {
+    "defaultMessage": "Maximum number of concurrent agent runs a single user can have in progress.",
+    "description": "System Console, AI Agents. Help text for the number of agent tasks a user can run at once."
+  },
+  "admin.aiAgents.maxActiveRunsMinError": {
+    "defaultMessage": "Max Active Runs Per User must be at least 1.",
+    "description": "System Console, AI Agents. Lower bound validation error for the number of agent tasks a user can run at once."
+  },
+  "admin.aiAgents.maxActiveRunsTitle": {
+    "defaultMessage": "Max Active Runs Per User:",
+    "description": "System Console, AI Agents. Label for the number of agent tasks a user can run at once."
+  },
+  "admin.aiAgents.runtimeMode.approvalRequired": {
+    "defaultMessage": "Approval required",
+    "description": "System Console, AI Agents. Permission option that requires approval."
+  },
+  "admin.aiAgents.runtimeMode.auto": {
+    "defaultMessage": "Auto",
+    "description": "System Console, AI Agents. Permission option allowing the agent to decide when to ask for confirmation."
+  },
+  "admin.aiAgents.runtimeMode.autoAcceptEdits": {
+    "defaultMessage": "Auto-accept edits",
+    "description": "System Console, AI Agents. Permission option allowing automatic acceptance of edits."
+  },
+  "admin.aiAgents.runtimeMode.fullAccess": {
+    "defaultMessage": "Full access",
+    "description": "System Console, AI Agents. Permission option giving the agent full access."
+  },
+  "admin.aiAgents.secretTemplatesDesc": {
+    "defaultMessage": "Secrets every user is asked to fill in for their managed (Docker or Kubernetes) agent workspace, as a JSON array. Each entry needs \"Key\" and \"Label\", and may set \"Group\", \"Description\", \"Placeholder\", \"Sensitive\" and \"Required\". Values stay in each user’s own workspace secrets and are never shown to administrators. Agents see the list, without values, in the BETTERMOST_SECRET_TEMPLATES environment variable.",
+    "description": "Help text for the Workspace Secret Templates JSON setting in System Console > AI Agents. Keep the JSON field names (Key, Label, Group, Description, Placeholder, Sensitive, Required) and BETTERMOST_SECRET_TEMPLATES untranslated."
+  },
+  "admin.aiAgents.secretTemplatesPlaceholder": {
+    "defaultMessage": "['{\"Group\": \"Server A\", \"Key\": \"TOOL_SERVER_A_USER\", \"Label\": \"Login\", \"Required\": true}']",
+    "description": "Example JSON shown as the placeholder of the Workspace Secret Templates setting. Do not translate; the quotes keep the braces literal."
+  },
+  "admin.aiAgents.secretTemplatesTitle": {
+    "defaultMessage": "Workspace Secret Templates (JSON):",
+    "description": "Label of the System Console > AI Agents setting where admins define, as JSON, the workspace secrets every user should fill in."
+  },
+  "admin.aiAgents.sharedEnvDesc": {
+    "defaultMessage": "Non-secret environment variables added to every managed (Docker or Kubernetes) agent workspace, as a JSON object that maps each variable name to its value. Users cannot override these keys with their own secrets. Keys use uppercase letters, digits and underscores; runner-owned names such as PATH, HOME, proxies and BETTERMOST_* are rejected. Running workspaces pick up changes when they wake from suspend or are recreated. External runners are not affected.",
+    "description": "Help text for the Shared Workspace Environment JSON setting in System Console > AI Agents. Keep PATH, HOME and BETTERMOST_* untranslated."
+  },
+  "admin.aiAgents.sharedEnvPlaceholder": {
+    "defaultMessage": "'{\"TOOL_SERVER_URL\": \"https://tools.internal\"}'",
+    "description": "Example JSON shown as the placeholder of the Shared Workspace Environment setting. Do not translate; the quotes keep the braces literal."
+  },
+  "admin.aiAgents.sharedEnvTitle": {
+    "defaultMessage": "Shared Workspace Environment (JSON):",
+    "description": "Label of the System Console > AI Agents setting where admins define, as JSON, non-secret environment variables added to every agent workspace."
+  },
+  "admin.aiAgents.title": {
+    "defaultMessage": "AI Agents",
+    "description": "System Console, AI Agents. Heading of the agent configuration page."
+  },
+  "admin.aiAgents.userAccessTitle": {
+    "defaultMessage": "Per-User Access:",
+    "description": "System Console, AI Agents. Label for the list of individual access exceptions."
   },
   "admin.announcement_banner_feature_discovery.copy": {
     "defaultMessage": "Create announcement banners to notify all members of important information.",
@@ -2286,10 +2534,6 @@
   "admin.authentication.email": {
     "defaultMessage": "Email",
     "description": "Page name for Authentication > Email in the System Console sidebar; refers to email-based login settings."
-  },
-  "admin.authentication.gitlab": {
-    "defaultMessage": "GitLab",
-    "description": "Page name for Authentication > GitLab in the System Console sidebar; GitLab is a product name."
   },
   "admin.authentication.guest_access": {
     "defaultMessage": "Guest Access",
@@ -3231,6 +3475,10 @@
     "defaultMessage": "{siteName} Channels",
     "description": "Page header of the System Console channel management page; {siteName} is the configured site name."
   },
+  "admin.channel_settings.save_access_error": {
+    "defaultMessage": "Failed to save channel access rules",
+    "description": "Fallback error in the System Console channel details editor."
+  },
   "admin.channel_settings.title": {
     "defaultMessage": "Channels",
     "description": "Title of the panel listing all channels on the System Console channel management page; plural noun."
@@ -3246,6 +3494,10 @@
   "admin.channels.filterBy.team.placeholder": {
     "defaultMessage": "Search and select teams",
     "description": "Placeholder of the multi-select team-search input in the admin console channels filter."
+  },
+  "admin.channelSettings.accessControl.defaultName": {
+    "defaultMessage": "Channel Rules for {channel}",
+    "description": "Suggested name when creating a new channel access policy. Existing names are preserved."
   },
   "admin.channelSettings.channelDetail.channel_organizations": {
     "defaultMessage": "Organizations",
@@ -3582,6 +3834,30 @@
   "admin.cluster.status_table.version": {
     "defaultMessage": "Version",
     "description": "Column header in the cluster status table showing each node's Mattermost version."
+  },
+  "admin.cluster.status.config_match": {
+    "defaultMessage": "Configurations match",
+    "description": "Accessible label for a cluster status indicator."
+  },
+  "admin.cluster.status.config_mismatch": {
+    "defaultMessage": "Configuration mismatch",
+    "description": "Accessible label for a cluster status indicator."
+  },
+  "admin.cluster.status.healthy": {
+    "defaultMessage": "Cluster available",
+    "description": "Accessible label for a cluster status indicator."
+  },
+  "admin.cluster.status.incomplete": {
+    "defaultMessage": "Cluster information incomplete",
+    "description": "Accessible label for a cluster status indicator."
+  },
+  "admin.cluster.status.version_match": {
+    "defaultMessage": "Versions match",
+    "description": "Accessible label for a cluster status indicator."
+  },
+  "admin.cluster.status.version_mismatch": {
+    "defaultMessage": "Version mismatch",
+    "description": "Accessible label for a cluster status indicator."
   },
   "admin.cluster.unknown": {
     "defaultMessage": "unknown",
@@ -4263,6 +4539,10 @@
     "defaultMessage": "E.g.: 25",
     "description": "Placeholder example value for the unique emoji reactions per post input."
   },
+  "admin.customProfileAttr.placeholder": {
+    "defaultMessage": "E.g.: \"fieldName\"",
+    "description": "Example name of an external profile attribute. Keep the field identifier literal."
+  },
   "admin.customProfileAttribDesc.ldap": {
     "defaultMessage": "(Optional) The attribute in the AD/LDAP server used to populate the {name} of users in Bettermost. When set, users cannot edit their {name}, since it is synchronized with the LDAP server. When left blank, users can set their {name} in <strong>Account Menu > Account Settings > Profile</strong>.",
     "description": "Help text for a user-attribute mapping field in AD/LDAP admin settings; {name} is the attribute's display name, <strong> wraps a UI navigation path."
@@ -4578,6 +4858,10 @@
   "admin.dataSpillage.additionalSettings.hideFlaggedPosts": {
     "defaultMessage": "Hide message from channel while it is being reviewed",
     "description": "Label of a true/false radio setting; when true, a quarantined message is hidden from its channel during review."
+  },
+  "admin.dataSpillage.additionalSettings.reason_placeholder": {
+    "defaultMessage": "Type and press Tab to add a reason",
+    "description": "Keyboard hint for adding a reason for message quarantine"
   },
   "admin.dataSpillage.additionalSettings.reasonsForFlagging": {
     "defaultMessage": "Reasons for quarantine",
@@ -5638,6 +5922,10 @@
   "admin.file_upload.chooseFile": {
     "defaultMessage": "Choose File",
     "description": "Button label in admin console file upload settings; opens the file picker."
+  },
+  "admin.file_upload.chooseFiles": {
+    "defaultMessage": "Choose Files",
+    "description": "Button to select multiple files to upload."
   },
   "admin.file_upload.noFile": {
     "defaultMessage": "No file uploaded",
@@ -8491,6 +8779,10 @@
     "defaultMessage": "On",
     "description": "State label beside the 'Enable IP Filtering' toggle switch in System Console > IP Filtering, shown while the switch is on. Adjective describing the switch's current state, not a command."
   },
+  "admin.ip_filtering.range_placeholder": {
+    "defaultMessage": "Enter IP Range",
+    "description": "Placeholder for an allowed network range in CIDR notation"
+  },
   "admin.ip_filtering.rule_name_placeholder": {
     "defaultMessage": "Enter a name for this rule",
     "description": "Placeholder of the rule name input in the add/edit IP filter modal."
@@ -8702,6 +8994,54 @@
   "admin.ldap_wizard.sections_header": {
     "defaultMessage": "Sections",
     "description": "Heading of the sidebar in the AD/LDAP settings wizard that lists the page's sections for quick navigation; compact space."
+  },
+  "admin.ldap_wizard.sections.connection.subtitle": {
+    "defaultMessage": "Connection and security level to your AD/LDAP server.",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.connection.title": {
+    "defaultMessage": "Connection Settings",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.filters.subtitle": {
+    "defaultMessage": "Tell Bettermost how to identify your users within LDAP",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.filters.title": {
+    "defaultMessage": "User Filters",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.groups.title": {
+    "defaultMessage": "Group Synchronization",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.history.short": {
+    "defaultMessage": "Sync History",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.history.subtitle": {
+    "defaultMessage": "See the table below for the status of each synchronization",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.history.title": {
+    "defaultMessage": "Synchronize users to the system",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.performance.short": {
+    "defaultMessage": "Sync Performance",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.performance.title": {
+    "defaultMessage": "Synchronization Performance",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.properties.short": {
+    "defaultMessage": "Account sync",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
+  },
+  "admin.ldap_wizard.sections.properties.title": {
+    "defaultMessage": "Synchronize user account properties",
+    "description": "Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar."
   },
   "admin.ldap.adminFilterEx": {
     "defaultMessage": "E.g.: \"(objectClass=user)\"",
@@ -8915,6 +9255,10 @@
     "defaultMessage": "ID Attribute: ",
     "description": "Field label on the AD/LDAP settings page for the unique user identifier attribute; trailing space is intentional."
   },
+  "admin.ldap.jobExtraInfo": {
+    "defaultMessage": "Scanned {ldapUsers, number} LDAP users and {ldapGroups, number} linked groups.",
+    "description": "LDAP synchronization summary showing the scanned user and linked group counts."
+  },
   "admin.ldap.jobExtraInfo.addedGroupMembers": {
     "defaultMessage": "Added {groupMemberAddCount, number} group members.",
     "description": "List item in the details of an AD/LDAP sync job in the jobs table; {groupMemberAddCount} is the number of group members added."
@@ -8934,6 +9278,10 @@
   "admin.ldap.jobExtraInfo.updatedUsers": {
     "defaultMessage": "Updated {updateCount, number} users.",
     "description": "List item in the details of an AD/LDAP sync job in the jobs table; {updateCount} is the number of user accounts updated."
+  },
+  "admin.ldap.jobExtraInfoTotal": {
+    "defaultMessage": "Scanned {ldapUsers, number} LDAP users and {ldapGroups, number} groups.",
+    "description": "LDAP synchronization summary for older jobs that counted all groups."
   },
   "admin.ldap.lastnameAttrDesc": {
     "defaultMessage": "(Optional) The attribute in the AD/LDAP server used to populate the last name of users in Bettermost.",
@@ -9283,6 +9631,14 @@
     "defaultMessage": "Failed to apply license",
     "description": "Fallback error shown in the upload-license modal when applying the license fails without a specific server message."
   },
+  "admin.license.close_terms": {
+    "defaultMessage": "Close",
+    "description": "Button that closes the Enterprise Edition license."
+  },
+  "admin.license.compare_plans": {
+    "defaultMessage": "Curious about upgrading? <link>Compare Plans</link>",
+    "description": "Link to plan comparison below the product upgrade card."
+  },
   "admin.license.confirm-license-removal.cancel": {
     "defaultMessage": "Cancel",
     "description": "Cancel button of the confirmation modal shown before removing the server's license."
@@ -9302,6 +9658,14 @@
   "admin.license.contactSales": {
     "defaultMessage": "Questions? Contact sales",
     "description": "Button on the right panel of the Edition and License page for Entry servers; opens the contact-sales page."
+  },
+  "admin.license.current_plan": {
+    "defaultMessage": "Current Plan",
+    "description": "Indicates the currently selected plan."
+  },
+  "admin.license.details_title": {
+    "defaultMessage": "License details",
+    "description": "Heading of the table listing license properties."
   },
   "admin.license.diff.banner.downgrade_advanced_to_enterprise.description": {
     "defaultMessage": "You will lose access to Bettermost Enterprise Advanced features, including Zero Trust security, sensitive information controls, and mobile security hardening.",
@@ -9559,6 +9923,10 @@
     "defaultMessage": "Purchase Enterprise Advanced",
     "description": "Title on the right panel of the Edition and License page while on a trial license; 'Enterprise Advanced' is a plan name."
   },
+  "admin.license.related_links": {
+    "defaultMessage": "See also <terms>Enterprise Edition Terms of Use</terms> and <privacy>Privacy Policy</privacy>",
+    "description": "Links below the license notice. The legal documents stay in their original language."
+  },
   "admin.license.removing": {
     "defaultMessage": "Removing License...",
     "description": "Text of the remove-license button on the Edition and License page while the license removal request is in progress."
@@ -9807,26 +10175,6 @@
     "defaultMessage": "When true, failed incoming webhook requests are logged with their payload at the \"DEBUG\" {boldedLogLevel}. Payloads can contain message text, so only enable this while troubleshooting.",
     "description": "Help text for the Enable Webhook Debugging setting, warning that it logs webhook payloads; {boldedLogLevel} is the bolded name of the log level setting, and \"DEBUG\" is a literal log level value."
   },
-  "admin.log.fileDescription": {
-    "defaultMessage": "Typically set to true in production. When true, logged events are written to the mattermost.log file in the directory specified in the File Log Directory field. The logs are rotated at 100 MB and archived to a file in the same directory, and given a name with a datestamp and serial number. For example, mattermost.2017-03-31.001. Changing this setting requires a server restart before taking effect.",
-    "description": "Admin console help text under the Output logs to file toggle; mattermost.log and the datestamped filename are literal examples."
-  },
-  "admin.log.fileJsonTitle": {
-    "defaultMessage": "Output file logs as JSON:",
-    "description": "Setting label (toggle) on the Logging admin page; controls whether file log output is JSON-formatted. Ends with a colon."
-  },
-  "admin.log.fileLevelDescription": {
-    "defaultMessage": "This setting determines the level of detail at which log events are written to the log file. ERROR: Outputs only error messages. INFO: Outputs error messages and information around startup and initialization. DEBUG: Prints high detail for developers working on debugging issues.",
-    "description": "Admin console help text under the File Log Level dropdown; ERROR, INFO, and DEBUG are literal log level values and must not be translated."
-  },
-  "admin.log.fileLevelTitle": {
-    "defaultMessage": "File Log Level:",
-    "description": "Setting label for a dropdown on the Logging admin page choosing the verbosity of file logs; ends with a colon."
-  },
-  "admin.log.fileTitle": {
-    "defaultMessage": "Output logs to file: ",
-    "description": "Setting label (toggle) on the Environment > Logging admin page; ends with a colon and trailing space."
-  },
   "admin.log.jsonDescription": {
     "defaultMessage": "When true, logged events are written in a machine readable JSON format. Otherwise they are printed as plain text. Changing this setting requires a server restart before taking effect.",
     "description": "Admin console help text under a JSON log output toggle on the Logging page."
@@ -9854,18 +10202,6 @@
   "admin.log.levelTitle": {
     "defaultMessage": "Console Log Level:",
     "description": "Setting label for a dropdown on the Logging admin page choosing the verbosity of console logs; ends with a colon."
-  },
-  "admin.log.locationDescription": {
-    "defaultMessage": "The location of the log files. If blank, they are stored in the ./logs directory. The path that you set must exist and Bettermost must have write permissions in it. Changing this setting requires a server restart before taking effect.",
-    "description": "Admin console help text under the File Log Directory field; ./logs is a literal default path."
-  },
-  "admin.log.locationPlaceholder": {
-    "defaultMessage": "Enter your file location",
-    "description": "Placeholder text inside the File Log Directory field prompting for a directory path."
-  },
-  "admin.log.locationTitle": {
-    "defaultMessage": "File Log Directory:",
-    "description": "Setting label for a text field on the Logging admin page; the directory where log files are written. Ends with a colon."
   },
   "admin.log.logLevel": {
     "defaultMessage": "Log Level",
@@ -10635,13 +10971,25 @@
     "defaultMessage": "Configure data persistence and cache management policies for mobile devices.",
     "description": "Subtitle text under the Mobile Ephemeral Mode section header on the Mobile Security admin page."
   },
+  "admin.mobileSecurity.sections.ephemeralMode.title": {
+    "defaultMessage": "Mobile Ephemeral Mode",
+    "description": "Section heading on the Mobile Security page in the System Console."
+  },
   "admin.mobileSecurity.sections.general.description": {
     "defaultMessage": "Configure device security features for the mobile app.",
     "description": "Subtitle text under the General section header on the Mobile Security admin page."
   },
+  "admin.mobileSecurity.sections.general.title": {
+    "defaultMessage": "General Mobile Security",
+    "description": "Section heading on the Mobile Security page in the System Console."
+  },
   "admin.mobileSecurity.sections.intune.description": {
     "defaultMessage": "Configure Microsoft Intune Mobile Application Management (MAM) for App Protection Policies.",
     "description": "Subtitle text under the Microsoft Intune section header on the Mobile Security admin page; MAM is a Microsoft acronym."
+  },
+  "admin.mobileSecurity.sections.intune.title": {
+    "defaultMessage": "Microsoft Intune",
+    "description": "Section heading on the Mobile Security page in the System Console."
   },
   "admin.mobileSecurity.sections.mobileQRLogin.description": {
     "defaultMessage": "Let users sign in to the mobile app by scanning a QR code shown in the web or desktop app.",
@@ -13047,6 +13395,10 @@
     "defaultMessage": "Disabled",
     "description": "State label on a plugin's toggle in System Console > Plugin Management when the plugin is not running."
   },
+  "admin.plugin.disabledByFeatureFlag": {
+    "defaultMessage": "Plugin disabled by feature flag",
+    "description": "Explanation in place of the plugin activation button."
+  },
   "admin.plugin.disabling": {
     "defaultMessage": "Disabling...",
     "description": "Transient in-progress label shown in place of the Disable button while a plugin is being disabled; ellipsis indicates ongoing action."
@@ -13054,6 +13406,14 @@
   "admin.plugin.disabling.toggle": {
     "defaultMessage": "Disabling",
     "description": "Transient state label on a plugin's toggle in System Console > Plugin Management while the plugin shuts down."
+  },
+  "admin.plugin.download.installed": {
+    "defaultMessage": "Successfully installed plugin from {url}",
+    "description": "Confirmation after installing a plugin from the supplied URL."
+  },
+  "admin.plugin.download.updated": {
+    "defaultMessage": "Successfully updated plugin from {url}",
+    "description": "Confirmation after updating a plugin from the supplied URL."
   },
   "admin.plugin.enable": {
     "defaultMessage": "Enable",
@@ -14535,6 +14895,10 @@
     "defaultMessage": "Saving Config...",
     "description": "In-progress label on the Save button across System Console pages while the configuration is being written."
   },
+  "admin.section_panel.untitled": {
+    "defaultMessage": "Settings",
+    "description": "Fallback heading for an unnamed System Console settings panel."
+  },
   "admin.secure_connection_detail.page_title": {
     "defaultMessage": "Connection Configuration",
     "description": "Page title of the detail/edit page for one secure connection in System Console > Connected Workspaces."
@@ -15515,6 +15879,10 @@
     "defaultMessage": "About",
     "description": "Category heading in the System Console left navigation sidebar, grouping license and edition pages; compact space."
   },
+  "admin.sidebar.aiAgents": {
+    "defaultMessage": "AI Agents",
+    "description": "Navigation section for AI agent administration in the System Console."
+  },
   "admin.sidebar.announcement": {
     "defaultMessage": "System-wide Notifications",
     "description": "Navigation item in the System Console sidebar; opens the announcement banner (system-wide notifications) settings page; compact space."
@@ -15638,10 +16006,6 @@
   "admin.sidebar.gif": {
     "defaultMessage": "GIF",
     "description": "Navigation item in the System Console sidebar; opens the GIF integration (Giphy) settings page; 'GIF' is an image format acronym; compact space."
-  },
-  "admin.sidebar.gitlab": {
-    "defaultMessage": "GitLab",
-    "description": "Navigation item in the System Console sidebar under Authentication; 'GitLab' is a product name, should not be translated; compact space."
   },
   "admin.sidebar.global_attributes": {
     "defaultMessage": "Attribute Management",
@@ -15827,6 +16191,10 @@
     "defaultMessage": "Team Statistics",
     "description": "Navigation item in the System Console sidebar under Reporting; opens the per-team statistics page; compact space."
   },
+  "admin.sidebar.toggle": {
+    "defaultMessage": "Menu",
+    "description": "Toggle the System Console navigation on narrow screens."
+  },
   "admin.sidebar.user_attributes": {
     "defaultMessage": "User Attributes",
     "description": "Navigation item in the System Console sidebar and title of the corresponding page for custom user profile attributes; compact space."
@@ -15942,6 +16310,10 @@
   "admin.site.localization.autoTranslationTimeoutDescription": {
     "defaultMessage": "Maximum time in milliseconds to wait for a translation response. Default is 5000ms (5 seconds).",
     "description": "Help text for the translation timeout setting on the System Console Localization page; ms means milliseconds."
+  },
+  "admin.site.localization.autoTranslationTimeoutError": {
+    "defaultMessage": "Timeout must be a positive number",
+    "description": "Validation error when the translation timeout is zero, negative or empty."
   },
   "admin.site.localization.autoTranslationTimeoutPlaceholder": {
     "defaultMessage": "e.g.: 5000",
@@ -16584,7 +16956,7 @@
     "description": "Headline on the feature discovery (upsell) page for delegated System Console access; mentions the required plan."
   },
   "admin.system_users_list.pagination": {
-    "defaultMessage": "Showing {firstPage} - {lastPage} of {totalItems} users",
+    "defaultMessage": "Showing {firstPage} - {lastPage} of {totalItems} {totalItems, plural, one {user} other {users}}",
     "description": "Pagination summary under the System Console users table; {firstPage} and {lastPage} are the first and last visible row numbers, {totalItems} is the total user count."
   },
   "admin.system_users_list.pagination.no_users": {
@@ -17142,6 +17514,10 @@
   "admin.team_settings.groupsPageTitle": {
     "defaultMessage": "{siteName} Teams",
     "description": "Page header of the admin console Teams management page; {siteName} is the configured site name (e.g. 'Mattermost')."
+  },
+  "admin.team_settings.save_access_error": {
+    "defaultMessage": "Failed to save team access rules",
+    "description": "Fallback error in the System Console team details editor."
   },
   "admin.team_settings.team_detail.access_control_policy_actions": {
     "defaultMessage": "Actions",
@@ -18003,6 +18379,46 @@
     "defaultMessage": "Add Team",
     "description": "Button on the Team Membership panel of the admin user configuration page; opens a team selector to add the user to teams."
   },
+  "admin.userManagement.userDetail.aiAgents.effectiveLabel": {
+    "defaultMessage": "Effective access:",
+    "description": "System Console, user detail page. Label before the badge showing whether the user can currently use agents."
+  },
+  "admin.userManagement.userDetail.aiAgents.loadError": {
+    "defaultMessage": "Unable to load AI Agents access settings for this user.",
+    "description": "System Console, user detail page. Error if the access card cannot load this user’s permissions."
+  },
+  "admin.userManagement.userDetail.aiAgents.modeAllNote": {
+    "defaultMessage": "Server policy: All users enabled by default. Manage global policy in <link>AI Agents settings</link>.",
+    "description": "System Console, user detail page. Default access policy note. The link leads to the server-wide agent configuration page."
+  },
+  "admin.userManagement.userDetail.aiAgents.modeAllowlistNote": {
+    "defaultMessage": "Server policy: Selected users only (allowlist). Manage global policy in <link>AI Agents settings</link>.",
+    "description": "System Console, user detail page. Allowlist policy note. The link leads to the server-wide agent configuration page."
+  },
+  "admin.userManagement.userDetail.aiAgents.saved": {
+    "defaultMessage": "Saved",
+    "description": "System Console, user detail page. Confirmation after saving an individual override."
+  },
+  "admin.userManagement.userDetail.aiAgents.saveError": {
+    "defaultMessage": "Unable to update AI Agents access for this user.",
+    "description": "System Console, user detail page. Error if the individual access override cannot be saved."
+  },
+  "admin.userManagement.userDetail.aiAgents.selectAria": {
+    "defaultMessage": "AI Agents access override",
+    "description": "System Console, user detail page. Accessible name of the dropdown for overriding the default agent access policy."
+  },
+  "admin.userManagement.userDetail.aiAgents.serverDisabledNote": {
+    "defaultMessage": "AI Agents are disabled on this server. Configure the global policy in <link>AI Agents settings</link>.",
+    "description": "System Console, user detail page. Notice that agents are disabled. The link leads to the server-wide configuration page."
+  },
+  "admin.userManagement.userDetail.aiAgentsSubtitle": {
+    "defaultMessage": "Control whether this user can access Bettermost AI Agents.",
+    "description": "Explanation below the heading of the AI agent access card on the System Console user detail page."
+  },
+  "admin.userManagement.userDetail.aiAgentsTitle": {
+    "defaultMessage": "AI Agents Access",
+    "description": "Heading of the AI agent access card on the System Console user detail page."
+  },
   "admin.userManagement.userDetail.arrayValueSeparator": {
     "defaultMessage": ", ",
     "description": "Separator string (comma and space) used to join multiple values of a multiselect custom profile attribute into one line; usually a punctuation-only string."
@@ -18263,6 +18679,10 @@
     "defaultMessage": "Messaging help",
     "description": "Accessibility (aria) label for the messaging help link near the message composer; opens formatting/messaging help."
   },
+  "advanced_text_editor.message_sent": {
+    "defaultMessage": "Message sent",
+    "description": "Screen reader announcement after sending a message."
+  },
   "advanced_text_editor.remote_user_hour": {
     "defaultMessage": "The time for {user} is {time}",
     "description": "Notice above the message box showing the DM recipient's local time during their night hours; {user} is their name, {time} their current local time."
@@ -18318,6 +18738,10 @@
   "agent_harness.answer.repeat_warning": {
     "defaultMessage": "The agent will receive the original request and files again. This can repeat actions in connected services, including sending messages or changing data.",
     "description": "Regenerating reruns a task and can repeat external actions"
+  },
+  "agent_harness.bot.description": {
+    "defaultMessage": "Bettermost Native AI Agent",
+    "description": "Default description of the built-in agent bot in direct messages and profile cards."
   },
   "agent_harness.center_view.agent_settings": {
     "defaultMessage": "Agent settings",
@@ -18691,6 +19115,14 @@
     "defaultMessage": "Reconnect your account in settings, then return to this task.",
     "description": "Recovery from a failed task in an agent conversation. Auth expired description."
   },
+  "agent_harness.error.auth_expired.details_description": {
+    "defaultMessage": "Your connection to the AI provider needs to be refreshed. Reconnect your provider account and try again.",
+    "description": "Explanation and recovery steps in a detailed agent error card"
+  },
+  "agent_harness.error.auth_expired.details_title": {
+    "defaultMessage": "AI provider sign-in expired",
+    "description": "Detailed agent error card heading"
+  },
   "agent_harness.error.auth_expired.title": {
     "defaultMessage": "Sign in to the AI service again",
     "description": "Recovery from a failed task in an agent conversation. Auth expired title."
@@ -18698,6 +19130,14 @@
   "agent_harness.error.available_after": {
     "defaultMessage": "Try again after {time}.",
     "description": "Recovery from a failed task in an agent conversation. Available after."
+  },
+  "agent_harness.error.available_around": {
+    "defaultMessage": "Available again around {time}.",
+    "description": "Local time when the agent can retry after a temporary limit"
+  },
+  "agent_harness.error.available_in_minutes": {
+    "defaultMessage": "Available again in about {minutes, plural, one {# minute} other {# minutes}}.",
+    "description": "How long until the agent can retry after a temporary limit"
   },
   "agent_harness.error.check_provider_plan": {
     "defaultMessage": "Check provider settings",
@@ -18711,6 +19151,14 @@
     "defaultMessage": "Check any actions already taken. You can then try again or choose another agent.",
     "description": "Recovery from a failed task in an agent conversation. Provider error description."
   },
+  "agent_harness.error.provider_error.details_description": {
+    "defaultMessage": "The AI provider returned an unexpected error. Try again, or switch to another model if the issue continues.",
+    "description": "Explanation and recovery steps in a detailed agent error card"
+  },
+  "agent_harness.error.provider_error.details_title": {
+    "defaultMessage": "Assistant couldn't finish this request",
+    "description": "Detailed agent error card heading"
+  },
   "agent_harness.error.provider_error.title": {
     "defaultMessage": "The agent could not finish the task",
     "description": "Recovery from a failed task in an agent conversation. Provider error title."
@@ -18719,6 +19167,14 @@
     "defaultMessage": "Check your connected account for details, or try again when the limit resets.",
     "description": "Recovery from a failed task in an agent conversation. Quota exceeded description."
   },
+  "agent_harness.error.quota_exceeded.details_description": {
+    "defaultMessage": "Your AI provider account has reached its current usage or quota limit. Wait for the quota window to reset or check your provider plan.",
+    "description": "Explanation and recovery steps in a detailed agent error card"
+  },
+  "agent_harness.error.quota_exceeded.details_title": {
+    "defaultMessage": "Usage limit reached",
+    "description": "Detailed agent error card heading"
+  },
   "agent_harness.error.quota_exceeded.title": {
     "defaultMessage": "Usage limit reached",
     "description": "Recovery from a failed task in an agent conversation. Quota exceeded title."
@@ -18726,6 +19182,14 @@
   "agent_harness.error.rate_limited.description": {
     "defaultMessage": "Wait a little before trying again.",
     "description": "Recovery from a failed task in an agent conversation. Rate limited description."
+  },
+  "agent_harness.error.rate_limited.details_description": {
+    "defaultMessage": "The AI provider is handling too many requests right now. Please try again in a moment.",
+    "description": "Explanation and recovery steps in a detailed agent error card"
+  },
+  "agent_harness.error.rate_limited.details_title": {
+    "defaultMessage": "Temporarily rate-limited",
+    "description": "Detailed agent error card heading"
   },
   "agent_harness.error.rate_limited.title": {
     "defaultMessage": "Too many requests",
@@ -18747,6 +19211,14 @@
     "defaultMessage": "Check the workspace status. If the problem continues, contact your administrator.",
     "description": "Recovery from a failed task in an agent conversation. Runner offline description."
   },
+  "agent_harness.error.runner_offline.details_description": {
+    "defaultMessage": "The background workspace running this assistant went offline or disconnected. Contact your workspace administrator if it does not recover shortly.",
+    "description": "Explanation and recovery steps in a detailed agent error card"
+  },
+  "agent_harness.error.runner_offline.details_title": {
+    "defaultMessage": "Assistant workspace is offline",
+    "description": "Detailed agent error card heading"
+  },
   "agent_harness.error.runner_offline.title": {
     "defaultMessage": "The agent is offline",
     "description": "Recovery from a failed task in an agent conversation. Runner offline title."
@@ -18758,6 +19230,14 @@
   "agent_harness.error.timeout.description": {
     "defaultMessage": "Check whether the agent completed any actions before trying again.",
     "description": "Recovery from a failed task in an agent conversation. Timeout description."
+  },
+  "agent_harness.error.timeout.details_description": {
+    "defaultMessage": "The assistant took too long to finish before the connection timed out. You can try running your request again.",
+    "description": "Explanation and recovery steps in a detailed agent error card"
+  },
+  "agent_harness.error.timeout.details_title": {
+    "defaultMessage": "Request timed out",
+    "description": "Detailed agent error card heading"
   },
   "agent_harness.error.timeout.title": {
     "defaultMessage": "The task took too long",
@@ -18814,6 +19294,138 @@
   "agent_harness.html_render.share_to_channel": {
     "defaultMessage": "Share to channel",
     "description": "Interactive document created by an agent. Share to channel."
+  },
+  "agent_harness.log.browsed": {
+    "defaultMessage": "Browsed {file}",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.checked_host": {
+    "defaultMessage": "Checked {host}",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.checked_web_page": {
+    "defaultMessage": "Checked web page",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.checking_host": {
+    "defaultMessage": "Checking {host}…",
+    "description": "An agent is consulting a website"
+  },
+  "agent_harness.log.completed_action": {
+    "defaultMessage": "Completed 1 action",
+    "description": "One agent action without a name"
+  },
+  "agent_harness.log.edited_count": {
+    "defaultMessage": "Updated {count, plural, one {# document} other {# documents}}",
+    "description": "Documents updated in an agent task"
+  },
+  "agent_harness.log.more": {
+    "defaultMessage": "{primary} · +{remaining} more",
+    "description": "The first three activity summaries and the number of additional categories"
+  },
+  "agent_harness.log.ran_command": {
+    "defaultMessage": "Ran {command}",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.ran_shell": {
+    "defaultMessage": "Ran shell command",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.read_file": {
+    "defaultMessage": "Read file",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.read_path": {
+    "defaultMessage": "Read {file}",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.reading_file": {
+    "defaultMessage": "Reading {file}…",
+    "description": "An agent is reading a named file"
+  },
+  "agent_harness.log.reading_files": {
+    "defaultMessage": "Reading files…",
+    "description": "An agent is reading files"
+  },
+  "agent_harness.log.reviewed_count": {
+    "defaultMessage": "Reviewed {count, plural, one {# file} other {# files}}",
+    "description": "Files reviewed in an agent task"
+  },
+  "agent_harness.log.reviewed_file": {
+    "defaultMessage": "Reviewed {file}",
+    "description": "Activity summary for one named file"
+  },
+  "agent_harness.log.running_task": {
+    "defaultMessage": "Running a workspace task…",
+    "description": "An agent is running a command in the workspace"
+  },
+  "agent_harness.log.search_count": {
+    "defaultMessage": "Searched workspace ({count, plural, one {# search} other {# searches}})",
+    "description": "Searches inside the agent workspace"
+  },
+  "agent_harness.log.searched_query": {
+    "defaultMessage": "Searched \"{query}\"",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.searched_web": {
+    "defaultMessage": "Searched the web",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.searched_web_query": {
+    "defaultMessage": "Searched web for \"{query}\"",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.searched_workspace": {
+    "defaultMessage": "Searched workspace",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.searching_web": {
+    "defaultMessage": "Searching the web…",
+    "description": "An agent is searching the web"
+  },
+  "agent_harness.log.searching_web_query": {
+    "defaultMessage": "Searching the web for \"{query}\"…",
+    "description": "Live web search with its original query"
+  },
+  "agent_harness.log.searching_workspace": {
+    "defaultMessage": "Searching workspace…",
+    "description": "An agent is searching the workspace"
+  },
+  "agent_harness.log.searching_workspace_query": {
+    "defaultMessage": "Searching workspace for \"{query}\"…",
+    "description": "Live workspace search with its original query"
+  },
+  "agent_harness.log.task_count": {
+    "defaultMessage": "Ran {count, plural, one {# workspace task} other {# workspace tasks}}",
+    "description": "Commands run by an agent in the workspace"
+  },
+  "agent_harness.log.tool_count": {
+    "defaultMessage": "Used {count, plural, one {# tool} other {# tools}}",
+    "description": "Tools used in an agent task"
+  },
+  "agent_harness.log.updated_file": {
+    "defaultMessage": "Updated {file}",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.updated_files": {
+    "defaultMessage": "Updated files",
+    "description": "Completed action in an agent activity log"
+  },
+  "agent_harness.log.updating_documents": {
+    "defaultMessage": "Updating documents…",
+    "description": "An agent is editing documents"
+  },
+  "agent_harness.log.updating_file": {
+    "defaultMessage": "Updating {file}…",
+    "description": "An agent is changing a named file"
+  },
+  "agent_harness.log.web_count": {
+    "defaultMessage": "Searched the web ({count, plural, one {# query} other {# queries}})",
+    "description": "Web searches in an agent task"
+  },
+  "agent_harness.log.working": {
+    "defaultMessage": "Working…",
+    "description": "Agent progress when the action has no name"
   },
   "agent_harness.modal.action_error": {
     "defaultMessage": "Operation failed. Please try again.",
@@ -19723,6 +20335,154 @@
     "defaultMessage": "Deny",
     "description": "Prompt for an agent action that needs permission or an answer. Deny."
   },
+  "agent_harness.request.detail.add": {
+    "defaultMessage": "Add",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.allow": {
+    "defaultMessage": "Allow",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.command": {
+    "defaultMessage": "Command",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.completed": {
+    "defaultMessage": "Completed step",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.create": {
+    "defaultMessage": "Create",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.delete": {
+    "defaultMessage": "Delete",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.deny": {
+    "defaultMessage": "Deny",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.edit": {
+    "defaultMessage": "Edit",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.enabled": {
+    "defaultMessage": "Enabled",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.execute": {
+    "defaultMessage": "Execute",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.file_change": {
+    "defaultMessage": "File changes",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.file_path": {
+    "defaultMessage": "File: {path}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.file_system": {
+    "defaultMessage": "File system",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.filesystem": {
+    "defaultMessage": "Filesystem",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.folder": {
+    "defaultMessage": "Folder: {path}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.minimal": {
+    "defaultMessage": "Minimal system paths",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.move": {
+    "defaultMessage": "Move",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.move_action": {
+    "defaultMessage": "{action} (move): {path}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.move_file": {
+    "defaultMessage": "Move: {path}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.network": {
+    "defaultMessage": "Network",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.path": {
+    "defaultMessage": "Path: {path}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.pattern": {
+    "defaultMessage": "Glob {pattern}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.permission": {
+    "defaultMessage": "Permission: {permission}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.permission_request": {
+    "defaultMessage": "Permission request",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.permissions": {
+    "defaultMessage": "Permissions",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.project_roots": {
+    "defaultMessage": "Project roots",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.project_subpath": {
+    "defaultMessage": "Project roots/{subpath}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.read": {
+    "defaultMessage": "Read",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.read_write": {
+    "defaultMessage": "Read and write",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.root": {
+    "defaultMessage": "Root filesystem (/)",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.scope": {
+    "defaultMessage": "Scope: {path}",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.shell": {
+    "defaultMessage": "Shell",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.tmpdir": {
+    "defaultMessage": "Temp directory ($TMPDIR)",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.tool": {
+    "defaultMessage": "Tool",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.unknown": {
+    "defaultMessage": "Unknown special path",
+    "description": "Technical detail of an action an agent is requesting permission to perform"
+  },
+  "agent_harness.request.detail.update": {
+    "defaultMessage": "Update",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
+  "agent_harness.request.detail.write": {
+    "defaultMessage": "Write",
+    "description": "Name of a known operation or permission in the technical details of an agent request"
+  },
   "agent_harness.request.dismiss": {
     "defaultMessage": "Cancel",
     "description": "Prompt for an agent action that needs permission or an answer. Dismiss."
@@ -19943,6 +20703,10 @@
     "defaultMessage": "Delete \"{title}\"? Future scheduled runs will stop.",
     "description": "Recurring agent tasks and their run history. Delete confirm text."
   },
+  "agent_harness.schedules.delete_confirm_untitled": {
+    "defaultMessage": "Delete this schedule? Future scheduled runs will stop.",
+    "description": "Delete confirmation for a schedule without a title."
+  },
   "agent_harness.schedules.delete_error": {
     "defaultMessage": "Failed to delete schedule.",
     "description": "Recurring agent tasks and their run history. Delete error."
@@ -20071,6 +20835,10 @@
     "defaultMessage": "latest run",
     "description": "Recurring agent tasks and their run history. Latest run."
   },
+  "agent_harness.schedules.load_error": {
+    "defaultMessage": "Failed to load schedules.",
+    "description": "Fallback when the schedule list cannot be loaded."
+  },
   "agent_harness.schedules.loading": {
     "defaultMessage": "Loading schedules…",
     "description": "Recurring agent tasks and their run history. Loading."
@@ -20163,6 +20931,14 @@
     "defaultMessage": "Refresh schedules",
     "description": "Recurring agent tasks and their run history. Refresh."
   },
+  "agent_harness.schedules.reload": {
+    "defaultMessage": "Schedules changed while loading. Refresh to see the latest list.",
+    "description": "Conflicting schedule changes interrupted loading after retries."
+  },
+  "agent_harness.schedules.request_error": {
+    "defaultMessage": "Request failed ({status}).",
+    "description": "Error for a scheduling request with an HTTP status but no server message."
+  },
   "agent_harness.schedules.resume": {
     "defaultMessage": "Resume",
     "description": "Recurring agent tasks and their run history. Resume."
@@ -20210,6 +20986,10 @@
   "agent_harness.schedules.saving": {
     "defaultMessage": "Saving…",
     "description": "Recurring agent tasks and their run history. Saving."
+  },
+  "agent_harness.schedules.sign_in": {
+    "defaultMessage": "Not signed in.",
+    "description": "Cannot change a schedule without a signed-in user."
   },
   "agent_harness.schedules.status_active": {
     "defaultMessage": "Active",
@@ -20319,6 +21099,14 @@
     "defaultMessage": "Please enter a value before sending.",
     "description": "Secure input for credentials requested during an agent task. Empty error."
   },
+  "agent_harness.secret_request.expired": {
+    "defaultMessage": "This request has expired. Ask the assistant to try again.",
+    "description": "Fallback error for an expired agent credential request"
+  },
+  "agent_harness.secret_request.forbidden": {
+    "defaultMessage": "Secure HTTPS connection or permission required.",
+    "description": "Fallback error when submitting an agent credential is forbidden"
+  },
   "agent_harness.secret_request.hide_secret": {
     "defaultMessage": "Hide secret",
     "description": "Secure input for credentials requested during an agent task. Hide secret."
@@ -20334,6 +21122,10 @@
   "agent_harness.secret_request.private_badge": {
     "defaultMessage": "Private · Only visible to you",
     "description": "Secure input for credentials requested during an agent task. Private badge."
+  },
+  "agent_harness.secret_request.request_error": {
+    "defaultMessage": "Request failed ({status}).",
+    "description": "HTTP status code when the server has no message for an agent credential request"
   },
   "agent_harness.secret_request.send_securely": {
     "defaultMessage": "Send securely",
@@ -20358,6 +21150,14 @@
   "agent_harness.secret_request.submit_failed": {
     "defaultMessage": "Could not send secret securely. Please try again.",
     "description": "Secure input for credentials requested during an agent task. Submit failed."
+  },
+  "agent_harness.secret_request.too_large": {
+    "defaultMessage": "The secret value is too large to submit.",
+    "description": "Fallback error when an agent credential exceeds the size limit"
+  },
+  "agent_harness.secret_request.wrong_thread": {
+    "defaultMessage": "This secret request belongs to a different thread.",
+    "description": "An agent asked for a credential in a different chat from the one currently open."
   },
   "agent_harness.secret_templates.filled": {
     "defaultMessage": "Saved",
@@ -20867,6 +21667,10 @@
     "defaultMessage": "Failed to update thread settings.",
     "description": "Settings and actions for the current agent conversation. Update error."
   },
+  "agent_harness.threads.load_failed": {
+    "defaultMessage": "Failed to load agent threads.",
+    "description": "Fallback when the list of agent conversations cannot be loaded."
+  },
   "agent_harness.usage_limits.access_denied": {
     "defaultMessage": "Sign in to view usage limits.",
     "description": "Fallback message in an AI provider card when usage limits require signing in."
@@ -20967,6 +21771,10 @@
     "defaultMessage": "Workspace folder",
     "description": "Path on the machine where the selected agent runs"
   },
+  "agent_harness.workspace.personal_name": {
+    "defaultMessage": "Personal Workspace",
+    "description": "Default name assigned by the server to a personal agent workspace. Custom names are shown unchanged."
+  },
   "agent_harness.workspace.preparing": {
     "defaultMessage": "Preparing…",
     "description": "The workspace is being created"
@@ -20986,6 +21794,10 @@
   "agent_harness.workspace.technical_details": {
     "defaultMessage": "Technical details",
     "description": "Agent workspace setup and connection status. Technical details."
+  },
+  "agent_harness.workspace.type_external": {
+    "defaultMessage": "External",
+    "description": "Workspace hosted outside Bettermost"
   },
   "agent_harness.workspace.wake": {
     "defaultMessage": "Wake workspace",
@@ -22479,6 +23291,10 @@
     "defaultMessage": "Try it out",
     "description": "Button in the burn-on-read onboarding tour tip that enables burn-on-read for the current draft."
   },
+  "call_button.call": {
+    "defaultMessage": "Call",
+    "description": "Short label on the call menu button in the channel header"
+  },
   "call_button.menuAriaLabel": {
     "defaultMessage": "Call type selector",
     "description": "Accessibility label for the dropdown in the channel header used to pick which call plugin/type to start."
@@ -23619,6 +24435,10 @@
     "defaultMessage": "MEMBERS",
     "description": "All-caps group heading in the channel members panel above the list of ordinary members."
   },
+  "channel_members_rhs.loading": {
+    "defaultMessage": "Loading...",
+    "description": "Fetching more channel members"
+  },
   "channel_members_rhs.member.select_role_channel_admin": {
     "defaultMessage": "Admin",
     "description": "Compact role option/label in the role selector next to a member while managing channel members; short form of Channel Admin."
@@ -23926,6 +24746,14 @@
   "channel_notifications.ThreadsReplyTitle": {
     "defaultMessage": "Thread reply notifications",
     "description": "Section heading in the channel notification preferences modal for thread reply notification options."
+  },
+  "channel_popout.title": {
+    "defaultMessage": "{channelName} - {teamName} - {serverName}",
+    "description": "Window title for a team channel opened in its own window."
+  },
+  "channel_popout.title.dm": {
+    "defaultMessage": "{channelName} - {serverName}",
+    "description": "Window title for a direct or group message opened in its own window."
   },
   "channel_select.placeholder": {
     "defaultMessage": "--- Select a channel ---",
@@ -24354,6 +25182,10 @@
   "channel_settings.permissions_policy.action.upload.description.board": {
     "defaultMessage": "Allow users to attach files to messages in this board",
     "description": "Description shown under the 'Upload files' option in the permission picker of the channel permission rule editor. This is the wording used when the channel is a board."
+  },
+  "channel_settings.permissions_policy.actions": {
+    "defaultMessage": "Row actions",
+    "description": "Accessible heading of the column for permission policy actions"
   },
   "channel_settings.permissions_policy.add_rule": {
     "defaultMessage": "Add rule",
@@ -27163,6 +27995,10 @@
     "defaultMessage": "Previous file",
     "description": "Accessibility label for the arrow button showing the previous file in the file preview modal."
   },
+  "file_preview.image_alt": {
+    "defaultMessage": "file preview",
+    "description": "Alternative text for a preview of an attached file."
+  },
   "file_preview.no_edit_permission": {
     "defaultMessage": "Post attachments cannot be edited",
     "description": "Tooltip on the disabled remove button of a file attachment while editing a message, when attachments cannot be modified."
@@ -27931,10 +28767,6 @@
     "defaultMessage": "Entry offers Enterprise Advanced capabilities <b>with limits</b> designed to support evaluation. Learn more.",
     "description": "Clickable item at the bottom of the product menu on servers with an Entry license, next to an 'ENTRY EDITION' badge. The whole item opens a page about Entry's limits; 'Learn more.' is not a separate link. 'Entry' and 'Enterprise Advanced' are edition names. <b> marks bold text."
   },
-  "globalHeader.productSwitcherMenu.editionMenuitem.unsupported": {
-    "defaultMessage": "This is the free <b>unsupported</b> edition of Bettermost. See pricing.",
-    "description": "Clickable item at the bottom of the product menu on unlicensed (Team Edition) servers, next to a 'TEAM EDITION' badge. The whole item opens the pricing page; 'See pricing.' is not a separate link. <b> marks bold text."
-  },
   "globalHeader.productSwitcherMenu.integrationsMenuItem.label": {
     "defaultMessage": "Integrations",
     "description": "Menu item in the product menu at the top left of the global header. It opens the team's Integrations page (webhooks, slash commands, bots). Plural noun."
@@ -28207,6 +29039,126 @@
     "defaultMessage": "Help - {pageTitle} - {siteName}",
     "description": "Browser tab title pattern for in-app help pages; {pageTitle} is the help page's name and {siteName} the configured site name."
   },
+  "help.examples.bold": {
+    "defaultMessage": "bold",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.boldItalic": {
+    "defaultMessage": "bold-italic",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.build": {
+    "defaultMessage": "build",
+    "description": "Label on a build status badge in the embedded image example."
+  },
+  "help.examples.bulletChild": {
+    "defaultMessage": "item two sub-point",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.bulletFirst": {
+    "defaultMessage": "list item one",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.bulletSecond": {
+    "defaultMessage": "list item two",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.center": {
+    "defaultMessage": "Center-Aligned",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.centered": {
+    "defaultMessage": "centered",
+    "description": "One of three consecutive cells in the sample table. Together they read “this text is centered”."
+  },
+  "help.examples.code": {
+    "defaultMessage": "Code block",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.column": {
+    "defaultMessage": "Left column {row}",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.completed": {
+    "defaultMessage": "Completed item",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.first": {
+    "defaultMessage": "Item one",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.headingLarge": {
+    "defaultMessage": "Large Heading",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.headingMedium": {
+    "defaultMessage": "Smaller Heading",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.headingSmall": {
+    "defaultMessage": "Even Smaller Heading",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.hyperlink": {
+    "defaultMessage": "hyperlink",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.image": {
+    "defaultMessage": "embedded image",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.inline": {
+    "defaultMessage": "In-line code",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.is": {
+    "defaultMessage": "is",
+    "description": "One of three consecutive cells in the sample table. Together they read “this text is centered”."
+  },
+  "help.examples.italic": {
+    "defaultMessage": "italic",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.left": {
+    "defaultMessage": "Left-Aligned",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.link": {
+    "defaultMessage": "Check out Bettermost!",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.logo": {
+    "defaultMessage": "Bettermost Logo",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.monospace": {
+    "defaultMessage": "monospace",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.quote": {
+    "defaultMessage": "block quotes",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.right": {
+    "defaultMessage": "Right-Aligned",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.second": {
+    "defaultMessage": "Item two",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.strike": {
+    "defaultMessage": "strikethrough",
+    "description": "Sample text in the Markdown help, shown as both source and rendered output."
+  },
+  "help.examples.text": {
+    "defaultMessage": "this text",
+    "description": "One of three consecutive cells in the sample table. Together they read “this text is centered”."
+  },
+  "help.examples.unknown": {
+    "defaultMessage": "unknown",
+    "description": "Label on a build status badge in the embedded image example."
+  },
   "help.formatting.blockquotes.description": {
     "defaultMessage": "Create block quotes using <code>></code>.",
     "description": "Paragraph in the Markdown formatting help page; <code> wraps the literal '>' Markdown character."
@@ -28399,9 +29351,17 @@
     "defaultMessage": "Sending Messages",
     "description": "Link at the bottom of help pages to the Sending Messages help page."
   },
+  "help.mentioning.alice.example": {
+    "defaultMessage": "{mention} how did your interview go with the new candidate?",
+    "description": "Sample channel message demonstrating a mention in the help pages."
+  },
   "help.mentioning.channel.description": {
     "defaultMessage": "You can mention an entire channel by typing <code>@channel</code>. All members of the channel will receive a mention notification that behaves the same way as if the members had been mentioned personally.",
     "description": "Paragraph in the mentions help page about the @channel mention; <code> wraps the literal '@channel' keyword, which should not be translated."
+  },
+  "help.mentioning.channel.example": {
+    "defaultMessage": "{mention} great work on interviews this week. I think we found some excellent potential candidates!",
+    "description": "Sample channel message demonstrating a mention in the help pages."
   },
   "help.mentioning.channel.title": {
     "defaultMessage": "@Channel",
@@ -29147,9 +30107,17 @@
     "defaultMessage": "Minimum input length is {minLength}.",
     "description": "Validation error under a text field in an integration's interactive dialog; {minLength} is the minimum number of characters."
   },
+  "interactive_dialog.invalid_lookup_url": {
+    "defaultMessage": "Invalid lookup URL: must be HTTPS URL or /plugins/ path",
+    "description": "The integration did not supply a usable address to load options for a form field."
+  },
   "interactive_dialog.lookup_failed": {
     "defaultMessage": "Lookup failed",
     "description": "Fallback error when a dynamic-select option lookup fails in an interactive dialog opened by an integration; shown to end users."
+  },
+  "interactive_dialog.missing_lookup_url": {
+    "defaultMessage": "No lookup URL provided",
+    "description": "The integration did not supply a usable address to load options for a form field."
   },
   "interactive_dialog.radio.clear": {
     "defaultMessage": "Clear selection",
@@ -29159,9 +30127,17 @@
     "defaultMessage": "Field refresh failed",
     "description": "Fallback error when refreshing a form field's values fails in an interactive dialog opened by an integration."
   },
+  "interactive_dialog.refresh_failed_validation": {
+    "defaultMessage": "Field refresh failed with validation errors",
+    "description": "Fallback when a plugin returns field errors on refresh."
+  },
   "interactive_dialog.submission_failed": {
     "defaultMessage": "Submission failed",
     "description": "Fallback error when submitting an interactive dialog (integration-provided form) fails."
+  },
+  "interactive_dialog.submission_failed_validation": {
+    "defaultMessage": "Submission failed with validation errors",
+    "description": "Fallback when a plugin returns field errors on form submission."
   },
   "interactive_dialog.submit": {
     "defaultMessage": "Submit",
@@ -29174,6 +30150,98 @@
   "interactive_dialog.validation_failed": {
     "defaultMessage": "Dialog validation failed: {errors}",
     "description": "Error shown when an integration-provided dialog fails validation; {errors} is a comma-separated list of individual error messages."
+  },
+  "interactive_dialog.validation.conversionDescription": {
+    "defaultMessage": "This field could not be converted properly",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.conversionFailed": {
+    "defaultMessage": "Conversion failed: {error}",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.displayNameRequired": {
+    "defaultMessage": "\"{field}\" field is not valid: DisplayName cannot be empty",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.displayNameTooLong": {
+    "defaultMessage": "\"{field}\" field is not valid: DisplayName too long ({length} > {limit})",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.helpTooLong": {
+    "defaultMessage": "\"{field}\" field is not valid: HelpText too long ({length} > {limit})",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.invalidField": {
+    "defaultMessage": "Invalid Field",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.maxTooLarge": {
+    "defaultMessage": "\"{field}\" field is not valid: MaxLength too large ({maximum} > {limit}) for {type}",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.minAboveMax": {
+    "defaultMessage": "\"{field}\" field is not valid: MinLength ({minimum}) cannot be greater than MaxLength ({maximum})",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.missingOption": {
+    "defaultMessage": "\"{field}\" field is not valid: Selected value not found in options: {value}",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.nameRequired": {
+    "defaultMessage": "\"{field}\" field is not valid: Name cannot be empty",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.nameTooLong": {
+    "defaultMessage": "\"{field}\" field is not valid: Name too long ({length} > {limit})",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.optionSources": {
+    "defaultMessage": "\"{field}\" field is not valid: Select element cannot have both options and data_source",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.optionTextRequired": {
+    "defaultMessage": "\"{field}\" field is not valid: Option[{index}] text cannot be empty",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.optionValueRequired": {
+    "defaultMessage": "\"{field}\" field is not valid: Option[{index}] value cannot be empty",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.selectionRequired": {
+    "defaultMessage": "\"{field}\" field is not valid: Required field has no selected values",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.titleRequired": {
+    "defaultMessage": "Dialog title is required",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.typeRequired": {
+    "defaultMessage": "\"{field}\" field is not valid: Type cannot be empty",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.unknownError": {
+    "defaultMessage": "Unknown error",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.unknownType": {
+    "defaultMessage": "\"{field}\" field is not valid: Unknown field type: {type}",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.unnamed": {
+    "defaultMessage": "unnamed",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.valueRequired": {
+    "defaultMessage": "\"{field}\" field is not valid: Required field has null/undefined value",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.valueTooLong": {
+    "defaultMessage": "\"{field}\" field is not valid: Field value too long ({length} > {maximum})",
+    "description": "Validation feedback when converting an integration dialog to a form."
+  },
+  "interactive_dialog.validation.valueTooShort": {
+    "defaultMessage": "\"{field}\" field is not valid: Field value too short ({length} < {minimum})",
+    "description": "Validation feedback when converting an integration dialog to a form."
   },
   "interactive_messages.translation_error": {
     "defaultMessage": "This interactive message could not be displayed.",
@@ -29780,7 +30848,7 @@
     "description": "Trailing fragment of a collapsed system message, concatenated after '{firstUser} and N others'; the plural subject is the user list; ** renders bold markdown."
   },
   "last_users_message.others": {
-    "defaultMessage": "{numOthers} others ",
+    "defaultMessage": "{numOthers} {numOthers, plural, one {other} other {others}} ",
     "description": "Clickable link in a collapsed join/leave system message that expands the full user list; {numOthers} is the count of additional users; concatenated between '{firstUser} and ' and the action fragment, so keep the trailing space."
   },
   "last_users_message.removed_from_channel.type": {
@@ -30022,6 +31090,10 @@
   "login.changed": {
     "defaultMessage": "Sign-in method changed successfully",
     "description": "Success banner title on the login page after the user's sign-in method was changed (e.g. switched from email to SSO)."
+  },
+  "login.check_type_failed": {
+    "defaultMessage": "Failed to check login type",
+    "description": "Fallback when the server cannot determine how an account signs in."
   },
   "login.createTeam": {
     "defaultMessage": "Create a team",
@@ -30379,6 +31451,10 @@
     "defaultMessage": "Discover community integrations",
     "description": "Title of the App Marketplace banner linking to the public web marketplace of community integrations."
   },
+  "marketplace.plugin.website": {
+    "defaultMessage": "Website for {plugin}",
+    "description": "Link to a plugin homepage in the marketplace."
+  },
   "media_gallery.count_label": {
     "defaultMessage": "{count, plural, one {# item} other {# items}}",
     "description": "Plural label showing how many attachments are in a post's media gallery; 'item' refers to an image or video file; compact space."
@@ -30607,6 +31683,10 @@
     "defaultMessage": "This phone may have used a code from another tab. Check the device before signing it out.",
     "description": "A phone signed in on this workstation but an older server did not identify the code"
   },
+  "mobile_qr_login_modal.wait_for_expiry": {
+    "defaultMessage": "This code is hidden but may still work. Wait for it to expire before creating another.",
+    "description": "A server without cancellation support may still accept the hidden code"
+  },
   "mobile.set_status.away.icon": {
     "defaultMessage": "Away",
     "description": "Accessibility label for the Away presence status icon; 'Away' is the user availability status."
@@ -30622,10 +31702,6 @@
   "mobile.set_status.online.icon": {
     "defaultMessage": "Online",
     "description": "Accessibility label for the Online presence status icon."
-  },
-  "mobile_qr_login_modal.wait_for_expiry": {
-    "defaultMessage": "This code is hidden but may still work. Wait for it to expire before creating another.",
-    "description": "A server without cancellation support may still accept the hidden code"
   },
   "modal.header_close": {
     "defaultMessage": "Close",
@@ -31251,10 +32327,6 @@
     "defaultMessage": "During your trial you are able to create user groups. These user groups will be archived after your trial.",
     "description": "Tooltip on the user groups option during a Cloud free trial, warning that groups created will be archived when the trial ends."
   },
-  "navbar_dropdown.versionText": {
-    "defaultMessage": "This is the free <link>unsupported</link> edition of Bettermost.",
-    "description": "Text in the main menu describing the free unsupported edition; <link> wraps the word that links to more information."
-  },
   "navbar_dropdown.viewMembers": {
     "defaultMessage": "View Members",
     "description": "Menu item in the mobile right sidebar menu that opens the read-only list of team members."
@@ -31836,7 +32908,7 @@
     "description": "Follow-up line after requesting a password reset email, telling the user to check their email inbox."
   },
   "password_send.description": {
-    "defaultMessage": "To reset your password, enter the email address you used to sign up",
+    "defaultMessage": "To reset your password, enter the email address you used to sign up.",
     "description": "Instruction text on the 'forgot password' page asking for the email address used at sign-up."
   },
   "password_send.email": {
@@ -31844,7 +32916,7 @@
     "description": "Placeholder of the email address input on the 'forgot password' page."
   },
   "password_send.email.placeholder": {
-    "defaultMessage": "Enter the email address you used to sign up",
+    "defaultMessage": "Email address",
     "description": "Placeholder for the email address input on the password reset request page."
   },
   "password_send.error": {
@@ -32186,6 +33258,14 @@
   "post_delete.someone": {
     "defaultMessage": "Someone deleted the message on which you tried to post a comment.",
     "description": "Body of the dialog shown when the message the user tried to comment on was deleted by someone else."
+  },
+  "post_edit_history.restored": {
+    "defaultMessage": "Message restored",
+    "description": "Confirmation after restoring an older message version"
+  },
+  "post_edit_history.toggle": {
+    "defaultMessage": "Show or hide the previous message",
+    "description": "Toggle a previous version in the message edit history"
   },
   "post_header.update_status": {
     "defaultMessage": "Update your status",
@@ -32551,6 +33631,10 @@
     "defaultMessage": "At {time} {date}, {authorName} replied, {message}",
     "description": "Screen reader label for a reply post in a thread; {time}/{date} are when it was posted, {authorName} the author, {message} the reply text."
   },
+  "post.ariaLabel.system": {
+    "defaultMessage": "At {time} {date}",
+    "description": "Time and date read out before the translated text of a system post."
+  },
   "post.ariaLabel.translated": {
     "defaultMessage": ", translated from {sourceLanguage} to {targetLanguage}",
     "description": "Screen reader suffix appended to a post's label when it was automatically translated; {sourceLanguage} and {targetLanguage} are language names; leading comma matters for concatenation."
@@ -32602,6 +33686,22 @@
   "post.burn_on_read.timer.aria_label": {
     "defaultMessage": "Burn-on-read timer: {time}. Click to delete now.",
     "description": "Accessibility label for the countdown chip on a revealed burn-on-read message; {time} is the remaining time before deletion."
+  },
+  "post.burn_on_read.timer.deleting": {
+    "defaultMessage": "Message deleting now",
+    "description": "Screen reader announcement when the self-destruct timer ends."
+  },
+  "post.burn_on_read.timer.minutes": {
+    "defaultMessage": "{minutes, plural, one {# minute} other {# minutes}} remaining",
+    "description": "Screen reader announcement of whole minutes left until a message is deleted."
+  },
+  "post.burn_on_read.timer.minutes_seconds": {
+    "defaultMessage": "{minutes, plural, one {# minute} other {# minutes}} {seconds, plural, one {# second} other {# seconds}} remaining",
+    "description": "Screen reader announcement of the time left until a message is deleted."
+  },
+  "post.burn_on_read.timer.seconds": {
+    "defaultMessage": "{seconds, plural, one {# second} other {# seconds}} remaining",
+    "description": "Screen reader announcement of seconds left until a message is deleted."
   },
   "post.burn_on_read.timer.tooltip.line1": {
     "defaultMessage": "Deletes in {time}",
@@ -34390,6 +35490,66 @@
   "select_team.recommended.aria": {
     "defaultMessage": "Recommended based on your attributes",
     "description": "Accessibility label for the 'Recommended' badge on a team in the team selection page; the recommendation is based on the user's attributes matching the team's access rules."
+  },
+  "select.create": {
+    "defaultMessage": "Create “{value}”",
+    "description": "Dropdown option that creates a new value from the search text."
+  },
+  "select.empty": {
+    "defaultMessage": "No options",
+    "description": "Empty dropdown list."
+  },
+  "select.live.cleared": {
+    "defaultMessage": "Selection cleared.",
+    "description": "Screen reader confirms all selected items were removed."
+  },
+  "select.live.count": {
+    "defaultMessage": "{count, plural, one {# result} other {# results}}",
+    "description": "Number of matching dropdown options for screen readers."
+  },
+  "select.live.disabled": {
+    "defaultMessage": "{item} is unavailable",
+    "description": "Screen reader announces an unavailable dropdown option."
+  },
+  "select.live.filtered": {
+    "defaultMessage": "{results} for “{query}”.",
+    "description": "Screen reader announces a dropdown search. The results value is a localized count."
+  },
+  "select.live.menu": {
+    "defaultMessage": "Use the arrow keys to move, Enter to select, or Escape to close.",
+    "description": "Keyboard instructions announced when a dropdown opens."
+  },
+  "select.live.open": {
+    "defaultMessage": "Press the down arrow to open the list.",
+    "description": "Screen reader hint for a dropdown without a search field."
+  },
+  "select.live.position": {
+    "defaultMessage": "{item}, {index} of {total}.",
+    "description": "Position of a focused option in a dropdown or in the list of selected values."
+  },
+  "select.live.removed": {
+    "defaultMessage": "Removed {item}.",
+    "description": "Screen reader announces an item removed from a selection."
+  },
+  "select.live.search": {
+    "defaultMessage": "Type to filter options or press the down arrow to open the list.",
+    "description": "Screen reader hint for a searchable dropdown."
+  },
+  "select.live.selected": {
+    "defaultMessage": "Selected {item}",
+    "description": "Screen reader announces the selected dropdown option or options."
+  },
+  "select.live.value": {
+    "defaultMessage": "Use the left and right arrows to move between selected items. Press Backspace to remove one.",
+    "description": "Keyboard instructions for selected items in a multi-select."
+  },
+  "select.loading": {
+    "defaultMessage": "Loading…",
+    "description": "Dropdown options are loading."
+  },
+  "select.placeholder": {
+    "defaultMessage": "Select…",
+    "description": "Placeholder for an empty dropdown."
   },
   "server_qr_modal.copied_embed": {
     "defaultMessage": "Copied HTML",
@@ -36299,6 +37459,10 @@
     "defaultMessage": "Members of this team are added and removed by linked groups. <link>Learn More</link>",
     "description": "Notice in team settings when team membership is managed by linked LDAP/AD groups; <link> tags wrap a documentation link."
   },
+  "team_settings.policy_editor.add_title": {
+    "defaultMessage": "Add membership policy",
+    "description": "Team settings heading when adding a membership policy."
+  },
   "team_settings.policy_editor.channel_selector.subtitle": {
     "defaultMessage": "Add channels that this membership policy will apply to.",
     "description": "Subtitle above the channel picker in the membership policy editor."
@@ -36347,9 +37511,25 @@
     "defaultMessage": "Delete policy {name}",
     "description": "Title of the delete policy confirmation dialog; {name} is the policy's name."
   },
+  "team_settings.policy_editor.edit_title": {
+    "defaultMessage": "Edit membership policy",
+    "description": "Team settings heading when editing a membership policy."
+  },
+  "team_settings.policy_editor.error.active": {
+    "defaultMessage": "Failed to update active status",
+    "description": "Could not enable or disable a membership policy."
+  },
+  "team_settings.policy_editor.error.assign": {
+    "defaultMessage": "Failed to assign channels",
+    "description": "Could not apply a membership policy to channels."
+  },
   "team_settings.policy_editor.error.channels_required": {
     "defaultMessage": "Please assign at least one channel to the policy",
     "description": "Validation error in the membership policy editor when no channel is assigned to the policy."
+  },
+  "team_settings.policy_editor.error.delete": {
+    "defaultMessage": "Failed to delete policy",
+    "description": "Fallback error when a team membership policy cannot be deleted."
   },
   "team_settings.policy_editor.error.incomplete_rule": {
     "defaultMessage": "Please complete all attribute rules with a value",
@@ -36359,9 +37539,17 @@
     "defaultMessage": "Remove all channels to delete, or undo to keep the policy.",
     "description": "Error panel hint in the policy editor when all channels were removed from an existing policy, explaining the two ways to proceed."
   },
+  "team_settings.policy_editor.error.save": {
+    "defaultMessage": "Failed to save policy",
+    "description": "Fallback error when a team membership policy cannot be saved."
+  },
   "team_settings.policy_editor.error.self_exclusion": {
     "defaultMessage": "You cannot save these rules because they would remove your access to this policy. Adjust the rules to include your user attributes.",
     "description": "Validation error in the membership policy editor when the rules would lock the editing user out of their own policy."
+  },
+  "team_settings.policy_editor.error.unassign": {
+    "defaultMessage": "Failed to unassign channels",
+    "description": "Could not remove channels from a membership policy."
   },
   "team_settings.policy_editor.error.validation_failed": {
     "defaultMessage": "Failed to validate membership rules. Please try again.",
@@ -38095,6 +39283,10 @@
     "defaultMessage": "AI Agents",
     "description": "Personal preferences for AI agents. Settings modal aiagents."
   },
+  "user.settings.modal.back_to_settings": {
+    "defaultMessage": "Back to settings",
+    "description": "Accessible label of the back button from an individual settings page to the settings list."
+  },
   "user.settings.modal.confirmBtns": {
     "defaultMessage": "Yes, Discard",
     "description": "Confirm button of the unsaved-changes dialog in the Settings modal; discards the pending edits."
@@ -38574,6 +39766,14 @@
   "user.settings.notifications.learnMore": {
     "defaultMessage": "<a>Learn more about notifications</a>",
     "description": "Link below the Notifications settings header; the <a> tags wrap the text that becomes an external documentation link."
+  },
+  "user.settings.notifications.off": {
+    "defaultMessage": "Off",
+    "description": "Short indication that a notification option is disabled in user settings."
+  },
+  "user.settings.notifications.on": {
+    "defaultMessage": "On",
+    "description": "Short indication that a notification option is enabled in user settings."
   },
   "user.settings.notifications.sensitiveCustomWords": {
     "defaultMessage": "Other non case-sensitive words, press Tab or use commas to separate keywords:",
@@ -39395,6 +40595,122 @@
     "defaultMessage": "Plugin SYNCED",
     "description": "Uppercase tag in the user group modal header indicating the group's membership is managed by a plugin; compact space."
   },
+  "voice_message.already_recording": {
+    "defaultMessage": "Finish the other voice recording first.",
+    "description": "Error if another composer already owns the microphone."
+  },
+  "voice_message.delete_recording": {
+    "defaultMessage": "Delete voice recording",
+    "description": "Accessible name of the button that discards the unsent recording."
+  },
+  "voice_message.download": {
+    "defaultMessage": "Download audio",
+    "description": "Accessible name of the download action in a posted audio player."
+  },
+  "voice_message.empty_recording": {
+    "defaultMessage": "Could not capture audio. Please check your microphone and try again.",
+    "description": "Error if the microphone capture returns an empty file."
+  },
+  "voice_message.file_too_large": {
+    "defaultMessage": "Voice message exceeds the server file size limit.",
+    "description": "Error if the captured audio exceeds the server upload limit."
+  },
+  "voice_message.hold_to_record_hint": {
+    "defaultMessage": "Hold to record, slide up to lock",
+    "description": "Hint after a short tap on the microphone. Sliding up keeps recording after release."
+  },
+  "voice_message.max_duration_reached": {
+    "defaultMessage": "Maximum recording length (5:00) reached. Press Send to post.",
+    "description": "Composer notice when recording automatically stops at five minutes. The clip is not sent automatically."
+  },
+  "voice_message.no_microphone": {
+    "defaultMessage": "No microphone was found on this device.",
+    "description": "Recording error if the device has no microphone."
+  },
+  "voice_message.pause": {
+    "defaultMessage": "Pause voice message",
+    "description": "Accessible name of the pause button on a posted voice message."
+  },
+  "voice_message.pause_preview": {
+    "defaultMessage": "Pause preview",
+    "description": "Accessible name of the button that pauses playback before sending the recording."
+  },
+  "voice_message.pause_recording": {
+    "defaultMessage": "Pause recording",
+    "description": "Accessible name of the button that pauses microphone capture."
+  },
+  "voice_message.permission_denied": {
+    "defaultMessage": "Microphone permission denied. Allow microphone access in your browser settings.",
+    "description": "Error when the browser blocks access to the microphone."
+  },
+  "voice_message.play": {
+    "defaultMessage": "Play voice message",
+    "description": "Accessible name of the play button on a posted voice message."
+  },
+  "voice_message.play_preview": {
+    "defaultMessage": "Play preview",
+    "description": "Accessible name of the button that plays a recording before it is sent."
+  },
+  "voice_message.playback_error": {
+    "defaultMessage": "Unable to play audio",
+    "description": "Error shown when a posted audio message cannot be played."
+  },
+  "voice_message.playback_speed": {
+    "defaultMessage": "Change playback speed",
+    "description": "Accessible name of the playback speed control in the audio player."
+  },
+  "voice_message.record_aria_label": {
+    "defaultMessage": "Record voice message",
+    "description": "Accessible name of the microphone button in the message composer."
+  },
+  "voice_message.record_tooltip": {
+    "defaultMessage": "Hold to record, slide up to lock",
+    "description": "Tooltip on the microphone button. Sliding up locks the recording so the user can release the button."
+  },
+  "voice_message.recording_bar_aria": {
+    "defaultMessage": "Voice message recording controls",
+    "description": "Accessible name of the control bar shown while recording a voice message."
+  },
+  "voice_message.recording_error": {
+    "defaultMessage": "An error occurred while recording. Please try again.",
+    "description": "Error when audio capture fails after recording has started."
+  },
+  "voice_message.resume_recording": {
+    "defaultMessage": "Resume recording",
+    "description": "Accessible name of the button that resumes paused microphone capture."
+  },
+  "voice_message.seek_preview": {
+    "defaultMessage": "Seek voice preview",
+    "description": "Accessible name of the slider for seeking within an unsent voice message."
+  },
+  "voice_message.seek_slider": {
+    "defaultMessage": "Voice message timeline",
+    "description": "Accessible name of the slider for seeking within a posted voice message."
+  },
+  "voice_message.send_failed": {
+    "defaultMessage": "Failed to send voice message. Please try again.",
+    "description": "Send error in the voice composer. The recording is kept for another attempt."
+  },
+  "voice_message.send_recording": {
+    "defaultMessage": "Send voice message",
+    "description": "Accessible name of the button that sends the recorded voice message."
+  },
+  "voice_message.slide_to_cancel": {
+    "defaultMessage": "Slide to cancel",
+    "description": "Short gesture hint next to a left arrow while holding the microphone button."
+  },
+  "voice_message.start_recording_error": {
+    "defaultMessage": "Unable to start microphone recording. Please try again.",
+    "description": "Error if audio recording cannot start for a reason other than permissions or a missing device."
+  },
+  "voice_message.unavailable_in_call": {
+    "defaultMessage": "Voice messages cannot be recorded during an active call.",
+    "description": "Error when starting a recording while a call is in progress."
+  },
+  "voice_message.unsupported_browser": {
+    "defaultMessage": "Voice recording is not supported in this browser.",
+    "description": "Notice if the browser does not support microphone recording."
+  },
   "web.footer.about": {
     "defaultMessage": "About",
     "description": "Footer link on login/signup pages to the About page."
@@ -39443,9 +40759,17 @@
     "defaultMessage": "Choose a Password",
     "description": "Floating label for the password input when a user is creating a new password (e.g. sign-up)."
   },
+  "widget.passwordInput.hidePassword": {
+    "defaultMessage": "Hide password",
+    "description": "Conceal the visible password in a password field."
+  },
   "widget.passwordInput.password": {
     "defaultMessage": "Password",
     "description": "Floating label for the password input on login and similar forms."
+  },
+  "widget.passwordInput.showPassword": {
+    "defaultMessage": "Show password",
+    "description": "Reveal the password in a password field."
   },
   "widgets.channels_input.empty": {
     "defaultMessage": "No channels found",

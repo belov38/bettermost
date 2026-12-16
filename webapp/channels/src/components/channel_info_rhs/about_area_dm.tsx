@@ -14,6 +14,8 @@ import ProfilePicture from 'components/profile_picture';
 import BotTag from 'components/widgets/tag/bot_tag';
 import GuestTag from 'components/widgets/tag/guest_tag';
 
+import {getBotDescription} from 'utils/bot_description';
+
 import type {DMUser} from './channel_info_rhs';
 import EditableArea from './components/editable_area';
 import LineLimiter from './components/linelimiter';
@@ -108,7 +110,7 @@ const AboutAreaDM = ({channel, dmUser, actions}: Props) => {
                         {dmUser.is_guest && <GuestTag/>}
                     </UsernameContainer>
                     <UserPosition>
-                        <Markdown message={dmUser.user.is_bot ? dmUser.user.bot_description : dmUser.user.position}/>
+                        <Markdown message={dmUser.user.is_bot ? getBotDescription(dmUser.user, formatMessage) : dmUser.user.position}/>
                     </UserPosition>
                 </UserInfo>
             </UserInfoContainer>

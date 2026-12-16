@@ -40,10 +40,12 @@ import SidebarCategoryGenericMenu from './sidebar_category_generic_menu';
 
 type Props = {
     category: ChannelCategory;
+    displayName?: string;
 };
 
 const SidebarCategoryMenu = ({
     category,
+    displayName = category.display_name,
 }: Props) => {
     const dispatch = useDispatch();
     const showUnreadsCategory = useSelector(shouldShowUnreadsCategory);
@@ -234,7 +236,7 @@ const SidebarCategoryMenu = ({
     return (
         <SidebarCategoryGenericMenu
             id={category.id}
-            name={category.display_name}
+            name={displayName}
         >
             {markAsReadMenuItem}
             {markAsReadMenuItem && <Menu.Separator/>}

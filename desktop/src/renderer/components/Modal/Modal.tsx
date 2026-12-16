@@ -3,7 +3,7 @@
 
 import classNames from 'classnames';
 import React, {useState, useRef, useEffect, useCallback} from 'react';
-import {FormattedMessage} from 'react-intl';
+import {FormattedMessage, useIntl} from 'react-intl';
 
 import './Modal.scss';
 
@@ -75,6 +75,7 @@ export const Modal: React.FC<Props> = ({
     headerButton,
     headerContent,
 }) => {
+    const {formatMessage} = useIntl();
     const [showState, setShowState] = useState<boolean>();
     const backdropRef = useRef<HTMLDivElement>(null);
     const modalRef = useRef<HTMLDivElement>(null);
@@ -284,10 +285,10 @@ export const Modal: React.FC<Props> = ({
                             <button
                                 type='button'
                                 className='close'
+                                aria-label={formatMessage({id: 'label.close', defaultMessage: 'Close'})}
                                 onClick={onClose}
                             >
                                 <span aria-hidden='true'>{'×'}</span>
-                                <span className='sr-only'>{'Close'}</span>
                             </button>
                         </div>
                         <div className={classNames('Modal_body', {divider: bodyDivider})}>

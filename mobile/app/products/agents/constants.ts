@@ -15,6 +15,11 @@ export const AGENT_POST_TYPES = {
  */
 export const TOUCH_TARGET_SIZE = 44;
 
+export const SCHEDULE_LOAD_ERROR = {
+    CHANGED: 'schedules_changed',
+    FAILED: 'schedules_load_failed',
+} as const;
+
 /**
  * WebSocket event name for agent post updates
  */

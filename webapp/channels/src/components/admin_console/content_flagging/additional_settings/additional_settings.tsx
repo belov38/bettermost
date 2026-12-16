@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {type ChangeEvent, useCallback, useMemo} from 'react';
-import {FormattedMessage, defineMessages} from 'react-intl';
+import {FormattedMessage, defineMessages, useIntl} from 'react-intl';
 import type {OnChangeValue} from 'react-select';
 import CreatableReactSelect from 'react-select/creatable';
 
@@ -12,6 +12,8 @@ import type {ContentFlaggingAdditionalSettings} from '@mattermost/types/config';
 import type {SystemConsoleCustomSettingChangeHandler} from 'components/admin_console/schema_admin_settings';
 import {CreatableReactSelectInput} from 'components/user_settings/notifications/user_settings_notifications';
 import AdminPanel from 'components/widgets/admin_console/admin_panel';
+
+import {formatCreateLabel, getSelectMessages} from 'utils/select_messages';
 
 import {ReasonOption} from './reason_option';
 
@@ -42,6 +44,7 @@ export default function ContentFlaggingAdditionalSettingsSection({
     value,
     disabled = false,
 }: Props) {
+    const {formatMessage} = useIntl();
     const [additionalSettings, setAdditionalSettings] =
         React.useState<ContentFlaggingAdditionalSettings>(
             value as ContentFlaggingAdditionalSettings,
@@ -120,13 +123,15 @@ export default function ContentFlaggingAdditionalSettingsSection({
 
                     <div className='setting-content'>
                         <CreatableReactSelect
+                            {...getSelectMessages(formatMessage)}
+                            formatCreateLabel={formatCreateLabel}
                             className='contentFlaggingReasons'
                             classNamePrefix='contentFlaggingReasons_'
                             inputId='contentFlaggingReasons'
                             isClearable={false}
                             isMulti={true}
                             value={reasonOptions}
-                            placeholder={'Type and press Tab to add a reason'}
+                            placeholder={formatMessage({id: 'admin.dataSpillage.additionalSettings.reason_placeholder', defaultMessage: 'Type and press Tab to add a reason', description: 'Keyboard hint for adding a reason for message quarantine'})}
                             onChange={handleReasonsChange}
                             isDisabled={disabled}
                             components={{

@@ -120,7 +120,7 @@ export default class Authorize extends React.PureComponent<Props, State> {
                     <div className='prompt__heading'>
                         <div className='prompt__app-icon'>
                             <img
-                                alt={'prompt icon'}
+                                alt=''
                                 src={icon}
                                 width='50'
                                 height='50'

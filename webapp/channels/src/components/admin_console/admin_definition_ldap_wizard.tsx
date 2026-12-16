@@ -38,8 +38,8 @@ export const ldapWizardAdminDefinition: LDAPAdminDefinitionConfigSchemaSettings 
     name: defineMessage({id: 'admin.authentication.ldap.wizard', defaultMessage: 'AD/LDAP Wizard'}),
     sections: [{
         key: 'admin.authentication.ldap.connection',
-        title: 'Connection Settings',
-        subtitle: 'Connection and security level to your AD/LDAP server.',
+        title: defineMessage({id: 'admin.ldap_wizard.sections.connection.title', defaultMessage: 'Connection Settings', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
+        subtitle: defineMessage({id: 'admin.ldap_wizard.sections.connection.subtitle', defaultMessage: 'Connection and security level to your AD/LDAP server.', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
         settings: [
             {
                 type: 'bool',
@@ -261,8 +261,8 @@ export const ldapWizardAdminDefinition: LDAPAdminDefinitionConfigSchemaSettings 
     },
     {
         key: 'admin.authentication.ldap.dn_and_filters',
-        title: 'User Filters',
-        subtitle: 'Tell Bettermost how to identify your users within LDAP',
+        title: defineMessage({id: 'admin.ldap_wizard.sections.filters.title', defaultMessage: 'User Filters', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
+        subtitle: defineMessage({id: 'admin.ldap_wizard.sections.filters.subtitle', defaultMessage: 'Tell Bettermost how to identify your users within LDAP', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
         settings: [
             {
                 type: 'text',
@@ -382,8 +382,8 @@ export const ldapWizardAdminDefinition: LDAPAdminDefinitionConfigSchemaSettings 
     },
     {
         key: 'admin.authentication.ldap.account_synchronization',
-        title: 'Synchronise user account properties',
-        sectionTitle: 'Account sync',
+        title: defineMessage({id: 'admin.ldap_wizard.sections.properties.title', defaultMessage: 'Synchronize user account properties', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
+        sectionTitle: defineMessage({id: 'admin.ldap_wizard.sections.properties.short', defaultMessage: 'Account sync', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
         settings: [
             {
                 type: 'text',
@@ -557,7 +557,7 @@ export const ldapWizardAdminDefinition: LDAPAdminDefinitionConfigSchemaSettings 
     },
     {
         key: 'admin.authentication.ldap.group_synchronization',
-        title: 'Group Synchronization',
+        title: defineMessage({id: 'admin.ldap_wizard.sections.groups.title', defaultMessage: 'Group Synchronization', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
         settings: [
             {
                 type: 'text',
@@ -606,8 +606,8 @@ export const ldapWizardAdminDefinition: LDAPAdminDefinitionConfigSchemaSettings 
     },
     {
         key: 'admin.authentication.ldap.synchronization_performance',
-        title: 'Synchronization Performance',
-        sectionTitle: 'Sync Performance',
+        title: defineMessage({id: 'admin.ldap_wizard.sections.performance.title', defaultMessage: 'Synchronization Performance', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
+        sectionTitle: defineMessage({id: 'admin.ldap_wizard.sections.performance.short', defaultMessage: 'Sync Performance', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
         settings: [
             {
                 type: 'number',
@@ -654,9 +654,9 @@ export const ldapWizardAdminDefinition: LDAPAdminDefinitionConfigSchemaSettings 
     },
     {
         key: 'admin.authentication.ldap.synchronization_history',
-        title: 'Synchronize users to the system',
-        subtitle: 'See the table below for the status of each synchronization',
-        sectionTitle: 'Sync History',
+        title: defineMessage({id: 'admin.ldap_wizard.sections.history.title', defaultMessage: 'Synchronize users to the system', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
+        subtitle: defineMessage({id: 'admin.ldap_wizard.sections.history.subtitle', defaultMessage: 'See the table below for the status of each synchronization', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
+        sectionTitle: defineMessage({id: 'admin.ldap_wizard.sections.history.short', defaultMessage: 'Sync History', description: 'Section of the AD/LDAP configuration wizard. Short titles appear in the sidebar.'}),
         settings: [
             {
                 type: 'jobstable',
@@ -729,11 +729,20 @@ export const ldapWizardAdminDefinition: LDAPAdminDefinitionConfigSchemaSettings 
                         }
                     }
 
+                    const summary = linkedLdapGroupsCount ? defineMessage({
+                        id: 'admin.ldap.jobExtraInfo',
+                        defaultMessage: 'Scanned {ldapUsers, number} LDAP users and {ldapGroups, number} linked groups.',
+                        description: 'LDAP synchronization summary showing the scanned user and linked group counts.',
+                    }) : defineMessage({
+                        id: 'admin.ldap.jobExtraInfoTotal',
+                        defaultMessage: 'Scanned {ldapUsers, number} LDAP users and {ldapGroups, number} groups.',
+                        description: 'LDAP synchronization summary for older jobs that counted all groups.',
+                    });
+
                     return (
                         <span>
                             <FormattedMessage
-                                id={linkedLdapGroupsCount ? 'admin.ldap.jobExtraInfo' : 'admin.ldap.jobExtraInfoTotal'}
-                                defaultMessage={linkedLdapGroupsCount ? 'Scanned {ldapUsers, number} LDAP users and {ldapGroups, number} linked groups.' : 'Scanned {ldapUsers, number} LDAP users and {ldapGroups, number} groups.'}
+                                {...summary}
                                 values={{
                                     ldapUsers,
                                     ldapGroups: linkedLdapGroupsCount || totalLdapGroupsCount, // Show the old count for jobs records containing the old JSON key.

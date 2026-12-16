@@ -35,6 +35,10 @@ const SERVER_TRUST_EVALUATION_FAILED = -298;
 let showingServerTrustAlert = false;
 
 const messages = defineMessages({
+    noServer: {
+        id: 'apps.error.network.no_server',
+        defaultMessage: 'Can’t find this server. Check spelling and URL format.',
+    },
     invalidSslTitle: {
         id: 'server.invalid.certificate.title',
         defaultMessage: 'Invalid SSL certificate',
@@ -121,11 +125,8 @@ class NetworkManagerSingleton {
             this.clients[serverUrl] = new Client(client, serverUrl, bearerToken, csrfToken, preauthSecret);
         } catch (error) {
             throw new ClientError(serverUrl, {
-                message: 'Can’t find this server. Check spelling and URL format.',
-                intl: {
-                    id: 'apps.error.network.no_server',
-                    defaultMessage: 'Can’t find this server. Check spelling and URL format.',
-                },
+                message: this.intl.formatMessage(messages.noServer),
+                intl: messages.noServer,
                 url: serverUrl,
                 details: error,
             });

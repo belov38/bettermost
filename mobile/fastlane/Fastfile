@@ -706,7 +706,8 @@ platform :ios do
       localized_strings.gsub!('{applicationName}', "#{app_name}")
 
       language = item.split('.').first
-      project_localization_path = "../ios/Mattermost/i18n/#{language}.lproj"
+      generated_path = "../dist/ios/#{language}.lproj"
+      project_localization_path = File.directory?(generated_path) ? generated_path : "../ios/Mattermost/i18n/#{language}.lproj"
       FileUtils.mkdir_p project_localization_path
       File.write("#{project_localization_path}/InfoPlist.strings", plist_strings)
       File.write("#{project_localization_path}/Localizable.strings", localized_strings)

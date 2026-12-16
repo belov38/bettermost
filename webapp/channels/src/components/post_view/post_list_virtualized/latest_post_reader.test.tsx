@@ -4,7 +4,10 @@
 import React from 'react';
 import {createIntl, useIntl} from 'react-intl';
 
+import {Posts} from 'mattermost-redux/constants';
+
 import esMessages from 'i18n/es.json';
+import ru from 'i18n/ru.json';
 import {renderWithContext, screen} from 'tests/react_testing_utils';
 import {TestHelper} from 'utils/test_helper';
 
@@ -54,6 +57,21 @@ describe('LatestPostReader', () => {
         postIds: [post.id],
         autotranslated: false,
     };
+
+    test('announces translated system activity without hidden links or raw server text', () => {
+        (useIntl as jest.Mock).mockReturnValue(createIntl({locale: 'ru', messages: ru}));
+        const joined = TestHelper.getPostMock({
+            type: Posts.POST_TYPES.JOIN_TEAM,
+            message: 'alex joined the team.',
+            props: {username: 'alex'},
+        });
+        const entities = {...baseState.entities, posts: {...baseState.entities.posts, posts: {[joined.id]: joined}}};
+        const {container} = renderWithContext(<LatestPostReader {...baseProps}/>, {entities}, {locale: 'ru', intlMessages: ru});
+
+        expect(container).toHaveTextContent('alex присоединился к команде.');
+        expect(container).not.toHaveTextContent('joined the team');
+        expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    });
 
     test('should render aria-label as a child in the given locale', () => {
         (useIntl as jest.Mock).mockImplementation(() => createIntl({locale: 'en', messages: {}, defaultLocale: 'en'}));

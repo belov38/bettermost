@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {type JSX} from 'react';
+import {FormattedMessage} from 'react-intl';
 import {useSelector, useDispatch} from 'react-redux';
 
 import {Button} from '@mattermost/compass-ui/components/button';
@@ -50,7 +51,10 @@ const EELicenseModal: React.FC<Props> = (props: Props): JSX.Element | null => {
                 >
                     {'Enterprise Edition License:'}
                 </div>
-                <div className='enterprise-license-text'>
+                <div
+                    className='enterprise-license-text'
+                    lang='en'
+                >
                     <div>
                         <p>{'The Mattermost Enterprise Edition (EE) license (the “EE License”)'}</p>
                         <p>{'Copyright (c) 2016-present Mattermost, Inc.'}</p>
@@ -63,7 +67,11 @@ const EELicenseModal: React.FC<Props> = (props: Props): JSX.Element | null => {
                         onClick={handleOnClose}
                         emphasis='primary'
                     >
-                        {'Close'}
+                        <FormattedMessage
+                            id='admin.license.close_terms'
+                            defaultMessage='Close'
+                            description='Button that closes the Enterprise Edition license.'
+                        />
                     </Button>
                 </div>
             </>

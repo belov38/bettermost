@@ -411,7 +411,7 @@ export default class MessageAttachment extends React.PureComponent<Props, State>
                     >
                         {(iconUrl) => (
                             <img
-                                alt={'attachment author icon'}
+                                alt=''
                                 className='attachment__author-icon'
                                 src={iconUrl}
                                 height='14'
@@ -532,7 +532,7 @@ export default class MessageAttachment extends React.PureComponent<Props, State>
                     >
                         {(footerIconUrl) => (
                             <img
-                                alt={'attachment footer icon'}
+                                alt=''
                                 className='attachment__footer-icon'
                                 src={footerIconUrl}
                                 height='16'

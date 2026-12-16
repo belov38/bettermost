@@ -894,7 +894,7 @@ export class AppsForm extends React.PureComponent<Props, State> {
             iconComponent = (
                 <img
                     id={this.elementId('appsModalIconUrl')}
-                    alt={'modal title icon'}
+                    alt={this.props.intl.formatMessage({id: 'accessibility.image.modalIcon', defaultMessage: 'modal title icon', description: 'Heading icon of an integration dialog.'})}
                     className='more-modal__image'
                     style={{marginRight: '12px'}}
                     width='36'

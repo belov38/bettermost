@@ -4,6 +4,8 @@
 import {defineMessages} from 'react-intl';
 
 export const messages = defineMessages({
+    changed: {id: 'agents.schedules.changed', defaultMessage: 'Schedules changed while loading. Pull to refresh for the latest list.'},
+    load_failed: {id: 'agents.schedules.load_failed', defaultMessage: 'Failed to load schedules.'},
     morning: {id: 'agents.schedules.morning', defaultMessage: 'Morning team digest'},
     morning_hint: {id: 'agents.schedules.morning_hint', defaultMessage: 'Weekdays at 09:00 UTC · Decisions and blockers'},
     morning_task: {id: 'agents.schedules.morning_task', defaultMessage: 'Summarize the last day of team updates. List decisions, blockers and next steps. Use the sources I specify or ask me where to look.'},

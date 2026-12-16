@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {FormattedMessage} from 'react-intl';
+import {FormattedMessage, useIntl} from 'react-intl';
 
 import {Button} from '@mattermost/compass-ui/components/button';
 
@@ -12,11 +12,24 @@ import ExternalLink from 'components/external_link';
 import {LicenseLinks} from 'utils/constants';
 
 const TeamEditionRightPanel: React.FC = () => {
+    const intl = useIntl();
     const upgradeAdvantages = [
-        'AD/LDAP Group Sync',
-        'High Availability',
-        'Advanced compliance',
-        'And more...',
+        intl.formatMessage({
+            id: 'admin.license.upgradeAdvantage.adLdapSync',
+            defaultMessage: 'AD/LDAP Group sync',
+        }),
+        intl.formatMessage({
+            id: 'admin.license.upgradeAdvantage.highAvailability',
+            defaultMessage: 'High Availability',
+        }),
+        intl.formatMessage({
+            id: 'admin.license.upgradeAdvantage.advancedCompliance',
+            defaultMessage: 'Advanced compliance',
+        }),
+        intl.formatMessage({
+            id: 'admin.license.upgradeAdvantage.andMore',
+            defaultMessage: 'And more...',
+        }),
     ];
 
     return (

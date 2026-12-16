@@ -152,6 +152,7 @@
         display: flex;
         width: 100%;
         box-sizing: border-box;
+        margin-inline: 0;
         padding: 0 1px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
         border-radius: 4px;

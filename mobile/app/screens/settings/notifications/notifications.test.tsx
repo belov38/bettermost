@@ -26,7 +26,7 @@ function getBaseProps(): ComponentProps<typeof Notifications> {
     };
 }
 
-describe('Notifications disabled banner', () => {
+describe('Notification settings', () => {
     let database: Database;
     const testId = 'notifications-disabled-notice';
     const serverUrl = 'server-1';
@@ -35,6 +35,19 @@ describe('Notifications disabled banner', () => {
         const server = await TestHelper.setupServerDatabase(serverUrl);
         database = server.database;
         jest.clearAllMocks();
+    });
+
+    it.each([
+        {locale: 'en', isCRTEnabled: true, label: 'Mentions'},
+        {locale: 'en', isCRTEnabled: false, label: 'Mentions and Replies'},
+        {locale: 'ru', isCRTEnabled: true, label: 'Упоминания'},
+        {locale: 'ru', isCRTEnabled: false, label: 'Упоминания и ответы'},
+    ])('should show "$label" for the mentions option', ({locale, isCRTEnabled, label}) => {
+        MockedNotifications.isRegisteredForRemoteNotifications.mockResolvedValue(true);
+        const props = {...getBaseProps(), isCRTEnabled};
+        const wrapper = renderWithEverything(<Notifications {...props}/>, {database, locale});
+
+        expect(wrapper.getByTestId('notification_settings.mentions.option.label')).toHaveTextContent(label, {exact: true});
     });
 
     it('should be visible if notifications are disabled', async () => {

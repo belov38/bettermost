@@ -10,6 +10,7 @@ import {storeScheduledPostTutorial} from '@actions/app/global';
 import CompassIcon from '@components/compass_icon';
 import ScheduledPostTooltip from '@components/post_draft/send_button/scheduled_post_tooltip';
 import TouchableWithFeedback from '@components/touchable_with_feedback';
+import {staticStyles} from '@constants/tooltip';
 import {useTheme} from '@context/theme';
 import useDidMount from '@hooks/did_mount';
 import {usePreventDoubleTap} from '@hooks/utils';
@@ -59,8 +60,6 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
             shadowRadius: 2,
             shadowOpacity: 0.16,
             elevation: 24,
-            width: 250,
-            height: 140,
         },
     };
 });
@@ -127,6 +126,7 @@ const SendButton: React.FC<Props> = ({
                 placement='top'
                 content={<ScheduledPostTooltip onClose={onCloseScheduledPostTooltip}/>}
                 onClose={onCloseScheduledPostTooltip}
+                contentStyle={staticStyles.tooltipContent}
                 tooltipStyle={style.scheduledPostTooltipStyle}
             >
                 <View style={viewStyle}>

@@ -2,11 +2,12 @@
 // See LICENSE.txt for license information.
 
 import React, {type JSX} from 'react';
-import {defineMessage, FormattedMessage} from 'react-intl';
+import {defineMessage, FormattedMessage, useIntl} from 'react-intl';
 
 import ExternalLink from 'components/external_link';
 
 import HelpLinks from './help_links';
+import {examples} from './markdown_examples';
 import useHelpPageTitle from './use_help_page_title';
 
 import './help.scss';
@@ -15,6 +16,13 @@ const title = defineMessage({id: 'help.formatting.title', defaultMessage: 'Forma
 
 const HelpFormatting = (): JSX.Element => {
     useHelpPageTitle(title);
+    const {formatMessage} = useIntl();
+    const headings = [examples.left, examples.center, examples.right].map((heading) => formatMessage(heading));
+    const rows = [examples.text, examples.is, examples.centered].map((cell, index) => [
+        formatMessage(examples.column, {row: index + 1}),
+        formatMessage(cell),
+        ['$100', '$10', '$1'][index],
+    ]);
 
     return (
         <div className='Help'>
@@ -63,20 +71,20 @@ const HelpFormatting = (): JSX.Element => {
                         </thead>
                         <tbody>
                             <tr>
-                                <td><code>{'_italic_'}</code></td>
-                                <td><em>{'italic'}</em></td>
+                                <td><code>{`_${formatMessage(examples.italic)}_`}</code></td>
+                                <td><em>{formatMessage(examples.italic)}</em></td>
                             </tr>
                             <tr>
-                                <td><code>{'**bold**'}</code></td>
-                                <td><strong>{'bold'}</strong></td>
+                                <td><code>{`**${formatMessage(examples.bold)}**`}</code></td>
+                                <td><strong>{formatMessage(examples.bold)}</strong></td>
                             </tr>
                             <tr>
-                                <td><code>{'~~strikethrough~~'}</code></td>
-                                <td><del>{'strikethrough'}</del></td>
+                                <td><code>{`~~${formatMessage(examples.strike)}~~`}</code></td>
+                                <td><del>{formatMessage(examples.strike)}</del></td>
                             </tr>
                             <tr>
-                                <td><code>{'**_bold-italic_**'}</code></td>
-                                <td><strong><em>{'bold-italic'}</em></strong></td>
+                                <td><code>{`**_${formatMessage(examples.boldItalic)}_**`}</code></td>
+                                <td><strong><em>{formatMessage(examples.boldItalic)}</em></strong></td>
                             </tr>
                         </tbody>
                     </table>
@@ -125,11 +133,11 @@ const HelpFormatting = (): JSX.Element => {
                             <tr>
                                 <td>
                                     <code>{'```'}</code><br/>
-                                    <code>{'Code block'}</code><br/>
+                                    <code>{formatMessage(examples.code)}</code><br/>
                                     <code>{'```'}</code>
                                 </td>
                                 <td>
-                                    <pre className='Help__code-preview'>{'Code block'}</pre>
+                                    <pre className='Help__code-preview'>{formatMessage(examples.code)}</pre>
                                 </td>
                             </tr>
                         </tbody>
@@ -239,8 +247,8 @@ const HelpFormatting = (): JSX.Element => {
                         </thead>
                         <tbody>
                             <tr>
-                                <td><code>{'`monospace`'}</code></td>
-                                <td><code className='Help__inline-code'>{'monospace'}</code></td>
+                                <td><code>{`\`${formatMessage(examples.monospace)}\``}</code></td>
+                                <td><code className='Help__inline-code'>{formatMessage(examples.monospace)}</code></td>
                             </tr>
                         </tbody>
                     </table>
@@ -284,8 +292,8 @@ const HelpFormatting = (): JSX.Element => {
                         </thead>
                         <tbody>
                             <tr>
-                                <td><code>{'[Check out Bettermost!](https://bettermost.org/)'}</code></td>
-                                <td><a href='https://bettermost.org/'>{'Check out Bettermost!'}</a></td>
+                                <td><code>{`[${formatMessage(examples.link)}](https://bettermost.org/)`}</code></td>
+                                <td><a href='https://bettermost.org/'>{formatMessage(examples.link)}</a></td>
                             </tr>
                         </tbody>
                     </table>
@@ -340,11 +348,11 @@ const HelpFormatting = (): JSX.Element => {
                         </thead>
                         <tbody>
                             <tr>
-                                <td><code>{'![Bettermost Logo](/static/images/logo_email_dark.png)'}</code></td>
+                                <td><code>{`![${formatMessage(examples.logo)}](/static/images/logo_email_dark.png)`}</code></td>
                                 <td>
                                     <img
                                         src='/static/images/logo_email_dark.png'
-                                        alt='Bettermost Logo'
+                                        alt={formatMessage(examples.logo)}
                                         className='Help__inline-image'
                                     />
                                 </td>
@@ -498,8 +506,8 @@ const HelpFormatting = (): JSX.Element => {
                         </thead>
                         <tbody>
                             <tr>
-                                <td><code>{'> block quotes'}</code></td>
-                                <td><blockquote className='Help__blockquote'>{'block quotes'}</blockquote></td>
+                                <td><code>{`> ${formatMessage(examples.quote)}`}</code></td>
+                                <td><blockquote className='Help__blockquote'>{formatMessage(examples.quote)}</blockquote></td>
                             </tr>
                         </tbody>
                     </table>
@@ -547,23 +555,23 @@ const HelpFormatting = (): JSX.Element => {
                         <tbody>
                             <tr>
                                 <td>
-                                    <code>{'## Large Heading'}</code><br/>
-                                    <code>{'### Smaller Heading'}</code><br/>
-                                    <code>{'#### Even Smaller Heading'}</code>
+                                    <code>{`## ${formatMessage(examples.headingLarge)}`}</code><br/>
+                                    <code>{`### ${formatMessage(examples.headingMedium)}`}</code><br/>
+                                    <code>{`#### ${formatMessage(examples.headingSmall)}`}</code>
                                 </td>
                                 <td>
-                                    <span className='Help__heading-large'>{'Large Heading'}</span><br/>
-                                    <span className='Help__heading-medium'>{'Smaller Heading'}</span><br/>
-                                    <span className='Help__heading-small'>{'Even Smaller Heading'}</span>
+                                    <span className='Help__heading-large'>{formatMessage(examples.headingLarge)}</span><br/>
+                                    <span className='Help__heading-medium'>{formatMessage(examples.headingMedium)}</span><br/>
+                                    <span className='Help__heading-small'>{formatMessage(examples.headingSmall)}</span>
                                 </td>
                             </tr>
                             <tr>
                                 <td>
-                                    <code>{'Large Heading'}</code><br/>
+                                    <code>{formatMessage(examples.headingLarge)}</code><br/>
                                     <code>{'-------------'}</code>
                                 </td>
                                 <td>
-                                    <span className='Help__heading-large'>{'Large Heading'}</span>
+                                    <span className='Help__heading-large'>{formatMessage(examples.headingLarge)}</span>
                                 </td>
                             </tr>
                         </tbody>
@@ -624,16 +632,16 @@ const HelpFormatting = (): JSX.Element => {
                         <tbody>
                             <tr>
                                 <td>
-                                    <code>{'* list item one'}</code><br/>
-                                    <code>{'* list item two'}</code><br/>
-                                    <code>{'\u00A0\u00A0* item two sub-point'}</code>
+                                    <code>{`* ${formatMessage(examples.bulletFirst)}`}</code><br/>
+                                    <code>{`* ${formatMessage(examples.bulletSecond)}`}</code><br/>
+                                    <code>{`\u00A0\u00A0* ${formatMessage(examples.bulletChild)}`}</code>
                                 </td>
                                 <td>
                                     <ul>
-                                        <li>{'list item one'}</li>
-                                        <li>{'list item two'}
+                                        <li>{formatMessage(examples.bulletFirst)}</li>
+                                        <li>{formatMessage(examples.bulletSecond)}
                                             <ul>
-                                                <li>{'item two sub-point'}</li>
+                                                <li>{formatMessage(examples.bulletChild)}</li>
                                             </ul>
                                         </li>
                                     </ul>
@@ -641,21 +649,21 @@ const HelpFormatting = (): JSX.Element => {
                             </tr>
                             <tr>
                                 <td>
-                                    <code>{'1. Item one'}</code><br/>
-                                    <code>{'2. Item two'}</code>
+                                    <code>{`1. ${formatMessage(examples.first)}`}</code><br/>
+                                    <code>{`2. ${formatMessage(examples.second)}`}</code>
                                 </td>
                                 <td>
                                     <ol>
-                                        <li>{'Item one'}</li>
-                                        <li>{'Item two'}</li>
+                                        <li>{formatMessage(examples.first)}</li>
+                                        <li>{formatMessage(examples.second)}</li>
                                     </ol>
                                 </td>
                             </tr>
                             <tr>
                                 <td>
-                                    <code>{'- [ ] Item one'}</code><br/>
-                                    <code>{'- [ ] Item two'}</code><br/>
-                                    <code>{'- [x] Completed item'}</code>
+                                    <code>{`- [ ] ${formatMessage(examples.first)}`}</code><br/>
+                                    <code>{`- [ ] ${formatMessage(examples.second)}`}</code><br/>
+                                    <code>{`- [x] ${formatMessage(examples.completed)}`}</code>
                                 </td>
                                 <td>
                                     <ul className='Help__task-list'>
@@ -664,14 +672,14 @@ const HelpFormatting = (): JSX.Element => {
                                                 type='checkbox'
                                                 disabled={true}
                                             />
-                                            {' Item one'}
+                                            {' '}{formatMessage(examples.first)}
                                         </li>
                                         <li>
                                             <input
                                                 type='checkbox'
                                                 disabled={true}
                                             />
-                                            {' Item two'}
+                                            {' '}{formatMessage(examples.second)}
                                         </li>
                                         <li>
                                             <input
@@ -679,7 +687,7 @@ const HelpFormatting = (): JSX.Element => {
                                                 checked={true}
                                                 disabled={true}
                                             />
-                                            {' Completed item'}
+                                            {' '}{formatMessage(examples.completed)}
                                         </li>
                                     </ul>
                                 </td>
@@ -712,11 +720,13 @@ const HelpFormatting = (): JSX.Element => {
                     </p>
                     <div className='Help__code-block'>
                         <code>
-                            {'| Left-Aligned  | Center Aligned  | Right Aligned |'}<br/>
-                            {'| :------------ |:---------------:| -----:|'}<br/>
-                            {'| Left column 1 | this text       |  $100 |'}<br/>
-                            {'| Left column 2 | is              |   $10 |'}<br/>
-                            {'| Left column 3 | centered        |    $1 |'}
+                            {`| ${headings.join(' | ')} |`}<br/>
+                            {'| :--- | :---: | ---: |'}<br/>
+                            {rows.map((row) => (
+                                <React.Fragment key={row[0]}>
+                                    {`| ${row.join(' | ')} |`}<br/>
+                                </React.Fragment>
+                            ))}
                         </code>
                     </div>
                     <p>
@@ -728,27 +738,19 @@ const HelpFormatting = (): JSX.Element => {
                     <table className='Help__table Help__table--example'>
                         <thead>
                             <tr>
-                                <th style={{textAlign: 'left'}}>{'Left-Aligned'}</th>
-                                <th style={{textAlign: 'center'}}>{'Center-Aligned'}</th>
-                                <th style={{textAlign: 'right'}}>{'Right-Aligned'}</th>
+                                <th style={{textAlign: 'left'}}>{headings[0]}</th>
+                                <th style={{textAlign: 'center'}}>{headings[1]}</th>
+                                <th style={{textAlign: 'right'}}>{headings[2]}</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <tr>
-                                <td style={{textAlign: 'left'}}>{'Left column 1'}</td>
-                                <td style={{textAlign: 'center'}}>{'this text'}</td>
-                                <td style={{textAlign: 'right'}}>{'$100'}</td>
-                            </tr>
-                            <tr>
-                                <td style={{textAlign: 'left'}}>{'Left column 2'}</td>
-                                <td style={{textAlign: 'center'}}>{'is'}</td>
-                                <td style={{textAlign: 'right'}}>{'$100'}</td>
-                            </tr>
-                            <tr>
-                                <td style={{textAlign: 'left'}}>{'Left column 3'}</td>
-                                <td style={{textAlign: 'center'}}>{'centered'}</td>
-                                <td style={{textAlign: 'right'}}>{'$100'}</td>
-                            </tr>
+                            {rows.map(([left, center, right]) => (
+                                <tr key={left}>
+                                    <td style={{textAlign: 'left'}}>{left}</td>
+                                    <td style={{textAlign: 'center'}}>{center}</td>
+                                    <td style={{textAlign: 'right'}}>{right}</td>
+                                </tr>
+                            ))}
                         </tbody>
                     </table>
                 </section>

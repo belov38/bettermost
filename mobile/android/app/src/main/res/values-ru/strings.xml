@@ -1,0 +1,28 @@
+<resources>
+    <string name="notification_reply">Ответить</string>
+    <string name="notification_reply_failed">Не удалось отправить сообщение.</string>
+    <string name="notification_high_importance">Высокая важность</string>
+    <string name="notification_min_importance">Минимальная важность</string>
+    <string name="inAppPinCode_title">Код доступа к приложению</string>
+    <string name="inAppPinCode_description">Запрашивать отпечаток пальца или код доступа при запуске приложения и при возвращении в него после более чем 5 минут в фоновом режиме.</string>
+    <string name="blurApplicationScreen_title">Размытие экрана приложения</string>
+    <string name="blurApplicationScreen_description">Размывать содержимое приложения в фоновом режиме для защиты конфиденциальных данных и запретить снимки экрана.</string>
+    <string name="jailbreakProtection_title">Проверка на джейлбрейк и root-доступ</string>
+    <string name="jailbreakProtection_description">Запретить запуск приложения на устройствах с джейлбрейком или root-доступом.</string>
+    <string name="copyAndPasteProtection_title">Защита от копирования и вставки</string>
+    <string name="copyAndPasteProtection_description">Запретить копирование и вставку текста во всех полях ввода приложения.</string>
+    <string name="serverUrl_title">Адрес сервера Bettermost</string>
+    <string name="serverUrl_description">Задать адрес сервера Bettermost по умолчанию.</string>
+    <string name="serverName_title">Название сервера Bettermost</string>
+    <string name="serverName_description">Задать название сервера Bettermost по умолчанию.</string>
+    <string name="allowOtherServers_title">Разрешить другие серверы</string>
+    <string name="allowOtherServers_description">Разрешить пользователю менять указанный выше адрес сервера.</string>
+    <string name="username_title">Имя пользователя по умолчанию</string>
+    <string name="username_description">Указать имя пользователя или адрес электронной почты для входа на сервер Bettermost.</string>
+    <string name="timeout_title">Время ожидания ответа по умолчанию</string>
+    <string name="timeout_description">Сколько миллисекунд мобильное приложение должно ждать ответа сервера.</string>
+    <string name="vendor_title">Поставщик EMM или название компании</string>
+    <string name="vendor_description">Название поставщика EMM или компании, которая развёртывает приложение. Показывается при запросе кода доступа, чтобы объяснить пользователю, кто установил защиту.</string>
+    <string name="inAppSessionAuth_title">Вход через приложение</string>
+    <string name="inAppSessionAuth_description">Использовать единый вход (SSO) через WebView вместо мобильного браузера.</string>
+</resources>

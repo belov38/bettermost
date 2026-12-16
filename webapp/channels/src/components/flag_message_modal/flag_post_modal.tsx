@@ -21,6 +21,8 @@ import PostMessagePreview from 'components/post_view/post_message_preview';
 import type {TextboxElement} from 'components/textbox';
 import AdvancedTextbox from 'components/widgets/advanced_textbox/advanced_textbox';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import type {GlobalState} from 'types/store';
 
 import './flag_post_modal.scss';
@@ -205,7 +207,8 @@ export default function FlagPostModal({postId, onExited}: Props) {
                             defaultMessage='Reason for quarantining this message'
                         />
                     </div>
-                    <ReactSelect
+                    <ReactSelect<SelectedOption, false>
+                        {...getSelectMessages(formatMessage)}
                         className='FlagPostModal__reason react-select react-select-top'
                         classNamePrefix='react-select'
                         id='FlagPostModal__reason'

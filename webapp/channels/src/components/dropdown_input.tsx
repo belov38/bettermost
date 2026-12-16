@@ -11,6 +11,7 @@ import InputError from 'components/input_error';
 import type {CustomMessageInputType} from 'components/widgets/inputs/input/input';
 
 import {ItemStatus} from 'utils/constants';
+import {getSelectMessages} from 'utils/select_messages';
 
 import './dropdown_input.scss';
 
@@ -178,6 +179,7 @@ const DropdownInput = <T extends ValueType>(props: Props<T>) => {
                 >
                     {textPrefix && <span>{textPrefix}</span>}
                     <ReactSelect
+                        {...getSelectMessages(formatMessage)}
                         id={`DropdownInput_${name}`}
                         options={options}
                         placeholder={focused ? '' : placeholder}

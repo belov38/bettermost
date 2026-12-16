@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {defineMessages, useIntl} from 'react-intl';
 
 import {rewriteMessage} from '@agents/actions/remote/agents';
 import {rewriteStore, type RewriteState} from '@agents/store';
@@ -10,6 +11,21 @@ import {logWarning} from '@utils/log';
 import type {RewriteAction} from '@agents/types';
 
 const TIMEOUT_MS = 30000; // 30 seconds
+
+const messages = defineMessages({
+    rewriteError: {
+        id: 'ai_rewrite.error.rewrite',
+        defaultMessage: 'An error occurred while rewriting your message. Please try again.',
+    },
+    invalidResponse: {
+        id: 'ai_rewrite.error.invalid_response',
+        defaultMessage: 'Received an invalid response from AI. Please try again.',
+    },
+    timeout: {
+        id: 'ai_rewrite.error.timeout',
+        defaultMessage: 'The AI request timed out. Please try again.',
+    },
+});
 
 type StartRewriteCallback = (
     serverUrl: string,
@@ -31,6 +47,7 @@ type UseRewriteReturn = {
  * Hook that manages AI rewrite state across screens
  */
 export const useRewrite = (): UseRewriteReturn => {
+    const intl = useIntl();
     const [isProcessing, setIsProcessing] = useState(rewriteStore.isRewriteProcessing());
     const currentPromiseRef = useRef<Promise<{rewrittenText?: string; error?: unknown}> | null>(null);
     const timeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -100,7 +117,7 @@ export const useRewrite = (): UseRewriteReturn => {
                         logWarning('[useRewrite] Error from remote action:', result.error);
                         rewriteStore.setRewriteProcessing(false, '');
                         currentPromiseRef.current = null;
-                        onError('An error occurred while rewriting your message. Please try again.');
+                        onError(intl.formatMessage(messages.rewriteError));
                         return;
                     }
 
@@ -124,7 +141,7 @@ export const useRewrite = (): UseRewriteReturn => {
                         logWarning('[useRewrite] Invalid or empty response received:', response);
                         rewriteStore.setRewriteProcessing(false, '');
                         currentPromiseRef.current = null;
-                        onError('Received an invalid response from AI. Please try again.');
+                        onError(intl.formatMessage(messages.invalidResponse));
                     }
                 } else if (isCancelledRef.current) {
                     // Operation was cancelled, just cleanup
@@ -142,14 +159,11 @@ export const useRewrite = (): UseRewriteReturn => {
                 if (currentPromiseRef.current && !isCancelledRef.current) {
                     logWarning('[useRewrite] Error:', error);
 
-                    let errorMsg = 'An error occurred while rewriting your message. Please try again.';
-                    if (error instanceof Error && error.message === 'timeout') {
-                        errorMsg = 'The AI request timed out. Please try again.';
-                    }
+                    const errorMsg = error instanceof Error && error.message === 'timeout' ? messages.timeout : messages.rewriteError;
 
                     rewriteStore.setRewriteProcessing(false, '');
                     currentPromiseRef.current = null;
-                    onError(errorMsg);
+                    onError(intl.formatMessage(errorMsg));
                 } else if (isCancelledRef.current) {
                     // Operation was cancelled, just cleanup
                     rewriteStore.setRewriteProcessing(false, '');
@@ -159,7 +173,7 @@ export const useRewrite = (): UseRewriteReturn => {
         };
 
         runRewrite();
-    }, []);
+    }, [intl]);
 
     return {
         isProcessing,

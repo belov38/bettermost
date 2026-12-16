@@ -14,6 +14,8 @@ import type {GlobalState} from '@mattermost/types/store';
 
 import {getCurrentTeamId} from 'mattermost-redux/selectors/entities/teams';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import './category_selector.scss';
 
 type Option = {
@@ -160,6 +162,7 @@ export default function CategorySelector({value, onChange, getOptions, label, pl
                     onKeyDown={onKeyDown}
                 >
                     <CreatableSelect<Option>
+                        {...getSelectMessages(formatMessage)}
                         classNamePrefix='CategorySelector'
                         className={classNames('Input', {Input__focus: showLegend})}
                         components={{IndicatorsContainer, ClearIndicator, DropdownIndicator, Option: OptionComponent, Control, ValueContainer}}

@@ -3,7 +3,7 @@
 
 import cloneDeep from 'lodash/cloneDeep';
 import React, {useState, useEffect, useMemo, useCallback} from 'react';
-import {FormattedMessage, useIntl} from 'react-intl';
+import {defineMessages, FormattedMessage, useIntl} from 'react-intl';
 
 import {Button} from '@mattermost/compass-ui/components/button';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
@@ -31,6 +31,34 @@ import Constants from 'utils/constants';
 import TeamPolicyConfirmationModal from './team_policy_confirmation_modal';
 
 import './team_policy_editor.scss';
+
+const policyErrors = defineMessages({
+    save: {
+        id: 'team_settings.policy_editor.error.save',
+        defaultMessage: 'Failed to save policy',
+        description: 'Fallback error when a team membership policy cannot be saved.',
+    },
+    assign: {
+        id: 'team_settings.policy_editor.error.assign',
+        defaultMessage: 'Failed to assign channels',
+        description: 'Could not apply a membership policy to channels.',
+    },
+    unassign: {
+        id: 'team_settings.policy_editor.error.unassign',
+        defaultMessage: 'Failed to unassign channels',
+        description: 'Could not remove channels from a membership policy.',
+    },
+    active: {
+        id: 'team_settings.policy_editor.error.active',
+        defaultMessage: 'Failed to update active status',
+        description: 'Could not enable or disable a membership policy.',
+    },
+    delete: {
+        id: 'team_settings.policy_editor.error.delete',
+        defaultMessage: 'Failed to delete policy',
+        description: 'Fallback error when a team membership policy cannot be deleted.',
+    },
+});
 
 const SAVE_RESULT_SAVED = 'saved' as const;
 const SAVE_RESULT_ERROR = 'error' as const;
@@ -313,7 +341,7 @@ export default function TeamPolicyEditor({
             });
 
             if (result.error) {
-                setFormError(result.error.message);
+                setFormError(result.error.message || formatMessage(policyErrors.save));
                 setSaveChangesPanelState(SAVE_RESULT_ERROR);
                 return;
             }
@@ -329,13 +357,13 @@ export default function TeamPolicyEditor({
             if (channelChanges.removedCount > 0) {
                 const unassignResult = await actions.unassignChannelsFromAccessControlPolicy(currentPolicyId, Object.keys(channelChanges.removed));
                 if (unassignResult.error?.server_error_id) {
-                    throw new Error(unassignResult.error.message || 'Failed to unassign channels');
+                    throw new Error(unassignResult.error.message || formatMessage(policyErrors.unassign));
                 }
             }
             if (Object.keys(channelChanges.added).length > 0) {
                 const assignResult = await actions.assignChannelsToAccessControlPolicy(currentPolicyId, Object.keys(channelChanges.added));
                 if (assignResult.error?.server_error_id) {
-                    throw new Error(assignResult.error.message || 'Failed to assign channels');
+                    throw new Error(assignResult.error.message || formatMessage(policyErrors.assign));
                 }
             }
 
@@ -343,7 +371,7 @@ export default function TeamPolicyEditor({
             if (policyActiveStatusChanges.length > 0) {
                 const activeResult = await actions.updateAccessControlPoliciesActive(policyActiveStatusChanges);
                 if (activeResult.error?.server_error_id) {
-                    throw new Error(activeResult.error.message || 'Failed to update active status');
+                    throw new Error(activeResult.error.message || formatMessage(policyErrors.active));
                 }
             }
 
@@ -368,7 +396,7 @@ export default function TeamPolicyEditor({
                     // Best effort — if rollback fails, orphan is invisible (no team scope)
                 }
             }
-            setFormError(error.message || 'An error occurred');
+            setFormError(error.message || formatMessage(policyErrors.save));
             setSaveChangesPanelState(SAVE_RESULT_ERROR);
             setShowConfirmationModal(false);
         } finally {
@@ -422,16 +450,16 @@ export default function TeamPolicyEditor({
             if (channelChanges.removedCount > 0) {
                 const unassignResult = await actions.unassignChannelsFromAccessControlPolicy(policyId, Object.keys(channelChanges.removed));
                 if (unassignResult.error?.server_error_id) {
-                    throw new Error(unassignResult.error.message || 'Failed to unassign channels');
+                    throw new Error(unassignResult.error.message || formatMessage(policyErrors.unassign));
                 }
             }
             const result = await actions.deletePolicy(policyId);
             if (result.error?.server_error_id) {
-                throw new Error(result.error.message || 'Failed to delete policy');
+                throw new Error(result.error.message || formatMessage(policyErrors.delete));
             }
             onNavigateBack(formatMessage({id: 'team_settings.policy_editor.policy_deleted', defaultMessage: 'Policy deleted'}));
         } catch (error: any) {
-            setFormError(error.message || 'Error deleting policy');
+            setFormError(error.message || formatMessage(policyErrors.delete));
             setSaveChangesPanelState(SAVE_RESULT_ERROR);
         }
     }, [policyId, actions, onNavigateBack, channelChanges, formatMessage]);
@@ -454,10 +482,9 @@ export default function TeamPolicyEditor({
                     }}
                 >
                     <i className='icon icon-arrow-left'/>
-                    <FormattedMessage
-                        id={policyId ? 'team_settings.policy_editor.edit_title' : 'team_settings.policy_editor.add_title'}
-                        defaultMessage={policyId ? 'Edit membership policy' : 'Add membership policy'}
-                    />
+                    {policyId ?
+                        formatMessage({id: 'team_settings.policy_editor.edit_title', defaultMessage: 'Edit membership policy', description: 'Team settings heading when editing a membership policy.'}) :
+                        formatMessage({id: 'team_settings.policy_editor.add_title', defaultMessage: 'Add membership policy', description: 'Team settings heading when adding a membership policy.'})}
                 </button>
             </div>
 

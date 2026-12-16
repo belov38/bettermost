@@ -1,7 +1,13 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {defineMessages, type IntlShape} from 'react-intl';
+
 import type {AgentRuntimeRequest, AgentToolCall, AgentTurnItem} from '@mattermost/types/agent_harness';
+
+import {getIntl} from 'utils/i18n';
+
+type FormatMessage = IntlShape['formatMessage'];
 
 export type ParsedQuestionOption = {
     label: string;
@@ -28,6 +34,8 @@ export type WorkLogDisplayEntry = {
     service?: string;
     action?: string;
     fileName?: string;
+    query?: string;
+    webHost?: string;
 };
 
 const HIDDEN_INTERNAL_TOOLS = new Set([
@@ -169,10 +177,39 @@ export function getToolIdentity(payload: Record<string, unknown>) {
     return {service, action};
 }
 
+const detailLabels = defineMessages({
+    read: {id: 'agent_harness.request.detail.read', defaultMessage: 'Read', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    write: {id: 'agent_harness.request.detail.write', defaultMessage: 'Write', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    read_write: {id: 'agent_harness.request.detail.read_write', defaultMessage: 'Read and write', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    file_system: {id: 'agent_harness.request.detail.file_system', defaultMessage: 'File system', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    filesystem: {id: 'agent_harness.request.detail.filesystem', defaultMessage: 'Filesystem', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    network: {id: 'agent_harness.request.detail.network', defaultMessage: 'Network', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    enabled: {id: 'agent_harness.request.detail.enabled', defaultMessage: 'Enabled', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    execute: {id: 'agent_harness.request.detail.execute', defaultMessage: 'Execute', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    add: {id: 'agent_harness.request.detail.add', defaultMessage: 'Add', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    delete: {id: 'agent_harness.request.detail.delete', defaultMessage: 'Delete', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    update: {id: 'agent_harness.request.detail.update', defaultMessage: 'Update', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    move: {id: 'agent_harness.request.detail.move', defaultMessage: 'Move', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    edit: {id: 'agent_harness.request.detail.edit', defaultMessage: 'Edit', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    create: {id: 'agent_harness.request.detail.create', defaultMessage: 'Create', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    permissions: {id: 'agent_harness.request.detail.permissions', defaultMessage: 'Permissions', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    shell: {id: 'agent_harness.request.detail.shell', defaultMessage: 'Shell', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    command: {id: 'agent_harness.request.detail.command', defaultMessage: 'Command', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    allow: {id: 'agent_harness.request.detail.allow', defaultMessage: 'Allow', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    deny: {id: 'agent_harness.request.detail.deny', defaultMessage: 'Deny', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    tool: {id: 'agent_harness.request.detail.tool', defaultMessage: 'Tool', description: 'Name of a known operation or permission in the technical details of an agent request'},
+    file_change: {id: 'agent_harness.request.detail.file_change', defaultMessage: 'File changes', description: 'Name of a known operation or permission in the technical details of an agent request'},
+});
+
 function humanizeToolName(raw: string): string {
+    const {formatMessage} = getIntl();
     const trimmed = raw.trim();
+    const key = normalizeToolKey(trimmed);
+    if (Object.hasOwn(detailLabels, key)) {
+        return formatMessage(detailLabels[key as keyof typeof detailLabels]);
+    }
     if (!trimmed) {
-        return 'Completed step';
+        return formatMessage({id: 'agent_harness.request.detail.completed', defaultMessage: 'Completed step', description: 'Technical detail of an action an agent is requesting permission to perform'});
     }
     if (trimmed.startsWith('/') || (/\s/).test(trimmed)) {
         return truncateText(trimmed, 80);
@@ -184,7 +221,7 @@ function humanizeToolName(raw: string): string {
         replace(/[_-]+/g, ' ').
         trim();
     if (!spaced) {
-        return 'Completed step';
+        return formatMessage({id: 'agent_harness.request.detail.completed', defaultMessage: 'Completed step', description: 'Technical detail of an action an agent is requesting permission to perform'});
     }
     return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
@@ -229,7 +266,7 @@ function extractPathsFromChangeCollection(raw: unknown): string[] {
     return out;
 }
 
-function extractPathFromArgs(args: Record<string, unknown> | undefined): string {
+function extractPathFromArgs(args: Record<string, unknown> | undefined, showAdditionalFiles = true): string {
     if (!args) {
         return '';
     }
@@ -254,7 +291,7 @@ function extractPathFromArgs(args: Record<string, unknown> | undefined): string 
     for (const col of changeCollections) {
         const paths = extractPathsFromChangeCollection(col);
         if (paths.length > 0) {
-            return paths.length > 1 ? `${shortPath(paths[0])} +${paths.length - 1}` : shortPath(paths[0]);
+            return showAdditionalFiles && paths.length > 1 ? `${shortPath(paths[0])} +${paths.length - 1}` : shortPath(paths[0]);
         }
     }
     return '';
@@ -282,9 +319,10 @@ function extractQueryFromArgs(args: Record<string, unknown> | undefined): string
 function buildHumanToolLabel(
     toolName: string,
     kind: string,
+    formatMessage: FormatMessage,
     args?: Record<string, unknown>,
     fallbackTitle?: string,
-): {category: WorkLogDisplayCategory; label: string} {
+): Pick<WorkLogDisplayEntry, 'category' | 'label' | 'query' | 'webHost'> {
     const key = normalizeToolKey(toolName);
     const fileLabel = extractPathFromArgs(args);
     const cmdLabel = extractCommandFromArgs(args);
@@ -309,7 +347,8 @@ function buildHumanToolLabel(
         const cmd = cmdLabel || descLabel || usableTitle || fallbackCmd;
         return {
             category: 'command',
-            label: cmd ? `Ran ${cmd}` : 'Ran shell command',
+            label: cmd ? formatMessage({id: 'agent_harness.log.ran_command', defaultMessage: 'Ran {command}', description: 'Completed action in an agent activity log'}, {command: cmd}) :
+                formatMessage({id: 'agent_harness.log.ran_shell', defaultMessage: 'Ran shell command', description: 'Completed action in an agent activity log'}),
         };
     }
 
@@ -317,7 +356,7 @@ function buildHumanToolLabel(
         if (fileLabel) {
             return {
                 category: 'edit',
-                label: `Updated ${fileLabel}`,
+                label: formatMessage({id: 'agent_harness.log.updated_file', defaultMessage: 'Updated {file}', description: 'Completed action in an agent activity log'}, {file: fileLabel}),
             };
         }
         const usableTitle = fallbackTitle &&
@@ -328,31 +367,38 @@ function buildHumanToolLabel(
             '';
         return {
             category: 'edit',
-            label: usableTitle || 'Updated files',
+            label: usableTitle || formatMessage({id: 'agent_harness.log.updated_files', defaultMessage: 'Updated files', description: 'Completed action in an agent activity log'}),
         };
     }
 
     if (key === 'read' || key === 'read_file' || key === 'view_file' || key === 'cat') {
         return {
             category: 'read',
-            label: fileLabel ? `Read ${fileLabel}` : 'Read file',
+            label: fileLabel ? formatMessage({id: 'agent_harness.log.read_path', defaultMessage: 'Read {file}', description: 'Completed action in an agent activity log'}, {file: fileLabel}) :
+                formatMessage({id: 'agent_harness.log.read_file', defaultMessage: 'Read file', description: 'Completed action in an agent activity log'}),
         };
     }
 
     if (key === 'grep' || key === 'glob' || key === 'grep_search' || key === 'find_by_name' || key === 'search' || key === 'list_dir' || key === 'ls') {
         if (queryLabel) {
-            return {category: 'search', label: `Searched "${queryLabel}"`};
+            return {
+                category: 'search',
+                query: queryLabel,
+                label: formatMessage({id: 'agent_harness.log.searched_query', defaultMessage: 'Searched "{query}"', description: 'Completed action in an agent activity log'}, {query: queryLabel}),
+            };
         }
         if (fileLabel) {
-            return {category: 'search', label: `Browsed ${fileLabel}`};
+            return {category: 'search', label: formatMessage({id: 'agent_harness.log.browsed', defaultMessage: 'Browsed {file}', description: 'Completed action in an agent activity log'}, {file: fileLabel})};
         }
-        return {category: 'search', label: 'Searched workspace'};
+        return {category: 'search', label: formatMessage({id: 'agent_harness.log.searched_workspace', defaultMessage: 'Searched workspace', description: 'Completed action in an agent activity log'})};
     }
 
     if (key === 'websearch' || key === 'web_search' || key === 'search_web') {
         return {
             category: 'web',
-            label: queryLabel ? `Searched web for "${queryLabel}"` : 'Searched the web',
+            query: queryLabel,
+            label: queryLabel ? formatMessage({id: 'agent_harness.log.searched_web_query', defaultMessage: 'Searched web for "{query}"', description: 'Completed action in an agent activity log'}, {query: queryLabel}) :
+                formatMessage({id: 'agent_harness.log.searched_web', defaultMessage: 'Searched the web', description: 'Completed action in an agent activity log'}),
         };
     }
 
@@ -368,7 +414,9 @@ function buildHumanToolLabel(
         }
         return {
             category: 'web',
-            label: host ? `Checked ${host}` : 'Checked web page',
+            webHost: host,
+            label: host ? formatMessage({id: 'agent_harness.log.checked_host', defaultMessage: 'Checked {host}', description: 'Completed action in an agent activity log'}, {host}) :
+                formatMessage({id: 'agent_harness.log.checked_web_page', defaultMessage: 'Checked web page', description: 'Completed action in an agent activity log'}),
         };
     }
 
@@ -428,7 +476,7 @@ export function mapToolCallStatusLabel(status?: number): string {
 
 function stepContext(toolName: string, args?: Record<string, unknown>, payload?: Record<string, unknown>) {
     const {service, action} = getToolIdentity({...payload, tool_name: toolName});
-    const fileName = extractPathFromArgs(args).split(/[\\/]/).pop();
+    const fileName = extractPathFromArgs(args, false).split(/[\\/]/).pop();
     return {
         service,
         action: looksLikeSerializedJson(action) || looksLikeShellCommand(action) ? 'tool' : action,
@@ -439,6 +487,7 @@ function stepContext(toolName: string, args?: Record<string, unknown>, payload?:
 export function buildWorkLogEntries(
     stepItems: AgentTurnItem[],
     toolCalls: AgentToolCall[],
+    formatMessage: FormatMessage = getIntl().formatMessage,
 ): WorkLogDisplayEntry[] {
     const liveById = new Map<string, AgentToolCall>();
     for (const tc of toolCalls) {
@@ -468,13 +517,12 @@ export function buildWorkLogEntries(
         const persistedArgs = asRecord(payload?.arguments) || asRecord(payload?.input);
         const mergedArgs = persistedArgs ? {...liveArgs, ...persistedArgs} : (liveArgs || payload);
         const toolName = asString(payload?.tool_name) || asString(payload?.toolName) || asString(payload?.name) || liveMatch?.name || item.title || item.kind;
-        const {category, label} = buildHumanToolLabel(toolName, item.kind, mergedArgs, item.title);
+        const display = buildHumanToolLabel(toolName, item.kind, formatMessage, mergedArgs, item.title);
         const isError = item.status === 'failed' || item.status === 'rejected';
         entries.push({
             id: item.id,
             ...stepContext(toolName, mergedArgs, payload),
-            category,
-            label,
+            ...display,
             status: item.status || 'completed',
             errorDetail: isError ? extractSafeFailureDetail(payload) : undefined,
         });
@@ -485,14 +533,13 @@ export function buildWorkLogEntries(
             continue;
         }
         const args = asRecord(tc.arguments);
-        const {category, label} = buildHumanToolLabel(tc.name || 'tool', 'tool', args);
+        const display = buildHumanToolLabel(tc.name || 'tool', 'tool', formatMessage, args);
         const status = mapToolCallStatusLabel(tc.status);
         const isError = status === 'failed' || status === 'rejected';
         entries.push({
             id: tc.id,
             ...stepContext(tc.name, args),
-            category,
-            label,
+            ...display,
             status,
             errorDetail: isError ? extractSafeFailureDetail(args) : undefined,
         });
@@ -573,25 +620,27 @@ export function extractQuestionsFromRequest(req: AgentRuntimeRequest): ParsedQue
 }
 
 function formatFileSystemSpecialPath(special: Record<string, unknown>): string {
+    const {formatMessage} = getIntl();
     const kind = asString(special.kind).trim();
     const subpath = asString(special.subpath).trim();
     const rawPath = asString(special.path).trim();
     switch (kind) {
     case 'root':
-        return 'Root filesystem (/)';
+        return formatMessage({id: 'agent_harness.request.detail.root', defaultMessage: 'Root filesystem (/)', description: 'Technical detail of an action an agent is requesting permission to perform'});
     case 'minimal':
-        return 'Minimal system paths';
+        return formatMessage({id: 'agent_harness.request.detail.minimal', defaultMessage: 'Minimal system paths', description: 'Technical detail of an action an agent is requesting permission to perform'});
     case 'project_roots':
-        return subpath ? `Project roots/${subpath}` : 'Project roots';
+        return subpath ? formatMessage({id: 'agent_harness.request.detail.project_subpath', defaultMessage: 'Project roots/{subpath}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {subpath}) :
+            formatMessage({id: 'agent_harness.request.detail.project_roots', defaultMessage: 'Project roots', description: 'Technical detail of an action an agent is requesting permission to perform'});
     case 'tmpdir':
-        return 'Temp directory ($TMPDIR)';
+        return formatMessage({id: 'agent_harness.request.detail.tmpdir', defaultMessage: 'Temp directory ($TMPDIR)', description: 'Technical detail of an action an agent is requesting permission to perform'});
     case 'slash_tmp':
         return '/tmp';
     case 'unknown':
         if (rawPath && subpath) {
             return `${rawPath}/${subpath}`;
         }
-        return rawPath || subpath || 'Unknown special path';
+        return rawPath || subpath || formatMessage({id: 'agent_harness.request.detail.unknown', defaultMessage: 'Unknown special path', description: 'Technical detail of an action an agent is requesting permission to perform'});
     default: {
         const label = kind ? humanizeToolName(kind) : '';
         if (label && subpath) {
@@ -606,6 +655,7 @@ function formatFileSystemSpecialPath(special: Record<string, unknown>): string {
 }
 
 function formatFileSystemPath(raw: unknown): string {
+    const {formatMessage} = getIntl();
     if (typeof raw === 'string') {
         return raw.trim();
     }
@@ -619,7 +669,7 @@ function formatFileSystemPath(raw: unknown): string {
     }
     if (type === 'glob_pattern') {
         const pattern = asString(rec.pattern).trim();
-        return pattern ? `Glob ${pattern}` : '';
+        return pattern ? formatMessage({id: 'agent_harness.request.detail.pattern', defaultMessage: 'Glob {pattern}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {pattern}) : '';
     }
     if (type === 'special') {
         const specialVal = asRecord(rec.value);
@@ -634,7 +684,7 @@ function formatFileSystemPath(raw: unknown): string {
     }
     const fallbackPattern = asString(rec.pattern).trim();
     if (fallbackPattern) {
-        return `Glob ${fallbackPattern}`;
+        return formatMessage({id: 'agent_harness.request.detail.pattern', defaultMessage: 'Glob {pattern}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {pattern: fallbackPattern});
     }
     return asString(rec.path).trim();
 }
@@ -752,6 +802,7 @@ function summarizePermissionsObject(perms: Record<string, unknown>): string[] {
 }
 
 function formatFileChangeEntry(filePath: string, infoRec?: Record<string, unknown>): string {
+    const {formatMessage} = getIntl();
     const kindRec = infoRec ? asRecord(infoRec.kind) : undefined;
     const action = (
         (infoRec ? asString(infoRec.type) : '') ||
@@ -765,9 +816,11 @@ function formatFileChangeEntry(filePath: string, infoRec?: Record<string, unknow
     ).trim();
     const pathDisplay = movePath && movePath !== filePath ? `${filePath} → ${movePath}` : filePath;
     if (movePath && movePath !== filePath) {
-        return action ? `${humanizeToolName(action)} (move): ${pathDisplay}` : `Move: ${pathDisplay}`;
+        return action ? formatMessage({id: 'agent_harness.request.detail.move_action', defaultMessage: '{action} (move): {path}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {action: humanizeToolName(action), path: pathDisplay}) :
+            formatMessage({id: 'agent_harness.request.detail.move_file', defaultMessage: 'Move: {path}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {path: pathDisplay});
     }
-    return action ? `${humanizeToolName(action)}: ${pathDisplay}` : `File: ${pathDisplay}`;
+    return action ? `${humanizeToolName(action)}: ${pathDisplay}` :
+        formatMessage({id: 'agent_harness.request.detail.file_path', defaultMessage: 'File: {path}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {path: pathDisplay});
 }
 
 function summarizeFileChanges(raw: unknown): string[] {
@@ -775,7 +828,7 @@ function summarizeFileChanges(raw: unknown): string[] {
     if (Array.isArray(raw)) {
         for (const item of raw) {
             if (typeof item === 'string' && item.trim()) {
-                lines.push(`File: ${item.trim()}`);
+                lines.push(formatFileChangeEntry(item.trim()));
                 continue;
             }
             const rec = asRecord(item);
@@ -810,6 +863,7 @@ export function getRuntimeRequestMeta(req: AgentRuntimeRequest, fallbackTitle: s
     reason: string;
     details: string[];
 } {
+    const {formatMessage} = getIntl();
     const payload = asRecord(req.payload) ?? {};
     const args = getToolArguments(payload);
 
@@ -821,9 +875,9 @@ export function getRuntimeRequestMeta(req: AgentRuntimeRequest, fallbackTitle: s
 
     let title = safeExplicitTitle || (service ? fallbackTitle : safeToolName) || fallbackTitle;
     if (!safeExplicitTitle && !safeToolName && payload.approval_type === 'permissions') {
-        title = 'Permission request';
+        title = formatMessage({id: 'agent_harness.request.detail.permission_request', defaultMessage: 'Permission request', description: 'Technical detail of an action an agent is requesting permission to perform'});
     } else if (!safeExplicitTitle && !safeToolName && payload.approval_type === 'file_change') {
-        title = 'File changes';
+        title = formatMessage(detailLabels.file_change);
     }
 
     const topCommand = Array.isArray(payload.command) ?
@@ -861,15 +915,15 @@ export function getRuntimeRequestMeta(req: AgentRuntimeRequest, fallbackTitle: s
 
     const blockedPath = asString(payload.blocked_path).trim();
     if (blockedPath) {
-        details.push(`Path: ${blockedPath}`);
+        details.push(formatMessage({id: 'agent_harness.request.detail.path', defaultMessage: 'Path: {path}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {path: blockedPath}));
     }
     const grantRoot = asString(payload.grant_root).trim();
     if (grantRoot && grantRoot !== blockedPath) {
-        details.push(`Folder: ${grantRoot}`);
+        details.push(formatMessage({id: 'agent_harness.request.detail.folder', defaultMessage: 'Folder: {path}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {path: grantRoot}));
     }
     const argPath = asString(args?.file_path) || asString(args?.filePath) || asString(args?.path);
     if (argPath.trim() && argPath.trim() !== blockedPath && argPath.trim() !== grantRoot) {
-        details.push(`File: ${argPath.trim()}`);
+        details.push(formatMessage({id: 'agent_harness.request.detail.file_path', defaultMessage: 'File: {path}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {path: argPath.trim()}));
     }
     const argUrl = asString(args?.url).trim();
     if (argUrl) {
@@ -879,11 +933,11 @@ export function getRuntimeRequestMeta(req: AgentRuntimeRequest, fallbackTitle: s
     if (Array.isArray(payload.patterns) && payload.patterns.length > 0) {
         const patterns = payload.patterns.map((p) => String(p).trim()).filter(Boolean);
         for (const pattern of patterns) {
-            details.push(`Scope: ${pattern}`);
+            details.push(formatMessage({id: 'agent_harness.request.detail.scope', defaultMessage: 'Scope: {path}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {path: pattern}));
         }
     }
     if (asString(payload.permission).trim()) {
-        details.push(`Permission: ${humanizeToolName(asString(payload.permission))}`);
+        details.push(formatMessage({id: 'agent_harness.request.detail.permission', defaultMessage: 'Permission: {permission}', description: 'Technical detail of an action an agent is requesting permission to perform'}, {permission: humanizeToolName(asString(payload.permission))}));
     }
 
     const dedupedDetails = Array.from(new Set(details));

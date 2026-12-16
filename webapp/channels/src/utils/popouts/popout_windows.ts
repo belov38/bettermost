@@ -1,6 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {defineMessage} from 'react-intl';
+
 import type {PopoutViewProps} from '@mattermost/desktop-api';
 import {isDesktopApp} from '@mattermost/shared/utils/user_agent';
 import type {ChannelType} from '@mattermost/types/channels';
@@ -27,9 +29,9 @@ export function registerRHSPluginPopoutListener(pluginId: string, onPopoutOpened
 
 export function getPopoutChannelTitle(channelType?: ChannelType) {
     if (channelType === Constants.DM_CHANNEL || channelType === Constants.GM_CHANNEL) {
-        return {id: 'channel_popout.title.dm', defaultMessage: '{channelName} - {serverName}'};
+        return defineMessage({id: 'channel_popout.title.dm', defaultMessage: '{channelName} - {serverName}', description: 'Window title for a direct or group message opened in its own window.'});
     }
-    return {id: 'channel_popout.title', defaultMessage: '{channelName} - {teamName} - {serverName}'};
+    return defineMessage({id: 'channel_popout.title', defaultMessage: '{channelName} - {teamName} - {serverName}', description: 'Window title for a team channel opened in its own window.'});
 }
 
 export const FOCUS_REPLY_POST = 'focus-reply-post';

@@ -39,9 +39,9 @@ const CopyMetadata = ({
     const intl = useIntl();
 
     const handleCopy = useCallback(() => {
-        Clipboard.setString(metadataToString(metadata));
+        Clipboard.setString(metadataToString(intl, metadata));
         showSnackBar({barType: SNACK_BAR_TYPE.INFO_COPIED, sourceScreen: componentId});
-    }, [componentId, metadata]);
+    }, [componentId, intl, metadata]);
 
     return (
         <View style={styles.container}>
@@ -56,7 +56,6 @@ const CopyMetadata = ({
                     <Text
                         key={key}
                         style={commonStyles.bodyText}
-                        numberOfLines={1}
                     >
                         {`${intl.formatMessage(reportAProblemMessages[key as keyof Props['metadata']])}: ${value}`}
                     </Text>

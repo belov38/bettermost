@@ -109,7 +109,7 @@ const ReportProblem = ({
     const handleReport = useCallback(async () => {
         switch (reportAProblemType) {
             case 'email':
-                await emailLogs(metadata, siteName, reportAProblemMail, !allowDownloadLogs);
+                await emailLogs(intl, metadata, siteName, reportAProblemMail, !allowDownloadLogs);
                 return;
             case 'link': {
                 let linkToUse = reportAProblemLink;
@@ -124,7 +124,7 @@ const ReportProblem = ({
                 if (isFreeEdition) {
                     tryOpenURL(getDefaultReportAProblemLink(false));
                 } else {
-                    await emailLogs(metadata, siteName, DEFAULT_REPORT_A_PROBLEM_EMAIL, !allowDownloadLogs);
+                    await emailLogs(intl, metadata, siteName, DEFAULT_REPORT_A_PROBLEM_EMAIL, !allowDownloadLogs);
                 }
                 return;
             }
@@ -134,12 +134,12 @@ const ReportProblem = ({
 
         // Old servers where reportAProblemType is not defined
         if (!reportAProblemLink) {
-            await shareLogs(metadata, siteName, undefined, false);
+            await shareLogs(intl, metadata, siteName, undefined, false);
             return;
         }
 
         tryOpenURL(reportAProblemLink);
-    }, [reportAProblemType, reportAProblemLink, reportAProblemMail, metadata, siteName, allowDownloadLogs, isFreeEdition]);
+    }, [intl, reportAProblemType, reportAProblemLink, reportAProblemMail, metadata, siteName, allowDownloadLogs, isFreeEdition]);
 
     useAndroidHardwareBackHandler(Screens.REPORT_PROBLEM, navigateBack);
 

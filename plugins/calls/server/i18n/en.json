@@ -1,62 +1,77 @@
 [
   {
     "id": "app.add_user_session.group_calls_not_allowed_error",
-    "translation": "Calls on unlicensed servers are only available in DMs."
+    "translation": "Calls on unlicensed servers are only available in DMs.",
+    "description": ""
   },
   {
     "id": "app.call.canceled_by_caller_message",
-    "translation": "Call canceled"
+    "translation": "Call canceled",
+    "description": ""
   },
   {
     "id": "app.call.declined_message",
-    "translation": "Call declined"
+    "translation": "Call declined",
+    "description": ""
   },
   {
     "id": "app.call.ended_message",
-    "translation": "Call ended"
+    "translation": "Call ended",
+    "description": ""
   },
   {
     "id": "app.call.failed_message",
-    "translation": "Call failed"
+    "translation": "Call failed",
+    "description": ""
   },
   {
     "id": "app.call.new_recording_and_transcription_message",
-    "translation": "Here's the call recording. Transcription is processing and will be posted when ready."
+    "translation": "Here's the call recording. Transcription is processing and will be posted when ready.",
+    "description": ""
   },
   {
     "id": "app.call.new_recording_message",
-    "translation": "Here's the call recording"
+    "translation": "Here's the call recording",
+    "description": ""
   },
   {
     "id": "app.call.new_transcription_message",
-    "translation": "Here's the call transcription"
+    "translation": "Here's the call transcription",
+    "description": ""
   },
   {
     "id": "app.call.no_answer_message",
-    "translation": "No answer"
+    "translation": "No answer",
+    "description": ""
   },
   {
     "id": "app.call.started_message",
-    "translation": "{{.Username}} started a call"
+    "translation": "{{.Username}} started a call",
+    "description": ""
   },
   {
     "id": "app.call.started_message_fullname",
-    "translation": "{{.FirstName}} {{.LastName}} started a call"
+    "translation": "{{.FirstName}} {{.LastName}} started a call",
+    "description": ""
   },
   {
     "id": "app.push_notification.generic_message",
-    "translation": "You've been invited to a call"
+    "translation": "You've been invited to a call",
+    "description": ""
   },
   {
     "id": "app.push_notification.inviting_message",
-    "translation": "{{.SenderName}} is inviting you to a call"
+    "translation": "{{.SenderName}} is inviting you to a call",
+    "description": ""
   },
   {
     "id": "app.push_notification.phone_call_message",
-    "translation": "{{.SenderName}} called you"
+    "translation": "{{.SenderName}} called you",
+    "description": ""
   },
   {
     "id": "app.save_config.error",
-    "translation": "Failed to save config."
+    "translation": "Failed to save config.",
+    "description": ""
   }
 ]

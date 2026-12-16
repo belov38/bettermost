@@ -284,6 +284,12 @@ export default class SidebarCategory extends React.PureComponent<Props, State> {
 
         const renderedChannels = channelIds.map(this.renderChannel);
 
+        let displayName = category.display_name;
+        if (category.type !== CategoryTypes.CUSTOM && category.type !== CategoryTypes.MANAGED) {
+            const message = category.type === CategoryTypes.CHANNELS ? channelKindMessages.sidebarCategoryName[this.props.channelKind ?? 'channel'] : categoryNames[category.type as keyof typeof categoryNames];
+            displayName = localizeMessage({id: message.id, defaultMessage: message.defaultMessage});
+        }
+
         let categoryMenu: JSX.Element;
         let newLabel: JSX.Element;
         const directMessagesModalButton: JSX.Element | null = null;
@@ -298,7 +304,12 @@ export default class SidebarCategory extends React.PureComponent<Props, State> {
                 </div>
             );
 
-            categoryMenu = <SidebarCategoryMenu category={category}/>;
+            categoryMenu = (
+                <SidebarCategoryMenu
+                    category={category}
+                    displayName={displayName}
+                />
+            );
         } else if (category.type === CategoryTypes.DIRECT_MESSAGES) {
             const addHelpLabel = localizeMessage({id: 'sidebar.createDirectMessage', defaultMessage: 'Write a direct message'});
 
@@ -306,6 +317,7 @@ export default class SidebarCategory extends React.PureComponent<Props, State> {
                 <>
                     <SidebarCategorySortingMenu
                         category={category}
+                        displayName={displayName}
                         handleOpenDirectMessagesModal={this.handleOpenDirectMessagesModal}
                     />
                     <WithTooltip
@@ -337,13 +349,12 @@ export default class SidebarCategory extends React.PureComponent<Props, State> {
                 isCollapsible = false;
             }
         } else if (category.type !== CategoryTypes.MANAGED) {
-            categoryMenu = <SidebarCategoryMenu category={category}/>;
-        }
-
-        let displayName = category.display_name;
-        if (category.type !== CategoryTypes.CUSTOM && category.type !== CategoryTypes.MANAGED) {
-            const message = category.type === CategoryTypes.CHANNELS ? channelKindMessages.sidebarCategoryName[this.props.channelKind ?? 'channel'] : categoryNames[category.type as keyof typeof categoryNames];
-            displayName = localizeMessage({id: message.id, defaultMessage: message.defaultMessage});
+            categoryMenu = (
+                <SidebarCategoryMenu
+                    category={category}
+                    displayName={displayName}
+                />
+            );
         }
 
         if (category.type === CategoryTypes.MANAGED) {

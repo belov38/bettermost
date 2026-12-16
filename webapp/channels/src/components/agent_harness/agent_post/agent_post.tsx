@@ -174,8 +174,6 @@ type StructuredErrorRecoveryAction =
 
 type StructuredErrorInfo = {
     code: StructuredErrorCode;
-    title: string;
-    description: string;
     retry_after_at?: number;
     recovery_action: StructuredErrorRecoveryAction;
 };
@@ -230,8 +228,6 @@ function parseStructuredErrorProp(raw: unknown): StructuredErrorInfo | null {
         undefined;
     return {
         code,
-        title,
-        description,
         retry_after_at: retryAfterAt,
         recovery_action: recoveryAction,
     };
@@ -244,49 +240,72 @@ function classifyClientError(errorCode: string, errorMessage: string): Structure
     if (hasAny(['quota_exceeded', 'insufficient_quota', 'quota', 'usage limit', 'out of credits', 'billing limit', 'spending limit', 'plan limit'])) {
         return {
             code: 'quota_exceeded',
-            title: 'Usage limit reached',
-            description: 'Your AI provider account has reached its current usage or quota limit. Wait for the quota window to reset or check your provider plan.',
             recovery_action: 'wait_quota',
         };
     }
     if (hasAny(['auth_expired', 'auth_error', 'unauthenticated', 'unauthorized', 'invalid_api_key', 'invalid api key', 'token expired', 'session expired', 'oauth', 'sign in', '401'])) {
         return {
             code: 'auth_expired',
-            title: 'AI provider sign-in expired',
-            description: 'Your connection to the AI provider needs to be refreshed. Reconnect your provider account and try again.',
             recovery_action: 'reconnect_provider',
         };
     }
     if (hasAny(['runner_offline', 'runner_not_connected', 'runner disconnected', 'runner offline', 'workspace unavailable', 'environment unavailable', 'environment suspended', 'not connected', 'connection lost', 'econnrefused'])) {
         return {
             code: 'runner_offline',
-            title: 'Assistant workspace is offline',
-            description: 'The background workspace running this assistant went offline or disconnected. Contact your workspace administrator if it does not recover shortly.',
             recovery_action: 'contact_admin',
         };
     }
     if (hasAny(['rate_limited', 'rate_limit', 'rate limit', 'too many requests', 'overloaded', 'throttl', '429', '529'])) {
         return {
             code: 'rate_limited',
-            title: 'Temporarily rate-limited',
-            description: 'The AI provider is handling too many requests right now. Please try again in a moment.',
             recovery_action: 'retry',
         };
     }
     if (hasAny(['timeout', 'timed out', 'deadline exceeded', 'gateway timeout', '504', 'took too long'])) {
         return {
             code: 'timeout',
-            title: 'Request timed out',
-            description: 'The assistant took too long to finish before the connection timed out. You can try running your request again.',
             recovery_action: 'retry',
         };
     }
     return {
         code: 'provider_error',
-        title: "Assistant couldn't finish this request",
-        description: 'The AI provider returned an unexpected error. Try again, or switch to another model if the issue continues.',
         recovery_action: 'retry',
     };
+}
+
+function getDetailedErrorCopy(code: StructuredErrorCode, formatMessage: IntlShape['formatMessage']) {
+    switch (code) {
+    case 'quota_exceeded':
+        return {
+            title: formatMessage({id: 'agent_harness.error.quota_exceeded.details_title', defaultMessage: 'Usage limit reached', description: 'Detailed agent error card heading'}),
+            description: formatMessage({id: 'agent_harness.error.quota_exceeded.details_description', defaultMessage: 'Your AI provider account has reached its current usage or quota limit. Wait for the quota window to reset or check your provider plan.', description: 'Explanation and recovery steps in a detailed agent error card'}),
+        };
+    case 'auth_expired':
+        return {
+            title: formatMessage({id: 'agent_harness.error.auth_expired.details_title', defaultMessage: 'AI provider sign-in expired', description: 'Detailed agent error card heading'}),
+            description: formatMessage({id: 'agent_harness.error.auth_expired.details_description', defaultMessage: 'Your connection to the AI provider needs to be refreshed. Reconnect your provider account and try again.', description: 'Explanation and recovery steps in a detailed agent error card'}),
+        };
+    case 'runner_offline':
+        return {
+            title: formatMessage({id: 'agent_harness.error.runner_offline.details_title', defaultMessage: 'Assistant workspace is offline', description: 'Detailed agent error card heading'}),
+            description: formatMessage({id: 'agent_harness.error.runner_offline.details_description', defaultMessage: 'The background workspace running this assistant went offline or disconnected. Contact your workspace administrator if it does not recover shortly.', description: 'Explanation and recovery steps in a detailed agent error card'}),
+        };
+    case 'rate_limited':
+        return {
+            title: formatMessage({id: 'agent_harness.error.rate_limited.details_title', defaultMessage: 'Temporarily rate-limited', description: 'Detailed agent error card heading'}),
+            description: formatMessage({id: 'agent_harness.error.rate_limited.details_description', defaultMessage: 'The AI provider is handling too many requests right now. Please try again in a moment.', description: 'Explanation and recovery steps in a detailed agent error card'}),
+        };
+    case 'timeout':
+        return {
+            title: formatMessage({id: 'agent_harness.error.timeout.details_title', defaultMessage: 'Request timed out', description: 'Detailed agent error card heading'}),
+            description: formatMessage({id: 'agent_harness.error.timeout.details_description', defaultMessage: 'The assistant took too long to finish before the connection timed out. You can try running your request again.', description: 'Explanation and recovery steps in a detailed agent error card'}),
+        };
+    default:
+        return {
+            title: formatMessage({id: 'agent_harness.error.provider_error.details_title', defaultMessage: "Assistant couldn't finish this request", description: 'Detailed agent error card heading'}),
+            description: formatMessage({id: 'agent_harness.error.provider_error.details_description', defaultMessage: 'The AI provider returned an unexpected error. Try again, or switch to another model if the issue continues.', description: 'Explanation and recovery steps in a detailed agent error card'}),
+        };
+    }
 }
 
 // The server stores English fallback copy. Localize the known codes without changing
@@ -323,26 +342,6 @@ function getChatErrorCopy(code: StructuredErrorCode, formatMessage: IntlShape['f
             title: formatMessage({id: 'agent_harness.error.provider_error.title', defaultMessage: 'The agent could not finish the task'}),
             description: formatMessage({id: 'agent_harness.error.provider_error.description', defaultMessage: 'Check any actions already taken. You can then try again or choose another agent.'}),
         };
-    }
-}
-
-function formatRetryAfterLabel(retryAfterAt: number | undefined): string | null {
-    if (!retryAfterAt || !Number.isFinite(retryAfterAt)) {
-        return null;
-    }
-    const diffMs = retryAfterAt - Date.now();
-    if (diffMs <= 0) {
-        return null;
-    }
-    const mins = Math.ceil(diffMs / 60000);
-    if (mins < 60) {
-        return mins <= 1 ? 'Available again in about 1 minute.' : `Available again in about ${mins} minutes.`;
-    }
-    try {
-        const formatted = new Date(retryAfterAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
-        return `Available again around ${formatted}.`;
-    } catch {
-        return null;
     }
 }
 
@@ -716,7 +715,7 @@ const AgentPost: React.FC<Props> = ({
     onClick,
 }) => {
     const dispatch = useDispatch();
-    const {formatMessage, formatDate} = useIntl();
+    const {formatMessage, formatDate, formatTime} = useIntl();
 
     const postProps = (post.props ?? {}) as Record<string, unknown>;
     const currentUserId = useSelector(getCurrentUserId);
@@ -816,8 +815,8 @@ const AgentPost: React.FC<Props> = ({
 
     // Human-readable T3 Code WorkLog entries (internal interactive tools & raw JSON hidden).
     const workLogEntries = useMemo(
-        () => buildWorkLogEntries(stepItems, toolCalls),
-        [stepItems, toolCalls],
+        () => buildWorkLogEntries(stepItems, toolCalls, formatMessage),
+        [stepItems, toolCalls, formatMessage],
     );
 
     const mergedRequests = useMemo<AgentRuntimeRequest[]>(() => {
@@ -983,23 +982,38 @@ const AgentPost: React.FC<Props> = ({
         () => summarizeWorkLog(workLogEntries, {
             isStreaming: !minimalPostChrome && Boolean(stream?.isStreaming),
             reasoningText,
+            formatMessage,
         }),
-        [workLogEntries, stream?.isStreaming, reasoningText, minimalPostChrome],
+        [workLogEntries, stream?.isStreaming, reasoningText, minimalPostChrome, formatMessage],
     );
 
     const showStructuredErrorCard = effectiveStatus === 'failed' && Boolean(structuredError);
-    const errorCopy = minimalPostChrome && structuredError ? getChatErrorCopy(structuredError.code, formatMessage) : structuredError;
+    const getErrorCopy = minimalPostChrome ? getChatErrorCopy : getDetailedErrorCopy;
+    const errorCopy = structuredError && getErrorCopy(structuredError.code, formatMessage);
     const retryAfterLabel = useMemo(() => {
         const at = structuredError?.retry_after_at;
-        if (!minimalPostChrome) {
-            return formatRetryAfterLabel(at);
-        }
-        if (!at || at <= Date.now() || !Number.isFinite(new Date(at).getTime())) {
+        const now = Date.now();
+        if (!at || at <= now || !Number.isFinite(new Date(at).getTime())) {
             return null;
+        }
+        if (!minimalPostChrome) {
+            const minutes = Math.ceil((at - now) / 60000);
+            if (minutes < 60) {
+                return formatMessage({
+                    id: 'agent_harness.error.available_in_minutes',
+                    defaultMessage: 'Available again in about {minutes, plural, one {# minute} other {# minutes}}.',
+                    description: 'How long until the agent can retry after a temporary limit',
+                }, {minutes});
+            }
+            return formatMessage({
+                id: 'agent_harness.error.available_around',
+                defaultMessage: 'Available again around {time}.',
+                description: 'Local time when the agent can retry after a temporary limit',
+            }, {time: formatTime(at, {hour: 'numeric', minute: '2-digit'})});
         }
         const time = formatDate(at, {day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'});
         return formatMessage({id: 'agent_harness.error.available_after', defaultMessage: 'Try again after {time}.'}, {time});
-    }, [structuredError?.retry_after_at, minimalPostChrome, formatDate, formatMessage]);
+    }, [structuredError?.retry_after_at, minimalPostChrome, formatDate, formatMessage, formatTime]);
     const hideDuplicateRawErrorBody = showStructuredErrorCard && Boolean(agentErrorText) && effectiveText.trim() === agentErrorText.trim();
     const {artifacts: textHtmlArtifacts, cleanedText: displayMessage} = useMemo(
         () => extractHTMLArtifactsFromText(effectiveText),
@@ -1425,7 +1439,7 @@ const AgentPost: React.FC<Props> = ({
                                     </span>
                                     {(minimalPostChrome || entry.status === 'running' || entry.status === 'failed' || entry.status === 'rejected') && (
                                         <span className={`AgentPost__workLogRowStatus AgentPost__workLogRowStatus--${entry.status}`}>
-                                            {minimalPostChrome ? getStatusLabel(entry.status, formatMessage) : entry.status}
+                                            {getStatusLabel(entry.status, formatMessage)}
                                         </span>
                                     )}
                                 </li>

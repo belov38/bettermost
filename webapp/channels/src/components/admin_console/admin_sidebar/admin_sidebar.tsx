@@ -29,6 +29,7 @@ import type {PropsFromRedux} from './index';
 export interface Props extends PropsFromRedux {
     intl: IntlShape;
     onSearchChange: (term: string) => void;
+    showMenu?: boolean;
 }
 
 type State = {
@@ -275,7 +276,8 @@ class AdminSidebar extends React.PureComponent<Props, State> {
         const {showTaskList} = this.props;
         return (
             <div
-                className='admin-sidebar'
+                id='adminSidebar'
+                className={classNames('admin-sidebar', {'admin-sidebar--open': this.props.showMenu})}
                 data-testid='admin-sidebar'
             >
                 <AdminSidebarHeader/>

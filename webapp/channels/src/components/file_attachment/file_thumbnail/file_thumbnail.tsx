@@ -70,7 +70,7 @@ const FileThumbnail = ({
         } else if (extension === FileTypes.SVG && enableSVGs) {
             return (
                 <img
-                    alt={'file thumbnail image'}
+                    alt={fileInfo.name}
                     className='post-image normal'
                     src={getFileUrl(id)}
                 />

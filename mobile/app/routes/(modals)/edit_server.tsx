@@ -19,7 +19,7 @@ export default function EditServerRoute() {
     useNavigationHeader({
         showWhenPushed: true,
         headerOptions: {
-            headerTitle: isTablet ? intl.formatMessage({id: 'edit_server.title', defaultMessage: 'Edit Server'}) : '',
+            headerTitle: isTablet ? intl.formatMessage({id: 'edit_server.title', defaultMessage: 'Edit server'}) : '',
             ...getModalHeaderOptions(theme, navigateBack, 'close.edit_server.button'),
             headerTransparent: !isTablet,
             headerStyle: {

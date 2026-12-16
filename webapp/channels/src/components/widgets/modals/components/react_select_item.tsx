@@ -8,6 +8,7 @@ import type {OnChangeValue} from 'react-select';
 import ReactSelect from 'react-select';
 
 import {formatAsString} from 'utils/i18n';
+import {getSelectMessages} from 'utils/select_messages';
 
 import type {BaseSettingItemProps} from './base_setting_item';
 import BaseSettingItem from './base_setting_item';
@@ -49,6 +50,7 @@ function ReactSelectItemCreator({
     const content = (
         <fieldset className='mm-modal-generic-section-item__fieldset-react-select'>
             <ReactSelect
+                {...getSelectMessages(intl.formatMessage)}
                 id={inputFieldData.id}
                 name={inputFieldData.name}
                 inputId={inputFieldData.inputId}

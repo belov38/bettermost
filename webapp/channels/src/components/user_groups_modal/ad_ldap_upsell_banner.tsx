@@ -127,7 +127,6 @@ function ADLDAPUpsellBanner() {
                     onClick={() => setShow(false)}
                 >
                     <span aria-hidden='true'>{'×'}</span>
-                    <span className='sr-only'>{'Close'}</span>
                 </button>
             </div>
         </div>

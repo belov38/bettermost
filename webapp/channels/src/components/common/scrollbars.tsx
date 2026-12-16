@@ -3,6 +3,7 @@
 
 import {useMergeRefs} from '@floating-ui/react';
 import React, {useCallback, useRef} from 'react';
+import {useIntl} from 'react-intl';
 import SimpleBar from 'simplebar-react';
 
 import 'simplebar-react/dist/simplebar.min.css';
@@ -19,6 +20,7 @@ const Scrollbars = React.forwardRef<HTMLElement, ScrollbarsProps>(({
     color,
     onScroll,
 }, ref) => {
+    const {formatMessage} = useIntl();
     const removeListener = useRef<() => void>(undefined);
 
     // We can't pass scroll handlers directly to SimpleBar, so we have to attach it to the DOM element directly
@@ -38,6 +40,11 @@ const Scrollbars = React.forwardRef<HTMLElement, ScrollbarsProps>(({
     return (
         <SimpleBar
             autoHide={true}
+            ariaLabel={formatMessage({
+                id: 'accessibility.scrollableContent',
+                defaultMessage: 'Scrollable content',
+                description: 'Accessible name for the scrollable content region of a panel.',
+            })}
             scrollableNodeProps={{ref: mergedRef}}
             style={{
                 '--scrollbar-color': `var(${color})`,

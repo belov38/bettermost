@@ -163,7 +163,7 @@ const Completed = (props: Props): JSX.Element => {
                 <CompletedWrapper ref={wrapperRef}>
                     <img
                         src={completedImg}
-                        alt={'completed tasks image'}
+                        alt=''
                     />
                     <h2>
                         <FormattedMessage

@@ -2,11 +2,14 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import {FormattedMessage} from 'react-intl';
 import {useHistory} from 'react-router-dom';
 
 import {CheckIcon, ProductChannelsIcon} from '@mattermost/compass-icons/components';
 
 import * as Menu from 'components/menu';
+
+import {channelsProductName} from 'utils/products';
 
 interface Props extends Menu.FirstMenuItemProps {
     isChannelsProductActive: boolean;
@@ -30,7 +33,7 @@ export default function ProductChannelsMenuItem({isChannelsProductActive, ...fir
             )}
             labels={(
                 <span>
-                    {'Channels'}
+                    <FormattedMessage {...channelsProductName}/>
                 </span>
             )}
             trailingElements={isChannelsProductActive && (

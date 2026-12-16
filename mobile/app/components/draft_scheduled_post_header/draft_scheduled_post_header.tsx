@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {defineMessage, useIntl} from 'react-intl';
+import {defineMessage, defineMessages, useIntl} from 'react-intl';
 import {Text, View} from 'react-native';
 
 import CompassIcon from '@components/compass_icon';
@@ -38,6 +38,12 @@ type Props = {
     scheduledPostErrorCode?: string;
     isRecurring?: boolean;
 }
+
+const headerLabels = defineMessages({
+    thread: {id: 'channel_info.thread_in', defaultMessage: 'Thread in:'},
+    direct: {id: 'channel_info.draft_to_user', defaultMessage: 'To:'},
+    channel: {id: 'channel_info.draft_in_channel', defaultMessage: 'In:'},
+});
 
 const repeatsWeeklyLabel = defineMessage({
     id: 'scheduled_post.header.repeats_weekly',
@@ -186,11 +192,12 @@ const DraftAndScheduledPostHeader: React.FC<Props> = ({
         );
     };
 
-    const ChannelInfo = ({id, defaultMessage}: {id: string; defaultMessage: string}) => (
+    const destination = isDM ? headerLabels.direct : headerLabels.channel;
+    const headerLabel = rootId ? headerLabels.thread : destination;
+    const channelInfo = (
         <View style={style.channelInfo}>
             <FormattedText
-                id={id}
-                defaultMessage={defaultMessage}
+                {...headerLabel}
                 style={style.category}
             />
             <View style={style.profileComponentContainer}>
@@ -209,33 +216,6 @@ const DraftAndScheduledPostHeader: React.FC<Props> = ({
         </View>
     );
 
-    const getHeaderLabel = () => {
-        if (rootId) {
-            return (
-                <ChannelInfo
-                    id='channel_info.thread_in'
-                    defaultMessage='Thread in:'
-                />
-            );
-        }
-
-        if (isDM) {
-            return (
-                <ChannelInfo
-                    id='channel_info.draft_to_user'
-                    defaultMessage='To:'
-                />
-            );
-        }
-
-        return (
-            <ChannelInfo
-                id='channel_info.draft_in_channel'
-                defaultMessage='In:'
-            />
-        );
-    };
-
     return (
         <View>
             {renderScheduledInfo()}
@@ -244,7 +224,7 @@ const DraftAndScheduledPostHeader: React.FC<Props> = ({
                 testID={testID}
             >
                 <View style={style.infoContainer}>
-                    {getHeaderLabel()}
+                    {channelInfo}
                     <Text
                         ellipsizeMode='tail'
                         numberOfLines={1}

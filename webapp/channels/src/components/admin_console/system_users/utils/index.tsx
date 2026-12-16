@@ -137,7 +137,7 @@ export function getPaginationInfo(pageIndex: number, pageSize: number, currentLe
     return (
         <FormattedMessage
             id='admin.system_users_list.pagination'
-            defaultMessage='Showing {firstPage} - {lastPage} of {totalItems} users'
+            defaultMessage='Showing {firstPage} - {lastPage} of {totalItems} {totalItems, plural, one {user} other {users}}'
             values={{
                 firstPage,
                 lastPage,

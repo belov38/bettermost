@@ -13,6 +13,7 @@ import WarningIcon from 'components/widgets/icons/fa_warning_icon';
 
 import statusGreen from 'images/status_green.png';
 import statusYellow from 'images/status_yellow.png';
+import {getIntl} from 'utils/i18n';
 
 type Props = {
     clusterInfos: Array<{
@@ -33,16 +34,17 @@ type Style = {
 
 export default class ClusterTable extends PureComponent<Props> {
     render() {
+        const {formatMessage} = getIntl();
         let versionMismatch = (
             <img
-                alt='version mismatch'
+                alt={formatMessage({id: 'admin.cluster.status.version_match', defaultMessage: 'Versions match', description: 'Accessible label for a cluster status indicator.'})}
                 className='cluster-status'
                 src={statusGreen}
             />
         );
         let configMismatch = (
             <img
-                alt='config mismatch'
+                alt={formatMessage({id: 'admin.cluster.status.config_match', defaultMessage: 'Configurations match', description: 'Accessible label for a cluster status indicator.'})}
                 className='cluster-status'
                 src={statusGreen}
             />
@@ -64,7 +66,7 @@ export default class ClusterTable extends PureComponent<Props> {
             if (clusterInfo.version !== version) {
                 versionMismatch = (
                     <img
-                        alt='version mismatch'
+                        alt={formatMessage({id: 'admin.cluster.status.version_mismatch', defaultMessage: 'Version mismatch', description: 'Accessible label for a cluster status indicator.'})}
                         className='cluster-status'
                         src={statusYellow}
                     />
@@ -86,7 +88,7 @@ export default class ClusterTable extends PureComponent<Props> {
             if (clusterInfo.config_hash !== configHash) {
                 configMismatch = (
                     <img
-                        alt='config mismatch'
+                        alt={formatMessage({id: 'admin.cluster.status.config_mismatch', defaultMessage: 'Configuration mismatch', description: 'Accessible label for a cluster status indicator.'})}
                         className='cluster-status'
                         src={statusYellow}
                     />
@@ -136,7 +138,7 @@ export default class ClusterTable extends PureComponent<Props> {
             if (singleItem || hasUnknownFields) {
                 status = (
                     <img
-                        alt='Cluster status'
+                        alt={formatMessage({id: 'admin.cluster.status.incomplete', defaultMessage: 'Cluster information incomplete', description: 'Accessible label for a cluster status indicator.'})}
                         className='cluster-status'
                         src={statusYellow}
                     />
@@ -144,7 +146,7 @@ export default class ClusterTable extends PureComponent<Props> {
             } else {
                 status = (
                     <img
-                        alt='Cluster status'
+                        alt={formatMessage({id: 'admin.cluster.status.healthy', defaultMessage: 'Cluster available', description: 'Accessible label for a cluster status indicator.'})}
                         className='cluster-status'
                         src={statusGreen}
                     />

@@ -615,7 +615,7 @@ export default class TeamDetails extends React.PureComponent<Props, State> {
                 } catch (deleteError) {
                     const message = deleteError instanceof Error ? deleteError.message : String(deleteError);
                     if (message && !message.includes('not found')) {
-                        serverError = <FormError error={message || 'Failed to delete team access policy'}/>;
+                        serverError = <FormError error={message}/>;
                         saveNeeded = true;
                     }
                 }
@@ -700,7 +700,17 @@ export default class TeamDetails extends React.PureComponent<Props, State> {
                     }
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
-                    serverError = <FormError error={message || 'Failed to save team access rules'}/>;
+                    serverError = (
+                        <FormError
+                            error={message || (
+                                <FormattedMessage
+                                    id='admin.team_settings.save_access_error'
+                                    defaultMessage='Failed to save team access rules'
+                                    description='Fallback error in the System Console team details editor.'
+                                />
+                            )}
+                        />
+                    );
                     saveNeeded = true;
                 }
             }

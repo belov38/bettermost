@@ -15,7 +15,10 @@ const TeamEdition: React.FC<TeamEditionProps> = ({openEELicenseModal}: TeamEditi
             <div className='TeamEditionLeftPanel__Header'>
                 <div className='TeamEditionLeftPanel__Title'>{title}</div>
             </div>
-            <div className='TeamEditionLeftPanel__LicenseNotices'>
+            <div
+                className='TeamEditionLeftPanel__LicenseNotices'
+                lang='en'
+            >
                 <p>{'Bettermost is open source software based on Mattermost. See LICENSE.txt in your root install directory for details.'}</p>
                 <p>
                     {'When using an Enterprise license, see '}

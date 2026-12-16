@@ -83,7 +83,7 @@ const ChannelHeaderDropdownButton = ({
                 overlay={
                     <Tooltip id='tooltip-limit-header'>
                         <Header>
-                            {formatMessage({defaultMessage: 'Mattermost Cloud Professional feature'})}
+                            {formatMessage({id: '5+bTjM', defaultMessage: 'Bettermost Cloud Professional feature'})}
                         </Header>
                         <SubHeader>
                             {formatMessage({defaultMessage: 'This is a paid feature, available with a free 30-day trial'})}

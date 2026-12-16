@@ -28,6 +28,7 @@ import AdminHeader from 'components/widgets/admin_console/admin_header';
 
 import {getHistory} from 'utils/browser_history';
 import Constants, {JobTypes} from 'utils/constants';
+import {getIntl} from 'utils/i18n';
 
 import {ChannelAccessControl} from './channel_access_control_policy';
 import ChannelAttributesSettings from './channel_attributes_settings';
@@ -850,7 +851,7 @@ export default class ChannelDetails extends React.PureComponent<ChannelDetailsPr
                         // Ignore "not found" errors - policy might not exist yet
                         const errorMessage = deleteError instanceof Error ? deleteError.message : String(deleteError);
                         if (errorMessage && !errorMessage.includes('not found')) {
-                            serverError = <FormError error={errorMessage || 'Failed to delete channel policy'}/>;
+                            serverError = <FormError error={errorMessage}/>;
                             saveNeeded = true;
                         }
                     }
@@ -870,7 +871,11 @@ export default class ChannelDetails extends React.PureComponent<ChannelDetailsPr
                     // Create or update channel-level access policy
                         const channelPolicy: AccessControlPolicy = {
                             id: channelID, // Channel-level policies use the channel ID as policy ID
-                            name: accessControlPolicy?.name || `Channel Rules for ${channel.display_name}`,
+                            name: accessControlPolicy?.name || getIntl().formatMessage({
+                                id: 'admin.channelSettings.accessControl.defaultName',
+                                defaultMessage: 'Channel Rules for {channel}',
+                                description: 'Suggested name when creating a new channel access policy. Existing names are preserved.',
+                            }, {channel: channel.display_name}),
                             type: 'channel',
                             revision: accessControlPolicy ? (accessControlPolicy.revision || 1) + 1 : 1,
                             created_at: accessControlPolicy?.created_at || Date.now(),
@@ -963,7 +968,17 @@ export default class ChannelDetails extends React.PureComponent<ChannelDetailsPr
                         }
                     }
             } catch (error) {
-                serverError = <FormError error={error.message || 'Failed to save channel access rules'}/>;
+                serverError = (
+                    <FormError
+                        error={error.message || (
+                            <FormattedMessage
+                                id='admin.channel_settings.save_access_error'
+                                defaultMessage='Failed to save channel access rules'
+                                description='Fallback error in the System Console channel details editor.'
+                            />
+                        )}
+                    />
+                );
                 saveNeeded = true;
             }
         }
