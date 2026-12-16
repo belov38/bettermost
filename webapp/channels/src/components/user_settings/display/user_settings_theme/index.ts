@@ -5,7 +5,7 @@ import {connect} from 'react-redux';
 import {bindActionCreators} from 'redux';
 import type {Dispatch} from 'redux';
 
-import {saveTheme, deleteTeamSpecificThemes} from 'mattermost-redux/actions/preferences';
+import {saveTheme} from 'mattermost-redux/actions/preferences';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
 import {getTheme, getThemePreferences} from 'mattermost-redux/selectors/entities/preferences';
 import {getCurrentTeamId, getMyTeamsCount} from 'mattermost-redux/selectors/entities/teams';
@@ -19,7 +19,6 @@ import UserSettingsTheme from './user_settings_theme';
 function mapStateToProps(state: GlobalState) {
     const themePreferences = getThemePreferences(state);
     return {
-        themePreferences,
         currentTeamId: getCurrentTeamId(state),
         theme: getTheme(state),
         allowedThemes: getConfig(state).AllowedThemes?.split(',').map((name) => name.trim()).filter(Boolean),
@@ -32,7 +31,6 @@ function mapDispatchToProps(dispatch: Dispatch) {
     return {
         actions: bindActionCreators({
             saveTheme,
-            deleteTeamSpecificThemes,
             openModal,
         }, dispatch),
     };

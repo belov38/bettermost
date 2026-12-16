@@ -5,7 +5,7 @@ import nock from 'nock';
 
 import {CollapsedThreads} from '@mattermost/types/config';
 
-import {PreferenceTypes, UserTypes} from 'mattermost-redux/action_types';
+import {UserTypes} from 'mattermost-redux/action_types';
 import * as Actions from 'mattermost-redux/actions/preferences';
 import {loadMe} from 'mattermost-redux/actions/users';
 import {Client4} from 'mattermost-redux/client';
@@ -236,9 +236,9 @@ describe('Actions.Preferences', () => {
     it('reports a rejected theme write without replacing the saved preferences', async () => {
         const before = store.getState().entities.preferences.myPreferences;
         nock(Client4.getUsersRoute()).
-            put(`/${TestHelper.basicUser!.id}/preferences`).
-            reply(400, {message: 'Invalid skin'});
-        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight));
+            put(`/${TestHelper.basicUser!.id}/preferences/theme`).
+            reply(404, {message: 'Unsupported route'});
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
         expect(result.error).toBeTruthy();
         expect(store.getState().entities.preferences.myPreferences).toEqual(before);
     });
@@ -289,17 +289,13 @@ describe('Actions.Preferences', () => {
             reply(200, existingPreferences);
         await store.dispatch(Actions.getMyPreferences());
 
-        const snapshot = [
-            existingPreferences[0],
-            existingPreferences[1],
-            {...existingPreferences[2], value: 'previous'},
-        ];
         const added = {...existingPreferences[1], name: TestHelper.generateId()};
-        store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [added]});
+        const changed = {...existingPreferences[2], value: JSON.stringify({type: 'DiscordDark'})};
+        const next = {...existingPreferences[0], value: JSON.stringify(Preferences.THEMES.telegramlight)};
         nock(Client4.getUsersRoute()).
-            post(`/${user.id}/preferences/delete`, [existingPreferences[1]]).
-            reply(200, OK_RESPONSE);
-        const result = await store.dispatch(Actions.deleteTeamSpecificThemes(snapshot));
+            put(`/${user.id}/preferences/theme`, [next, ...existingPreferences.slice(1)]).
+            reply(200, [next, changed, added]);
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
         expect(result.data).toEqual(expect.arrayContaining([existingPreferences[2].name, added.name]));
         expect(result.data).toHaveLength(2);
 
@@ -308,7 +304,7 @@ describe('Actions.Preferences', () => {
 
         expect(myPreferences['theme--']).toBeTruthy();
         expect(myPreferences[`theme--${existingPreferences[1].name}`]).toBeUndefined();
-        expect(myPreferences[`theme--${existingPreferences[2].name}`]).toEqual(existingPreferences[2]);
+        expect(myPreferences[`theme--${existingPreferences[2].name}`]).toEqual(changed);
         expect(myPreferences[`theme--${added.name}`]).toEqual(added);
     });
 });

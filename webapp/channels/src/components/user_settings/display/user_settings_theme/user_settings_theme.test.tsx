@@ -20,13 +20,11 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
     const requiredProps: ComponentProps<typeof UserSettingsTheme> = {
         theme: Preferences.THEMES.denim,
         currentTeamId: 'teamId',
-        themePreferences: [],
         selected: false,
         updateSection: jest.fn(),
         setRequireConfirm: jest.fn(),
         actions: {
-            saveTheme: jest.fn().mockResolvedValue({data: true}),
-            deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: []}),
+            saveTheme: jest.fn().mockResolvedValue({data: []}),
             openModal: jest.fn(),
         },
         allowCustomThemes: true,
@@ -54,7 +52,6 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         const actions = {
             ...requiredProps.actions,
             saveTheme: jest.fn().mockResolvedValue({error: new Error('rejected')}),
-            deleteTeamSpecificThemes: jest.fn(),
         };
         const updateSection = jest.fn();
         renderWithContext(
@@ -67,7 +64,6 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         );
         await userEvent.click(screen.getByText('Save'));
         expect(await screen.findByText('Could not apply the theme. Please try again.')).toBeVisible();
-        expect(actions.deleteTeamSpecificThemes).not.toHaveBeenCalled();
         expect(updateSection).not.toHaveBeenCalled();
         expect(screen.getByText('Save')).toBeEnabled();
     });
@@ -81,7 +77,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
             ...requiredProps.actions,
             saveTheme: jest.fn(async () => {
                 await pending;
-                return {data: true};
+                return {data: []};
             }),
         };
         renderWithContext(
@@ -102,7 +98,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
     it('names teams with newer overrides and clears the apply-to-all checkbox', async () => {
         const actions = {
             ...requiredProps.actions,
-            deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: ['Design', 'Support']}),
+            saveTheme: jest.fn().mockResolvedValue({data: ['Design', 'Support']}),
         };
         const updateSection = jest.fn();
         renderWithContext(
@@ -192,13 +188,12 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         expect(document.querySelectorAll('.premade-themes').length).toBeGreaterThan(0);
     });
 
-    it('should deleteTeamSpecificThemes if applyToAllTeams is enabled', async () => {
+    it('requests an atomic global save when applyToAllTeams is enabled', async () => {
         const props = {
             ...requiredProps,
             selected: true,
             actions: {
-                saveTheme: jest.fn().mockResolvedValue({data: true}),
-                deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: []}),
+                saveTheme: jest.fn().mockResolvedValue({data: []}),
                 openModal: jest.fn(),
             },
         };
@@ -216,7 +211,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         await userEvent.click(saveButton);
 
         await waitFor(() => {
-            expect(props.actions.deleteTeamSpecificThemes).toHaveBeenCalled();
+            expect(props.actions.saveTheme).toHaveBeenCalledWith('', expect.anything(), true);
         });
     });
 });

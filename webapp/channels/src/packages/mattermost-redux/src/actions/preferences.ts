@@ -97,7 +97,7 @@ export function savePreferences(userId: string, preferences: PreferenceType[]): 
     };
 }
 
-export function saveTheme(teamId: string, theme: Theme): ActionFuncAsync {
+export function saveTheme(teamId: string, theme: Theme, applyToAllTeams = false): ActionFuncAsync<string[]> {
     return async (dispatch, getState) => {
         const state = getState();
         const currentUserId = getCurrentUserId(state);
@@ -108,39 +108,26 @@ export function saveTheme(teamId: string, theme: Theme): ActionFuncAsync {
             value: JSON.stringify(theme),
         };
 
-        // Team overrides can only be removed after the global write commits.
         try {
-            await Client4.savePreferences(currentUserId, [preference]);
+            if (!applyToAllTeams) {
+                await Client4.savePreferences(currentUserId, [preference]);
+                dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [preference]});
+                return {data: []};
+            }
+
+            // Never fall back to separate save/delete requests on older servers.
+            const overrides = getThemePreferences(state).filter((pref) => pref.name !== '');
+            const remaining = await Client4.saveGlobalTheme(currentUserId, preference, overrides);
+            const retained = remaining.filter((pref) => pref.name !== '');
+            const names = new Set(retained.map((pref) => pref.name));
+            const deleted = overrides.filter((pref) => !names.has(pref.name));
+            dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: remaining});
+            if (deleted.length) {
+                dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: deleted});
+            }
+            return {data: retained.map((pref) => getTeam(state, pref.name)?.display_name || pref.name)};
         } catch (error) {
             return {error};
         }
-        dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [preference]});
-        return {data: true};
-    };
-}
-
-export function deleteTeamSpecificThemes(snapshot: PreferenceType[]): ActionFuncAsync<string[]> {
-    return async (dispatch, getState) => {
-        const state = getState();
-
-        const themePreferences: PreferenceType[] = getThemePreferences(state);
-        const currentUserId = getCurrentUserId(state);
-
-        // A concurrent session may have added or edited a team theme during the global save.
-        const submitted = new Map(snapshot.map((pref) => [pref.name, pref.value]));
-        const overrides = themePreferences.filter((pref) => pref.name !== '' && pref.user_id === currentUserId);
-        const toDelete = overrides.filter((pref) => submitted.get(pref.name) === pref.value);
-        const retained = overrides.filter((pref) => submitted.get(pref.name) !== pref.value).
-            map((pref) => getTeam(state, pref.name)?.display_name || pref.name);
-        if (toDelete.length > 0) {
-            try {
-                await Client4.deletePreferences(currentUserId, toDelete);
-            } catch (error) {
-                return {error};
-            }
-            dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: toDelete});
-        }
-
-        return {data: retained};
     };
 }

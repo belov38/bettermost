@@ -16,6 +16,7 @@ const maxUpdatePreferences = 100
 func (api *API) InitPreference() {
 	api.BaseRoutes.Preferences.Handle("", api.APISessionRequired(getPreferences)).Methods(http.MethodGet)
 	api.BaseRoutes.Preferences.Handle("", api.APISessionRequired(updatePreferences)).Methods(http.MethodPut)
+	api.BaseRoutes.Preferences.Handle("/theme", api.APISessionRequired(saveGlobalTheme)).Methods(http.MethodPut)
 	api.BaseRoutes.Preferences.Handle("/delete", api.APISessionRequired(deletePreferences)).Methods(http.MethodPost)
 	api.BaseRoutes.Preferences.Handle("/{category:[A-Za-z0-9_]+}", api.APISessionRequired(getPreferencesByCategory)).Methods(http.MethodGet)
 	api.BaseRoutes.Preferences.Handle("/{category:[A-Za-z0-9_]+}/name/{preference_name:[A-Za-z0-9_]+}", api.APISessionRequired(getPreferenceByCategoryAndName)).Methods(http.MethodGet)
@@ -180,4 +181,32 @@ func deletePreferences(c *Context, w http.ResponseWriter, r *http.Request) {
 
 	auditRec.Success()
 	ReturnStatusOK(w)
+}
+
+// A separate route ensures older servers cannot acknowledge a partial operation.
+func saveGlobalTheme(c *Context, w http.ResponseWriter, r *http.Request) {
+	c.RequireUserId()
+	if c.Err != nil {
+		return
+	}
+	auditRec := c.MakeAuditRecord(model.AuditEventUpdatePreferences, model.AuditStatusFail)
+	defer c.LogAuditRec(auditRec)
+	if !c.App.SessionHasPermissionToUser(c.AppContext, *c.AppContext.Session(), c.Params.UserId) {
+		c.SetPermissionError(model.PermissionEditOtherUsers)
+		return
+	}
+	var prefs model.Preferences
+	if err := model.StructFromJSONLimited(r.Body, &prefs); err != nil {
+		c.SetInvalidParamWithErr("preferences", err)
+		return
+	}
+	remaining, appErr := c.App.SaveGlobalTheme(c.AppContext, c.Params.UserId, prefs)
+	if appErr != nil {
+		c.Err = appErr
+		return
+	}
+	auditRec.Success()
+	if err := json.NewEncoder(w).Encode(remaining); err != nil {
+		c.Logger.Warn("Error while writing response", mlog.Err(err))
+	}
 }

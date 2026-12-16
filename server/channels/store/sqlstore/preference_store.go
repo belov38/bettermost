@@ -41,6 +41,57 @@ func (s SqlPreferenceStore) deleteUnusedFeatures() {
 	}
 }
 
+// SaveGlobalTheme locks the current overrides and only removes values the user
+// saw at submission. A concurrent writer either wins before the lock or writes
+// after the transaction commits. The first remaining preference is the default.
+func (s SqlPreferenceStore) SaveGlobalTheme(theme model.Preference, snapshot model.Preferences) (remaining model.Preferences, deleted model.Preferences, err error) {
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer finalizeTransactionX(tx, &err)
+	if err = s.saveTx(tx, &theme); err != nil {
+		return nil, nil, err
+	}
+	submitted := make(map[string]model.Preference, len(snapshot))
+	for _, pref := range snapshot {
+		submitted[pref.Name] = pref
+	}
+	query, args, err := s.preferenceSelectQuery.Where(sq.Eq{"UserId": theme.UserId, "Category": model.PreferenceCategoryTheme}).Where(sq.NotEq{"Name": ""}).OrderBy("Name").Suffix("FOR UPDATE").ToSql()
+	if err != nil {
+		return nil, nil, err
+	}
+	var current model.Preferences
+	if err = tx.Select(&current, query, args...); err != nil {
+		return nil, nil, err
+	}
+	remaining = model.Preferences{theme}
+	var names []string
+	for _, pref := range current {
+		original, ok := submitted[pref.Name]
+		if ok && original.Value != pref.Value {
+			// The web client may still hold the pre-normalization JSON from a preference event.
+			original.PreUpdate()
+		}
+		if ok && original.Value == pref.Value {
+			names = append(names, pref.Name)
+			deleted = append(deleted, pref)
+		} else {
+			remaining = append(remaining, pref)
+		}
+	}
+	if len(names) > 0 {
+		query, args, err = s.getQueryBuilder().Delete("Preferences").Where(sq.Eq{"UserId": theme.UserId, "Category": model.PreferenceCategoryTheme, "Name": names}).ToSql()
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err = tx.Exec(query, args...); err != nil {
+			return nil, nil, err
+		}
+	}
+	return remaining, deleted, tx.Commit()
+}
+
 func (s SqlPreferenceStore) Save(preferences model.Preferences) (err error) {
 	// wrap in a transaction so that if one fails, everything fails
 	transaction, err := s.GetMaster().Begin()

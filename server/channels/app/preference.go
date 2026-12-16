@@ -64,7 +64,11 @@ func (a *App) UpdatePreferences(rctx request.CTX, userID string, preferences mod
 	// TODO this needs to be updated to include information on which categories changed
 	a.Publish(message)
 
-	message = model.NewWebSocketEvent(model.WebsocketEventPreferencesChanged, "", "", userID, nil, "")
+	return a.publishPreferencesChanged(rctx, userID, preferences)
+}
+
+func (a *App) publishPreferencesChanged(rctx request.CTX, userID string, preferences model.Preferences) *model.AppError {
+	message := model.NewWebSocketEvent(model.WebsocketEventPreferencesChanged, "", "", userID, nil, "")
 	prefsJSON, jsonErr := json.Marshal(preferences)
 	if jsonErr != nil {
 		return model.NewAppError("UpdatePreferences", "api.marshal_error", nil, "", http.StatusInternalServerError).Wrap(jsonErr)
@@ -106,7 +110,11 @@ func (a *App) DeletePreferences(rctx request.CTX, userID string, preferences mod
 	// TODO this needs to be updated to include information on which categories changed
 	a.Publish(message)
 
-	message = model.NewWebSocketEvent(model.WebsocketEventPreferencesDeleted, "", "", userID, nil, "")
+	return a.publishPreferencesDeleted(userID, preferences)
+}
+
+func (a *App) publishPreferencesDeleted(userID string, preferences model.Preferences) *model.AppError {
+	message := model.NewWebSocketEvent(model.WebsocketEventPreferencesDeleted, "", "", userID, nil, "")
 	prefsJSON, jsonErr := json.Marshal(preferences)
 	if jsonErr != nil {
 		return model.NewAppError("DeletePreferences", "api.marshal_error", nil, "", http.StatusInternalServerError).Wrap(jsonErr)
@@ -115,4 +123,28 @@ func (a *App) DeletePreferences(rctx request.CTX, userID string, preferences mod
 	a.Publish(message)
 
 	return nil
+}
+
+func (a *App) SaveGlobalTheme(rctx request.CTX, userID string, prefs model.Preferences) (model.Preferences, *model.AppError) {
+	if len(prefs) == 0 || prefs[0].Name != "" {
+		return nil, model.NewAppError("SaveGlobalTheme", "model.preference.is_valid.theme.app_error", nil, "", http.StatusBadRequest)
+	}
+	for _, pref := range prefs {
+		if pref.UserId != userID || pref.Category != model.PreferenceCategoryTheme {
+			return nil, model.NewAppError("SaveGlobalTheme", "api.preference.update_preferences.set.app_error", nil, "", http.StatusBadRequest)
+		}
+	}
+	remaining, deleted, err := a.Srv().Store().Preference().SaveGlobalTheme(prefs[0], prefs[1:])
+	if err != nil {
+		return nil, model.NewAppError("SaveGlobalTheme", "app.preference.save.updating.app_error", nil, "", http.StatusBadRequest).Wrap(err)
+	}
+	if appErr := a.publishPreferencesChanged(rctx, userID, remaining[:1]); appErr != nil {
+		return nil, appErr
+	}
+	if len(deleted) > 0 {
+		if appErr := a.publishPreferencesDeleted(userID, deleted); appErr != nil {
+			return nil, appErr
+		}
+	}
+	return remaining, nil
 }

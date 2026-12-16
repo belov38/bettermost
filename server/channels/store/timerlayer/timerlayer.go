@@ -10203,6 +10203,22 @@ func (s *TimerLayerPreferenceStore) Save(preferences model.Preferences) error {
 	return err
 }
 
+func (s *TimerLayerPreferenceStore) SaveGlobalTheme(theme model.Preference, snapshot model.Preferences) (model.Preferences, model.Preferences, error) {
+	start := time.Now()
+
+	result, resultVar1, err := s.PreferenceStore.SaveGlobalTheme(theme, snapshot)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("PreferenceStore.SaveGlobalTheme", success, elapsed)
+	}
+	return result, resultVar1, err
+}
+
 func (s *TimerLayerProductNoticesStore) Clear(notices []string) error {
 	start := time.Now()
 

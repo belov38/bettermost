@@ -3129,6 +3129,13 @@ export default class Client4 {
 
     // Preference Routes
 
+    saveGlobalTheme = (userId: string, theme: PreferenceType, overrides: PreferenceType[]) => {
+        return this.doFetch<PreferenceType[]>(
+            `${this.getPreferencesRoute(userId)}/theme`,
+            {method: 'put', body: JSON.stringify([theme, ...overrides])},
+        );
+    };
+
     savePreferences = (userId: string, preferences: PreferenceType[]) => {
         return this.doFetch<StatusOK>(
             `${this.getPreferencesRoute(userId)}`,

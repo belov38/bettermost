@@ -1070,3 +1070,40 @@ func TestUpdateLimitVisibleDMsGMs(t *testing.T) {
 		CheckBadRequestStatus(t, resp)
 	})
 }
+
+func TestSaveGlobalTheme(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := Setup(t).InitBasic(t)
+	th.LoginBasic(t)
+	ctx := context.Background()
+	id := th.BasicUser.Id
+	route := "/users/" + id + "/preferences/theme"
+	pref := func(name, value string) model.Preference {
+		return model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Name: name, Value: value}
+	}
+	original := pref("", `{"type":"Denim"}`)
+	unchanged := pref(model.NewId(), `{"type":"Onyx"}`)
+	changed := pref(model.NewId(), `{"type":"TelegramDark"}`)
+	added := pref(model.NewId(), `{"type":"DiscordLight"}`)
+	before := model.Preferences{original, unchanged, changed, added}
+	_, err := th.Client.UpdatePreferences(ctx, id, before)
+	require.NoError(t, err)
+	invalid := pref("", `{"skin":"invalid"}`)
+	_, err = th.Client.DoAPIPutJSON(ctx, route, model.Preferences{invalid, unchanged})
+	require.Error(t, err)
+	stored, _, err := th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	require.ElementsMatch(t, before, stored)
+
+	next := pref("", `{"skin":"{\"size\":18}","type":"LinearDark"}`)
+	stale := pref(changed.Name, `{"type":"Quartz"}`)
+	res, err := th.Client.DoAPIPutJSON(ctx, route, model.Preferences{next, unchanged, stale})
+	require.NoError(t, err)
+	defer res.Body.Close()
+	var remaining model.Preferences
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&remaining))
+	require.ElementsMatch(t, model.Preferences{next, changed, added}, remaining)
+	stored, _, err = th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	require.ElementsMatch(t, remaining, stored)
+}

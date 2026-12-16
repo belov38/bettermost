@@ -7,7 +7,6 @@ import {FormattedMessage} from 'react-intl';
 
 import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {Radio} from '@mattermost/compass-ui/components/radio';
-import type {PreferenceType} from '@mattermost/types/preferences';
 
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
 import type {ActionResult} from 'mattermost-redux/types/actions';
@@ -28,7 +27,6 @@ import SkinEditor from './skin_editor';
 
 type Props = {
     currentTeamId: string;
-    themePreferences: PreferenceType[];
     theme: Theme;
     selected: boolean;
     areAllSectionsInactive: boolean;
@@ -39,8 +37,7 @@ type Props = {
     showAllTeamsCheckbox: boolean;
     applyToAllTeams: boolean;
     actions: {
-        saveTheme: (teamId: string, theme: Theme) => Promise<ActionResult>;
-        deleteTeamSpecificThemes: (snapshot: PreferenceType[]) => Promise<ActionResult<string[]>>;
+        saveTheme: (teamId: string, theme: Theme, applyToAllTeams: boolean) => Promise<ActionResult<string[]>>;
         openModal: <P>(modalData: ModalData<P>) => void;
     };
 };
@@ -108,28 +105,19 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
     }
 
     submitTheme = async (): Promise<void> => {
-        const {themePreferences, currentTeamId} = this.props;
-        const teamId = this.state.applyToAllTeams ? '' : currentTeamId;
-
         const {theme, applyToAllTeams} = this.state;
+        const teamId = applyToAllTeams ? '' : this.props.currentTeamId;
         this.setState({isSaving: true, saveFailed: false, retainedTeams: []});
 
-        const saved = await this.props.actions.saveTheme(teamId, theme);
-        if (!saved.data) {
+        const {data: retainedTeams} = await this.props.actions.saveTheme(teamId, theme, applyToAllTeams);
+        if (!retainedTeams) {
             this.setState({isSaving: false, saveFailed: true});
             return;
         }
-        if (applyToAllTeams) {
-            const {data: retainedTeams} = await this.props.actions.deleteTeamSpecificThemes(themePreferences);
-            if (!retainedTeams) {
-                this.setState({isSaving: false, saveFailed: true});
-                return;
-            }
-            if (retainedTeams.length) {
-                this.resetFields();
-                this.setState({retainedTeams, applyToAllTeams: false});
-                return;
-            }
+        if (retainedTeams.length) {
+            this.resetFields();
+            this.setState({retainedTeams, applyToAllTeams: false});
+            return;
         }
 
         this.props.setRequireConfirm?.(false);

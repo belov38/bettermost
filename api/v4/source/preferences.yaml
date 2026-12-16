@@ -76,6 +76,54 @@
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  "/api/v4/users/{user_id}/preferences/theme":
+    put:
+      tags:
+        - preferences
+      summary: Apply a default theme across teams
+      description: |
+        Saves the default theme and removes matching team overrides in a single transaction.
+        Overrides created or changed since the submitted snapshot are retained.
+        Clients must not retry this operation as separate save and delete requests.
+
+        ##### Permissions
+        Must be logged in as the user being updated or have the `edit_other_users` permission.
+      operationId: SaveGlobalTheme
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        description: >
+          Theme preferences for this user. The first entry is the new default with an empty name.
+          Subsequent entries are the team overrides seen by the client, named by team ID.
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              items:
+                $ref: "#/components/schemas/Preference"
+      responses:
+        "200":
+          description: The saved default followed by any retained team overrides
+          content:
+            application/json:
+              schema:
+                type: array
+                minItems: 1
+                items:
+                  $ref: "#/components/schemas/Preference"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   "/api/v4/users/{user_id}/preferences/delete":
     post:
       tags:
