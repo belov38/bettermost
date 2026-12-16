@@ -8,7 +8,7 @@ import {isDesktopApp} from '@mattermost/shared/utils/user_agent';
 
 import {redirectUserToDefaultTeam} from 'actions/global_actions';
 
-import DesktopAuthToken from 'components/desktop_auth_token';
+import DesktopAuthToken, {getDesktopAppURL} from 'components/desktop_auth_token';
 
 import TestHelper from 'packages/mattermost-redux/test/test_helper';
 import {renderWithContext, screen} from 'tests/react_testing_utils';
@@ -47,7 +47,10 @@ describe('components/DesktopAuthToken', () => {
 
     test('browser with an existing web session forwards the token to the desktop app instead of opening the web app', () => {
         jest.mocked(isDesktopApp).mockReturnValue(false);
-        const history = createMemoryHistory({initialEntries: ['/login/desktop?client_token=abc&server_token=def']});
+        const callbackPath = '/login/desktop?client_token=abc&server_token=def';
+        window.history.replaceState({}, '', callbackPath);
+        const history = createMemoryHistory({initialEntries: [callbackPath]});
+        const consoleError = jest.spyOn(console, 'error');
 
         renderWithContext(
             <DesktopAuthToken
@@ -60,6 +63,11 @@ describe('components/DesktopAuthToken', () => {
 
         expect(redirectUserToDefaultTeam).not.toHaveBeenCalled();
         expect(screen.getByText('You are now logged in')).toBeInTheDocument();
+
+        // jsdom cannot follow the bettermost:// navigation and reports it instead; that report is our proof the
+        // browser tried to hand off to the desktop app. The exact URL is covered by the getDesktopAppURL tests.
+        const navigationAttempts = consoleError.mock.calls.filter(([error]) => String(error instanceof Error ? error.message : error).includes('Not implemented: navigation'));
+        expect(navigationAttempts).toHaveLength(1);
     });
 
     test('desktop app that is already logged in is sent to its default team', () => {
@@ -76,5 +84,12 @@ describe('components/DesktopAuthToken', () => {
         );
 
         expect(redirectUserToDefaultTeam).toHaveBeenCalled();
+    });
+
+    test('getDesktopAppURL keeps the callback tokens and switches to the desktop scheme', () => {
+        expect(getDesktopAppURL('https://chat.example.com/login/desktop?client_token=abc&server_token=def')).
+            toBe('bettermost://chat.example.com/login/desktop?client_token=abc&server_token=def');
+        expect(getDesktopAppURL('https://chat.example.com/login/desktop?client_token=dev-abc&server_token=def&isDesktopDev=true')).
+            toBe('bettermost-dev://chat.example.com/login/desktop?client_token=dev-abc&server_token=def&isDesktopDev=true');
     });
 });
