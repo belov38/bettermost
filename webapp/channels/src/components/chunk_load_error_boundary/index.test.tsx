@@ -1,6 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {setImmediate as realSetImmediate} from 'timers';
+
 import nock from 'nock';
 import React from 'react';
 
@@ -9,7 +11,7 @@ import {Client4} from 'mattermost-redux/client';
 import {makeAsyncComponent} from 'components/async_load';
 import InitialLoadingScreen from 'components/initial_loading_screen';
 
-import {act, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
+import {act, renderWithContext, screen, userEvent} from 'tests/react_testing_utils';
 import {reloadPage} from 'utils/browser_utils';
 import {claimAutoReload} from 'utils/chunk_load';
 import type {ChunkLoadError} from 'utils/chunk_load';
@@ -71,6 +73,17 @@ function captureReloadTime() {
 
 async function advanceTimers(ms: number) {
     await act(() => jest.advanceTimersByTimeAsync(ms));
+}
+
+// The error is logged only after the mocked /system/ping response arrives. That response needs real event
+// loop turns, which waitFor does not give while fake timers are installed, so yield real turns here.
+async function waitForLoggedMessages(messages: string[]) {
+    for (let i = 0; i < 1000 && messages.length === 0; i++) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => realSetImmediate(resolve));
+        // eslint-disable-next-line no-await-in-loop
+        await advanceTimers(0);
+    }
 }
 
 class OuterBoundary extends React.PureComponent<{children: React.ReactNode}, {error?: Error}> {
@@ -147,7 +160,8 @@ describe('ChunkLoadErrorBoundary', () => {
         expect(screen.getByRole('alert')).toHaveTextContent('Part of the app failed to download. Reload the page to try again.');
         expect(InitialLoadingScreen.hide).toHaveBeenCalled();
 
-        await waitFor(() => expect(messages).toEqual([`chunk_load_failed url=${chunkUrl} action=reload_button retry=failed`]));
+        await waitForLoggedMessages(messages);
+        expect(messages).toEqual([`chunk_load_failed url=${chunkUrl} action=reload_button retry=failed`]);
 
         await advanceTimers(60000);
         expect(reloadPage).not.toHaveBeenCalled();
@@ -211,7 +225,8 @@ describe('ChunkLoadErrorBoundary', () => {
         await advanceTimers(1000);
 
         expect(await screen.findByRole('heading', {name: errorTitle})).toBeVisible();
-        await waitFor(() => expect(messages).toEqual([`chunk_load_failed url=${chunkUrl} action=auto_reload retry=failed`]));
+        await waitForLoggedMessages(messages);
+        expect(messages).toEqual([`chunk_load_failed url=${chunkUrl} action=auto_reload retry=failed`]);
         expect(reloadPage).not.toHaveBeenCalled();
 
         await advanceTimers(60000);
@@ -229,7 +244,8 @@ describe('ChunkLoadErrorBoundary', () => {
         await advanceTimers(3000);
 
         expect(await screen.findByRole('heading', {name: errorTitle})).toBeVisible();
-        await waitFor(() => expect(messages).toHaveLength(1));
+        await waitForLoggedMessages(messages);
+        expect(messages).toHaveLength(1);
 
         await advanceTimers(60000);
         expect(reloadPage).toHaveBeenCalledTimes(1);
@@ -262,7 +278,8 @@ describe('ChunkLoadErrorBoundary', () => {
         renderAsyncComponent(() => Promise.reject(makeChunkLoadError()));
         await advanceTimers(1000);
 
-        await waitFor(() => expect(messages).toEqual([`chunk_load_failed url=${chunkUrl} action=reload_button retry=failed`]));
+        await waitForLoggedMessages(messages);
+        expect(messages).toEqual([`chunk_load_failed url=${chunkUrl} action=reload_button retry=failed`]);
         await advanceTimers(60000);
 
         expect(reloadPage).not.toHaveBeenCalled();
