@@ -22,8 +22,9 @@ spec:
         runAsGroup: 101
       containers:
         - name: website
-          image: ghcr.io/belov38/bettermost-website:latest
-          imagePullPolicy: Always
+          # Moved forward by CronJob/bettermost-auto-update (06-auto-update.yaml).
+          image: ghcr.io/belov38/bettermost-website:v0.3.3
+          imagePullPolicy: IfNotPresent
           ports:
             - name: http
               containerPort: 8080

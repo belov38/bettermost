@@ -89,6 +89,14 @@ So every release has every image tag, and a stable release reuses the exact imag
 ran instead of rebuilding the same code against newer base images. The runner reports the version
 that first built its image.
 
+Stable releases also attest the four images (`bettermost`, `bettermost-runner`,
+`bettermost-push-proxy`, `bettermost-website`): after pushing them, `publish` signs the digest
+`:<tag>` points to with `actions/attest-build-provenance` and stores the attestation next to the
+image in ghcr. The cluster auto-update (`deploy/k8s/bettermost/auto-update.sh`) deploys only
+images with an attestation from `release.yml` on a `vX.Y.Z` tag or `main`. To check one by hand:
+`gh attestation verify oci://ghcr.io/belov38/bettermost:vX.Y.Z --repo belov38/bettermost
+--signer-workflow belov38/bettermost/.github/workflows/release.yml`. Nightlies are not attested.
+
 GitHub Actions pushes with `GITHUB_TOKEN`, so each of these packages needs this repository under
 package settings → **Manage Actions access** with the **Write** role (or set a `GHCR_TOKEN`
 secret with `write:packages`).
