@@ -9,6 +9,7 @@ import {UserTypes} from 'mattermost-redux/action_types';
 import * as Actions from 'mattermost-redux/actions/preferences';
 import {loadMe} from 'mattermost-redux/actions/users';
 import {Client4} from 'mattermost-redux/client';
+import {Preferences} from 'mattermost-redux/constants';
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
 
 import TestHelper from '../../test/test_helper';
@@ -230,6 +231,16 @@ describe('Actions.Preferences', () => {
         // theme preference doesn't exist
         expect(myPreferences[`theme--${team.id}`]).toBeTruthy();
         expect(myPreferences[`theme--${team.id}`].value).toEqual(JSON.stringify(newTheme));
+    });
+
+    it('reports a rejected theme write without replacing the saved preferences', async () => {
+        const before = store.getState().entities.preferences.myPreferences;
+        nock(Client4.getUsersRoute()).
+            put(`/${TestHelper.basicUser!.id}/preferences`).
+            reply(400, {message: 'Invalid skin'});
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight));
+        expect(result.error).toBeTruthy();
+        expect(store.getState().entities.preferences.myPreferences).toEqual(before);
     });
 
     it('deleteTeamSpecificThemes', async () => {

@@ -107,7 +107,13 @@ export function saveTheme(teamId: string, theme: Theme): ActionFuncAsync {
             value: JSON.stringify(theme),
         };
 
-        await dispatch(savePreferences(currentUserId, [preference]));
+        // Team overrides can only be removed after the global write commits.
+        try {
+            await Client4.savePreferences(currentUserId, [preference]);
+        } catch (error) {
+            return {error};
+        }
+        dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [preference]});
         return {data: true};
     };
 }
@@ -121,7 +127,12 @@ export function deleteTeamSpecificThemes(): ActionFuncAsync {
 
         const toDelete = themePreferences.filter((pref) => pref.name !== '');
         if (toDelete.length > 0) {
-            await dispatch(deletePreferences(currentUserId, toDelete));
+            try {
+                await Client4.deletePreferences(currentUserId, toDelete);
+            } catch (error) {
+                return {error};
+            }
+            dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: toDelete});
         }
 
         return {data: true};

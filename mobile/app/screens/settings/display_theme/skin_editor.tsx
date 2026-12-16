@@ -70,7 +70,7 @@ function Choices<T extends string>({title, selected, options, onSelect}: Choices
 type Props = {
     theme: Theme;
     allowed: string[];
-    save: (theme: Theme) => Promise<void>;
+    save: (theme: Theme) => Promise<boolean>;
 };
 
 export default function SkinEditor({theme, allowed, save}: Props) {
@@ -79,6 +79,7 @@ export default function SkinEditor({theme, allowed, save}: Props) {
     const dark = useColorScheme() === 'dark';
     const styles = getStyles(theme);
     const [expanded, setExpanded] = useState(false);
+    const [source, setSource] = useState(theme);
     const [options, setOptions] = useState<SkinOptions>(() => readOptions(theme, allowed));
     const key = chatSkinKey(theme);
     const available = families.filter((family) => allowed.includes(family + 'light') || allowed.includes(family + 'dark'));
@@ -90,7 +91,11 @@ export default function SkinEditor({theme, allowed, save}: Props) {
         try {
             const imported = importSkin(await Clipboard.getString(), allowed);
             const preset = Preferences.THEMES[imported.type.toLowerCase() as ChatSkinKey];
-            await save({...preset, skin: imported.skin});
+            const next = {...preset, skin: imported.skin};
+            if (await save(next)) {
+                setSource(next);
+                setOptions(readOptions(next, allowed));
+            }
         } catch {
             Alert.alert(label('invalid'));
         }
@@ -111,7 +116,10 @@ export default function SkinEditor({theme, allowed, save}: Props) {
     }
 
     const base = Preferences.THEMES[key];
-    const draft = (values: SkinOptions) => (Object.keys(values).length ? {...base, skin: writeOptions(theme, values)} : base);
+    const draft = (values: SkinOptions) => {
+        const skin = writeOptions(source, values);
+        return skin === '{}' ? base : {...base, skin};
+    };
     const preview = parseThemePreference(JSON.stringify(draft(options)), dark, allowed)!;
     const profile = resolveSkin(preview)!;
     const mode = options.mode ?? (key.endsWith('dark') ? 'dark' : 'light');
@@ -196,6 +204,7 @@ export default function SkinEditor({theme, allowed, save}: Props) {
                     emphasis='primary'
                     testID='skin.toggle'
                     onPress={() => {
+                        setSource(theme);
                         setOptions(readOptions(theme, allowed));
                         setExpanded(!expanded);
                     }}
@@ -259,7 +268,10 @@ export default function SkinEditor({theme, allowed, save}: Props) {
                             theme={theme}
                             text={label('reset')}
                             emphasis='secondary'
-                            onPress={() => setOptions({})}
+                            onPress={() => {
+                                setSource(base);
+                                setOptions({});
+                            }}
                             testID='skin.reset'
                         />
                     </View>

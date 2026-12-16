@@ -23,6 +23,7 @@ describe('SkinEditor', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        save.mockResolvedValue(true);
         jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
         renderWithIntl(
             <SkinEditor
@@ -59,6 +60,17 @@ describe('SkinEditor', () => {
         expect(save).toHaveBeenCalledWith({...Preferences.THEMES.telegramlight, skin: JSON.stringify(exported.options)});
     });
 
+    it.each([true, false])('refreshes a draft on paste only when the save succeeds (%s)', async (success) => {
+        fireEvent.press(screen.getByTestId('skin.toggle'));
+        fireEvent.press(screen.getByTestId('skin.size.plus'));
+        save.mockResolvedValueOnce(success);
+        jest.mocked(Clipboard.getString).mockResolvedValue(JSON.stringify({version: 1, type: 'TelegramLight', options: {}}));
+        fireEvent.press(screen.getByTestId('skin.import'));
+        await waitFor(() => expect(save).toHaveBeenCalled());
+        fireEvent.press(screen.getByTestId('skin.copy'));
+        expect(JSON.parse(jest.mocked(Clipboard.setString).mock.calls[0][0]).options).toEqual(success ? {} : {size: 17});
+    });
+
     it('pastes permitted options onto a built-in skin rather than importing arbitrary colors', async () => {
         const options = {radius: 8, wallpaper: false};
         jest.mocked(Clipboard.getString).mockResolvedValue(JSON.stringify({version: 1, type: 'NordDark', options}));
@@ -72,4 +84,22 @@ describe('SkinEditor', () => {
         await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith(expect.stringContaining('Could not import')));
         expect(save).not.toHaveBeenCalled();
     });
+});
+
+it('preserves unknown options on Apply until the user explicitly resets the skin', () => {
+    const save = jest.fn().mockResolvedValue(true);
+    const theme = {...Preferences.THEMES.telegramlight, skin: '{"future":true}'};
+    renderWithIntl(
+        <SkinEditor
+            theme={theme}
+            allowed={allowed}
+            save={save}
+        />,
+    );
+    fireEvent.press(screen.getByTestId('skin.toggle'));
+    fireEvent.press(screen.getByTestId('skin.apply'));
+    expect(save).toHaveBeenLastCalledWith(theme);
+    fireEvent.press(screen.getByTestId('skin.reset'));
+    fireEvent.press(screen.getByTestId('skin.apply'));
+    expect(save).toHaveBeenLastCalledWith(Preferences.THEMES.telegramlight);
 });

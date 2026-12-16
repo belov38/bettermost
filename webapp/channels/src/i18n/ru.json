@@ -9688,6 +9688,7 @@
   "user.settings.display.theme.skin.radius": "Скругление",
   "user.settings.display.theme.skin.export": "Показать JSON",
   "user.settings.display.theme.skin.import": "Примерить JSON",
+  "user.settings.display.theme.saveError": "Не удалось применить тему. Попробуйте ещё раз.",
   "user.settings.display.theme.skin.reset": "Сбросить настройки",
   "user.settings.display.theme.skin.transfer": "JSON скина",
   "user.settings.display.theme.skin.invalid": "Проверьте формат JSON, версию и доступность выбранных палитр.",

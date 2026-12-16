@@ -39047,6 +39047,9 @@
     "defaultMessage": "Preview JSON",
     "description": "Skin editor in Settings > Display > Theme."
   },
+  "user.settings.display.theme.saveError": {
+    "defaultMessage": "Could not apply the theme. Please try again."
+  },
   "user.settings.display.theme.skin.reset": {
     "defaultMessage": "Reset skin",
     "description": "Skin editor in Settings > Display > Theme."

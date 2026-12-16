@@ -49,6 +49,28 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         expect(props.setRequireConfirm).toHaveBeenLastCalledWith(true);
     });
 
+    it('keeps team overrides and the editor open if the global write fails', async () => {
+        const actions = {
+            ...requiredProps.actions,
+            saveTheme: jest.fn().mockResolvedValue({error: new Error('rejected')}),
+            deleteTeamSpecificThemes: jest.fn(),
+        };
+        const updateSection = jest.fn();
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                selected={true}
+                actions={actions}
+                updateSection={updateSection}
+            />,
+        );
+        await userEvent.click(screen.getByText('Save'));
+        expect(await screen.findByText('Could not apply the theme. Please try again.')).toBeVisible();
+        expect(actions.deleteTeamSpecificThemes).not.toHaveBeenCalled();
+        expect(updateSection).not.toHaveBeenCalled();
+        expect(screen.getByText('Save')).toBeEnabled();
+    });
+
     it('should saveTheme', async () => {
         const props = {
             ...requiredProps,

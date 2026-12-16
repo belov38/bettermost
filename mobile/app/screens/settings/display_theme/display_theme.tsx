@@ -41,7 +41,9 @@ const DisplayTheme = ({allowedThemeKeys, allowCustomThemes = true, currentTeamId
         }]);
         if (result?.error) {
             Alert.alert(intl.formatMessage(messages.saveError));
+            return false;
         }
+        return true;
     }, [currentTeamId, currentUserId, serverUrl, intl]);
 
     const handleThemeChange = usePreventDoubleTap(useCallback(async (themeSelected: string) => {
