@@ -3,7 +3,7 @@
 
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
-import {useDispatch, useSelector} from 'react-redux';
+import {useDispatch, useSelector, useStore} from 'react-redux';
 
 import {LockOutlineIcon, ShieldCheckOutlineIcon} from '@mattermost/compass-icons/components';
 import {Button} from '@mattermost/compass-ui/components/button';
@@ -161,18 +161,23 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
 export default function MobileQRLoginModal({onExited, onHide}: Props) {
     const intl = useIntl();
     const dispatch = useDispatch();
+    const store = useStore<GlobalState>();
 
     const [state, setState] = useState<State>({status: 'private'});
     const [concealed, setConcealed] = useState(false);
-    const [sessionId, setSessionId] = useState<string | null>(null);
+    const [source, setSource] = useState<{sessionId: string; priorDeviceSessionId?: string} | null>(null);
     const [now, setNow] = useState(() => Date.now());
     const requestId = useRef(0);
     const unusedCode = useRef<string | null>(null);
     const [cancellation, setCancellation] = useState<'pending' | 'failed' | null>(null);
 
-    const redeemed = useSelector((globalState: GlobalState) => (
-        sessionId ? globalState.views.mobileQRLogin.redeemedBySourceSessionId[sessionId] ?? null : null
-    ));
+    const redeemed = useSelector((globalState: GlobalState) => {
+        if (!source) {
+            return null;
+        }
+        const event = globalState.views.mobileQRLogin.redeemedBySourceSessionId[source.sessionId];
+        return event && event.sessionId !== source.priorDeviceSessionId ? event : null;
+    });
 
     useEffect(() => {
         if (!redeemed || state.status !== 'ready') {
@@ -248,10 +253,15 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         const hasExpiresIn = typeof token.expires_in === 'number' && Number.isFinite(token.expires_in) && token.expires_in > 0;
         const expiresAt = hasExpiresIn ? startedAt + (token.expires_in! * 1000) : token.expires_at;
         const totalSeconds = hasExpiresIn ? Math.ceil(token.expires_in!) : Math.max(1, secondsUntil(token.expires_at, receivedAt));
-        setSessionId(token.session_id);
+
+        // A different tab may have signed in while the warning was open or the
+        // request was in flight. That device notice predates the new code.
+        const prior = store.getState().views.mobileQRLogin.redeemedBySourceSessionId[token.session_id];
+        const alreadyUsed = token.code_id && token.code_id === prior?.codeId;
+        setSource({sessionId: token.session_id, priorDeviceSessionId: alreadyUsed ? undefined : prior?.sessionId});
         setNow(receivedAt);
         setState({status: 'ready', token, expiresAt, totalSeconds});
-    }, [dispatch, discardUnusedCode]);
+    }, [dispatch, discardUnusedCode, store]);
 
     useEffect(() => {
         // A personal code may still be valid when switching back from a presentation.
@@ -262,11 +272,20 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
                 setNow(Date.now());
             }
         };
+        const handlePageHide = () => {
+            discardUnusedCode();
+
+            // The back/forward cache keeps React mounted. Never restore a
+            // discarded code or leave its invalidated request spinning.
+            setState((current) => (current.status === 'ready' || current.status === 'loading' ? {status: 'private'} : current));
+            setCancellation(null);
+            setConcealed(false);
+        };
         document.addEventListener('visibilitychange', concealIfHidden);
-        window.addEventListener('pagehide', discardUnusedCode);
+        window.addEventListener('pagehide', handlePageHide);
         return () => {
             discardUnusedCode();
-            window.removeEventListener('pagehide', discardUnusedCode);
+            window.removeEventListener('pagehide', handlePageHide);
             document.removeEventListener('visibilitychange', concealIfHidden);
         };
     }, [discardUnusedCode]);

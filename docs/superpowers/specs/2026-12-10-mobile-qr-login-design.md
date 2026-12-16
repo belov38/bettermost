@@ -30,7 +30,7 @@ Why: typing server URLs and going through SSO/password/MFA on a phone is frictio
 - G4: All surfaces follow Bettermost branding (no user-visible `"Mattermost"` strings or `mattermost://` generated links), preserve RuStore Push registration on Android, close upstream CodeRabbit review findings, and record upstream attribution in `UPSTREAM.yaml` and commit trailers.
 
 **Non-Goals**
-- In-app camera QR scanner (`expo-camera`) on the mobile Add Server screen (deferred to a separate follow-up PR if needed; keeps zero new native dependencies/permissions here).
+- Changes to native camera dependencies or permissions. The Add Server screen already opens the in-app scanner (`expo-camera`).
 - Pre-auth secret forwarding through QR codes (same limitation as magic links; servers requiring a pre-auth secret are not supported by QR login).
 - Standalone "URL-only" QR onboarding without an existing workstation session.
 - Desktop consuming `bettermost://.../login/mobile_qr` links to log into Desktop itself.
@@ -45,14 +45,9 @@ Why: typing server URLs and going through SSO/password/MFA on a phone is frictio
 
 ## 4. Approaches Considered
 
-1. **Approach 1 (Selected): Adapted upstream port of `#40437` + `#10395` using the phone's OS camera.**
-   - Pros: Full end-to-end UX (preview + confirmation + live revoke + email + rate-limiting + audit), zero new native dependencies/permissions, clean `UPSTREAM.yaml` tracking and easy future upstream syncs, fully testable in unit/integration suites and iOS Simulator.
-   - Trade-off: No in-app QR scanner button inside the mobile Add Server form; users scan with the OS camera as instructed in the web/desktop modal.
-2. **Approach 2 (Deferred to optional follow-up PR): Approach 1 + in-app `expo-camera` scanner on mobile Add Server screen (`mobile/app/screens/server/form.tsx`) supporting both QR login tokens and plain server URLs.**
-   - Pros: Supports users who are already looking at the Add Server screen in the app.
-   - Trade-off: Adds native module (`expo-camera`), Podfile/Gradle/permission changes, Jest/Detox mocks, and requires physical-device camera testing; mixing a native feature with an upstream port conflicts with Bettermost's merge policy (merge commit for upstream ports vs squash for original features).
+The original port of `#40437` and `#10395` used the phone’s system camera to open a sign-in link. Bettermost also supports scanning inside the app. On Add Server, `mobile/app/screens/server/form.tsx` opens `mobile/app/screens/scan_server_qr/index.tsx`. The existing `expo-camera` scanner accepts personal sign-in links and older server address codes. Only a sign-in link starts the account preview and confirmation flow.
 
-The user selected **Approach 1**.
+This sign-in UI update adds no native dependencies or permissions. The in-app scanner still needs camera access. Test permission prompts and optical scanning on a physical device. Simulator tests can exercise the confirmation flow with a simulated scan.
 
 ## 5. Architecture & Surface-by-Surface Design
 

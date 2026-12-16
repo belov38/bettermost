@@ -2542,9 +2542,12 @@ func revokeMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	inactive := func() *model.AppError {
+		return model.NewAppError("revokeMobileQRLoginToken", "api.user.mobile_qr_login.invalid_token.app_error", nil, "", http.StatusConflict)
+	}
 	tokenError := func(err *model.AppError) *model.AppError {
 		if err.StatusCode == http.StatusNotFound {
-			return model.NewAppError("revokeMobileQRLoginToken", "api.user.mobile_qr_login.invalid_token.app_error", nil, "", http.StatusConflict)
+			return inactive()
 		}
 		return err
 	}
@@ -2561,8 +2564,14 @@ func revokeMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Request
 	}
 
 	// Redemption uses the same atomic operation. Only one of the two can succeed.
-	if _, appErr = c.App.ConsumeTokenOnce(model.TokenTypeMobileQRLogin, req.Token); appErr != nil {
+	consumed, appErr := c.App.ConsumeTokenOnce(model.TokenTypeMobileQRLogin, req.Token)
+	if appErr != nil {
 		c.Err = tokenError(appErr)
+		return
+	}
+	// An expired row may still be in the store. Removing it is not a successful cancellation.
+	if extra.IsExpired(consumed) {
+		c.Err = inactive()
 		return
 	}
 	auditRec.Success()

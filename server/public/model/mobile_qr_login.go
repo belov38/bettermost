@@ -34,6 +34,11 @@ type MobileQRLoginTokenExtra struct {
 	ExpiresAt       int64  `json:"expires_at"`
 }
 
+// IsExpired applies both the configured deadline and the maximum lifetime for a sign-in code.
+func (extra MobileQRLoginTokenExtra) IsExpired(token *Token) bool {
+	return token.IsExpired() || GetMillis() > extra.ExpiresAt
+}
+
 // MobileQRLoginResponse is returned to a mobile device after it redeems a QR sign-in code.
 type MobileQRLoginResponse struct {
 	Token string `json:"token"`

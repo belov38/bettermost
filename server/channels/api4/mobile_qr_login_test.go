@@ -353,7 +353,7 @@ func TestMobileQRLoginRevoke(t *testing.T) {
 	mainHelper.Parallel(t)
 	th := setupMobileQRLogin(t)
 	ctx := context.Background()
-	source, _ := newSessionClient(t, th, th.BasicUser, &model.Session{})
+	source, sourceSession := newSessionClient(t, th, th.BasicUser, &model.Session{})
 	other, _ := newSessionClient(t, th, th.BasicUser, &model.Session{})
 	created, _, err := source.CreateMobileQRLoginToken(ctx)
 	require.NoError(t, err)
@@ -386,6 +386,18 @@ func TestMobileQRLoginRevoke(t *testing.T) {
 	require.NoError(t, err)
 	CheckOKStatus(t, resp)
 	post(source, "me", string(body), http.StatusConflict)
+
+	now := model.GetMillis()
+	for _, expired := range []string{
+		saveMobileQRToken(t, th, th.BasicUser, sourceSession.Id, now, now-1000),
+		saveMobileQRToken(t, th, th.BasicUser, sourceSession.Id, now-model.MobileQRLoginMaxExpiryTime-1000, now+60000),
+	} {
+		conflict, revokeErr := source.RevokeMobileQRLoginToken(ctx, expired)
+		require.Error(t, revokeErr)
+		CheckErrorID(t, revokeErr, "api.user.mobile_qr_login.invalid_token.app_error")
+		assert.Equal(t, http.StatusConflict, conflict.StatusCode)
+	}
+
 	_, resp, err = th.CreateClient().PreviewMobileQRLoginToken(ctx, code)
 	require.Error(t, err)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)

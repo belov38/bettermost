@@ -110,7 +110,7 @@ func (a *App) validateMobileQRLoginToken(rctx request.CTX, where string, token *
 		return nil, nil, "", invalid("token extra is malformed")
 	}
 
-	if token.IsExpired() || model.GetMillis() > extra.ExpiresAt {
+	if extra.IsExpired(token) {
 		return nil, nil, "", invalid("token expired")
 	}
 

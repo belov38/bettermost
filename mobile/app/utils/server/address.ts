@@ -9,9 +9,8 @@ import {SNACK_BAR_TYPE} from '@constants/snack_bar';
 import DatabaseManager from '@database/manager';
 import {getConfigValue} from '@queries/servers/system';
 import {showSnackBar} from '@utils/snack_bar';
-import {stripTrailingSlashes} from '@utils/url';
 
-import {parseServerQrPayload} from './qr_scanner';
+import {isValidServerAddress} from './qr_scanner';
 
 const messages = defineMessages({
     copied: {id: 'servers.address.copied', defaultMessage: 'Server address copied'},
@@ -21,15 +20,8 @@ const messages = defineMessages({
 // Keep the actual protocol, port and installation subpath. A sign-in link is
 // never a server address, even if the caller supplies an expired or invalid token.
 export function getCopyableServerAddress(value?: string) {
-    const base = stripTrailingSlashes((value || '').trim().split(/[?#]/, 1)[0]);
-    if (!/^https?:\/\//i.test(base)) {
-        return undefined;
-    }
-    const parsed = parseServerQrPayload(base);
-    if (parsed.type !== 'server') {
-        return undefined;
-    }
-    return parsed.serverUrl;
+    const base = (value || '').trim().split(/[?#]/, 1)[0].replace(/\/+$/, '');
+    return isValidServerAddress(base) ? base : undefined;
 }
 
 export async function copyServerAddress(serverUrl: string, intl: IntlShape) {

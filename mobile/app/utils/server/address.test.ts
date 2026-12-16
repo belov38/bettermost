@@ -38,7 +38,9 @@ describe('copying a server address', () => {
         ['https://company.example:8443/tenant.v2/#private', 'https://company.example:8443/tenant.v2'],
         ['http://intranet:8065/team', 'http://intranet:8065/team'],
         ['https://[::1]:8080/mobile/', 'https://[::1]:8080/mobile'],
-        ['https://company.example/team/landing?invite=secret', 'https://company.example/team'],
+        ['https://company.example/team/landing?invite=secret', 'https://company.example/team/landing'],
+        ['https://company.example/team/landing', 'https://company.example/team/landing'],
+        ['https://company.example/a%20b/Reports/', 'https://company.example/a%20b/Reports'],
     ])('preserves the base address and installation path in %s', (raw, expected) => {
         expect(getCopyableServerAddress(raw)).toBe(expected);
     });
@@ -48,9 +50,16 @@ describe('copying a server address', () => {
         'https://username:password@company.example/',
         'https://company.example/team/login/mobile_qr?t=secret',
         'https://company.example/login/one_time_link?t=secret',
+        'https://company.example/team/login%2Fmobile_qr?t=secret',
+        'https://company.example/team/login/%6Fne_time_link?t=secret',
+        'https://company.example/team/%23secret',
         'https://company.example/%2e%2e/token',
         'https://company.example/tenant%3Ftoken%3Dsecret',
         'https://company.example:65536',
+        'https://company .example/team',
+        'https://company.example/team%0a/login',
+        'https://company.example/%252e%252e/token',
+        'https://company.example/%zz',
         'not a server address',
         '',
     ])('rejects malformed, private and sign-in URLs, including %s', (raw) => {
@@ -58,9 +67,9 @@ describe('copying a server address', () => {
     });
 
     it('uses the configured public site without secrets and confirms the copy', async () => {
-        jest.mocked(getConfigValue).mockResolvedValueOnce('https://public.example/team/?x=secret#personal');
+        jest.mocked(getConfigValue).mockResolvedValueOnce('https://public.example/team/landing/?x=secret#personal');
         await copyServerAddress('https://internal.example', intl);
-        expect(Clipboard.setString).toHaveBeenCalledWith('https://public.example/team');
+        expect(Clipboard.setString).toHaveBeenCalledWith('https://public.example/team/landing');
         expect(showSnackBar).toHaveBeenCalledWith(expect.objectContaining({customMessage: 'Server address copied'}));
     });
 

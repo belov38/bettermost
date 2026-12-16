@@ -191,6 +191,23 @@ function hasPathTraversalOrBadEncoding(rawPath: string): boolean {
     }
 }
 
+// A configured SiteURL is an installation address, not an onboarding link.
+// Validate its authority and path without interpreting route names such as /landing.
+export function isValidServerAddress(address: string): boolean {
+    const match = /^https?:\/\/([^/?#]+)(\/[^?#]*)?$/i.exec(address);
+    if (!match || UNSAFE_CHARS_REGEX.test(address) || !isValidAuthority(match[1], false)) {
+        return false;
+    }
+
+    const path = match[2] || '';
+    if (hasPathTraversalOrBadEncoding(path)) {
+        return false;
+    }
+
+    const decoded = decodeURIComponent(path);
+    return !/[\u0000-\u001F\u007F?#%]/.test(decoded) && !/\/login\/+(mobile_qr|one_time_link)(\/|$)/i.test(decoded);
+}
+
 /**
  * Classifies a scanned QR code payload into a Mobile QR Login link, a Bettermost
  * server URL (onboarding / landing / invite / plain host), or an invalid payload.
