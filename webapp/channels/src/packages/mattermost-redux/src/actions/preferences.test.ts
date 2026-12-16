@@ -5,7 +5,7 @@ import nock from 'nock';
 
 import {CollapsedThreads} from '@mattermost/types/config';
 
-import {UserTypes} from 'mattermost-redux/action_types';
+import {PreferenceTypes, UserTypes} from 'mattermost-redux/action_types';
 import * as Actions from 'mattermost-redux/actions/preferences';
 import {loadMe} from 'mattermost-redux/actions/users';
 import {Client4} from 'mattermost-redux/client';
@@ -243,6 +243,28 @@ describe('Actions.Preferences', () => {
         expect(store.getState().entities.preferences.myPreferences).toEqual(before);
     });
 
+    it('keeps newer WebSocket edits and deletions when a global save response arrives late', async () => {
+        const user = TestHelper.basicUser!;
+        const old = {user_id: user.id, category: 'theme', name: 'updated', value: '{}', revision: '1'};
+        const removed = {...old, name: 'removed'};
+        const recreated = {...old, name: 'recreated'};
+        const newer = {...old, revision: '2'};
+        const replacement = {...recreated, revision: '3'};
+        store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [old, removed, recreated]});
+        jest.spyOn(Client4, 'saveGlobalTheme').mockImplementationOnce(async (_, theme) => {
+            store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [newer, replacement]});
+            store.dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: [removed]});
+            return [theme, old, removed];
+        });
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
+        expect(result.data).toEqual(['updated', 'recreated']);
+        const prefs = store.getState().entities.preferences.myPreferences;
+        expect(prefs['theme--removed']).toBeUndefined();
+        expect(prefs['theme--updated']).toEqual(newer);
+        expect(prefs['theme--recreated']).toEqual(replacement);
+        jest.restoreAllMocks();
+    });
+
     it('only removes team themes unchanged since the global save started', async () => {
         const user = TestHelper.basicUser!;
         TestHelper.mockLogin();
@@ -294,8 +316,10 @@ describe('Actions.Preferences', () => {
         const next = {...existingPreferences[0], value: JSON.stringify(Preferences.THEMES.telegramlight)};
         nock(Client4.getUsersRoute()).
             put(`/${user.id}/preferences/theme`, [next, ...existingPreferences.slice(1)]).
-            reply(200, [next, changed, added]);
-        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
+            reply(200, [next, changed]);
+        const saving = store.dispatch(Actions.saveTheme('', Preferences.THEMES.telegramlight, true));
+        store.dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [added]});
+        const result = await saving;
         expect(result.data).toEqual(expect.arrayContaining([existingPreferences[2].name, added.name]));
         expect(result.data).toHaveLength(2);
 

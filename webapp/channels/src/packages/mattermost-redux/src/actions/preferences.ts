@@ -108,24 +108,34 @@ export function saveTheme(teamId: string, theme: Theme, applyToAllTeams = false)
             value: JSON.stringify(theme),
         };
 
+        // A WebSocket event can arrive before the HTTP response. Only update entries
+        // that still reference the same Redux objects we started with.
+        const before = getMyPreferencesSelector(state);
+        const unchanged = (pref: PreferenceType) => {
+            const key = getPreferenceKey(pref.category, pref.name);
+            return before[key] === getMyPreferencesSelector(getState())[key];
+        };
         try {
             if (!applyToAllTeams) {
                 await Client4.savePreferences(currentUserId, [preference]);
-                dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [preference]});
+                if (unchanged(preference)) {
+                    dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [preference]});
+                }
                 return {data: []};
             }
 
             // Never fall back to separate save/delete requests on older servers.
             const overrides = getThemePreferences(state).filter((pref) => pref.name !== '');
             const remaining = await Client4.saveGlobalTheme(currentUserId, preference, overrides);
-            const retained = remaining.filter((pref) => pref.name !== '');
-            const names = new Set(retained.map((pref) => pref.name));
-            const deleted = overrides.filter((pref) => !names.has(pref.name));
-            dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: remaining});
+            const names = new Set(remaining.map((pref) => pref.name));
+            const deleted = overrides.filter((pref) => !names.has(pref.name) && unchanged(pref));
+            dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: remaining.filter(unchanged)});
             if (deleted.length) {
                 dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: deleted});
             }
-            return {data: retained.map((pref) => getTeam(state, pref.name)?.display_name || pref.name)};
+            const current = getState();
+            const retained = getThemePreferences(current).filter((pref) => pref.name !== '');
+            return {data: retained.map((pref) => getTeam(current, pref.name)?.display_name || pref.name)};
         } catch (error) {
             return {error};
         }

@@ -99,17 +99,19 @@
         required: true
         description: >
           Theme preferences for this user. The first entry is the new default with an empty name.
-          Subsequent entries are the team overrides seen by the client, named by team ID.
+          Subsequent entries are unique team overrides named by team ID. Include the revision
+          from the last read. Overrides with missing or mismatched revisions are retained.
         content:
           application/json:
             schema:
               type: array
               minItems: 1
+              maxItems: 100
               items:
                 $ref: "#/components/schemas/Preference"
       responses:
         "200":
-          description: The saved default followed by any retained team overrides
+          description: The saved default followed by retained overrides from the submitted snapshot
           content:
             application/json:
               schema:

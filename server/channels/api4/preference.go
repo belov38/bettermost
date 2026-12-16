@@ -200,6 +200,10 @@ func saveGlobalTheme(c *Context, w http.ResponseWriter, r *http.Request) {
 		c.SetInvalidParamWithErr("preferences", err)
 		return
 	}
+	if !prefs.ValidGlobalThemeSnapshot(c.Params.UserId) {
+		c.SetInvalidParam("preferences")
+		return
+	}
 	remaining, appErr := c.App.SaveGlobalTheme(c.AppContext, c.Params.UserId, prefs)
 	if appErr != nil {
 		c.Err = appErr

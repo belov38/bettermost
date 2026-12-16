@@ -1311,6 +1311,9 @@ components:
           type: string
         value:
           type: string
+        revision:
+          description: Opaque version of a team theme override. Echo it when applying a global theme.
+          type: string
     UserAuthData:
       type: object
       properties:

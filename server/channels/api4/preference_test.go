@@ -1073,7 +1073,7 @@ func TestUpdateLimitVisibleDMsGMs(t *testing.T) {
 
 func TestSaveGlobalTheme(t *testing.T) {
 	mainHelper.Parallel(t)
-	th := Setup(t).InitBasic(t)
+	th := Setup(t)
 	th.LoginBasic(t)
 	ctx := context.Background()
 	id := th.BasicUser.Id
@@ -1088,22 +1088,54 @@ func TestSaveGlobalTheme(t *testing.T) {
 	before := model.Preferences{original, unchanged, changed, added}
 	_, err := th.Client.UpdatePreferences(ctx, id, before)
 	require.NoError(t, err)
-	invalid := pref("", `{"skin":"invalid"}`)
-	_, err = th.Client.DoAPIPutJSON(ctx, route, model.Preferences{invalid, unchanged})
-	require.Error(t, err)
 	stored, _, err := th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
 	require.NoError(t, err)
-	require.ElementsMatch(t, before, stored)
-
-	next := pref("", `{"skin":"{\"size\":18}","type":"LinearDark"}`)
-	stale := pref(changed.Name, `{"type":"Quartz"}`)
-	res, err := th.Client.DoAPIPutJSON(ctx, route, model.Preferences{next, unchanged, stale})
+	for _, row := range stored {
+		if row.Name == unchanged.Name {
+			unchanged = row
+		}
+		if row.Name == changed.Name {
+			changed = row
+		}
+	}
+	require.NotEmpty(t, unchanged.Revision)
+	for _, invalid := range []model.Preferences{
+		{}, {unchanged}, {original, unchanged, unchanged}, {pref("", "not-json"), unchanged}, {pref("", `{"skin":"invalid"}`), unchanged},
+		{original, {UserId: model.NewId(), Category: model.PreferenceCategoryTheme, Name: model.NewId()}},
+		{original, {UserId: id, Category: "other", Name: model.NewId()}},
+		make(model.Preferences, model.MaxGlobalThemePreferences+1),
+	} {
+		_, err = th.Client.DoAPIPutJSON(ctx, route, invalid)
+		require.Error(t, err)
+	}
+	after, _, err := th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
 	require.NoError(t, err)
-	defer res.Body.Close()
-	var remaining model.Preferences
-	require.NoError(t, json.NewDecoder(res.Body).Decode(&remaining))
-	require.ElementsMatch(t, model.Preferences{next, changed, added}, remaining)
+	require.ElementsMatch(t, stored, after)
+
+	// A new row with the same value must survive the original snapshot.
+	_, err = th.Client.DeletePreferences(ctx, id, model.Preferences{changed})
+	require.NoError(t, err)
+	_, err = th.Client.UpdatePreferences(ctx, id, model.Preferences{changed})
+	require.NoError(t, err)
+	next := pref("", `{"skin":"{\"size\":18}","type":"LinearDark"}`)
+	save := func(snapshot model.Preferences) model.Preferences {
+		res, err := th.Client.DoAPIPutJSON(ctx, route, snapshot)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		var remaining model.Preferences
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&remaining))
+		return remaining
+	}
+	require.Equal(t, model.Preferences{next}, save(model.Preferences{next}))
+	remaining := save(model.Preferences{next, unchanged, changed})
+	require.Len(t, remaining, 2)
+	require.Equal(t, next, remaining[0])
+	require.Equal(t, changed.Name, remaining[1].Name)
+	require.NotEqual(t, changed.Revision, remaining[1].Revision)
 	stored, _, err = th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
 	require.NoError(t, err)
-	require.ElementsMatch(t, remaining, stored)
+	require.Len(t, stored, 3)
+	require.Contains(t, stored, remaining[1])
+	require.Contains(t, stored, next)
+	require.NotContains(t, stored, unchanged)
 }

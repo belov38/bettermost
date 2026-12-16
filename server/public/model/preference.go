@@ -125,9 +125,30 @@ type Preference struct {
 	Category string `json:"category"`
 	Name     string `json:"name"`
 	Value    string `json:"value"`
+	Revision string `json:"revision,omitempty"`
 }
 
 type Preferences []Preference
+
+const MaxGlobalThemePreferences = 100
+
+func (prefs Preferences) ValidGlobalThemeSnapshot(userID string) bool {
+	if len(prefs) == 0 || len(prefs) > MaxGlobalThemePreferences || prefs[0].Name != "" {
+		return false
+	}
+	var theme map[string]string
+	if json.Unmarshal([]byte(prefs[0].Value), &theme) != nil || theme == nil {
+		return false
+	}
+	seen := make(map[string]bool, len(prefs))
+	for _, pref := range prefs {
+		if pref.UserId != userID || pref.Category != PreferenceCategoryTheme || seen[pref.Name] {
+			return false
+		}
+		seen[pref.Name] = true
+	}
+	return true
+}
 
 func validSkinOptions(value string) bool {
 	var options map[string]json.RawMessage
