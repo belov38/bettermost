@@ -6,11 +6,12 @@ import {combineReducers} from 'redux';
 import {UserTypes} from 'mattermost-redux/action_types';
 
 import {ActionTypes, ModalIdentifiers} from 'utils/constants';
+import {mobileQRLoginKey} from 'utils/mobile_qr_login';
 
 import type {MMAction} from 'types/store';
 import type {MobileQRLoginRedeemed} from 'types/store/views';
 
-function redeemedBySourceSessionId(
+function redemptions(
     state: Record<string, MobileQRLoginRedeemed> = {},
     action: MMAction,
 ): Record<string, MobileQRLoginRedeemed> {
@@ -18,7 +19,7 @@ function redeemedBySourceSessionId(
     case ActionTypes.MOBILE_QR_LOGIN_REDEEMED:
         return {
             ...state,
-            [action.data.sourceSessionId]: action.data,
+            [mobileQRLoginKey(action.data.sourceSessionId, action.data.codeId)]: action.data,
         };
     case ActionTypes.MODAL_OPEN:
     case ActionTypes.MODAL_CLOSE:
@@ -31,5 +32,5 @@ function redeemedBySourceSessionId(
 }
 
 export default combineReducers({
-    redeemedBySourceSessionId,
+    redemptions,
 });

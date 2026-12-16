@@ -69,6 +69,74 @@ describe('MobileQRLoginModal', () => {
         expect(revoke).toHaveBeenCalledTimes(2);
     });
 
+    test.each(['pending', 'failed'])('offers a retry after navigating away during a %s cancellation', async (stage) => {
+        let reject: (reason: Error) => void = () => {};
+        jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('CANCEL_ME', 60), can_revoke: true});
+        const revoke = jest.spyOn(Client4, 'revokeMobileQRLoginToken').
+            mockReturnValueOnce(new Promise((_, rejectRequest) => {
+                reject = rejectRequest;
+            })).
+            mockResolvedValueOnce({status: 'OK'});
+        const view = renderWithContext(<MobileQRLoginModal/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+        await flush();
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel code'}));
+        if (stage === 'failed') {
+            reject(new Error('offline'));
+            await flush();
+        }
+
+        fireEvent(window, new PageTransitionEvent('pagehide', {persisted: true}));
+        fireEvent(window, new PageTransitionEvent('pageshow', {persisted: true}));
+        expect(screen.queryByRole('img')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Show my sign-in code'})).not.toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent('may still work');
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel code'}));
+        await flush();
+        if (stage === 'pending') {
+            reject(new Error('offline'));
+            await flush();
+        }
+        expect(screen.getByText('This code has been cancelled.')).toBeVisible();
+        view.unmount();
+        expect(revoke.mock.calls).toEqual([['CANCEL_ME'], ['CANCEL_ME']]);
+    });
+
+    test('does not offer a cancellation retry if the code expired while the page was cached', async () => {
+        jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('SHORT', 60), can_revoke: true});
+        jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockRejectedValue(new Error('offline'));
+        renderWithContext(<MobileQRLoginModal/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+        await flush();
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel code'}));
+        await flush();
+        fireEvent(window, new PageTransitionEvent('pagehide', {persisted: true}));
+        jest.setSystemTime(NOW + 61_000);
+        fireEvent(window, new PageTransitionEvent('pageshow', {persisted: true}));
+        expect(screen.getByText('This code has expired.')).toBeVisible();
+        expect(screen.queryByRole('button', {name: 'Cancel code'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    });
+
+    test('accepts confirmation of the original cancellation after a cached page is restored', async () => {
+        let resolve: (result: StatusOK) => void = () => {};
+        jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('CANCEL_ME', 60), can_revoke: true});
+        const revoke = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockReturnValue(new Promise((r) => {
+            resolve = r;
+        }));
+        const view = renderWithContext(<MobileQRLoginModal/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+        await flush();
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel code'}));
+        fireEvent(window, new PageTransitionEvent('pagehide', {persisted: true}));
+        fireEvent(window, new PageTransitionEvent('pageshow', {persisted: true}));
+        resolve({status: 'OK'});
+        await flush();
+        expect(screen.getByText('This code has been cancelled.')).toBeVisible();
+        view.unmount();
+        expect(revoke).toHaveBeenCalledTimes(1);
+    });
+
     test.each([true, false])('revokes unused codes on close, including a late response (already loaded: %s)', async (loaded) => {
         let resolve: (token: MobileQRLoginToken) => void = () => {};
         jest.spyOn(Client4, 'createMobileQRLoginToken').mockReturnValue(new Promise((r) => {
@@ -316,15 +384,20 @@ describe('MobileQRLoginModal', () => {
             return result;
         };
 
-        test.each(['private', 'loading'])('ignores an earlier sign-in when a different code is issued after the %s stage', async (stage) => {
-            jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('NEW', 60), code_id: 'here', can_revoke: true});
+        test.each([
+            {stage: 'private', codeId: 'here', previousId: 'other_tab'},
+            {stage: 'loading', codeId: 'here', previousId: 'other_tab'},
+            {stage: 'private', codeId: undefined, previousId: undefined},
+            {stage: 'loading', codeId: undefined, previousId: undefined},
+        ])('ignores an earlier sign-in at $stage when issuing code $codeId', async ({stage, codeId, previousId}) => {
+            jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('NEW', 60), code_id: codeId, can_revoke: Boolean(codeId)});
             const revoke = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
             const view = renderWithContext(<MobileQRLoginModal/>);
             if (stage === 'loading') {
                 fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
             }
             act(() => {
-                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId: 'other_tab'}));
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId: previousId}));
             });
             if (stage === 'private') {
                 fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
@@ -334,7 +407,7 @@ describe('MobileQRLoginModal', () => {
             expect(revoke).not.toHaveBeenCalled();
 
             act(() => {
-                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId: 'here', sessionId: 'second_session'}));
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId, sessionId: 'second_session'}));
             });
             expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone');
             view.unmount();
@@ -363,24 +436,36 @@ describe('MobileQRLoginModal', () => {
             expect(screen.getByRole('button', {name: 'Not you? Sign out that device'})).toBeVisible();
         });
 
-        test.each(['here', 'other_tab'])('only retires the unused local code when the same workstation signs in via %s', async (codeId) => {
+        test.each(['other_tab', undefined])('a delayed sign-in for %s cannot retire the code displayed in this tab', async (codeId) => {
             jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('LOCAL_CODE', 60), code_id: 'here', can_revoke: true});
             const revoke = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
             const view = renderWithContext(<MobileQRLoginModal/>);
             fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
             await flush();
-            await act(async () => {
+            act(() => {
                 view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId}));
+            });
+            expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,LOCAL_CODE');
+            expect(screen.queryByText(/Signed in on/)).not.toBeInTheDocument();
+            expect(revoke).not.toHaveBeenCalled();
+            view.unmount();
+            expect(revoke.mock.calls).toEqual([['LOCAL_CODE']]);
+        });
+
+        test('keeps the correct device confirmation when a second code on the same workstation is redeemed', async () => {
+            jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({...makeToken('LOCAL_CODE', 60), code_id: 'here', can_revoke: true});
+            const revoke = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
+            const view = renderWithContext(<MobileQRLoginModal/>);
+            fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+            await flush();
+            act(() => {
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, codeId: 'here'}));
+                view.store.dispatch(mobileQRLoginRedeemed({...redeemed, sessionId: 'other_session', platform: 'Android', codeId: 'other_tab'}));
             });
             expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone');
             expect(screen.queryByRole('img')).not.toBeInTheDocument();
             view.unmount();
-            if (codeId === 'here') {
-                expect(revoke).not.toHaveBeenCalled();
-            } else {
-                expect(revoke).toHaveBeenCalledTimes(1);
-                expect(revoke).toHaveBeenCalledWith('LOCAL_CODE');
-            }
+            expect(revoke).not.toHaveBeenCalled();
         });
 
         test('replaces the QR code with a success message instead of closing', async () => {
@@ -396,7 +481,7 @@ describe('MobileQRLoginModal', () => {
         test('ignores an event for a different source session', async () => {
             const {store} = await renderRedeemed({sourceSessionId: 'another_session'});
 
-            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId.another_session?.sourceSessionId).toBe('another_session');
+            expect(store.getState().views.mobileQRLogin.redemptions.another_session?.sourceSessionId).toBe('another_session');
             expect(screen.getByRole('img')).toBeInTheDocument();
             expect(screen.queryByText(/Signed in on/)).not.toBeInTheDocument();
             expect(screen.queryByRole('button', {name: 'Not you? Sign out that device'})).not.toBeInTheDocument();
@@ -420,8 +505,8 @@ describe('MobileQRLoginModal', () => {
 
             expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone (iOS 18) just now.');
             expect(screen.getByRole('button', {name: 'Not you? Sign out that device'})).toBeEnabled();
-            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId[SOURCE_SESSION_ID]?.sessionId).toBe('new_session');
-            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId.workstation_b?.sessionId).toBe('mobile_session_b');
+            expect(store.getState().views.mobileQRLogin.redemptions[SOURCE_SESSION_ID]?.sessionId).toBe('new_session');
+            expect(store.getState().views.mobileQRLogin.redemptions.workstation_b?.sessionId).toBe('mobile_session_b');
         });
 
         test('keeps the source session after generating a new code', async () => {
@@ -511,7 +596,7 @@ describe('MobileQRLoginModal', () => {
             fireEvent.click(screen.getByRole('button', {name: 'Done'}));
 
             expect(store.getState().views.modals.modalState[ModalIdentifiers.MOBILE_QR_LOGIN]).toBeUndefined();
-            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId).toEqual({});
+            expect(store.getState().views.mobileQRLogin.redemptions).toEqual({});
         });
 
         test('signs out the new device and confirms it', async () => {

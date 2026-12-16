@@ -98,12 +98,13 @@ Port the webapp half of `mattermost/mattermost#40437` with Bettermost adaptation
 - **QR Modal (`webapp/channels/src/components/mobile_qr_login_modal/`):**
   - Closing the dialog requests cancellation of an outstanding code when the server supports it. A successful response to an explicit cancellation is the only confirmation of cancellation. With an older server or a lost connection, the code may remain valid until expiry.
   - Sign-in and cancellation compete for the same single-use token. Only the issuing workstation session may cancel that token. Revoking an established device session remains a separate action.
-  - Tabs can share a workstation session. A public per-code identifier lets other tabs show the device notification and retire their own unused codes without putting the login credential in a WebSocket event.
+  - Tabs can share a workstation session. Match sign-in and device sign-out to the public identifier of the code displayed in that tab. Notifications can arrive out of order, so a different code's notification must never cancel or replace the current code. WebSocket events omit the login credential.
+  - A cached browser page must never reveal a discarded code. If the user requested cancellation and confirmation is missing, keep the code hidden and offer a retry until expiry.
   - Rebrand user-visible copy: `"Mattermost mobile app"` → `"Bettermost mobile app"`.
   - Works identically inside Bettermost Desktop (`WebContentsView`).
 - **Redux / Client4 / WebSocket (`webapp/platform/client/`, `webapp/platform/types/`, `webapp/channels/src/packages/mattermost-redux/`, `reducers/views/`, `actions/websocket_actions.ts`):**
   - Add `createMobileQRLoginToken()` to `Client4` and `mattermost-redux/actions/users.ts`.
-  - Add `mobile_qr_login_redeemed` WS event and `views.mobileQRLogin` reducer (stores latest redemption matched by `sourceSessionId`, cleared on modal open/regenerate/close).
+  - Add `mobile_qr_login_redeemed` WS event and `views.mobileQRLogin` reducer. Match on the source session and public code identifier, falling back to the session alone for older servers. Clear notifications on modal open, close or logout.
 - **System Console (`webapp/channels/src/components/admin_console/admin_definition.tsx`):**
   - **Bettermost adaptation (unlicensed visibility):** remove `it.not(it.minLicenseTier(LicenseSkus.Enterprise))` from `environment.subsections.mobile_security.isHidden` (keep permission check `it.not(it.userHasReadPermissionOnResource(RESOURCE_KEYS.ENVIRONMENT.MOBILE_SECURITY))`), hide `mobile_security_feature_discovery` (or keep it hidden when `mobile_security` is visible so there is no duplicate sidebar entry — specifically, set `mobile_security_feature_discovery.isHidden` to `true` or gate the Enterprise-only `General` section on `minLicenseTier(LicenseSkus.Enterprise)` while `Intune` and `EphemeralMode` keep their existing `LicensedSectionContainer` / `EnterpriseAdvanced` gating!).
     - Specifically:

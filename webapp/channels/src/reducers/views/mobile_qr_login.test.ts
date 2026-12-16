@@ -13,19 +13,28 @@ describe('reducers/views/mobile_qr_login', () => {
     const withRedeemed = reducer(undefined, {type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED, data: redeemedA});
 
     test('starts empty', () => {
-        expect(reducer(undefined, {type: 'unknown'})).toEqual({redeemedBySourceSessionId: {}});
+        expect(reducer(undefined, {type: 'unknown'})).toEqual({redemptions: {}});
     });
 
     test('stores redeemed event data keyed by sourceSessionId without erasing other source sessions', () => {
-        expect(withRedeemed).toEqual({redeemedBySourceSessionId: {source_a: redeemedA}});
+        expect(withRedeemed).toEqual({redemptions: {source_a: redeemedA}});
 
         const withBoth = reducer(withRedeemed, {type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED, data: redeemedB});
         expect(withBoth).toEqual({
-            redeemedBySourceSessionId: {
+            redemptions: {
                 source_a: redeemedA,
                 source_b: redeemedB,
             },
         });
+    });
+
+    test('retains independent code confirmations from a shared session until the modal closes', () => {
+        const first = {...redeemedA, codeId: 'one'};
+        const second = {...redeemedA, codeId: 'two', sessionId: 'another_mobile_device'};
+        const withFirst = reducer(undefined, {type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED, data: first});
+        const withBoth = reducer(withFirst, {type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED, data: second});
+        expect(Object.values(withBoth.redemptions)).toEqual([first, second]);
+        expect(reducer(withBoth, {type: ActionTypes.MODAL_CLOSE, modalId: ModalIdentifiers.MOBILE_QR_LOGIN}).redemptions).toEqual({});
     });
 
     test.each([
@@ -33,11 +42,11 @@ describe('reducers/views/mobile_qr_login', () => {
         [ActionTypes.MODAL_CLOSE, ModalIdentifiers.MOBILE_QR_LOGIN, {}],
         [ActionTypes.MODAL_OPEN, 'other_modal', {source_a: redeemedA}],
         [ActionTypes.MODAL_CLOSE, 'other_modal', {source_a: redeemedA}],
-    ])('%s of %s leaves redeemedBySourceSessionId as %j', (type, modalId, expected) => {
-        expect(reducer(withRedeemed, {type, modalId}).redeemedBySourceSessionId).toEqual(expected);
+    ])('%s of %s leaves redemptions as %j', (type, modalId, expected) => {
+        expect(reducer(withRedeemed, {type, modalId}).redemptions).toEqual(expected);
     });
 
     test('clears on logout', () => {
-        expect(reducer(withRedeemed, {type: UserTypes.LOGOUT_SUCCESS}).redeemedBySourceSessionId).toEqual({});
+        expect(reducer(withRedeemed, {type: UserTypes.LOGOUT_SUCCESS}).redemptions).toEqual({});
     });
 });

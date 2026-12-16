@@ -18,6 +18,7 @@ import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 import {closeModal} from 'actions/views/modals';
 
 import {ModalIdentifiers} from 'utils/constants';
+import {mobileQRLoginKey} from 'utils/mobile_qr_login';
 
 import type {GlobalState} from 'types/store';
 import type {MobileQRLoginRedeemed} from 'types/store/views';
@@ -37,22 +38,28 @@ type State = {status: 'private'} |
 
 const HTTP_FORBIDDEN = 403;
 
-function pendingCode(token?: MobileQRLoginToken): string | null {
+type UnusedCode = {
+    value: string;
+    cancellationRequested: boolean;
+};
+
+function pendingCode(token?: MobileQRLoginToken): UnusedCode | null {
     // Older servers expire unused codes on their own and have no cancellation endpoint.
     if (!token?.can_revoke) {
         return null;
     }
     try {
-        return new URL(token.link).searchParams.get('t');
+        const value = new URL(token.link).searchParams.get('t');
+        return value ? {value, cancellationRequested: false} : null;
     } catch {
         return null;
     }
 }
 
 // Never store the code in Redux, a URL, or an error message.
-async function cancelCode(code: string) {
+async function cancelCode(code: UnusedCode) {
     try {
-        const result = await Client4.revokeMobileQRLoginToken(code);
+        const result = await Client4.revokeMobileQRLoginToken(code.value);
         return result.status === 'OK';
     } catch {
         // A mobile sign-in could have won the race. Do not report a successful cancellation.
@@ -165,17 +172,17 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
 
     const [state, setState] = useState<State>({status: 'private'});
     const [concealed, setConcealed] = useState(false);
-    const [source, setSource] = useState<{sessionId: string; priorDeviceSessionId?: string} | null>(null);
+    const [source, setSource] = useState<{key: string; priorDeviceSessionId?: string} | null>(null);
     const [now, setNow] = useState(() => Date.now());
     const requestId = useRef(0);
-    const unusedCode = useRef<string | null>(null);
+    const unusedCode = useRef<UnusedCode | null>(null);
     const [cancellation, setCancellation] = useState<'pending' | 'failed' | null>(null);
 
     const redeemed = useSelector((globalState: GlobalState) => {
         if (!source) {
             return null;
         }
-        const event = globalState.views.mobileQRLogin.redeemedBySourceSessionId[source.sessionId];
+        const event = globalState.views.mobileQRLogin.redemptions[source.key];
         return event && event.sessionId !== source.priorDeviceSessionId ? event : null;
     });
 
@@ -184,13 +191,7 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
             return;
         }
 
-        // Browser tabs can share a workstation session. A sign-in from another
-        // tab also replaces this QR with a device notice. Retire the hidden code.
-        const code = unusedCode.current;
         unusedCode.current = null;
-        if (code && state.token.code_id && state.token.code_id !== redeemed.codeId) {
-            cancelCode(code);
-        }
     }, [redeemed, state]);
 
     const discardUnusedCode = useCallback(() => {
@@ -208,18 +209,21 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
             return;
         }
         const currentRequest = ++requestId.current;
-        unusedCode.current = null;
+        code.cancellationRequested = true;
         setCancellation('pending');
         setConcealed(true);
         const cancelled = await cancelCode(code);
-        if (currentRequest !== requestId.current) {
+
+        // A retry can race the original request after a history restore. Accept
+        // a confirmation from either attempt, only for this outstanding code.
+        if (unusedCode.current !== code) {
             return;
         }
         if (cancelled) {
+            unusedCode.current = null;
             setState({status: 'cancelled'});
             setCancellation(null);
-        } else {
-            unusedCode.current = code;
+        } else if (currentRequest === requestId.current) {
             setCancellation('failed');
         }
     };
@@ -254,11 +258,11 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         const expiresAt = hasExpiresIn ? startedAt + (token.expires_in! * 1000) : token.expires_at;
         const totalSeconds = hasExpiresIn ? Math.ceil(token.expires_in!) : Math.max(1, secondsUntil(token.expires_at, receivedAt));
 
-        // A different tab may have signed in while the warning was open or the
-        // request was in flight. That device notice predates the new code.
-        const prior = store.getState().views.mobileQRLogin.redeemedBySourceSessionId[token.session_id];
-        const alreadyUsed = token.code_id && token.code_id === prior?.codeId;
-        setSource({sessionId: token.session_id, priorDeviceSessionId: alreadyUsed ? undefined : prior?.sessionId});
+        // Old servers identify a device notice by session alone. Ignore a
+        // notice already present when the new code arrived in that case.
+        const key = mobileQRLoginKey(token.session_id, token.code_id);
+        const prior = token.code_id ? undefined : store.getState().views.mobileQRLogin.redemptions[key];
+        setSource({key, priorDeviceSessionId: prior?.sessionId});
         setNow(receivedAt);
         setState({status: 'ready', token, expiresAt, totalSeconds});
     }, [dispatch, discardUnusedCode, store]);
@@ -272,7 +276,13 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
                 setNow(Date.now());
             }
         };
-        const handlePageHide = () => {
+        const handlePageHide = (event: PageTransitionEvent) => {
+            if (event.persisted && unusedCode.current?.cancellationRequested) {
+                // A cached page can lose its request. Keep the code concealed
+                // and let the user retry unless the server confirms success.
+                setCancellation('failed');
+                return;
+            }
             discardUnusedCode();
 
             // The back/forward cache keeps React mounted. Never restore a
@@ -283,9 +293,11 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         };
         document.addEventListener('visibilitychange', concealIfHidden);
         window.addEventListener('pagehide', handlePageHide);
+        window.addEventListener('pageshow', concealIfHidden);
         return () => {
             discardUnusedCode();
             window.removeEventListener('pagehide', handlePageHide);
+            window.removeEventListener('pageshow', concealIfHidden);
             document.removeEventListener('visibilitychange', concealIfHidden);
         };
     }, [discardUnusedCode]);

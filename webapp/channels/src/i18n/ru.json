@@ -6931,7 +6931,7 @@
   "mobile_qr_login_modal.cancel_failed": "Не удалось подтвердить отмену. Код ещё может действовать. Если его увидел кто-то ещё, проверьте активные сеансы.",
   "mobile_qr_login_modal.cancelled": "Код отменён. По нему больше нельзя войти.",
   "mobile_qr_login_modal.cancelling": "Отменяем код…",
-  "mobile_qr_login_modal.countdown": "Код действует ещё {time}",
+  "mobile_qr_login_modal.countdown": "Срок действия истечёт через {time}",
   "mobile_qr_login_modal.device_signed_out": "Сеанс на устройстве завершён.",
   "mobile_qr_login_modal.done": "Готово",
   "mobile_qr_login_modal.error.forbidden": "В этом сеансе нельзя создать код для входа.",
