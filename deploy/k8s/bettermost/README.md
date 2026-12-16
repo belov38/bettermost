@@ -19,7 +19,15 @@ kubectl apply -f deploy/k8s/bettermost/01-landing.yaml
 kubectl apply -f deploy/k8s/bettermost/02-push-proxy.yaml
 kubectl apply -f deploy/k8s/bettermost/03-postgres.yaml
 kubectl apply -f deploy/k8s/bettermost/04-server.yaml
+kubectl -n bettermost create configmap bettermost-auto-update-script \
+  --from-file=deploy/k8s/bettermost/auto-update.sh --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -f deploy/k8s/bettermost/06-auto-update.yaml
 ```
+
+The manifests pin the images to a release. On a running cluster, check what it runs before you
+re-apply `04-server.yaml`: `kubectl -n bettermost get deploy -o wide`. The auto-update job may
+have moved the server past the pinned version, and an older server would start on a newer
+schema.
 
 For native AI Agent runners on k3s, also apply `deploy/k8s/agents/` and bind `bettermost/bettermost-server` to the `bettermost-agent-provisioner` Role in `bettermost-runners`.
 
@@ -37,6 +45,70 @@ Then update `ConfigMap/push-proxy-config` with `ApplePushSettings` (`ApplePushTo
 ```sh
 kubectl -n bettermost rollout restart deploy/bettermost-push-proxy
 ```
+
+## Auto-update
+
+`CronJob/bettermost-auto-update` (`06-auto-update.yaml`, script `auto-update.sh`) runs every 15
+minutes and moves push-proxy, website and then the server to the newest stable GitHub release
+(`releases/latest`, never a nightly). It only moves forward. Nothing in GitHub can reach the
+cluster: the job reads public GitHub and ghcr, and its ServiceAccount can only `get` and
+`patch` these three Deployments.
+
+For each image it:
+
+1. checks the provenance attestation with cosign (Sigstore keyless). The attestation must be
+   signed by `.github/workflows/release.yml` of `belov38/bettermost` running on that release's
+   own tag (`refs/tags/vX.Y.Z`), so an image signed for another release is refused even if ghcr
+   serves it under this tag. Release creates it after pushing the images
+   (`actions/attest-build-provenance`, stored next to the image in ghcr). Without a valid
+   attestation the image is not deployed, and the job fails. A release published by
+   Actions → Release → Run workflow from `main` is signed for `main`, not its tag, so it is
+   not deployed automatically. Retry a tag's own run with `gh run rerun` instead;
+2. deploys `image:vX.Y.Z@sha256:<digest from the attestation>`, so a tag moved in ghcr later
+   cannot change what runs. The patch is a JSON Patch that first tests the image it read, so a
+   concurrent change (a `kubectl apply`, a manual run of the job) makes it fail instead of being
+   overwritten;
+3. before the server, writes a `pg_dump` (custom format, checked with `pg_restore --list`) to
+   PVC `bettermost-auto-update-backups` and keeps the newest 10;
+4. waits up to 10 minutes for the rollout. If the server does not become ready, the job fails
+   and leaves it alone. It does not roll back, because migrations may already have run. Roll
+   back by hand from the dump if you need to.
+
+```sh
+kubectl -n bettermost get jobs -l app.kubernetes.io/name=bettermost-auto-update   # history
+kubectl -n bettermost logs job/<job>                                                # what it did
+kubectl -n bettermost create job --from=cronjob/bettermost-auto-update auto-update-now  # run now
+kubectl -n bettermost patch cronjob bettermost-auto-update -p '{"spec":{"suspend":true}}'  # pause
+```
+
+To roll the server back to a dump (`bettermost-<old>-to-<new>-<time>.dump`), run these in
+order and stop if any command fails, in particular a `kubectl wait` that times out:
+
+```sh
+set -e
+kubectl -n bettermost patch cronjob bettermost-auto-update -p '{"spec":{"suspend":true}}'  # or it re-upgrades
+# suspending does not stop a job that already started
+kubectl -n bettermost delete jobs -l app.kubernetes.io/name=bettermost-auto-update --cascade=foreground --wait
+kubectl -n bettermost wait --for=delete pod -l app.kubernetes.io/name=bettermost-auto-update --timeout=120s
+kubectl -n bettermost scale deploy/bettermost-server --replicas=0
+kubectl -n bettermost wait --for=delete pod -l app.kubernetes.io/name=bettermost-server --timeout=120s
+kubectl -n bettermost run restore --rm -it --restart=Never --image=postgres:18.7-alpine3.25 \
+  --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"bettermost-auto-update-backups"}}],
+    "containers":[{"name":"restore","image":"postgres:18.7-alpine3.25","stdin":true,"tty":true,
+    "command":["sh"],"volumeMounts":[{"name":"b","mountPath":"/backups"}]}]}}'
+# in that shell, with the superuser URI (secret bettermost-db-superuser, key uri; enable
+# spec.enableSuperuserAccess on the Cluster if it is missing):
+#   psql "$SUPERUSER_URI" -c 'DROP DATABASE bettermost WITH (FORCE)' -c 'CREATE DATABASE bettermost OWNER bettermost'
+#   pg_restore --no-owner --role=bettermost -d "${SUPERUSER_URI%/*}/bettermost" /backups/<file>
+kubectl -n bettermost set image deploy/bettermost-server bettermost=ghcr.io/belov38/bettermost:<old>
+kubectl -n bettermost scale deploy/bettermost-server --replicas=1
+```
+
+Restore into a recreated database: `pg_restore --clean` over the migrated one would keep
+whatever the migration added. Resume the CronJob only once a release newer than the bad one
+is out (or keep it suspended and pin the version in `04-server.yaml`).
+
+Releases before v0.3.4 have no attestations, so the job never deploys them.
 
 ## Probes & graceful drain
 

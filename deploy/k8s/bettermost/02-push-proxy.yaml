@@ -47,8 +47,9 @@ spec:
         runAsGroup: 65532
       containers:
         - name: push-proxy
-          image: ghcr.io/belov38/bettermost-push-proxy:latest
-          imagePullPolicy: Always
+          # Moved forward by CronJob/bettermost-auto-update (06-auto-update.yaml).
+          image: ghcr.io/belov38/bettermost-push-proxy:v0.3.3
+          imagePullPolicy: IfNotPresent
           args:
             - "-config"
             - "/push-proxy/config/mattermost-push-proxy.json"

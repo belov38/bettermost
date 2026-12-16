@@ -48,7 +48,9 @@ spec:
         fsGroup: 2000
       containers:
         - name: bettermost
-          image: ghcr.io/belov38/bettermost:v0.3.0
+          # Moved forward by CronJob/bettermost-auto-update (06-auto-update.yaml). Before applying
+          # this file, set the version the cluster runs: an older one would start on a newer schema.
+          image: ghcr.io/belov38/bettermost:v0.3.3
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
