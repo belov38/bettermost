@@ -85,8 +85,8 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(sampleEnv);
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(sampleProviders);
         const listThreadsSpy = jest.spyOn(Client4, 'listHarnessThreads').mockResolvedValue([]);
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockResolvedValue({keys: ['OPENAI_API_KEY'], templates: [], shared_env_keys: []});
         const syncSecretsSpy = jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').
-            mockResolvedValueOnce({keys: ['OPENAI_API_KEY']}).
             mockResolvedValueOnce({keys: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']}).
             mockResolvedValueOnce({keys: ['ANTHROPIC_API_KEY']});
         const wakeSpy = jest.spyOn(Client4, 'wakeHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'waking'});
@@ -171,7 +171,7 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
 
     test('renders Providers inventory even when workspace fetch fails and handles missing deep-linked provider', async () => {
         jest.spyOn(Client4, 'getHarnessEnvironment').mockRejectedValue(new Error('Workspace unavailable'));
-        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockRejectedValue({status_code: 501});
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockRejectedValue({status_code: 501});
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(sampleProviders);
 
         renderWithContext(
@@ -194,7 +194,7 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
     test('surfaces secret-list failures, shows PVC loss on k8s Recreate, and supports Arrow-key tab navigation', async () => {
         jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(sampleEnv);
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(sampleProviders);
-        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockRejectedValue(new Error('Secrets store timeout'));
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockRejectedValue(new Error('Secrets store timeout'));
 
         renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
 
@@ -243,7 +243,7 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         };
         jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'ready'});
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([...sampleProviders, antigravityProvider]);
-        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockResolvedValue({keys: []});
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockResolvedValue({keys: [], templates: [], shared_env_keys: []});
 
         renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
 
@@ -276,7 +276,7 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         };
         jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'ready'});
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([claudeWithLimits]);
-        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockResolvedValue({keys: []});
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockResolvedValue({keys: [], templates: [], shared_env_keys: []});
 
         renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
 
@@ -290,5 +290,57 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         expect(screen.getByTestId('agent-provider-usage-details-claude')).toBeInTheDocument();
         expect(screen.getByTestId('agent-provider-usage-details-claude')).toHaveTextContent('Usage limits');
         expect(screen.getByTestId('agent-provider-usage-details-claude')).toHaveTextContent('70% left');
+    });
+    test('shows admin secret templates as Integrations, saves them in one request, and keeps them out of the custom list', async () => {
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'ready'});
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(sampleProviders);
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockResolvedValue({
+            keys: ['TOOL_SERVER_A_USER', 'MY_TOKEN'],
+            templates: [
+                {group: 'Server A', key: 'TOOL_SERVER_A_USER', label: 'Login', required: true, sensitive: false},
+                {group: 'Server A', key: 'TOOL_SERVER_A_PASSWORD', label: 'Password', description: 'Your Server A password', required: true, sensitive: true},
+                {group: 'Server A', key: 'TOOL_SERVER_A_PIN', label: 'PIN', required: false, sensitive: true},
+            ],
+            shared_env_keys: ['TOOL_SERVER_A_URL'],
+        });
+        const syncSpy = jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').
+            mockResolvedValueOnce({keys: ['MY_TOKEN', 'TOOL_SERVER_A_PASSWORD', 'TOOL_SERVER_A_PIN', 'TOOL_SERVER_A_USER']});
+
+        renderWithContext(
+            <AgentEnvironmentModal
+                onExited={jest.fn()}
+                initialTab='workspace'
+            />,
+        );
+
+        await screen.findByTestId('agent-secret-templates');
+        expect(screen.getByText('Server A')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-secret-template-status-TOOL_SERVER_A_USER')).toHaveTextContent('Saved');
+        expect(screen.getByTestId('agent-secret-template-status-TOOL_SERVER_A_PASSWORD')).toHaveTextContent('Not set');
+        expect(screen.getByTestId('agent-secret-templates')).toHaveTextContent('1 required value is missing');
+        expect(screen.getByLabelText(/Password/, {selector: 'input'})).toHaveAttribute('type', 'password');
+        expect(screen.getByLabelText(/Login/, {selector: 'input'})).toHaveAttribute('type', 'text');
+        expect(screen.getByLabelText(/Password/, {selector: 'input'})).toHaveAccessibleDescription('Your Server A password');
+
+        await userEvent.type(screen.getByTestId('agent-secret-template-input-TOOL_SERVER_A_PIN'), '1234');
+        await userEvent.type(screen.getByTestId('agent-secret-template-input-TOOL_SERVER_A_PASSWORD'), 'hunter2-secret');
+        await userEvent.click(screen.getByTestId('agent-secret-templates-save'));
+
+        await waitFor(() => {
+            expect(syncSpy).toHaveBeenCalledWith({TOOL_SERVER_A_PIN: '1234', TOOL_SERVER_A_PASSWORD: 'hunter2-secret'}, []);
+            expect(screen.getByTestId('agent-secret-template-status-TOOL_SERVER_A_PASSWORD')).toHaveTextContent('Saved');
+        });
+        expect(screen.getByTestId('agent-secret-template-input-TOOL_SERVER_A_PASSWORD')).toHaveValue('');
+        expect(screen.getByTestId('agent-secret-templates')).not.toHaveTextContent('required value');
+
+        // Templated keys stay out of the free-form list, and shared keys cannot be set there.
+        await userEvent.click(screen.getByTestId('agent-workspace-secrets-toggle'));
+        expect(screen.getByTestId('agent-secret-row-MY_TOKEN')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-secret-row-TOOL_SERVER_A_USER')).not.toBeInTheDocument();
+        await userEvent.type(screen.getByTestId('agent-secret-key-input'), 'TOOL_SERVER_A_URL');
+        await userEvent.type(screen.getByTestId('agent-secret-value-input'), 'x');
+        await userEvent.click(screen.getByTestId('agent-secret-save-btn'));
+        expect(await screen.findByText(/manages TOOL_SERVER_A_URL for every workspace/)).toBeInTheDocument();
+        expect(syncSpy).toHaveBeenCalledTimes(1);
     });
 });

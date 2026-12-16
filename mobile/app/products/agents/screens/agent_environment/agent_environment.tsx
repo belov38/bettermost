@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {useLocalSearchParams} from 'expo-router';
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {defineMessages, type IntlShape, useIntl} from 'react-intl';
 import {
     Alert,
@@ -45,6 +45,7 @@ import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {getSupportedDeviceTimezone} from '@utils/timezone';
 
 import AgentConnections, {settingsTitles} from './agent_connections';
+import SecretTemplatesForm from './secret_templates_form';
 
 import type {
     AgentDriverKind,
@@ -485,8 +486,12 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
     useAgentStatusBar(theme.sidebarBg);
     const styles = getStyleSheet(theme);
 
-    const {environment, providers, secretKeys, secretsSupported} = useHarnessState(serverUrl);
+    const {environment, providers, secretKeys, secretsSupported, secretTemplates, sharedEnvKeys} = useHarnessState(serverUrl);
     const keyTransportAllowed = isSecureSecretTransport(serverUrl);
+    const customSecretKeys = useMemo(() => {
+        const templateKeys = new Set(secretTemplates.map((t) => t.key));
+        return secretKeys.filter((k) => !templateKeys.has(k));
+    }, [secretKeys, secretTemplates]);
     const initialTabParam = useSafeInitialTabParam();
 
     const [activeTab, setActiveTab] = useState<Exclude<TabKey, 'threads'>>(() => {
@@ -637,6 +642,13 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
             }));
             return;
         }
+        if (sharedEnvKeys.includes(key)) {
+            setErrorMessage(intl.formatMessage({
+                id: 'agents.harness.secrets.shared_key',
+                defaultMessage: 'Your administrator manages {key} for every workspace, so it cannot be set here.',
+            }, {key}));
+            return;
+        }
         if (!newSecretValue) {
             setErrorMessage(intl.formatMessage({
                 id: 'agents.harness.secrets.empty_value',
@@ -653,7 +665,13 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
             setNewSecretKey('');
             setNewSecretValue('');
         }
-    }, [newSecretKey, newSecretValue, runAction, serverUrl, intl]);
+    }, [newSecretKey, newSecretValue, sharedEnvKeys, runAction, serverUrl, intl]);
+
+    const handleSaveTemplateSecrets = useCallback((set: Record<string, string>) => runAction(
+        'secret-templates-save',
+        () => syncHarnessSecrets(serverUrl, set, []),
+        intl.formatMessage({id: 'agents.harness.secret_templates.saved', defaultMessage: 'Credentials saved.'}),
+    ), [runAction, serverUrl, intl]);
 
     const removeSecret = useCallback((key: string) => {
         runAction(
@@ -1169,6 +1187,15 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                         {activeTab === 'secrets' && keyTransportAllowed && (
                             secretsSupported ? (
                                 <>
+                                    {secretTemplates.length > 0 && (
+                                        <SecretTemplatesForm
+                                            templates={secretTemplates}
+                                            secretKeys={secretKeys}
+                                            disabled={busyAction !== null}
+                                            onSave={handleSaveTemplateSecrets}
+                                            onRemove={handleDeleteSecret}
+                                        />
+                                    )}
                                     <FormattedText
                                         id='agents.harness.secrets.hint'
                                         defaultMessage='Only add keys requested by your administrator. Agents can use these keys in your workspace. You cannot view a key again after saving it.'
@@ -1222,7 +1249,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                         </Pressable>
                                     </View>
 
-                                    {secretKeys.length === 0 ? (
+                                    {customSecretKeys.length === 0 ? (
                                         <View style={styles.emptyContainer}>
                                             <FormattedText
                                                 id='agents.harness.secrets.empty'
@@ -1231,7 +1258,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             />
                                         </View>
                                     ) : (
-                                        secretKeys.map((key) => (
+                                        customSecretKeys.map((key) => (
                                             <View
                                                 key={key}
                                                 style={styles.secretRow}

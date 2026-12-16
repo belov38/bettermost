@@ -112,6 +112,12 @@
         gap: 14px;
     }
 
+    &__sectionTitle {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+    }
+
     &__sectionHeader {
         display: flex;
         flex-wrap: wrap;

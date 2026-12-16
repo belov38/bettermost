@@ -256,11 +256,15 @@ export function recreateHarnessEnvironment(): ActionFuncAsync<AgentEnvironment> 
 export function fetchHarnessSecretKeys(): ActionFuncAsync<string[]> {
     return async (dispatch) => {
         try {
-            const res = await Client4.syncHarnessEnvironmentSecrets({}, []);
+            const res = await Client4.getHarnessEnvironmentSecrets();
             const keys = res?.keys ?? [];
             dispatch({
                 type: ActionTypes.AGENT_HARNESS_SECRET_KEYS_RECEIVED,
                 data: keys,
+            });
+            dispatch({
+                type: ActionTypes.AGENT_HARNESS_SECRET_TEMPLATES_RECEIVED,
+                data: {templates: res?.templates ?? [], shared_env_keys: res?.shared_env_keys ?? []},
             });
             return {data: keys};
         } catch (error: any) {

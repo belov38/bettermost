@@ -81,10 +81,19 @@ describe('actions/agent_harness', () => {
 
     test('fetchHarnessSecretKeys marks unsupported on 501 and syncHarnessSecrets returns key names only', async () => {
         const dispatch = jest.fn();
-        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockRejectedValueOnce({status_code: 501});
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockRejectedValueOnce({status_code: 501});
 
         await fetchHarnessSecretKeys()(dispatch, jest.fn() as any, undefined);
         expect(dispatch).toHaveBeenCalledWith({type: ActionTypes.AGENT_HARNESS_SECRETS_UNSUPPORTED});
+
+        const templates = [{key: 'TOOL_USER', label: 'Login', required: true, sensitive: false}];
+        jest.spyOn(Client4, 'getHarnessEnvironmentSecrets').mockResolvedValueOnce({keys: ['TOOL_USER'], templates, shared_env_keys: ['TOOL_URL']});
+        await fetchHarnessSecretKeys()(dispatch, jest.fn() as any, undefined);
+        expect(dispatch).toHaveBeenCalledWith({type: ActionTypes.AGENT_HARNESS_SECRET_KEYS_RECEIVED, data: ['TOOL_USER']});
+        expect(dispatch).toHaveBeenCalledWith({
+            type: ActionTypes.AGENT_HARNESS_SECRET_TEMPLATES_RECEIVED,
+            data: {templates, shared_env_keys: ['TOOL_URL']},
+        });
 
         jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockResolvedValueOnce({keys: ['ANTHROPIC_API_KEY']});
         const res = await syncHarnessSecrets({ANTHROPIC_API_KEY: 'sk-ant-secret'}, [])(dispatch, jest.fn() as any, undefined);

@@ -12,6 +12,7 @@ import type {
     AgentRunStatus,
     AgentRuntimeRequest,
     AgentSchedule,
+    AgentSecretTemplate,
     AgentThread,
     AgentThreadUpdatedEventData,
 } from '@agents/types';
@@ -41,6 +42,8 @@ export type AgentHarnessServerState = {
     providersLoaded: boolean;
     secretKeys: string[];
     secretsSupported: boolean;
+    secretTemplates: AgentSecretTemplate[];
+    sharedEnvKeys: string[];
     threadsById: Record<string, AgentThread>;
     deletedThreadIds: ReadonlySet<string>;
     runDetailsByRunId: Record<string, AgentRunDetail>;
@@ -59,6 +62,8 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     providersLoaded: false,
     secretKeys: [],
     secretsSupported: true,
+    secretTemplates: [],
+    sharedEnvKeys: [],
     threadsById: {},
     deletedThreadIds: new Set<string>(),
     runDetailsByRunId: {},
@@ -172,6 +177,15 @@ class HarnessStoreSingleton {
             ...subject.value,
             secretKeys: Array.isArray(keys) ? keys : [],
             secretsSupported: true,
+        });
+    };
+
+    setSecretTemplates = (serverUrl: string, templates: AgentSecretTemplate[], sharedEnvKeys: string[]): void => {
+        const subject = this.getSubject(serverUrl);
+        subject.next({
+            ...subject.value,
+            secretTemplates: Array.isArray(templates) ? templates : [],
+            sharedEnvKeys: Array.isArray(sharedEnvKeys) ? sharedEnvKeys : [],
         });
     };
 

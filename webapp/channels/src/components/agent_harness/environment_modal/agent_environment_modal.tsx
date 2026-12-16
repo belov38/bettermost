@@ -50,6 +50,8 @@ import {
     getAgentProvidersError,
     getAgentProvidersProbedAt,
     getAgentSecretKeys,
+    getAgentSecretTemplates,
+    getAgentSharedEnvKeys,
     isAgentSecretsSupported,
 } from 'selectors/views/agent_harness';
 
@@ -68,6 +70,7 @@ import type {DispatchFunc} from 'types/store';
 import {AdminInstructions, RemoveAccessButton} from './connection_controls';
 import ProviderAuthPanel, {isHttpsOrigin} from './provider_auth_panel';
 import ProviderUsageLimits from './provider_usage_limits';
+import SecretTemplatesSection from './secret_templates_section';
 import './agent_environment_modal.scss';
 
 export type AgentSettingsContentProps = {
@@ -164,6 +167,10 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     const providersProbedAt = useSelector(getAgentProvidersProbedAt);
     const secretKeys = useSelector(getAgentSecretKeys);
     const secretsSupported = useSelector(isAgentSecretsSupported);
+    const secretTemplates = useSelector(getAgentSecretTemplates);
+    const sharedEnvKeys = useSelector(getAgentSharedEnvKeys);
+    const templateKeys = useMemo(() => new Set(secretTemplates.map((t) => t.key)), [secretTemplates]);
+    const customSecretKeys = useMemo(() => secretKeys.filter((k) => !templateKeys.has(k)), [secretKeys, templateKeys]);
 
     const [activeTab, setActiveTab] = useState<AgentSettingsModalTab>(initialTab);
     const [providersInitialLoading, setProvidersInitialLoading] = useState(!providersLoaded);
@@ -563,6 +570,13 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
             }));
             return;
         }
+        if (sharedEnvKeys.includes(key)) {
+            setSecretFormError(formatMessage({
+                id: 'agent_harness.secrets.shared_key',
+                defaultMessage: 'Your administrator manages {key} for every workspace, so it cannot be set here.',
+            }, {key}));
+            return;
+        }
         if (!newSecretValue) {
             setSecretFormError(formatMessage({
                 id: 'agent_harness.secrets.empty_value',
@@ -581,6 +595,12 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
             setNewSecretValue('');
         }
     };
+
+    const handleSaveTemplateSecrets = (set: Record<string, string>) => runWorkspaceAction(
+        'secret-templates-save',
+        () => dispatch(syncHarnessSecrets(set, [])),
+        formatMessage({id: 'agent_harness.secret_templates.saved', defaultMessage: 'Credentials saved.'}),
+    );
 
     const handleDeleteSecret = (key: string) => {
         runWorkspaceAction(
@@ -1471,7 +1491,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     };
 
     const renderSecretsList = () => {
-        if (secretsLoading && secretKeys.length === 0) {
+        if (secretsLoading && customSecretKeys.length === 0) {
             return (
                 <div className='AgentEnvironmentModal__loading'>
                     <FormattedMessage
@@ -1502,7 +1522,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                 </div>
             );
         }
-        if (secretKeys.length === 0) {
+        if (customSecretKeys.length === 0) {
             return (
                 <div className='AgentEnvironmentModal__empty'>
                     <FormattedMessage
@@ -1512,7 +1532,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                 </div>
             );
         }
-        return secretKeys.map((key) => (
+        return customSecretKeys.map((key) => (
             <div
                 key={key}
                 className='AgentEnvironmentModal__secretRow'
@@ -1666,6 +1686,30 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                         </div>
                     )}
                 </div>
+
+                {managedWorkspace && secretsSupported && secretTemplates.length > 0 && (
+                    <section
+                        className='AgentEnvironmentModal__section'
+                        aria-labelledby='agent-integrations-heading'
+                    >
+                        <h3
+                            id='agent-integrations-heading'
+                            className='AgentEnvironmentModal__sectionTitle'
+                        >
+                            <FormattedMessage
+                                id='agent_harness.secret_templates.heading'
+                                defaultMessage='Integrations'
+                            />
+                        </h3>
+                        <SecretTemplatesSection
+                            templates={secretTemplates}
+                            secretKeys={secretKeys}
+                            disabled={busyAction !== null}
+                            onSave={handleSaveTemplateSecrets}
+                            onRemove={handleDeleteSecret}
+                        />
+                    </section>
+                )}
 
                 <div className='AgentSettings__disclosure'>
                     <button

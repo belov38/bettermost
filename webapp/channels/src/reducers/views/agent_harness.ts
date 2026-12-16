@@ -10,6 +10,7 @@ import type {
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentSchedule,
+    AgentSecretTemplate,
     AgentThread,
     AgentThreadDetail,
     AgentToolCall,
@@ -72,6 +73,8 @@ export const initialAgentHarnessState: AgentHarnessViewState = {
     providersWsReceivedAt: 0,
     secretKeys: [],
     secretsSupported: true,
+    secretTemplates: [],
+    sharedEnvKeys: [],
     threadsById: {},
     threadDetailsById: {},
     threadDetailFetchSeqById: {},
@@ -1031,6 +1034,8 @@ export default function agentHarness(
             providersProbedAt: 0,
             providersWsReceivedAt: 0,
             secretKeys: [],
+            secretTemplates: [],
+            sharedEnvKeys: [],
         };
     }
 
@@ -1098,6 +1103,15 @@ export default function agentHarness(
             ...state,
             secretKeys: keys,
             secretsSupported: true,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_SECRET_TEMPLATES_RECEIVED: {
+        const data = action.data as {templates?: AgentSecretTemplate[]; shared_env_keys?: string[]} | undefined;
+        return {
+            ...state,
+            secretTemplates: Array.isArray(data?.templates) ? data.templates : [],
+            sharedEnvKeys: Array.isArray(data?.shared_env_keys) ? data.shared_env_keys : [],
         };
     }
 
