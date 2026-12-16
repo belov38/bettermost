@@ -37,7 +37,8 @@ type LoginCode = {
     totalSeconds: number;
 };
 
-type State = {status: 'private' | 'loading' | 'error' | 'forbidden' | 'cancelled' | 'inactive'} |
+type State = {status: 'loading'; reveal: boolean} |
+{status: 'private' | 'error' | 'forbidden' | 'cancelled' | 'inactive'} |
 {status: 'visible' | 'concealed' | 'cancelling' | 'unconfirmed' | 'waiting'; code: LoginCode};
 
 const messages = defineMessages({
@@ -327,9 +328,10 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
     ));
 
     // Session-only notices from older servers cannot confirm a particular tab's code.
-    const redeemed = devices.find((event) => event.codeId && event.codeId === source?.codeId);
-
     const code = 'code' in state ? state.code : undefined;
+    const currentCodeId = code || state.status === 'inactive' ? source?.codeId : undefined;
+    const redeemed = devices.find((event) => event.codeId && event.codeId === currentCodeId);
+
     useEffect(() => {
         if (redeemed && outstanding.current === code) {
             outstanding.current = null;
@@ -372,7 +374,7 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         discardUnusedCode();
         const currentRequest = ++requestId.current;
         const started = performance.now();
-        setState({status: 'loading'});
+        setState({status: 'loading', reveal: !document.hidden});
 
         const result = await dispatch(createMobileQRLoginToken());
         if (currentRequest !== requestId.current) {
@@ -394,11 +396,19 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         outstanding.current = active;
         setIssued((previous) => [...previous, {sessionId: token.session_id, codeId: token.code_id}]);
         setNow(received);
-        setState({status: document.hidden ? 'concealed' : 'visible', code: active});
+        setState((current) => ({
+            status: current.status === 'loading' && current.reveal && !document.hidden ? 'visible' : 'concealed',
+            code: active,
+        }));
     };
 
     const conceal = () => {
-        setState((current) => (current.status === 'visible' ? {status: 'concealed', code: current.code} : current));
+        setState((current) => {
+            if (current.status === 'loading') {
+                return {status: 'loading', reveal: false};
+            }
+            return current.status === 'visible' ? {status: 'concealed', code: current.code} : current;
+        });
     };
 
     const handlePageHide = useEffectEvent((event: PageTransitionEvent) => {
