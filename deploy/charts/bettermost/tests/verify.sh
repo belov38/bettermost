@@ -252,6 +252,7 @@ fails_with "external S3 needs bucket" "s3.bucket is required" ha-cloud-values.ya
 fails_with "external S3 needs endpoint" "s3.endpoint is required" ha-cloud-values.yaml --set s3.endpoint=
 fails_with "cluster cannot be off with replicas" "cluster.enabled cannot be false" agents-values.yaml --set cluster.enabled=false
 fails_with "ingress needs host" "ingress.host is required" quickstart-values.yaml --set ingress.enabled=true
+fails_with "agents caps secret templates size" "must stay under 32 KiB as JSON" agents-values.yaml --set "agents.secretTemplates[0].Key=A" --set "agents.secretTemplates[0].Label=x" --set "agents.secretTemplates[0].Description=$(printf '%33000s' '' | tr ' ' x)"
 fails_with "agents refuses plaintext ws://" "must use wss:// or https://" agents-values.yaml --set agents.runnerWsEndpointUrl=ws://plain.local:8065/ws
 fails_with "agents requires https siteUrl or explicit wss" "requires either an https:// siteUrl" agents-values.yaml --set siteUrl=http://insecure.local
 fails_with "agents extra mounts rejects invalid source" 'source must be "configMap" or "pvc"' agents-values.yaml \

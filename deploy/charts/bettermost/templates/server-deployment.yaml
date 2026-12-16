@@ -218,10 +218,12 @@ spec:
             {{- end }}
             {{- /* Kubernetes expands $(VAR) in env values; "$$" keeps "$" literal. */}}
             {{- with .Values.agents.sharedEnv }}
+            {{- if gt (len (toJson .)) 65536 }}{{ fail "agents.sharedEnv must stay under 64 KiB as JSON" }}{{ end }}
             - name: MM_HARNESSSETTINGS_SHAREDENV
               value: {{ . | toJson | replace "$" "$$" | quote }}
             {{- end }}
             {{- with .Values.agents.secretTemplates }}
+            {{- if gt (len (toJson .)) 32768 }}{{ fail "agents.secretTemplates must stay under 32 KiB as JSON" }}{{ end }}
             - name: MM_HARNESSSETTINGS_SECRETTEMPLATES
               value: {{ . | toJson | replace "$" "$$" | quote }}
             {{- end }}

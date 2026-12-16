@@ -84,6 +84,30 @@ export function parseAgentEnvKeys(raw: string | undefined): Set<string> {
   return keys;
 }
 
+/**
+ * Keys of the admin-defined secret templates, read from the manifest. Their values are user
+ * credentials, so drivers that redact diagnostics should treat them as secrets.
+ */
+export function secretTemplateKeys(source: NodeJS.ProcessEnv = process.env): string[] {
+  const raw = source[SECRET_TEMPLATES_MANIFEST_ENV];
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .map((entry: unknown) =>
+        entry && typeof entry === "object" ? (entry as { key?: unknown }).key : undefined,
+      )
+      .filter((key): key is string => typeof key === "string" && AGENT_ENV_KEY_RE.test(key));
+  } catch {
+    return [];
+  }
+}
+
 export interface SanitizedChildEnvOptions {
   readonly sourceEnv?: NodeJS.ProcessEnv;
   readonly allowedVars?: ReadonlyArray<string>;
