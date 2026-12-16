@@ -523,9 +523,18 @@ const PostList = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [orderedPosts, highlightedId]);
 
-    const contentContainerStyleWithMargin = useMemo(() => ({
-        marginTop: location === Screens.PERMALINK ? 0 : postInputContainerHeight,
-    }), [location, postInputContainerHeight]);
+    const {contentContainerInset, listStyle} = useMemo(() => {
+        // Android inverts the content of this list. A margin on that content
+        // clips long prompts, while padding moves the latest reply offscreen
+        // when the composer is measured. Reserve the space on the list itself.
+        if (isAndroid && agentConversation && location === Screens.THREAD) {
+            return {contentContainerInset: undefined, listStyle: [styles.flex, {marginBottom: postInputContainerHeight}]};
+        }
+        return {
+            contentContainerInset: {marginTop: location === Screens.PERMALINK ? 0 : postInputContainerHeight},
+            listStyle: styles.flex,
+        };
+    }, [agentConversation, location, postInputContainerHeight]);
 
     const animatedProps = useAnimatedProps(
         () => {
@@ -559,7 +568,7 @@ const PostList = ({
                             animatedProps={animatedProps}
                             automaticallyAdjustContentInsets={false}
                             contentInsetAdjustmentBehavior='never'
-                            contentContainerStyle={contentContainerStyleWithMargin}
+                            contentContainerStyle={contentContainerInset}
                             data={orderedPosts}
                             keyboardDismissMode={isEmojiSearchFocused ? 'none' : 'interactive'}
                             keyboardShouldPersistTaps='handled'
@@ -585,7 +594,7 @@ const PostList = ({
                             onRefresh={onRefresh}
                             maintainVisibleContentPosition={SCROLL_POSITION_CONFIG}
                             removeClippedSubviews={true}
-                            style={styles.flex}
+                            style={listStyle}
                             windowSize={10}
                         />
                     </GestureDetector>

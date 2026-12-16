@@ -2,9 +2,10 @@
 // See LICENSE.txt for license information.
 
 import {useLocalSearchParams} from 'expo-router';
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {type IntlShape, useIntl} from 'react-intl';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {defineMessages, type IntlShape, useIntl} from 'react-intl';
 import {
+    Alert,
     Platform,
     Pressable,
     RefreshControl,
@@ -15,25 +16,20 @@ import {
 } from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
-import {fetchAndSwitchToThread} from '@actions/remote/thread';
 import {
-    archiveHarnessThread,
-    createHarnessThread,
     deleteHarnessEnvironment,
     fetchHarnessEnvironment,
     fetchHarnessProviders,
     fetchHarnessSecretKeys,
-    fetchHarnessThreads,
+    isSecureSecretTransport,
     probeHarnessProviders,
     recreateHarnessEnvironment,
     suspendHarnessEnvironment,
     syncHarnessSecrets,
-    unarchiveHarnessThread,
     wakeHarnessEnvironment,
 } from '@agents/actions/remote/harness';
-import AgentProviderIcon from '@agents/components/agent_provider_icon';
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
-import {filterEligibleProviders} from '@agents/provider_eligibility';
+import useAgentStatusBar from '@agents/hooks/use_agent_status_bar';
 import {consumePendingAgentEnvironmentTab, type AgentEnvironmentTab} from '@agents/screens/navigation';
 import {useHarnessState} from '@agents/store/harness_store';
 import CompassIcon from '@components/compass_icon';
@@ -44,13 +40,15 @@ import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {navigateBack} from '@screens/navigation';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
+import {getSupportedDeviceTimezone} from '@utils/timezone';
+
+import AgentConnections, {settingsTitles} from './agent_connections';
 
 import type {
     AgentDriverKind,
     AgentEnvironmentStatus,
-    AgentThread,
     ProviderUsageLimitsSnapshot,
     ProviderUsageWindow,
 } from '@agents/types';
@@ -77,40 +75,28 @@ function useSafeInitialTabParam(): TabKey | null {
     return null;
 }
 
-function formatDriverLabel(driverKind?: string): string {
-    switch ((driverKind || '').toLowerCase()) {
-        case 'codex':
-            return 'Codex';
-        case 'claude':
-            return 'Claude';
-        case 'opencode':
-            return 'OpenCode';
-        case 'antigravity':
-            return 'Antigravity';
-        case 'acp':
-            return 'ACP';
-        default:
-            return driverKind || 'Agent';
-    }
-}
-
-function formatTimestamp(ms: number | undefined): string {
+function formatTimestamp(ms: number | undefined, intl: IntlShape): string {
     if (!ms || ms <= 0) {
         return '—';
     }
-    try {
-        return new Date(ms).toLocaleString();
-    } catch {
-        return String(ms);
-    }
+    return intl.formatDate(ms, {
+        timeZone: getSupportedDeviceTimezone(),
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+    });
 }
 
-function getStatusBadgeLabel(status: AgentEnvironmentStatus): string {
-    if (status === 'ready') {
-        return 'running';
-    }
-    return status;
-}
+const workspaceStatuses = defineMessages({
+    provisioning: {id: 'agents.workspace.preparing', defaultMessage: 'Preparing'},
+    suspended: {id: 'agents.workspace.paused', defaultMessage: 'Paused'},
+    waking: {id: 'agents.workspace.starting', defaultMessage: 'Starting'},
+    ready: {id: 'agents.workspace.ready', defaultMessage: 'Ready'},
+    degraded: {id: 'agents.workspace.degraded', defaultMessage: 'Limited availability'},
+    error: {id: 'agents.workspace.error', defaultMessage: 'Error'},
+});
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -189,7 +175,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     headerContent: {
         flexDirection: 'row',
         alignItems: 'center',
-        height: 52,
+        minHeight: 52,
         paddingHorizontal: 8,
     },
     headerSide: {
@@ -197,11 +183,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
     },
-    headerSideRight: {
-        justifyContent: 'flex-end',
-    },
     headerIconButton: {
-        padding: 10,
+        width: 44,
+        height: 44,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     headerCenter: {
         flex: 1,
@@ -210,7 +196,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     headerTitle: {
         color: theme.sidebarText,
-        ...typography('Heading', 300),
+        ...golosTypography('Heading', 300),
     },
     mainContent: {
         flex: 1,
@@ -219,32 +205,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         borderTopRightRadius: 12,
         overflow: 'hidden',
     },
-    tabsRow: {
-        flexDirection: 'row',
-        borderBottomWidth: 1,
-        borderBottomColor: changeOpacity(theme.centerChannelColor, 0.12),
-        backgroundColor: theme.centerChannelBg,
-    },
-    tabButton: {
-        flex: 1,
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingVertical: 12,
-        borderBottomWidth: 2,
-        borderBottomColor: 'transparent',
-    },
-    tabButtonActive: {
-        borderBottomColor: theme.buttonBg,
-    },
-    tabText: {
-        color: changeOpacity(theme.centerChannelColor, 0.64),
-        ...typography('Body', 75, 'SemiBold'),
-    },
-    tabTextActive: {
-        color: theme.buttonBg,
-    },
     scrollContent: {
-        padding: 16,
+        width: '100%',
+        maxWidth: 680,
+        alignSelf: 'center',
+        paddingHorizontal: 20,
+        paddingTop: 12,
         gap: 12,
     },
     loadingContainer: {
@@ -262,7 +228,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     alertErrorText: {
         color: theme.errorTextColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     alertSuccess: {
         padding: 12,
@@ -273,7 +239,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     alertSuccessText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     alertInfo: {
         padding: 12,
@@ -284,7 +250,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     alertInfoText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     card: {
         padding: 14,
@@ -302,20 +268,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     cardTitle: {
         color: theme.centerChannelColor,
-        ...typography('Heading', 200),
-    },
-    providerTitle: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        flexShrink: 1,
-        gap: 6,
-    },
-    providerName: {
-        flexShrink: 1,
+        ...golosTypography('Heading', 200),
     },
     cardSub: {
         color: changeOpacity(theme.centerChannelColor, 0.64),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     statusBadge: {
         paddingHorizontal: 10,
@@ -334,8 +291,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     statusBadgeText: {
         color: theme.centerChannelColor,
-        textTransform: 'capitalize',
-        ...typography('Body', 50, 'SemiBold'),
+        ...golosTypography('Body', 50, 'SemiBold'),
     },
     metaRow: {
         flexDirection: 'row',
@@ -345,12 +301,15 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         borderTopColor: changeOpacity(theme.centerChannelColor, 0.08),
     },
     metaLabel: {
+        flex: 1,
         color: changeOpacity(theme.centerChannelColor, 0.64),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     metaValue: {
+        flexShrink: 1,
+        textAlign: 'right',
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     actionsGrid: {
         flexDirection: 'row',
@@ -370,7 +329,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     primaryButtonText: {
         color: theme.buttonColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     secondaryButton: {
         flexDirection: 'row',
@@ -385,7 +344,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     secondaryButtonText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     dangerButton: {
         flexDirection: 'row',
@@ -400,7 +359,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     dangerButtonText: {
         color: theme.dndIndicator,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     buttonDisabled: {
         opacity: 0.45,
@@ -415,11 +374,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     confirmText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     hintText: {
         color: changeOpacity(theme.centerChannelColor, 0.68),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     input: {
         borderWidth: 1,
@@ -429,7 +388,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         paddingVertical: 10,
         color: theme.centerChannelColor,
         backgroundColor: theme.centerChannelBg,
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     secretRow: {
         flexDirection: 'row',
@@ -443,75 +402,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     secretKeyText: {
         color: theme.centerChannelColor,
-        fontFamily: 'monospace',
-        ...typography('Body', 100, 'SemiBold'),
-    },
-    sectionHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 8,
-    },
-    sectionTitle: {
-        color: theme.centerChannelColor,
-        ...typography('Heading', 200),
-    },
-    chipWrap: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 6,
-    },
-    chip: {
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        borderRadius: 6,
-        backgroundColor: changeOpacity(theme.centerChannelColor, 0.08),
-    },
-    chipSelected: {
-        backgroundColor: changeOpacity(theme.buttonBg, 0.16),
-        borderWidth: 1,
-        borderColor: theme.buttonBg,
-    },
-    chipText: {
-        color: theme.centerChannelColor,
-        ...typography('Body', 50, 'SemiBold'),
-    },
-    chipTextSelected: {
-        color: theme.buttonBg,
-    },
-    filterRow: {
-        flexDirection: 'row',
-        gap: 8,
-    },
-    filterPill: {
-        paddingHorizontal: 12,
-        paddingVertical: 6,
-        borderRadius: 14,
-        backgroundColor: changeOpacity(theme.centerChannelColor, 0.08),
-    },
-    filterPillActive: {
-        backgroundColor: theme.buttonBg,
-    },
-    filterPillText: {
-        color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
-    },
-    filterPillTextActive: {
-        color: theme.buttonColor,
-    },
-    threadCard: {
-        padding: 12,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: changeOpacity(theme.centerChannelColor, 0.12),
-        backgroundColor: changeOpacity(theme.centerChannelColor, 0.03),
-        gap: 6,
-    },
-    threadFooter: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginTop: 4,
+        ...golosTypography('Body', 100, 'SemiBold'),
     },
     emptyContainer: {
         padding: 24,
@@ -521,7 +412,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     emptyText: {
         color: changeOpacity(theme.centerChannelColor, 0.64),
         textAlign: 'center',
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     usageSection: {
         borderTopWidth: 1,
@@ -531,7 +422,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     usageHeading: {
         color: changeOpacity(theme.centerChannelColor, 0.64),
-        ...typography('Body', 50, 'SemiBold'),
+        ...golosTypography('Body', 50, 'SemiBold'),
     },
     usageGroup: {
         gap: 6,
@@ -539,7 +430,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     usageFamilyLabel: {
         color: changeOpacity(theme.centerChannelColor, 0.56),
         textTransform: 'uppercase',
-        ...typography('Body', 25, 'SemiBold'),
+        ...golosTypography('Body', 25, 'SemiBold'),
     },
     usageRow: {
         gap: 4,
@@ -553,11 +444,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     usageLabel: {
         color: changeOpacity(theme.centerChannelColor, 0.78),
         flexShrink: 1,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     usagePercent: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     usageBarTrack: {
         height: 6,
@@ -578,11 +469,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     usageResetText: {
         color: changeOpacity(theme.centerChannelColor, 0.6),
-        ...typography('Body', 50),
+        ...golosTypography('Body', 50),
     },
     usageNoticeText: {
         color: changeOpacity(theme.centerChannelColor, 0.68),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
 }));
 
@@ -591,14 +482,17 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
     const theme = useTheme();
     const serverUrl = useServerUrl();
     const insets = useSafeAreaInsets();
+    useAgentStatusBar(theme.sidebarBg);
     const styles = getStyleSheet(theme);
 
-    const {environment, providers, secretKeys, secretsSupported, threadsById} = useHarnessState(serverUrl);
+    const {environment, providers, secretKeys, secretsSupported} = useHarnessState(serverUrl);
+    const keyTransportAllowed = isSecureSecretTransport(serverUrl);
     const initialTabParam = useSafeInitialTabParam();
 
-    const [activeTab, setActiveTab] = useState<TabKey>(() => {
+    const [activeTab, setActiveTab] = useState<Exclude<TabKey, 'threads'>>(() => {
         const pendingTab = consumePendingAgentEnvironmentTab();
-        return initialTabParam || pendingTab || 'environment';
+        const selected = initialTabParam || pendingTab;
+        return selected === 'secrets' || selected === 'environment' ? selected : 'providers';
     });
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -611,22 +505,30 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
     const [newSecretKey, setNewSecretKey] = useState('');
     const [newSecretValue, setNewSecretValue] = useState('');
 
-    // Threads state
-    const [showArchived, setShowArchived] = useState(false);
-    const [newThreadTitle, setNewThreadTitle] = useState('');
-    const [newThreadPrompt, setNewThreadPrompt] = useState('');
-    const [newThreadCwd, setNewThreadCwd] = useState('');
-    const [newThreadDriver, setNewThreadDriver] = useState<AgentDriverKind | ''>('');
+    const loadId = useRef(0);
+    const openTab = useCallback((tab: Exclude<TabKey, 'threads'>) => {
+        setErrorMessage(null);
+        setStatusMessage(null);
+        setConfirmAction(null);
+        setNewSecretKey('');
+        setNewSecretValue('');
+        setActiveTab(tab);
+    }, []);
 
     const exit = useCallback(() => {
-        navigateBack();
-    }, []);
+        if (activeTab === 'providers') {
+            navigateBack();
+        } else {
+            openTab('providers');
+        }
+    }, [activeTab, openTab]);
 
     useAndroidHardwareBackHandler(Screens.AGENT_ENVIRONMENT, exit);
 
     const loadAll = useCallback(async (isRefresh = false) => {
-        if (!isHarnessEnabled) {
+        if (!isHarnessEnabled || (activeTab === 'secrets' && !keyTransportAllowed)) {
             setLoading(false);
+            setRefreshing(false);
             return;
         }
         if (isRefresh) {
@@ -636,27 +538,31 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         }
         setErrorMessage(null);
 
-        const [envRes] = await Promise.all([
-            fetchHarnessEnvironment(serverUrl),
-            fetchHarnessProviders(serverUrl),
-            fetchHarnessSecretKeys(serverUrl),
-            fetchHarnessThreads(serverUrl, false),
-            fetchHarnessThreads(serverUrl, true),
-        ]);
-
-        if (envRes.error) {
-            setErrorMessage(envRes.error || intl.formatMessage({
+        const id = ++loadId.current;
+        const loadTab = {
+            providers: fetchHarnessProviders,
+            secrets: fetchHarnessSecretKeys,
+            environment: fetchHarnessEnvironment,
+        }[activeTab];
+        const result = await loadTab(serverUrl);
+        if (id !== loadId.current) {
+            return;
+        }
+        if (result.error) {
+            setErrorMessage(intl.formatMessage({
                 id: 'agents.harness.env.load_error',
-                defaultMessage: 'Failed to load agent environment.',
+                defaultMessage: 'Couldn’t load these settings. Pull down to try again.',
             }));
         }
-
         setLoading(false);
         setRefreshing(false);
-    }, [isHarnessEnabled, serverUrl, intl]);
+    }, [activeTab, isHarnessEnabled, keyTransportAllowed, serverUrl, intl]);
 
     useEffect(() => {
         loadAll(false);
+        return () => {
+            loadId.current += 1;
+        };
     }, [loadAll]);
 
     const runAction = useCallback(async (
@@ -668,10 +574,14 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         setErrorMessage(null);
         setStatusMessage(null);
         setConfirmAction(null);
+        const id = loadId.current;
         const res = await fn();
         setBusyAction(null);
+        if (id !== loadId.current) {
+            return false;
+        }
         if (res.error) {
-            setErrorMessage(res.error || intl.formatMessage({
+            setErrorMessage(intl.formatMessage({
                 id: 'agents.harness.env.action_error',
                 defaultMessage: 'Operation failed. Please try again.',
             }));
@@ -687,7 +597,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         runAction(
             'wake',
             () => wakeHarnessEnvironment(serverUrl),
-            intl.formatMessage({id: 'agents.harness.env.waking', defaultMessage: 'Environment wake requested.'}),
+            intl.formatMessage({id: 'agents.harness.env.waking', defaultMessage: 'Starting the agent workspace…'}),
         );
     }, [runAction, serverUrl, intl]);
 
@@ -695,7 +605,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         runAction(
             'suspend',
             () => suspendHarnessEnvironment(serverUrl, false),
-            intl.formatMessage({id: 'agents.harness.env.suspended', defaultMessage: 'Environment suspended.'}),
+            intl.formatMessage({id: 'agents.harness.env.suspended', defaultMessage: 'Agent workspace paused.'}),
         );
     }, [runAction, serverUrl, intl]);
 
@@ -703,11 +613,10 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         const ok = await runAction(
             'recreate',
             () => recreateHarnessEnvironment(serverUrl),
-            intl.formatMessage({id: 'agents.harness.env.recreated', defaultMessage: 'Environment recreated.'}),
+            intl.formatMessage({id: 'agents.harness.env.recreated', defaultMessage: 'Agent workspace recreated.'}),
         );
         if (ok) {
             fetchHarnessProviders(serverUrl);
-            fetchHarnessSecretKeys(serverUrl);
         }
     }, [runAction, serverUrl, intl]);
 
@@ -715,7 +624,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         runAction(
             'delete',
             () => deleteHarnessEnvironment(serverUrl),
-            intl.formatMessage({id: 'agents.harness.env.deleted', defaultMessage: 'Environment deleted.'}),
+            intl.formatMessage({id: 'agents.harness.env.deleted', defaultMessage: 'Agent workspace deleted.'}),
         );
     }, [runAction, serverUrl, intl]);
 
@@ -724,21 +633,21 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         if (!SECRET_KEY_RE.test(key)) {
             setErrorMessage(intl.formatMessage({
                 id: 'agents.harness.secrets.invalid_key',
-                defaultMessage: 'Secret key must use uppercase letters, numbers, and underscores (e.g. OPENAI_API_KEY).',
+                defaultMessage: 'Use uppercase letters, numbers and underscores. Start the name with a letter.',
             }));
             return;
         }
         if (!newSecretValue) {
             setErrorMessage(intl.formatMessage({
                 id: 'agents.harness.secrets.empty_value',
-                defaultMessage: 'Secret value cannot be empty.',
+                defaultMessage: 'Enter a value for this key.',
             }));
             return;
         }
         const ok = await runAction(
             'secret-save',
             () => syncHarnessSecrets(serverUrl, {[key]: newSecretValue}, []),
-            intl.formatMessage({id: 'agents.harness.secrets.saved', defaultMessage: 'Secret saved.'}),
+            intl.formatMessage({id: 'agents.harness.secrets.saved', defaultMessage: 'Access key saved.'}),
         );
         if (ok) {
             setNewSecretKey('');
@@ -746,28 +655,44 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         }
     }, [newSecretKey, newSecretValue, runAction, serverUrl, intl]);
 
-    const handleDeleteSecret = useCallback((key: string) => {
+    const removeSecret = useCallback((key: string) => {
         runAction(
             `secret-del-${key}`,
             () => syncHarnessSecrets(serverUrl, {}, [key]),
-            intl.formatMessage({id: 'agents.harness.secrets.deleted', defaultMessage: 'Secret removed.'}),
+            intl.formatMessage({id: 'agents.harness.secrets.deleted', defaultMessage: 'Access key removed.'}),
         );
     }, [runAction, serverUrl, intl]);
 
-    const probeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const handleDeleteSecret = useCallback((key: string) => {
+        Alert.alert(
+            intl.formatMessage({id: 'agents.settings.remove_key', defaultMessage: 'Remove {key}?'}, {key}),
+            intl.formatMessage({id: 'agents.settings.remove_key_hint', defaultMessage: 'Services using this key may stop working.'}),
+            [
+                {text: intl.formatMessage({id: 'mobile.post.cancel', defaultMessage: 'Cancel'}), style: 'cancel'},
+                {
+                    text: intl.formatMessage({id: 'agents.harness.secrets.delete', defaultMessage: 'Remove'}),
+                    style: 'destructive',
+                    onPress: () => removeSecret(key),
+                },
+            ],
+        );
+    }, [intl, removeSecret]);
+
+    const probeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(() => {
         return () => {
             if (probeTimerRef.current) {
                 clearTimeout(probeTimerRef.current);
             }
         };
-    }, []);
+    }, [activeTab, serverUrl]);
 
     const handleProbeProviders = useCallback(async () => {
+        const checking = intl.formatMessage({id: 'agents.harness.providers.probe_requested', defaultMessage: 'Checking your AI accounts…'});
         const ok = await runAction(
             'probe',
             () => probeHarnessProviders(serverUrl),
-            intl.formatMessage({id: 'agents.harness.providers.probe_requested', defaultMessage: 'Provider re-probe requested.'}),
+            checking,
         );
         if (ok) {
             if (probeTimerRef.current) {
@@ -775,78 +700,11 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
             }
             probeTimerRef.current = setTimeout(() => {
                 probeTimerRef.current = null;
-                fetchHarnessProviders(serverUrl);
+                setStatusMessage(null);
+                loadAll(true);
             }, 3500);
         }
-    }, [runAction, serverUrl, intl]);
-
-    const eligibleProviders = useMemo(() => filterEligibleProviders(providers), [providers]);
-
-    const effectiveNewThreadDriver = useMemo(() => {
-        if (newThreadDriver && eligibleProviders.some((p) => p.driver_kind === newThreadDriver)) {
-            return newThreadDriver;
-        }
-        return eligibleProviders[0]?.driver_kind || '';
-    }, [eligibleProviders, newThreadDriver]);
-
-    const handleCreateThread = useCallback(async () => {
-        if (!effectiveNewThreadDriver) {
-            return;
-        }
-        const title = newThreadTitle.trim();
-        const prompt = newThreadPrompt.trim();
-        const cwd = newThreadCwd.trim();
-        setBusyAction('thread-create');
-        setErrorMessage(null);
-        setStatusMessage(null);
-        const res = await createHarnessThread(serverUrl, {
-            ...(title ? {title} : {}),
-            ...(effectiveNewThreadDriver ? {driver_kind: effectiveNewThreadDriver} : {}),
-            ...(cwd ? {cwd} : {}),
-            ...(prompt ? {initial_prompt: prompt} : {}),
-        });
-        setBusyAction(null);
-        if (res.error) {
-            setErrorMessage(res.error);
-            return;
-        }
-        setNewThreadTitle('');
-        setNewThreadPrompt('');
-        setNewThreadCwd('');
-        setShowArchived(false);
-        setStatusMessage(intl.formatMessage({
-            id: 'agents.harness.threads.created',
-            defaultMessage: 'Agent thread created.',
-        }));
-    }, [newThreadTitle, newThreadPrompt, newThreadCwd, effectiveNewThreadDriver, serverUrl, intl]);
-
-    const handleToggleArchiveThread = useCallback((thread: AgentThread) => {
-        if (thread.archived_at > 0) {
-            runAction(
-                `thread-unarchive-${thread.id}`,
-                () => unarchiveHarnessThread(serverUrl, thread.id),
-                intl.formatMessage({id: 'agents.harness.threads.unarchived', defaultMessage: 'Thread restored.'}),
-            );
-        } else {
-            runAction(
-                `thread-archive-${thread.id}`,
-                () => archiveHarnessThread(serverUrl, thread.id),
-                intl.formatMessage({id: 'agents.harness.threads.archived', defaultMessage: 'Thread archived.'}),
-            );
-        }
-    }, [runAction, serverUrl, intl]);
-
-    const handleOpenThread = useCallback((thread: AgentThread) => {
-        if (thread.root_post_id) {
-            fetchAndSwitchToThread(serverUrl, thread.root_post_id, false);
-        }
-    }, [serverUrl]);
-
-    const filteredThreads = useMemo(() => {
-        return Object.values(threadsById).
-            filter((t) => (showArchived ? t.archived_at > 0 : t.archived_at === 0)).
-            sort((a, b) => b.update_at - a.update_at);
-    }, [threadsById, showArchived]);
+    }, [runAction, serverUrl, intl, loadAll]);
 
     const renderStatusBadgeStyle = (status: AgentEnvironmentStatus) => [
         styles.statusBadge,
@@ -873,7 +731,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
             } else if (usageLimits.unavailable.reason === 'probe_failed') {
                 fallback = intl.formatMessage({
                     id: 'agents.harness.providers.usage_limits.probe_failed',
-                    defaultMessage: 'Couldn’t read usage limits. Tap Re-probe to retry.',
+                    defaultMessage: 'Couldn’t read your usage limits. Check account status again.',
                 });
             } else {
                 fallback = intl.formatMessage({
@@ -989,59 +847,17 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         );
     };
 
-    if (!isHarnessEnabled) {
-        return (
-            <View
-                style={styles.container}
-                testID='agent_environment.disabled'
-            >
-                <View style={[styles.headerContainer, {paddingTop: insets.top}]}>
-                    <View style={styles.headerContent}>
-                        <View style={styles.headerSide}>
-                            <Pressable
-                                onPress={exit}
-                                style={styles.headerIconButton}
-                                testID='agent_environment.back_button'
-                            >
-                                <CompassIcon
-                                    name={Platform.select({android: 'arrow-left', ios: 'arrow-back-ios'})!}
-                                    size={20}
-                                    color={theme.sidebarText}
-                                />
-                            </Pressable>
-                        </View>
-                        <View style={styles.headerCenter}>
-                            <FormattedText
-                                id='agents.harness.env.title'
-                                defaultMessage='AI Agent Environment'
-                                style={styles.headerTitle}
-                            />
-                        </View>
-                        <View style={styles.headerSide}/>
-                    </View>
-                </View>
-                <View style={styles.mainContent}>
-                    <View style={styles.emptyContainer}>
-                        <FormattedText
-                            id='agents.harness.env.disabled'
-                            defaultMessage='Native Agent Harness is not enabled on this server.'
-                            style={styles.emptyText}
-                        />
-                    </View>
-                </View>
-            </View>
-        );
-    }
-
     return (
         <View
-            style={styles.container}
-            testID='agent_environment.screen'
+            style={[styles.container, {paddingLeft: insets.left, paddingRight: insets.right}]}
+            testID={isHarnessEnabled ? 'agent_environment.screen' : 'agent_environment.disabled'}
         >
             <View style={[styles.headerContainer, {paddingTop: insets.top}]}>
                 <View style={styles.headerContent}>
                     <View style={styles.headerSide}>
                         <Pressable
+                            accessibilityRole='button'
+                            accessibilityLabel={intl.formatMessage({id: 'generic.back', defaultMessage: 'Back'})}
                             onPress={exit}
                             style={({pressed}) => [styles.headerIconButton, pressed && {opacity: 0.72}]}
                             testID='agent_environment.back_button'
@@ -1054,84 +870,37 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                         </Pressable>
                     </View>
                     <View style={styles.headerCenter}>
-                        <FormattedText
-                            id='agents.harness.env.title'
-                            defaultMessage='AI Agents'
+                        <Text
                             style={styles.headerTitle}
-                        />
-                    </View>
-                    <View style={[styles.headerSide, styles.headerSideRight]}>
-                        <Pressable
-                            onPress={() => loadAll(true)}
-                            style={({pressed}) => [styles.headerIconButton, pressed && {opacity: 0.72}]}
-                            testID='agent_environment.refresh_button'
+                            accessibilityRole='header'
                         >
-                            <CompassIcon
-                                name='refresh'
-                                size={20}
-                                color={theme.sidebarText}
-                            />
-                        </Pressable>
+                            {intl.formatMessage(settingsTitles[activeTab])}
+                        </Text>
                     </View>
+                    <View style={styles.headerSide}/>
                 </View>
             </View>
 
             <View style={styles.mainContent}>
-                <View style={styles.tabsRow}>
-                    <Pressable
-                        onPress={() => setActiveTab('environment')}
-                        style={[styles.tabButton, activeTab === 'environment' && styles.tabButtonActive]}
-                        testID='agent_environment.tab.environment'
-                    >
+                {!isHarnessEnabled && (
+                    <View style={styles.emptyContainer}>
                         <FormattedText
-                            id='agents.harness.tab.environment'
-                            defaultMessage='Workspace'
-                            style={[styles.tabText, activeTab === 'environment' && styles.tabTextActive]}
+                            id='agents.harness.env.disabled'
+                            defaultMessage='Agents are not available for this account.'
+                            style={styles.emptyText}
                         />
-                    </Pressable>
-                    <Pressable
-                        onPress={() => setActiveTab('secrets')}
-                        style={[styles.tabButton, activeTab === 'secrets' && styles.tabButtonActive]}
-                        testID='agent_environment.tab.secrets'
-                    >
-                        <FormattedText
-                            id='agents.harness.tab.secrets'
-                            defaultMessage='Secrets'
-                            style={[styles.tabText, activeTab === 'secrets' && styles.tabTextActive]}
-                        />
-                    </Pressable>
-                    <Pressable
-                        onPress={() => setActiveTab('providers')}
-                        style={[styles.tabButton, activeTab === 'providers' && styles.tabButtonActive]}
-                        testID='agent_environment.tab.providers'
-                    >
-                        <FormattedText
-                            id='agents.harness.tab.providers'
-                            defaultMessage='Providers'
-                            style={[styles.tabText, activeTab === 'providers' && styles.tabTextActive]}
-                        />
-                    </Pressable>
-                    <Pressable
-                        onPress={() => setActiveTab('threads')}
-                        style={[styles.tabButton, activeTab === 'threads' && styles.tabButtonActive]}
-                        testID='agent_environment.tab.threads'
-                    >
-                        <FormattedText
-                            id='agents.harness.tab.threads'
-                            defaultMessage='Threads'
-                            style={[styles.tabText, activeTab === 'threads' && styles.tabTextActive]}
-                        />
-                    </Pressable>
-                </View>
-
-                {loading ? (
+                    </View>
+                )}
+                {isHarnessEnabled && loading && (
                     <Loading
                         containerStyle={styles.loadingContainer}
                         size='large'
                         color={theme.buttonBg}
                     />
-                ) : (
+                )}
+                {isHarnessEnabled && !loading && (
                     <ScrollView
+                        keyboardShouldPersistTaps='handled'
                         contentContainerStyle={[styles.scrollContent, {paddingBottom: insets.bottom + 24}]}
                         refreshControl={
                             <RefreshControl
@@ -1147,7 +916,12 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                 style={styles.alertError}
                                 testID='agent_environment.error_alert'
                             >
-                                <Text style={styles.alertErrorText}>{errorMessage}</Text>
+                                <Text
+                                    style={styles.alertErrorText}
+                                    accessibilityRole='alert'
+                                >
+                                    {errorMessage}
+                                </Text>
                             </View>
                         )}
 
@@ -1156,7 +930,12 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                 style={styles.alertSuccess}
                                 testID='agent_environment.status_alert'
                             >
-                                <Text style={styles.alertSuccessText}>{statusMessage}</Text>
+                                <Text
+                                    style={styles.alertSuccessText}
+                                    accessibilityLiveRegion='polite'
+                                >
+                                    {statusMessage}
+                                </Text>
                             </View>
                         )}
 
@@ -1179,7 +958,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                                 testID='agent_environment.status_badge'
                                             >
                                                 <Text style={styles.statusBadgeText}>
-                                                    {getStatusBadgeLabel(environment.status)}
+                                                    {intl.formatMessage(workspaceStatuses[environment.status])}
                                                 </Text>
                                             </View>
                                         </View>
@@ -1187,11 +966,11 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                         <View style={styles.metaRow}>
                                             <FormattedText
                                                 id='agents.harness.env.last_heartbeat'
-                                                defaultMessage='Last heartbeat'
+                                                defaultMessage='Last connection'
                                                 style={styles.metaLabel}
                                             />
                                             <Text style={styles.metaValue}>
-                                                {formatTimestamp(environment.last_heartbeat_at)}
+                                                {formatTimestamp(environment.last_heartbeat_at, intl)}
                                             </Text>
                                         </View>
                                         <View style={styles.metaRow}>
@@ -1201,23 +980,24 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                                 style={styles.metaLabel}
                                             />
                                             <Text style={styles.metaValue}>
-                                                {formatTimestamp(environment.last_activity_at)}
+                                                {formatTimestamp(environment.last_activity_at, intl)}
                                             </Text>
                                         </View>
                                         <View style={styles.metaRow}>
                                             <FormattedText
                                                 id='agents.harness.env.idle_suspend'
-                                                defaultMessage='Idle suspend'
+                                                defaultMessage='Pause after inactivity'
                                                 style={styles.metaLabel}
                                             />
                                             <Text style={styles.metaValue}>
-                                                {`${environment.idle_suspend_minutes}m`}
+                                                {intl.formatMessage({id: 'agents.harness.providers.usage_limits.duration_minutes', defaultMessage: '{minutes}m'}, {minutes: environment.idle_suspend_minutes})}
                                             </Text>
                                         </View>
                                     </View>
 
                                     <View style={styles.actionsGrid}>
                                         <Pressable
+                                            accessibilityRole='button'
                                             disabled={busyAction !== null || environment.status === 'ready'}
                                             onPress={handleWake}
                                             style={({pressed}) => [
@@ -1234,11 +1014,12 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             />
                                             <FormattedText
                                                 id='agents.harness.env.wake'
-                                                defaultMessage='Wake'
+                                                defaultMessage='Start'
                                                 style={styles.primaryButtonText}
                                             />
                                         </Pressable>
                                         <Pressable
+                                            accessibilityRole='button'
                                             disabled={busyAction !== null || environment.status === 'suspended'}
                                             onPress={handleSuspend}
                                             style={({pressed}) => [
@@ -1255,11 +1036,12 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             />
                                             <FormattedText
                                                 id='agents.harness.env.suspend'
-                                                defaultMessage='Suspend'
+                                                defaultMessage='Pause'
                                                 style={styles.secondaryButtonText}
                                             />
                                         </Pressable>
                                         <Pressable
+                                            accessibilityRole='button'
                                             disabled={busyAction !== null}
                                             onPress={() => setConfirmAction('recreate')}
                                             style={({pressed}) => [
@@ -1281,6 +1063,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             />
                                         </Pressable>
                                         <Pressable
+                                            accessibilityRole='button'
                                             disabled={busyAction !== null}
                                             onPress={() => setConfirmAction('delete')}
                                             style={({pressed}) => [
@@ -1311,14 +1094,15 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             <Text style={styles.confirmText}>
                                                 {confirmAction === 'recreate' ?intl.formatMessage({
                                                     id: 'agents.harness.env.confirm_recreate',
-                                                    defaultMessage: 'Recreating will tear down your current sandbox and provision a fresh environment. Active runs will be interrupted.',
+                                                    defaultMessage: 'Recreating the workspace will stop active tasks and replace the current workspace. Continue?',
                                                 }) :intl.formatMessage({
                                                     id: 'agents.harness.env.confirm_delete',
-                                                    defaultMessage: 'Deleting will permanently remove your sandbox pod and secrets. Continue?',
+                                                    defaultMessage: 'Deleting the workspace also permanently removes its access keys. Continue?',
                                                 })}
                                             </Text>
                                             <View style={styles.actionsGrid}>
                                                 <Pressable
+                                                    accessibilityRole='button'
                                                     disabled={busyAction !== null}
                                                     onPress={confirmAction === 'recreate' ? handleRecreate : handleDelete}
                                                     style={styles.dangerButton}
@@ -1331,6 +1115,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                                     />
                                                 </Pressable>
                                                 <Pressable
+                                                    accessibilityRole='button'
                                                     onPress={() => setConfirmAction(null)}
                                                     style={styles.secondaryButton}
                                                     testID='agent_environment.confirm_cancel'
@@ -1349,10 +1134,11 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                 <View style={styles.emptyContainer}>
                                     <FormattedText
                                         id='agents.harness.env.no_environment'
-                                        defaultMessage='No active agent environment. Tap below to provision one.'
+                                        defaultMessage='No agent workspace is available. Check again or contact your administrator.'
                                         style={styles.emptyText}
                                     />
                                     <Pressable
+                                        accessibilityRole='button'
                                         disabled={busyAction !== null}
                                         onPress={() => loadAll(false)}
                                         style={styles.primaryButton}
@@ -1360,7 +1146,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                     >
                                         <FormattedText
                                             id='agents.harness.env.provision'
-                                            defaultMessage='Provision environment'
+                                            defaultMessage='Check again'
                                             style={styles.primaryButtonText}
                                         />
                                     </Pressable>
@@ -1368,39 +1154,56 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                             )
                         )}
 
-                        {activeTab === 'secrets' && (
+                        {activeTab === 'secrets' && !keyTransportAllowed && (
+                            <View
+                                style={styles.alertInfo}
+                                testID='agent_environment.secrets.insecure'
+                            >
+                                <FormattedText
+                                    id='agents.secret_request.https_required'
+                                    defaultMessage='A secure HTTPS connection is required to submit secrets.'
+                                    style={styles.alertInfoText}
+                                />
+                            </View>
+                        )}
+                        {activeTab === 'secrets' && keyTransportAllowed && (
                             secretsSupported ? (
                                 <>
                                     <FormattedText
                                         id='agents.harness.secrets.hint'
-                                        defaultMessage='Secrets are write-only and injected into your isolated sandbox. Secret values are never displayed after saving.'
+                                        defaultMessage='Only add keys requested by your administrator. Agents can use these keys in your workspace. You cannot view a key again after saving it.'
                                         style={styles.hintText}
                                     />
                                     <View style={styles.card}>
                                         <TextInput
+                                            accessibilityLabel={intl.formatMessage({id: 'agents.settings.key_name', defaultMessage: 'Key name'})}
                                             style={styles.input}
                                             value={newSecretKey}
                                             onChangeText={setNewSecretKey}
                                             autoCapitalize='characters'
                                             autoCorrect={false}
-                                            placeholder='OPENAI_API_KEY'
+                                            placeholder={intl.formatMessage({id: 'agents.settings.key_name', defaultMessage: 'Key name'})}
                                             placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
                                             testID='agent_environment.secrets.key_input'
                                         />
                                         <TextInput
+                                            accessibilityLabel={intl.formatMessage({id: 'agents.harness.secrets.value_placeholder', defaultMessage: 'Key value'})}
                                             style={styles.input}
                                             value={newSecretValue}
                                             onChangeText={setNewSecretValue}
                                             secureTextEntry={true}
+                                            autoCapitalize='none'
+                                            autoComplete='off'
                                             autoCorrect={false}
                                             placeholder={intl.formatMessage({
                                                 id: 'agents.harness.secrets.value_placeholder',
-                                                defaultMessage: 'Secret value',
+                                                defaultMessage: 'Key value',
                                             })}
                                             placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
                                             testID='agent_environment.secrets.value_input'
                                         />
                                         <Pressable
+                                            accessibilityRole='button'
                                             disabled={busyAction !== null}
                                             onPress={handleSaveSecret}
                                             style={[styles.primaryButton, busyAction !== null && styles.buttonDisabled]}
@@ -1413,7 +1216,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             />
                                             <FormattedText
                                                 id='agents.harness.secrets.save'
-                                                defaultMessage='Save secret'
+                                                defaultMessage='Save key'
                                                 style={styles.primaryButtonText}
                                             />
                                         </Pressable>
@@ -1423,7 +1226,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                         <View style={styles.emptyContainer}>
                                             <FormattedText
                                                 id='agents.harness.secrets.empty'
-                                                defaultMessage='No user secrets configured yet.'
+                                                defaultMessage='No access keys saved.'
                                                 style={styles.emptyText}
                                             />
                                         </View>
@@ -1436,6 +1239,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             >
                                                 <Text style={styles.secretKeyText}>{key}</Text>
                                                 <Pressable
+                                                    accessibilityRole='button'
                                                     disabled={busyAction !== null}
                                                     onPress={() => handleDeleteSecret(key)}
                                                     style={styles.dangerButton}
@@ -1463,7 +1267,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                 >
                                     <FormattedText
                                         id='agents.harness.secrets.unsupported'
-                                        defaultMessage='Secret management is managed externally for your runner provisioner.'
+                                        defaultMessage='Your organization manages access keys outside Bettermost.'
                                         style={styles.alertInfoText}
                                     />
                                 </View>
@@ -1471,283 +1275,13 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                         )}
 
                         {activeTab === 'providers' && (
-                            <>
-                                <View style={styles.sectionHeader}>
-                                    <FormattedText
-                                        id='agents.harness.providers.heading'
-                                        defaultMessage='Probed Harness Providers'
-                                        style={styles.sectionTitle}
-                                    />
-                                    <Pressable
-                                        disabled={busyAction !== null}
-                                        onPress={handleProbeProviders}
-                                        style={[styles.secondaryButton, busyAction !== null && styles.buttonDisabled]}
-                                        testID='agent_environment.providers.probe_button'
-                                    >
-                                        <CompassIcon
-                                            name='refresh'
-                                            size={15}
-                                            color={theme.centerChannelColor}
-                                        />
-                                        <FormattedText
-                                            id='agents.harness.providers.reprobe'
-                                            defaultMessage='Re-probe'
-                                            style={styles.secondaryButtonText}
-                                        />
-                                    </Pressable>
-                                </View>
-
-                                {providers.length === 0 ? (
-                                    <View style={styles.emptyContainer}>
-                                        <FormattedText
-                                            id='agents.harness.providers.empty'
-                                            defaultMessage='No providers reported yet. Wake your environment and re-probe.'
-                                            style={styles.emptyText}
-                                        />
-                                    </View>
-                                ) : (
-                                    providers.map((prov) => (
-                                        <View
-                                            key={`${prov.driver_kind}-${prov.instance_key}`}
-                                            style={styles.card}
-                                            testID={`agent_environment.provider.${prov.driver_kind}`}
-                                        >
-                                            <View style={styles.cardHeader}>
-                                                <View style={styles.providerTitle}>
-                                                    <AgentProviderIcon
-                                                        driverKind={prov.driver_kind}
-                                                        size={17}
-                                                        color={theme.centerChannelColor}
-                                                    />
-                                                    <Text style={[styles.cardTitle, styles.providerName]}>
-                                                        {prov.display_name || formatDriverLabel(prov.driver_kind)}
-                                                    </Text>
-                                                </View>
-                                                <View style={styles.chipWrap}>
-                                                    {Boolean(prov.version) && (
-                                                        <View style={styles.chip}>
-                                                            <Text style={styles.chipText}>{prov.version}</Text>
-                                                        </View>
-                                                    )}
-                                                    <View style={[styles.chip, prov.status === 'installing' && styles.statusBadgeWarning]}>
-                                                        <Text style={styles.chipText}>
-                                                            {prov.status === 'installing' ? intl.formatMessage({id: 'agents.harness.providers.status.installing', defaultMessage: 'Installing…'}) : prov.status}
-                                                        </Text>
-                                                    </View>
-                                                    {prov.status !== 'installing' && (
-                                                        <View style={styles.chip}>
-                                                            <Text style={styles.chipText}>{prov.auth_status}</Text>
-                                                        </View>
-                                                    )}
-                                                </View>
-                                            </View>
-                                            {prov.models && prov.models.length > 0 && (
-                                                <View style={styles.chipWrap}>
-                                                    {prov.models.map((m) => (
-                                                        <View
-                                                            key={m.id}
-                                                            style={styles.chip}
-                                                        >
-                                                            <Text style={styles.chipText}>
-                                                                {m.display_name || m.id}
-                                                            </Text>
-                                                        </View>
-                                                    ))}
-                                                </View>
-                                            )}
-                                            {renderProviderUsageLimits(prov.driver_kind, prov.usage_limits)}
-                                        </View>
-                                    ))
-                                )}
-                            </>
-                        )}
-
-                        {activeTab === 'threads' && (
-                            <>
-                                <View style={styles.card}>
-                                    <FormattedText
-                                        id='agents.harness.threads.new_heading'
-                                        defaultMessage='Start New Agent Thread'
-                                        style={styles.sectionTitle}
-                                    />
-                                    {eligibleProviders.length === 0 ? (
-                                        <View
-                                            style={styles.emptyContainer}
-                                            testID='agent_environment.threads.connect_provider_cta'
-                                        >
-                                            <FormattedText
-                                                id='agents.threads_list.connect_provider_description'
-                                                defaultMessage='Connect a provider in Agent Settings to start a new chat.'
-                                                style={styles.emptyText}
-                                            />
-                                            <Pressable
-                                                onPress={() => setActiveTab('providers')}
-                                                style={({pressed}) => [styles.primaryButton, pressed && {opacity: 0.72}]}
-                                                testID='agent_environment.threads.connect_provider_button'
-                                            >
-                                                <FormattedText
-                                                    id='agents.threads_list.connect_provider'
-                                                    defaultMessage='Connect a provider'
-                                                    style={styles.primaryButtonText}
-                                                />
-                                            </Pressable>
-                                        </View>
-                                    ) : (
-                                        <>
-                                            <View style={styles.chipWrap}>
-                                                {eligibleProviders.map((p) => p.driver_kind).filter((d, i, arr) => arr.indexOf(d) === i).map((driver) => {
-                                                    const active = effectiveNewThreadDriver === driver;
-                                                    return (
-                                                        <Pressable
-                                                            key={driver}
-                                                            onPress={() => setNewThreadDriver(driver)}
-                                                            style={({pressed}) => [styles.chip, active && styles.chipSelected, pressed && {opacity: 0.72}]}
-                                                            testID={`agent_environment.threads.driver.${driver}`}
-                                                        >
-                                                            <Text style={[styles.chipText, active && styles.chipTextSelected]}>
-                                                                {formatDriverLabel(driver)}
-                                                            </Text>
-                                                        </Pressable>
-                                                    );
-                                                })}
-                                            </View>
-                                            <TextInput
-                                                style={styles.input}
-                                                value={newThreadPrompt}
-                                                onChangeText={setNewThreadPrompt}
-                                                placeholder={intl.formatMessage({
-                                                    id: 'agents.harness.threads.prompt_placeholder',
-                                                    defaultMessage: 'Optional initial prompt...',
-                                                })}
-                                                placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                                                testID='agent_environment.threads.prompt_input'
-                                            />
-                                            <TextInput
-                                                style={styles.input}
-                                                value={newThreadCwd}
-                                                onChangeText={setNewThreadCwd}
-                                                autoCapitalize='none'
-                                                autoCorrect={false}
-                                                placeholder={environment?.workspace_root || '/workspace'}
-                                                placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                                                testID='agent_environment.threads.cwd_input'
-                                            />
-                                            <TextInput
-                                                style={styles.input}
-                                                value={newThreadTitle}
-                                                onChangeText={setNewThreadTitle}
-                                                placeholder={intl.formatMessage({
-                                                    id: 'agents.harness.threads.title_placeholder',
-                                                    defaultMessage: 'Optional thread title',
-                                                })}
-                                                placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                                                testID='agent_environment.threads.title_input'
-                                            />
-                                            <Pressable
-                                                disabled={busyAction !== null || !effectiveNewThreadDriver}
-                                                onPress={handleCreateThread}
-                                                style={({pressed}) => [
-                                                    styles.primaryButton,
-                                                    (busyAction !== null || !effectiveNewThreadDriver) && styles.buttonDisabled,
-                                                    pressed && {opacity: 0.72},
-                                                ]}
-                                                testID='agent_environment.threads.create_button'
-                                            >
-                                                <CompassIcon
-                                                    name='plus'
-                                                    size={16}
-                                                    color={theme.buttonColor}
-                                                />
-                                                <FormattedText
-                                                    id='agents.harness.threads.create'
-                                                    defaultMessage='New Thread'
-                                                    style={styles.primaryButtonText}
-                                                />
-                                            </Pressable>
-                                        </>
-                                    )}
-                                </View>
-
-                                <View style={styles.filterRow}>
-                                    <Pressable
-                                        onPress={() => setShowArchived(false)}
-                                        style={[styles.filterPill, !showArchived && styles.filterPillActive]}
-                                        testID='agent_environment.threads.filter.active'
-                                    >
-                                        <FormattedText
-                                            id='agents.harness.threads.active'
-                                            defaultMessage='Active'
-                                            style={[styles.filterPillText, !showArchived && styles.filterPillTextActive]}
-                                        />
-                                    </Pressable>
-                                    <Pressable
-                                        onPress={() => setShowArchived(true)}
-                                        style={[styles.filterPill, showArchived && styles.filterPillActive]}
-                                        testID='agent_environment.threads.filter.archived'
-                                    >
-                                        <FormattedText
-                                            id='agents.harness.threads.archived_tab'
-                                            defaultMessage='Archived'
-                                            style={[styles.filterPillText, showArchived && styles.filterPillTextActive]}
-                                        />
-                                    </Pressable>
-                                </View>
-
-                                {filteredThreads.length === 0 ? (
-                                    <View style={styles.emptyContainer}>
-                                        <FormattedText
-                                            id={showArchived ? 'agents.harness.threads.empty_archived' : 'agents.harness.threads.empty_active'}
-                                            defaultMessage={showArchived ? 'No archived agent threads.' : 'No active agent threads yet.'}
-                                            style={styles.emptyText}
-                                        />
-                                    </View>
-                                ) : (
-                                    filteredThreads.map((thread) => (
-                                        <Pressable
-                                            key={thread.id}
-                                            onPress={() => handleOpenThread(thread)}
-                                            style={styles.threadCard}
-                                            testID={`agent_environment.thread.${thread.id}`}
-                                        >
-                                            <Text style={styles.cardTitle}>
-                                                {thread.title || thread.id}
-                                            </Text>
-                                            <View style={styles.chipWrap}>
-                                                <View style={styles.chip}>
-                                                    <Text style={styles.chipText}>{formatDriverLabel(thread.driver_kind)}</Text>
-                                                </View>
-                                                {Boolean(thread.model) && (
-                                                    <View style={styles.chip}>
-                                                        <Text style={styles.chipText}>{thread.model}</Text>
-                                                    </View>
-                                                )}
-                                            </View>
-                                            <View style={styles.threadFooter}>
-                                                <Text style={styles.cardSub}>
-                                                    {formatTimestamp(thread.update_at)}
-                                                </Text>
-                                                <Pressable
-                                                    disabled={busyAction !== null}
-                                                    onPress={() => handleToggleArchiveThread(thread)}
-                                                    style={styles.secondaryButton}
-                                                    testID={`agent_environment.thread.${thread.id}.archive_toggle`}
-                                                >
-                                                    <CompassIcon
-                                                        name={thread.archived_at > 0 ? 'archive-arrow-up-outline' : 'archive-outline'}
-                                                        size={14}
-                                                        color={theme.centerChannelColor}
-                                                    />
-                                                    <FormattedText
-                                                        id={thread.archived_at > 0 ? 'agents.harness.threads.unarchive' : 'agents.harness.threads.archive'}
-                                                        defaultMessage={thread.archived_at > 0 ? 'Restore' : 'Archive'}
-                                                        style={styles.secondaryButtonText}
-                                                    />
-                                                </Pressable>
-                                            </View>
-                                        </Pressable>
-                                    ))
-                                )}
-                            </>
+                            <AgentConnections
+                                providers={providers}
+                                checking={busyAction !== null}
+                                onCheck={handleProbeProviders}
+                                onOpen={openTab}
+                                renderUsage={renderProviderUsageLimits}
+                            />
                         )}
                     </ScrollView>
                 )}

@@ -48,6 +48,7 @@ interface ClientConfig {
     EmailNotificationContentsType: string;
     EnableAgentHarness?: string;
     AgentHarnessAccessMode?: string;
+    AgentHarnessDefaultRuntimeMode?: string;
     EnableAttributeBasedAccessControl?: string;
     EnableBanner: string;
     EnableBotAccountCreation: string;

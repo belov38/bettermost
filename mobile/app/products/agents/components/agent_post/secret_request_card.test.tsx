@@ -3,6 +3,7 @@
 
 import {act, fireEvent, waitFor} from '@testing-library/react-native';
 import React from 'react';
+import {Alert} from 'react-native';
 
 import * as harnessActions from '@agents/actions/remote/harness';
 import {renderWithIntlAndTheme} from '@test/intl-test-helper';
@@ -177,7 +178,8 @@ describe('agents/components/agent_post/secret_request_card & approval session sc
         expect(queryByTestId('agents.secret_request.card.req_r1')).toBeNull();
     });
 
-    test('renders Allow for this thread button on approval request and sends acceptForSession', async () => {
+    test('sends acceptForSession only after confirming the broader scope', async () => {
+        const alert = jest.spyOn(Alert, 'alert');
         const onRespond = jest.fn().mockResolvedValue(null);
         const approvalReq: AgentRuntimeRequest = {
             id: 'req_app_1',
@@ -198,6 +200,13 @@ describe('agents/components/agent_post/secret_request_card & approval session sc
         );
 
         fireEvent.press(getByTestId('agents.harness.request.req_app_1.allow_thread'));
+        expect(onRespond).not.toHaveBeenCalled();
+        expect(alert.mock.calls[0][1]).toContain('other pending requests');
+        const confirm = alert.mock.calls[0][2]?.find((button) => button.text === 'Allow in this chat');
+        await act(async () => {
+            await confirm?.onPress?.();
+        });
+        alert.mockRestore();
 
         await waitFor(() => {
             expect(onRespond).toHaveBeenCalledWith('req_app_1', 'approved', {decision: 'acceptForSession'});

@@ -7,15 +7,20 @@ import NetworkManager from '@managers/network_manager';
 import {
     archiveHarnessThread,
     cancelHarnessTurn,
+    createHarnessThread,
     fetchHarnessEnvironment,
     fetchHarnessProviders,
     fetchHarnessRunDetail,
+    fetchHarnessSchedules,
     fetchHarnessSecretKeys,
+    fetchHarnessThread,
     fetchHarnessThreads,
+    lookupHarnessThread,
     recreateHarnessEnvironment,
     respondHarnessRuntimeRequest,
     syncHarnessSecrets,
     unarchiveHarnessThread,
+    updateHarnessThread,
 } from './harness';
 
 const SERVER_URL = 'https://test.mattermost.com';
@@ -28,6 +33,9 @@ const mockClient = {
     listHarnessThreads: jest.fn(),
     getHarnessThread: jest.fn(),
     getHarnessRun: jest.fn(),
+    listHarnessSchedules: jest.fn(),
+    createHarnessThread: jest.fn(),
+    updateHarnessThread: jest.fn(),
     archiveHarnessThread: jest.fn(),
     unarchiveHarnessThread: jest.fn(),
     interruptHarnessThread: jest.fn(),
@@ -60,6 +68,68 @@ describe('harness remote actions', () => {
         expect((await pending).data).toBeUndefined();
         expect(harnessStore.getState(SERVER_URL).runDetailsByRunId).toEqual({});
         expect(harnessStore.getState(SERVER_URL).runtimeRequestsById).toEqual({});
+    });
+
+    it('keeps private drafts, approvals, linked accounts and chats out of the next login on the same server', async () => {
+        const thread = {id: 'previous', title: 'Invoices', owner_user_id: 'first'};
+        const approval = {id: 'approval', run_id: 'run', status: 'pending'};
+        mockClient.listHarnessThreads.mockResolvedValueOnce([thread]);
+        mockClient.getHarnessThread.mockResolvedValue({thread, pending_requests: [approval]});
+        mockClient.listHarnessProviders.mockResolvedValueOnce([{id: 'previous-account'}]);
+        mockClient.createHarnessThread.mockResolvedValueOnce(thread);
+        mockClient.updateHarnessThread.mockResolvedValueOnce(thread);
+        mockClient.respondHarnessRuntimeRequest.mockResolvedValueOnce({...approval, status: 'approved'});
+        mockClient.syncHarnessEnvironmentSecrets.mockResolvedValueOnce({keys: ['PRIVATE_KEY']});
+        mockClient.getHarnessEnvironment.mockResolvedValueOnce({id: 'workspace'});
+
+        const pending = Promise.all([
+            fetchHarnessThreads(SERVER_URL),
+            fetchHarnessThread(SERVER_URL, thread.id),
+            fetchHarnessProviders(SERVER_URL),
+            createHarnessThread(SERVER_URL),
+            updateHarnessThread(SERVER_URL, thread.id, {title: 'Receivables'}),
+            respondHarnessRuntimeRequest(SERVER_URL, approval.id, 'approved'),
+            fetchHarnessSecretKeys(SERVER_URL),
+            fetchHarnessEnvironment(SERVER_URL),
+        ]);
+        const lookup = lookupHarnessThread(SERVER_URL, thread.id);
+        harnessStore.getChatDraft(SERVER_URL).next({prompt: 'Invoices'});
+        harnessStore.removeServer(SERVER_URL);
+        const freshSession = harnessStore.getState(SERVER_URL);
+        expect(await lookup).toBeUndefined();
+        expect((await pending).every((result) => !result.data)).toBe(true);
+        expect(harnessStore.getState(SERVER_URL)).toBe(freshSession);
+        expect(harnessStore.getChatDraft(SERVER_URL).value).toEqual({prompt: ''});
+    });
+
+    it('does not reuse outstanding schedule requests between accounts on the same server', async () => {
+        mockClient.listHarnessSchedules.mockResolvedValueOnce([{id: 'previous'}]).mockResolvedValueOnce([{id: 'current'}]);
+        const previous = fetchHarnessSchedules(SERVER_URL);
+        harnessStore.removeServer(SERVER_URL);
+        const current = fetchHarnessSchedules(SERVER_URL);
+        expect((await previous).data).toBeUndefined();
+        expect((await current).data).toEqual([{id: 'current'}]);
+        expect(harnessStore.getState(SERVER_URL).schedulesById).toEqual({current: {id: 'current'}});
+        expect(mockClient.listHarnessSchedules).toHaveBeenCalledTimes(2);
+    });
+
+    it('ignores late errors and does not repeat an interrupted archive or stop under another account', async () => {
+        mockClient.listHarnessSchedules.mockRejectedValueOnce(new Error('Old account'));
+        mockClient.archiveHarnessThread.mockRejectedValueOnce(new Error('Offline'));
+        mockClient.interruptHarnessThread.mockRejectedValueOnce(new Error('Offline'));
+        mockClient.syncHarnessEnvironmentSecrets.mockRejectedValueOnce({status_code: 501});
+        const pending = Promise.all([
+            fetchHarnessSchedules(SERVER_URL),
+            archiveHarnessThread(SERVER_URL, 'previous'),
+            cancelHarnessTurn(SERVER_URL, 'post', 'previous'),
+            fetchHarnessSecretKeys(SERVER_URL),
+        ]);
+        harnessStore.removeServer(SERVER_URL);
+        const freshSession = harnessStore.getState(SERVER_URL);
+        await pending;
+        expect(harnessStore.getState(SERVER_URL)).toBe(freshSession);
+        expect(mockClient.getHarnessThread).not.toHaveBeenCalled();
+        expect(mockClient.stopGeneration).not.toHaveBeenCalled();
     });
 
     it.each([true, false])('preserves a confirmed archive change during refresh (archived=%s)', async (archived) => {

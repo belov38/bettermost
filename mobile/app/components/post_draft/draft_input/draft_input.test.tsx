@@ -3,6 +3,7 @@
 
 import {act, fireEvent} from '@testing-library/react-native';
 import React from 'react';
+import {PixelRatio} from 'react-native';
 
 import {AgentConversationContext} from '@agents/screens/agent_conversation/context';
 import {License, Screens} from '@constants';
@@ -150,7 +151,7 @@ describe('DraftInput', () => {
                 </AgentConversationContext.Provider>,
                 {database},
             );
-            const input = getByPlaceholderText('Write a message…');
+            const input = getByPlaceholderText('Ask a follow-up…');
             expect(input).toHaveDisplayValue('Draft');
             fireEvent.changeText(input, 'Updated draft');
             expect(baseProps.updateValue).toHaveBeenCalledWith('Updated draft');
@@ -164,6 +165,28 @@ describe('DraftInput', () => {
             fireEvent.press(send);
             fireEvent.press(send);
             expect(baseProps.sendMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('shrinks a cleared multiline reply to one scaled line on iOS and allows the next reply to grow', () => {
+            const scale = jest.spyOn(PixelRatio, 'getFontScale').mockReturnValue(1.5);
+            const compose = (value: string) => (
+                <AgentConversationContext.Provider value={agentThread}>
+                    <DraftInput
+                        {...threadProps}
+                        value={value}
+                    />
+                </AgentConversationContext.Provider>
+            );
+            try {
+                const {getByPlaceholderText, rerender} = render(compose('One\nTwo\nThree'), {database});
+                expect(getByPlaceholderText('Ask a follow-up…')).toHaveStyle({maxHeight: 144});
+                rerender(compose(''));
+                expect(getByPlaceholderText('Ask a follow-up…')).toHaveStyle({maxHeight: 50});
+                rerender(compose('Next'));
+                expect(getByPlaceholderText('Ask a follow-up…')).toHaveStyle({maxHeight: 144});
+            } finally {
+                scale.mockRestore();
+            }
         });
 
         it('keeps a disabled send button for empty agent replies and displays upload errors', async () => {

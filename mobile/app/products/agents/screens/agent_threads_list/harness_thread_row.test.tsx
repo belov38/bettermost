@@ -3,6 +3,7 @@
 
 import {act, fireEvent} from '@testing-library/react-native';
 import React from 'react';
+import {Alert} from 'react-native';
 
 import {ActionType} from '@constants';
 import DatabaseManager from '@database/manager';
@@ -106,7 +107,12 @@ describe('HarnessThreadRow', () => {
         expect(onOpen).toHaveBeenCalledWith(thread);
         expect(onArchive).not.toHaveBeenCalled();
 
+        const alert = jest.spyOn(Alert, 'alert');
         fireEvent(row, 'accessibilityAction', {nativeEvent: {actionName: 'archive'}});
+        expect(onArchive).not.toHaveBeenCalled();
+        expect(alert.mock.calls[0][0]).toEqual('Stop the task and archive this chat?');
+        alert.mock.calls[0][2]?.find((button) => button.style === 'destructive')?.onPress?.();
+        alert.mockRestore();
         expect(onArchive).toHaveBeenCalledWith(thread);
     });
 

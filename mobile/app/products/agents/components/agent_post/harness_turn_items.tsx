@@ -3,14 +3,16 @@
 
 import React, {useState} from 'react';
 import {defineMessages, useIntl, type MessageDescriptor} from 'react-intl';
-import {Pressable, ScrollView, Text, View} from 'react-native';
+import {Pressable, Text, View} from 'react-native';
 
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
 import CompassIcon from '@components/compass_icon';
-import FormattedText from '@components/formatted_text';
 import {useTheme} from '@context/theme';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
+
+import ActionDetails from './action_details';
+import {getActionSummary} from './action_summary';
 
 import type {AgentTurnItem, AgentTurnItemKind, AgentTurnItemStatus} from '@agents/types';
 
@@ -36,17 +38,6 @@ const stepStatuses: Record<AgentTurnItemStatus, MessageDescriptor> = defineMessa
     rejected: {id: 'agents.tool_call.status.rejected', defaultMessage: 'Rejected'},
 });
 
-function formatPayloadPreview(payload: Record<string, unknown> | undefined): string {
-    if (!payload || Object.keys(payload).length === 0) {
-        return '';
-    }
-    try {
-        return JSON.stringify(payload, null, 2);
-    } catch {
-        return String(payload);
-    }
-}
-
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     container: {
         marginBottom: 4,
@@ -60,7 +51,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     toggleText: {
         color: changeOpacity(theme.centerChannelColor, 0.72),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     list: {
         marginTop: 4,
@@ -90,11 +81,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     kindText: {
         color: theme.buttonBg,
         textTransform: 'uppercase',
-        ...typography('Body', 25, 'SemiBold'),
+        ...golosTypography('Body', 25, 'SemiBold'),
     },
     itemTitle: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     statusChip: {
         paddingHorizontal: 6,
@@ -111,18 +102,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     statusText: {
         color: theme.centerChannelColor,
         textTransform: 'capitalize',
-        ...typography('Body', 25, 'SemiBold'),
-    },
-    payloadScroll: {
-        maxHeight: 240,
-        borderRadius: 4,
-        backgroundColor: changeOpacity(theme.centerChannelColor, 0.06),
-        padding: 8,
-    },
-    payloadText: {
-        color: changeOpacity(theme.centerChannelColor, 0.85),
-        fontFamily: 'monospace',
-        ...typography('Body', 50),
+        ...golosTypography('Body', 25, 'SemiBold'),
     },
 }));
 
@@ -131,6 +111,10 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const [expanded, setExpanded] = useState(false);
+    const stepCount = intl.formatMessage({
+        id: 'agents.harness.post.steps_count',
+        defaultMessage: '{count, plural, one {# step} other {# steps}}',
+    }, {count: items.length});
 
     if (items.length === 0) {
         return null;
@@ -144,21 +128,17 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
             <Pressable
                 accessibilityRole='button'
                 accessibilityState={{expanded}}
+                accessibilityLabel={stepCount}
                 onPress={() => setExpanded((prev) => !prev)}
                 style={({pressed}) => [styles.toggle, pressed && {opacity: 0.72}]}
                 testID={`agents.harness.steps.${postId}.toggle`}
             >
                 <CompassIcon
-                    name='console'
+                    name='format-list-bulleted'
                     size={14}
                     color={changeOpacity(theme.centerChannelColor, 0.64)}
                 />
-                <FormattedText
-                    id='agents.harness.post.steps_count'
-                    defaultMessage='{count, plural, one {# step} other {# steps}}'
-                    values={{count: items.length}}
-                    style={styles.toggleText}
-                />
+                <Text style={styles.toggleText}>{stepCount}</Text>
                 <CompassIcon
                     name={expanded ? 'chevron-down' : 'chevron-right'}
                     size={16}
@@ -172,7 +152,8 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                     testID={`agents.harness.steps.${postId}.list`}
                 >
                     {items.map((item) => {
-                        const preview = formatPayloadPreview(item.payload);
+                        const action = item.kind === 'tool_call' ? getActionSummary({tool_name: item.title, ...item.payload}, intl, item.title) : undefined;
+                        const title = action ? [action.service, action.label].filter(Boolean).join(' · ') : item.title;
                         const kind = stepKinds[item.kind];
                         const kindLabel = kind ? intl.formatMessage(kind) : item.kind.replace(/_/g, ' ');
                         const status = stepStatuses[item.status];
@@ -196,17 +177,11 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                                         <Text style={styles.statusText}>{status ? intl.formatMessage(status) : item.status}</Text>
                                     </View>
                                 </View>
-                                {Boolean(item.title || item.native_item_id) && (
-                                    <Text style={styles.itemTitle}>{item.title || item.native_item_id}</Text>
-                                )}
-                                {Boolean(preview) && (
-                                    <ScrollView
-                                        style={styles.payloadScroll}
-                                        nestedScrollEnabled={true}
-                                    >
-                                        <Text style={styles.payloadText}>{preview}</Text>
-                                    </ScrollView>
-                                )}
+                                {Boolean(title) && <Text style={styles.itemTitle}>{title}</Text>}
+                                <ActionDetails
+                                    payload={item.payload}
+                                    testID={`agents.harness.step.${item.id}.details`}
+                                />
                             </View>
                         );
                     })}

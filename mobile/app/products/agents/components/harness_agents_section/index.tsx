@@ -9,26 +9,19 @@ import {fetchAndSwitchToThread} from '@actions/remote/thread';
 import {fetchHarnessThreads} from '@agents/actions/remote/harness';
 import AgentProviderIcon, {formatDriverLabel} from '@agents/components/agent_provider_icon';
 import {goToAgentThreadsList} from '@agents/screens/navigation';
-import {useHarnessState} from '@agents/store/harness_store';
+import {isTerminalRun, useHarnessState} from '@agents/store/harness_store';
+import {activityMessages, getThreadActivity, needsAttention} from '@agents/thread_activity';
 import {ROW_HEIGHT} from '@components/channel_item/channel_item';
 import CompassIcon from '@components/compass_icon';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {usePreventDoubleTap} from '@hooks/utils';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 import type {AgentThread} from '@agents/types';
 
 const MAX_VISIBLE_THREADS = 6;
-
-const ACTIVE_THREAD_STATUSES = new Set<string>([
-    'queued',
-    'provisioning_environment',
-    'running',
-    'waiting_approval',
-    'waiting_input',
-]);
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     section: {
@@ -47,7 +40,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         flex: 1,
-        minHeight: 32,
+        minHeight: 44,
     },
     chevron: {
         marginRight: 2,
@@ -56,7 +49,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     heading: {
         color: changeOpacity(theme.sidebarText, 0.64),
         textTransform: 'uppercase',
-        ...typography('Heading', 75),
+        ...golosTypography('Heading', 75),
     },
     headerActions: {
         flexDirection: 'row',
@@ -64,8 +57,8 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         gap: 2,
     },
     headerActionButton: {
-        width: 34,
-        height: 32,
+        width: 44,
+        height: 44,
         alignItems: 'center',
         justifyContent: 'center',
         borderRadius: 6,
@@ -105,22 +98,23 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     threadTitle: {
         flex: 1,
         color: changeOpacity(theme.sidebarText, 0.8),
-        ...typography('Body', 200),
+        ...golosTypography('Body', 200),
     },
     driverLabel: {
-        color: changeOpacity(theme.sidebarText, 0.48),
-        ...typography('Body', 50),
+        maxWidth: '42%',
+        color: changeOpacity(theme.sidebarText, 0.72),
+        ...golosTypography('Body', 50),
     },
     allRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        minHeight: 38,
+        minHeight: 44,
         paddingHorizontal: 18,
         gap: 12,
     },
     allText: {
         color: changeOpacity(theme.sidebarText, 0.64),
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
 }));
 
@@ -129,23 +123,10 @@ const HarnessAgentsSection = () => {
     const theme = useTheme();
     const serverUrl = useServerUrl();
     const styles = getStyleSheet(theme);
-    const {threadsById, runDetailsByRunId} = useHarnessState(serverUrl);
+    const {threadsById, runDetailsByRunId, runtimeRequestsById, providers} = useHarnessState(serverUrl);
     const [collapsed, setCollapsed] = useState(false);
 
-    const activeStatusByThreadId = useMemo(() => {
-        const map: Record<string, string> = {};
-        for (const detail of Object.values(runDetailsByRunId)) {
-            const run = detail?.run;
-            if (!run?.agent_thread_id) {
-                continue;
-            }
-            const status = (run.status || '').toLowerCase();
-            if (ACTIVE_THREAD_STATUSES.has(status)) {
-                map[run.agent_thread_id] = status;
-            }
-        }
-        return map;
-    }, [runDetailsByRunId]);
+    const activity = useMemo(() => getThreadActivity(runDetailsByRunId, runtimeRequestsById), [runDetailsByRunId, runtimeRequestsById]);
 
     useEffect(() => {
         if (!serverUrl) {
@@ -156,9 +137,12 @@ const HarnessAgentsSection = () => {
 
     const activeThreads = useMemo(() => {
         return Object.values(threadsById).
-            filter((t) => Boolean(t?.id) && t.archived_at === 0 && Boolean(t.root_post_id)).
-            sort((a, b) => (b.update_at || b.create_at) - (a.update_at || a.create_at));
-    }, [threadsById]);
+            filter((t) => Boolean(t?.id) && !t.delete_at && t.archived_at === 0 && Boolean(t.root_post_id)).
+            sort((a, b) => {
+                const priority = Number(needsAttention(activity.get(b.id))) - Number(needsAttention(activity.get(a.id)));
+                return priority || (b.update_at || b.create_at) - (a.update_at || a.create_at);
+            });
+    }, [threadsById, activity]);
 
     const visibleThreads = useMemo(
         () => activeThreads.slice(0, MAX_VISIBLE_THREADS),
@@ -190,6 +174,8 @@ const HarnessAgentsSection = () => {
         >
             <View style={styles.headerRow}>
                 <Pressable
+                    accessibilityRole='button'
+                    accessibilityState={{expanded: !collapsed}}
                     onPress={toggleCollapse}
                     style={({pressed}) => [styles.headerToggle, pressed && {opacity: 0.72}]}
                     testID='channel_list.harness_agents.header'
@@ -205,6 +191,7 @@ const HarnessAgentsSection = () => {
                 </Pressable>
                 <View style={styles.headerActions}>
                     <Pressable
+                        accessibilityRole='button'
                         onPress={handleOpenAll}
                         style={({pressed}) => [styles.headerActionButton, pressed && {opacity: 0.72}]}
                         accessibilityLabel={intl.formatMessage({id: 'agents.home_section.view_all', defaultMessage: 'All agent chats'})}
@@ -217,6 +204,7 @@ const HarnessAgentsSection = () => {
                         />
                     </Pressable>
                     <Pressable
+                        accessibilityRole='button'
                         onPress={handleNewChat}
                         style={({pressed}) => [styles.headerActionButton, pressed && {opacity: 0.72}]}
                         accessibilityLabel={intl.formatMessage({id: 'agents.home_section.new_chat', defaultMessage: 'New agent chat'})}
@@ -235,6 +223,7 @@ const HarnessAgentsSection = () => {
                 <>
                     {visibleThreads.length === 0 ? (
                         <Pressable
+                            accessibilityRole='button'
                             onPress={handleNewChat}
                             style={({pressed}) => [styles.threadRow, pressed && {opacity: 0.72}]}
                             testID='channel_list.harness_agents.empty_new_chat'
@@ -255,10 +244,12 @@ const HarnessAgentsSection = () => {
                         </Pressable>
                     ) : (
                         visibleThreads.map((thread) => {
-                            const status = activeStatusByThreadId[thread.id] || '';
-                            const isNeedsInput = status === 'waiting_approval' || status === 'waiting_input';
-                            const isRunning = ACTIVE_THREAD_STATUSES.has(status) && !isNeedsInput;
-                            const driverLabel = formatDriverLabel(thread.driver_kind);
+                            const status = activity.get(thread.id);
+                            const isNeedsInput = needsAttention(status);
+                            const isRunning = status && !isTerminalRun(status) && !isNeedsInput;
+                            const provider = providers.find((p) => p.id === thread.provider_instance_id);
+                            const driverLabel = provider?.display_name || formatDriverLabel(thread.driver_kind);
+                            const subtitle = status && status !== 'completed' ? intl.formatMessage(activityMessages[status]) : driverLabel;
                             const title = thread.title?.trim() || intl.formatMessage({
                                 id: 'agents.threads_list.untitled',
                                 defaultMessage: 'New agent chat',
@@ -267,6 +258,8 @@ const HarnessAgentsSection = () => {
                             return (
                                 <Pressable
                                     key={thread.id}
+                                    accessibilityLabel={`${title}, ${subtitle}`}
+                                    accessibilityRole='button'
                                     onPress={() => handleOpenThread(thread)}
                                     style={({pressed}) => [styles.threadRow, pressed && {opacity: 0.72}]}
                                     testID={`channel_list.harness_agents.thread.${thread.id}`}
@@ -288,12 +281,12 @@ const HarnessAgentsSection = () => {
                                     >
                                         {title}
                                     </Text>
-                                    {Boolean(driverLabel) && (
+                                    {Boolean(subtitle) && (
                                         <Text
                                             style={styles.driverLabel}
                                             numberOfLines={1}
                                         >
-                                            {driverLabel}
+                                            {subtitle}
                                         </Text>
                                     )}
                                 </Pressable>
@@ -303,6 +296,7 @@ const HarnessAgentsSection = () => {
 
                     {activeThreads.length > MAX_VISIBLE_THREADS && (
                         <Pressable
+                            accessibilityRole='button'
                             onPress={handleOpenAll}
                             style={({pressed}) => [styles.allRow, pressed && {opacity: 0.72}]}
                             testID='channel_list.harness_agents.see_all'

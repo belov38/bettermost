@@ -8,7 +8,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {defineMessage, type IntlShape, useIntl} from 'react-intl';
 import {
     Alert, AppState, type AppStateStatus, DeviceEventEmitter,
-    Platform, type TextInputSelectionChangeEvent,
+    PixelRatio, Platform, type TextInputSelectionChangeEvent,
 } from 'react-native';
 import {useAnimatedKeyboard} from 'react-native-keyboard-controller';
 import Animated, {cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming} from 'react-native-reanimated';
@@ -24,8 +24,8 @@ import {useIsTablet} from '@hooks/device';
 import {useCurrentScreen} from '@store/navigation_store';
 import {handleDraftUpdate} from '@utils/draft';
 import {extractFileInfo} from '@utils/file';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme, getKeyboardAppearanceFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 import type {AvailableScreens} from '@typings/screens/navigation';
 
@@ -72,7 +72,7 @@ const showPasteFilesErrorDialog = (intl: IntlShape) => {
 
 const getPlaceHolder = (rootId: string, isAgentConversation: boolean) => {
     if (isAgentConversation) {
-        return defineMessage({id: 'agents.threads_list.message', defaultMessage: 'Write a message…'});
+        return defineMessage({id: 'agents.threads_list.message', defaultMessage: 'Ask a follow-up…'});
     }
 
     let placeholder;
@@ -93,7 +93,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         maxHeight: 144,
         paddingVertical: 10,
         paddingHorizontal: 0,
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     input: {
         color: theme.centerChannelColor,
@@ -184,9 +184,17 @@ export default function PostInput({
 
     const disableCopyAndPaste = managedConfig.copyAndPasteProtection === 'true';
     const maxHeight = isTablet ? 150 : 88;
+    const emptyAgentInput = isAgentConversation && Platform.OS === 'ios' && !value;
     const pasteInputStyle = useMemo(() => {
+        if (emptyAgentInput) {
+            // iOS can retain the previous native multiline height after a
+            // programmatic clear. Let the next keystroke grow the field again.
+            const {minHeight, lineHeight, paddingVertical} = style.agentInput;
+            const oneLine = Math.ceil((lineHeight || 20) * PixelRatio.getFontScale()) + (2 * paddingVertical);
+            return {...style.agentInput, maxHeight: Math.max(minHeight, oneLine)};
+        }
         return isAgentConversation ? style.agentInput : {...style.input, maxHeight};
-    }, [maxHeight, style, isAgentConversation]);
+    }, [emptyAgentInput, maxHeight, style, isAgentConversation]);
 
     // Pulsing animation for when AI rewrite is processing
     const pulseOpacity = useSharedValue(1);

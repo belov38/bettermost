@@ -1,29 +1,37 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {type ReactNode} from 'react';
+import React, {type ReactNode, useState} from 'react';
 import {defineMessages, useIntl} from 'react-intl';
 import {Platform, Pressable, StyleSheet, Text, View} from 'react-native';
 
+import {modeLabels} from '@agents/access_mode';
 import AgentProviderIcon, {formatDriverLabel} from '@agents/components/agent_provider_icon';
+import useAgentStatusBar from '@agents/hooks/use_agent_status_bar';
 import {goToAgentEnvironment, goToAgentThreadsList} from '@agents/screens/navigation';
+import harnessStore, {useHarnessState} from '@agents/store/harness_store';
 import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
 import RoundedHeaderContext from '@components/rounded_header_context';
+import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {HANDLE_HEIGHT} from '@screens/bottom_sheet';
 import {bottomSheet, dismissBottomSheet} from '@screens/navigation';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 import {AgentConversationContext} from './context';
+import ConversationSettings, {getThreadProvider} from './settings';
 
 import type {AgentThread} from '@agents/types';
 
 const messages = defineMessages({
     back: {id: 'generic.back', defaultMessage: 'Back'},
     options: {id: 'agents.conversation.options', defaultMessage: 'Chat options'},
+    chatSettings: {id: 'agents.new_chat.settings', defaultMessage: 'Chat settings'},
+    chats: {id: 'agents.chat_options.inbox', defaultMessage: 'All agent chats'},
+    resume: {id: 'agents.inbox.resume', defaultMessage: 'Continue draft'},
     newChat: {id: 'agents.threads_list.new_chat', defaultMessage: 'New chat'},
     settings: {id: 'agents.conversation.settings', defaultMessage: 'Agent settings'},
     untitled: {id: 'agents.threads_list.untitled', defaultMessage: 'New agent chat'},
@@ -44,11 +52,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     button: {width: 44, height: 44, alignItems: 'center', justifyContent: 'center'},
     pressed: {opacity: 0.6},
     center: {flex: 1, alignItems: 'center', gap: 2},
-    title: {color: theme.centerChannelColor, ...typography('Body', 200, 'SemiBold')},
+    title: {color: theme.centerChannelColor, ...golosTypography('Body', 200, 'SemiBold')},
     model: {flexDirection: 'row', alignItems: 'center', gap: 5},
-    subtitle: {color: changeOpacity(theme.centerChannelColor, 0.7), flexShrink: 1, ...typography('Body', 75)},
+    subtitle: {color: changeOpacity(theme.centerChannelColor, 0.7), flexShrink: 1, ...golosTypography('Body', 75)},
     action: {flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 52, paddingHorizontal: 8},
-    label: {color: theme.centerChannelColor, ...typography('Body', 100)},
+    actionText: {flex: 1, gap: 2},
+    label: {color: theme.centerChannelColor, ...golosTypography('Body', 100)},
 }));
 
 type Props = {
@@ -83,11 +92,22 @@ function AgentConversationHeader({thread, onBack}: {thread: AgentThread; onBack:
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const intl = useIntl();
-    const subtitle = [formatDriverLabel(thread.driver_kind), thread.model].filter(Boolean).join(' · ');
+    const serverUrl = useServerUrl();
+    const {providers} = useHarnessState(serverUrl);
+    const [showSettings, setShowSettings] = useState(false);
+    useAgentStatusBar(theme.centerChannelBg);
+    const provider = getThreadProvider(thread, providers);
+    const mode = intl.formatMessage(modeLabels[thread.runtime_mode || 'default'] || modeLabels.default);
+    const model = provider?.models?.find((candidate) => candidate.id === thread.model);
+    const subtitle = [provider?.display_name || formatDriverLabel(thread.driver_kind), model?.display_name || thread.model].filter(Boolean).join(' · ');
 
     const showOptions = usePreventDoubleTap(() => {
+        const draft = harnessStore.getChatDraft(serverUrl).value;
+        const hasDraft = Boolean(draft.prompt.trim() || draft.files?.length || draft.title || draft.cwd);
         const actions = [
-            {label: messages.newChat, icon: 'plus', open: () => goToAgentThreadsList({openComposer: true})},
+            {label: messages.chatSettings, icon: 'shield-outline', open: () => setShowSettings(true)},
+            {label: hasDraft ? messages.resume : messages.newChat, icon: 'plus', open: () => goToAgentThreadsList({openComposer: true})},
+            {label: messages.chats, icon: 'message-text-outline', open: () => goToAgentThreadsList()},
             {label: messages.settings, icon: 'cog-outline', open: () => goToAgentEnvironment()},
         ] as const;
         const renderOptions = () => (
@@ -96,6 +116,8 @@ function AgentConversationHeader({thread, onBack}: {thread: AgentThread; onBack:
                     <Pressable
                         key={label.id}
                         accessibilityRole='button'
+                        accessibilityLabel={intl.formatMessage(label)}
+                        accessibilityValue={label === messages.chatSettings ? {text: mode} : undefined}
                         onPress={async () => {
                             await dismissBottomSheet();
                             open();
@@ -107,15 +129,18 @@ function AgentConversationHeader({thread, onBack}: {thread: AgentThread; onBack:
                             color={theme.centerChannelColor}
                             size={22}
                         />
-                        <FormattedText
-                            {...label}
-                            style={styles.label}
-                        />
+                        <View style={styles.actionText}>
+                            <FormattedText
+                                {...label}
+                                style={styles.label}
+                            />
+                            {label === messages.chatSettings && <Text style={styles.subtitle}>{mode}</Text>}
+                        </View>
                     </Pressable>
                 ))}
             </View>
         );
-        bottomSheet(renderOptions, [1, HANDLE_HEIGHT + (52 * actions.length) + 32]);
+        bottomSheet(renderOptions, [1, HANDLE_HEIGHT + (52 * actions.length) + 40]);
     });
 
     return (
@@ -157,6 +182,7 @@ function AgentConversationHeader({thread, onBack}: {thread: AgentThread; onBack:
             <Pressable
                 accessibilityRole='button'
                 accessibilityLabel={intl.formatMessage(messages.options)}
+                accessibilityValue={{text: mode}}
                 onPress={showOptions}
                 style={({pressed}) => [styles.button, pressed && styles.pressed]}
                 testID='agent_conversation.options'
@@ -167,6 +193,13 @@ function AgentConversationHeader({thread, onBack}: {thread: AgentThread; onBack:
                     size={24}
                 />
             </Pressable>
+            {showSettings && (
+                <ConversationSettings
+                    key={thread.id}
+                    thread={thread}
+                    onCancel={() => setShowSettings(false)}
+                />
+            )}
         </View>
     );
 }

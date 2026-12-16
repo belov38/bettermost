@@ -20,8 +20,8 @@ import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {navigateBack} from '@screens/navigation';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 import type AiBotModel from '@agents/types/database/models/ai_bot';
 import type AiThreadModel from '@agents/types/database/models/ai_thread';
@@ -30,6 +30,7 @@ type Props = {
     threads: AiThreadModel[];
     bots: AiBotModel[];
     isHarnessEnabled?: boolean;
+    defaultRuntimeMode?: string;
 };
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
@@ -62,7 +63,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     headerTitle: {
         color: theme.sidebarText,
-        ...typography('Heading', 300),
+        ...golosTypography('Heading', 300),
     },
     headerRight: {
         width: 100,
@@ -98,17 +99,17 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         color: theme.centerChannelColor,
         marginBottom: 8,
         textAlign: 'center',
-        ...typography('Body', 400, 'SemiBold'),
+        ...golosTypography('Body', 400, 'SemiBold'),
     },
     emptyDescription: {
         color: changeOpacity(theme.centerChannelColor, 0.64),
         textAlign: 'center',
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     errorText: {
         color: theme.errorTextColor,
         textAlign: 'center',
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     listContent: {
         paddingVertical: 0,
@@ -119,9 +120,10 @@ const AgentThreadsList = ({
     threads,
     bots,
     isHarnessEnabled = false,
+    defaultRuntimeMode,
 }: Props) => {
     if (isHarnessEnabled) {
-        return <HarnessThreadsListView/>;
+        return <HarnessThreadsListView defaultRuntimeMode={defaultRuntimeMode}/>;
     }
 
     return (

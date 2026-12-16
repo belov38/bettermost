@@ -5,6 +5,8 @@ import {LinearGradient} from 'expo-linear-gradient';
 import React, {useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode} from 'react';
 import {type LayoutChangeEvent, Platform, ScrollView, type StyleProp, TouchableOpacity, View, type ViewStyle} from 'react-native';
 
+import AgentResultTable from '@agents/components/agent_post/agent_result_table';
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
 import CompassIcon from '@components/compass_icon';
 import {CELL_MAX_WIDTH, CELL_MIN_WIDTH} from '@components/markdown/markdown_table_cell';
 import {Screens} from '@constants';
@@ -97,7 +99,15 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
     };
 });
 
-function MarkdownTable({children, numColumns}: MarkdownTableProps) {
+function MarkdownTable(props: MarkdownTableProps) {
+    const conversation = useAgentConversation();
+    if (conversation) {
+        return <AgentResultTable {...props}/>;
+    }
+    return <ChannelTable {...props}/>;
+}
+
+function ChannelTable({children, numColumns}: MarkdownTableProps) {
     const theme = useTheme();
     const isTablet = useIsTablet();
     const dimensions = useWindowDimensions();

@@ -16,8 +16,8 @@ import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 import type {AgentSecretRequest, AgentSecretRequestState} from '@agents/types';
 
@@ -62,7 +62,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     title: {
         flex: 1,
         color: theme.centerChannelColor,
-        ...typography('Body', 100, 'SemiBold'),
+        ...golosTypography('Body', 100, 'SemiBold'),
     },
     badge: {
         paddingHorizontal: 8,
@@ -75,19 +75,19 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     badgeText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 50, 'SemiBold'),
+        ...golosTypography('Body', 50, 'SemiBold'),
     },
     description: {
         color: changeOpacity(theme.centerChannelColor, 0.78),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     fieldLabel: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     hint: {
         color: changeOpacity(theme.centerChannelColor, 0.6),
-        ...typography('Body', 50),
+        ...golosTypography('Body', 50),
     },
     inputRow: {
         flexDirection: 'row',
@@ -104,7 +104,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         paddingHorizontal: 10,
         paddingVertical: 8,
         minHeight: TOUCH_TARGET_SIZE - 6,
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     eyeButton: {
         padding: 8,
@@ -128,7 +128,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     primaryButtonText: {
         color: theme.buttonColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     secondaryButton: {
         flexDirection: 'row',
@@ -143,14 +143,14 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     secondaryButtonText: {
         color: changeOpacity(theme.centerChannelColor, 0.8),
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     buttonDisabled: {
         opacity: 0.5,
     },
     errorText: {
         color: theme.errorTextColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
 }));
 
@@ -321,7 +321,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
                                     setErrorText(null);
                                 }
                             }}
+                            accessibilityLabel={request.field_label || titleText}
                             secureTextEntry={!revealed}
+                            autoComplete='off'
                             autoCapitalize='none'
                             autoCorrect={false}
                             editable={!submitting}
@@ -335,7 +337,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
                         <Pressable
                             onPress={() => setRevealed((v) => !v)}
                             accessibilityRole='button'
-                            accessibilityLabel={revealed ? 'Hide secret' : 'Show secret'}
+                            accessibilityLabel={revealed ? intl.formatMessage({id: 'agents.secret_request.hide', defaultMessage: 'Hide key'}) : intl.formatMessage({id: 'agents.secret_request.show', defaultMessage: 'Show key'})}
                             style={styles.eyeButton}
                             testID={`agents.secret_request.reveal.${request.id}`}
                         >

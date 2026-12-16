@@ -243,7 +243,7 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
             harnessStore.upsertRuntimeRequest(SERVER_URL, {...approvalRequest, status: 'approved', resolved_at: 4000});
             harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
         });
-        expect(getByText('approved')).toBeVisible();
+        expect(getByText('Approved')).toBeVisible();
         expect(queryByTestId('agents.harness.request.req-approve-1.approve')).toBeNull();
         expect(queryByTestId('agents.harness.post_status.post1')).toBeNull();
 
@@ -258,7 +258,7 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
         expect(queryByTestId('agents.controls_bar.stop_button')).toBeNull();
     });
 
-    it('renders zero harness chrome and does not fetch run details when EnableAgentHarness is false', () => {
+    it('renders zero harness chrome and does not fetch run details when EnableAgentHarness is false', async () => {
         harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
 
         const {queryByTestId} = renderWithIntlAndTheme(
@@ -272,6 +272,10 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
             />,
         );
 
+        // The legacy conversation still loads asynchronously with the harness off.
+        await act(async () => {
+            await mockGetConversation.mock.results[0].value;
+        });
         expect(queryByTestId('agents.harness.post_header.post1')).toBeNull();
         expect(queryByTestId('agents.harness.steps.post1')).toBeNull();
         expect(queryByTestId('agents.harness.request.req-approve-1')).toBeNull();
@@ -477,6 +481,47 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
                 },
             },
         );
+    });
+
+    it('removes outstanding approval controls when the run has already finished', async () => {
+        harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
+            <AgentPostNew
+                post={makeHarnessPost()}
+                conversationId='th1'
+                currentUserId='userA'
+                location={Screens.THREAD}
+                isDM={true}
+                isHarnessEnabled={true}
+            />,
+        );
+        expect(getByTestId('agents.harness.request.req-approve-1.approve')).toBeVisible();
+        await act(async () => {
+            harnessStore.setRunDetail(SERVER_URL, {
+                ...sampleRunDetail,
+                run: {...sampleRunDetail.run, status: 'interrupted', completed_at: 5000},
+                requests: [],
+            });
+        });
+        expect(queryByTestId('agents.harness.request.req-approve-1')).toBeNull();
+        expect(queryByTestId('agents.controls_bar.stop_button')).toBeNull();
+    });
+
+    it('does not expose cached permission details on a shared response for another person', () => {
+        harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+        const {queryByTestId} = renderWithIntlAndTheme(
+            <AgentPostNew
+                post={makeHarnessPost()}
+                conversationId='th1'
+                currentUserId='userB'
+                location={Screens.CHANNEL}
+                isDM={false}
+                isHarnessEnabled={true}
+            />,
+        );
+        expect(queryByTestId('agents.harness.request.req-approve-1')).toBeNull();
+        expect(queryByTestId('agents.harness.steps.post1')).toBeNull();
+        expect(mockGetConversation).not.toHaveBeenCalled();
     });
 
     it('renders HTML widget cleanly in shared channel main chat for non-owner without conversation 403 error', async () => {

@@ -3,41 +3,40 @@
 
 import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 import React, {useRef} from 'react';
-import {defineMessages, useIntl, type IntlShape, type MessageDescriptor} from 'react-intl';
-import {Pressable, Text, View} from 'react-native';
+import {defineMessages, useIntl, type IntlShape} from 'react-intl';
+import {Alert, Pressable, Text, View} from 'react-native';
 import ReanimatedSwipeable, {type SwipeableMethods} from 'react-native-gesture-handler/ReanimatedSwipeable';
 import {of as of$} from 'rxjs';
 import {distinctUntilChanged, map, switchMap} from 'rxjs/operators';
 
 import AgentProviderIcon, {formatDriverLabel} from '@agents/components/agent_provider_icon';
+import {isTerminalRun} from '@agents/store/harness_store';
+import {activityMessages} from '@agents/thread_activity';
 import CompassIcon from '@components/compass_icon';
 import {PostTypes} from '@constants/post';
 import {useTheme} from '@context/theme';
 import {observePost, queryNewestThreadReplies} from '@queries/servers/post';
 import {isSameYear, isToday, isYesterday} from '@utils/datetime';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {getSupportedDeviceTimezone} from '@utils/timezone';
-import {typography} from '@utils/typography';
 
 import type {AgentRunStatus, AgentThread} from '@agents/types';
 import type {WithDatabaseArgs} from '@typings/database/database';
 
 type Props = {
     thread: AgentThread;
+    providerName?: string;
     status?: AgentRunStatus;
     onOpen: (thread: AgentThread) => void;
     onArchive: (thread: AgentThread) => void;
 };
 
-const statusMessages: Partial<Record<AgentRunStatus, MessageDescriptor>> = defineMessages({
-    queued: {id: 'agents.threads_list.queued', defaultMessage: 'Queued'},
-    provisioning_environment: {id: 'agents.threads_list.preparing', defaultMessage: 'Preparing workspace…'},
-    running: {id: 'agents.threads_list.running', defaultMessage: 'Working…'},
-    waiting_approval: {id: 'agents.harness.request.approval', defaultMessage: 'Approval required'},
-    waiting_input: {id: 'agents.harness.request.user_input', defaultMessage: 'Agent needs your input'},
-});
-
 const messages = defineMessages({
+    confirmArchive: {id: 'agents.inbox.confirm_archive', defaultMessage: 'Stop the task and archive this chat?'},
+    archiveHint: {id: 'agents.inbox.archive_hint', defaultMessage: 'The current task and any queued requests will stop. You can restore the chat later.'},
+    stopArchive: {id: 'agents.inbox.stop_archive', defaultMessage: 'Stop and archive'},
+    cancel: {id: 'mobile.post.cancel', defaultMessage: 'Cancel'},
     archive: {id: 'agents.harness.threads.archive', defaultMessage: 'Archive'},
     restore: {id: 'agents.harness.threads.unarchive', defaultMessage: 'Restore'},
     untitled: {id: 'agents.threads_list.untitled', defaultMessage: 'New agent chat'},
@@ -78,15 +77,15 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     title: {
         flex: 1,
         color: theme.centerChannelColor,
-        ...typography('Body', 200, 'SemiBold'),
+        ...golosTypography('Body', 200, 'SemiBold'),
     },
     time: {
         color: changeOpacity(theme.centerChannelColor, 0.64),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     preview: {
         color: changeOpacity(theme.centerChannelColor, 0.72),
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     status: {
         color: theme.linkColor,
@@ -104,7 +103,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     actionText: {
         color: theme.buttonColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
 }));
 
@@ -137,18 +136,25 @@ const Preview = withDatabase(enhancePreview(({message}: {message: string}) => (
     message ? <Text>{` · ${message}`}</Text> : null
 )));
 
-const HarnessThreadRow = ({thread, status, onOpen, onArchive}: Props) => {
+const HarnessThreadRow = ({thread, providerName, status, onOpen, onArchive}: Props) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const intl = useIntl();
     const archived = thread.archived_at > 0;
     const actionLabel = intl.formatMessage(archived ? messages.restore : messages.archive);
     const timestamp = thread.update_at || thread.create_at;
-    const statusMessage = status && statusMessages[status];
+    const statusMessage = !archived && status && status !== 'completed' && activityMessages[status];
     const swipeable = useRef<SwipeableMethods>(null);
 
     const handleArchive = () => {
         swipeable.current?.close();
+        if (!archived && status && !isTerminalRun(status)) {
+            Alert.alert(intl.formatMessage(messages.confirmArchive), intl.formatMessage(messages.archiveHint), [
+                {text: intl.formatMessage(messages.cancel), style: 'cancel'},
+                {text: intl.formatMessage(messages.stopArchive), style: 'destructive', onPress: () => onArchive(thread)},
+            ]);
+            return;
+        }
         onArchive(thread);
     };
 
@@ -210,7 +216,7 @@ const HarnessThreadRow = ({thread, status, onOpen, onArchive}: Props) => {
                         style={styles.preview}
                         numberOfLines={1}
                     >
-                        {formatDriverLabel(thread.driver_kind)}
+                        {providerName || formatDriverLabel(thread.driver_kind)}
                         {statusMessage ? (
                             <Text style={styles.status}>{` · ${intl.formatMessage(statusMessage)}`}</Text>
                         ) : (

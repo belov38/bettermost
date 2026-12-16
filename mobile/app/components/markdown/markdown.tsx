@@ -9,11 +9,13 @@ import React, {type ReactElement, useCallback, useMemo, useRef} from 'react';
 import {Dimensions, type StyleProp, StyleSheet, Text, type TextStyle, View, type ViewStyle} from 'react-native';
 import performance from 'react-native-performance';
 
+import {useAgentConversation} from '@agents/screens/agent_conversation/context';
 import CompassIcon from '@components/compass_icon';
 import EditedIndicator from '@components/edited_indicator';
 import Emoji from '@components/emoji';
 import FormattedText from '@components/formatted_text';
 import {useServerUrl} from '@context/server';
+import {golosFonts, golosMarkdownStyles} from '@utils/golos_typography';
 import {logError} from '@utils/log';
 import {computeTextStyle, getMarkdownBlockStyles, getMarkdownTextStyles} from '@utils/markdown';
 import PostListPerformance from '@utils/performance/post_list_performance';
@@ -92,6 +94,8 @@ export type MarkdownProps = {
     isUnsafeLinksPost?: boolean;
 }
 
+const getAgentTextStyles = makeStyleSheetFromTheme((theme) => golosMarkdownStyles(getMarkdownTextStyles(theme)));
+
 const getStyleSheet = makeStyleSheetFromTheme((theme) => {
     return {
         block: {
@@ -163,7 +167,7 @@ const renderHashtagWithStyles = (
 
 const Markdown = ({
     allowInlineActions,
-    baseTextStyle,
+    baseTextStyle: inheritedTextStyle,
     channelId,
     channelMentions,
     customUrlSchemes,
@@ -202,7 +206,9 @@ const Markdown = ({
 }: MarkdownProps) => {
     const style = getStyleSheet(theme);
     const blockStyles = useMemo<MarkdownBlockStyles>(() => getMarkdownBlockStyles(theme), [theme]);
-    const textStyles = useMemo<MarkdownTextStyles>(() => getMarkdownTextStyles(theme), [theme]);
+    const agentChat = Boolean(useAgentConversation());
+    const baseTextStyle = useMemo<StyleProp<TextStyle>>(() => (agentChat ? [inheritedTextStyle, golosFonts.regular] : inheritedTextStyle), [agentChat, inheritedTextStyle]);
+    const textStyles: MarkdownTextStyles = agentChat ? getAgentTextStyles(theme) : getMarkdownTextStyles(theme);
     const managedConfig = useManagedConfig<ManagedConfig>();
     const serverUrl = useServerUrl();
 
