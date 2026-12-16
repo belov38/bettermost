@@ -135,3 +135,18 @@ func TestPreferenceSkinOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestPreferenceImportedTheme(t *testing.T) {
+	for _, raw := range []string{`"#ffffff"`, `"[]"`, `null`, `{}`, `"` + strings.Repeat("x", 4097) + `"`} {
+		value := `{"type":"TelegramLight","centerChannelBg":"#abc","skin":` + raw + `}`
+		for _, name := range []string{"", NewId()} {
+			p := Preference{UserId: NewId(), Name: name, Category: PreferenceCategoryTheme, Value: NormalizeImportedTheme(value)}
+			p.PreUpdate()
+			require.Nil(t, p.IsValid())
+			require.JSONEq(t, `{"type":"TelegramLight","centerChannelBg":"#abc"}`, p.Value)
+		}
+	}
+	for _, value := range []string{`{"type":"Denim"}`, `{"skin":"{\"future\":true}"}`, `not json`} {
+		require.Equal(t, value, NormalizeImportedTheme(value))
+	}
+}

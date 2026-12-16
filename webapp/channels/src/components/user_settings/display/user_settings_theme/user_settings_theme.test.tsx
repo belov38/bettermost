@@ -26,7 +26,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         setRequireConfirm: jest.fn(),
         actions: {
             saveTheme: jest.fn().mockResolvedValue({data: true}),
-            deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: true}),
+            deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: []}),
             openModal: jest.fn(),
         },
         allowCustomThemes: true,
@@ -97,6 +97,26 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         expect(screen.getByRole('checkbox')).toBeDisabled();
         finish();
         await waitFor(() => expect(onyx).toBeEnabled());
+    });
+
+    it('names teams with newer overrides and clears the apply-to-all checkbox', async () => {
+        const actions = {
+            ...requiredProps.actions,
+            deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: ['Design', 'Support']}),
+        };
+        const updateSection = jest.fn();
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                selected={true}
+                actions={actions}
+                updateSection={updateSection}
+            />,
+        );
+        await userEvent.click(screen.getByText('Save'));
+        expect(await screen.findByText(/Design, Support/)).toBeVisible();
+        expect(screen.getByRole('checkbox')).not.toBeChecked();
+        expect(updateSection).not.toHaveBeenCalled();
     });
 
     it('should saveTheme', async () => {
@@ -178,7 +198,7 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
             selected: true,
             actions: {
                 saveTheme: jest.fn().mockResolvedValue({data: true}),
-                deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: true}),
+                deleteTeamSpecificThemes: jest.fn().mockResolvedValue({data: []}),
                 openModal: jest.fn(),
             },
         };

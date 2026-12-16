@@ -40,7 +40,7 @@ type Props = {
     applyToAllTeams: boolean;
     actions: {
         saveTheme: (teamId: string, theme: Theme) => Promise<ActionResult>;
-        deleteTeamSpecificThemes: (snapshot: PreferenceType[]) => Promise<ActionResult>;
+        deleteTeamSpecificThemes: (snapshot: PreferenceType[]) => Promise<ActionResult<string[]>>;
         openModal: <P>(modalData: ModalData<P>) => void;
     };
 };
@@ -51,6 +51,7 @@ type State = {
     showAllTeamsCheckbox: boolean;
     applyToAllTeams: boolean;
     saveFailed: boolean;
+    retainedTeams: string[];
     theme: Theme;
 };
 
@@ -97,6 +98,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
             showAllTeamsCheckbox: props.showAllTeamsCheckbox,
             applyToAllTeams: props.applyToAllTeams,
             saveFailed: false,
+            retainedTeams: [],
             isSaving: false,
         };
     }
@@ -110,15 +112,24 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
         const teamId = this.state.applyToAllTeams ? '' : currentTeamId;
 
         const {theme, applyToAllTeams} = this.state;
-        this.setState({isSaving: true, saveFailed: false});
+        this.setState({isSaving: true, saveFailed: false, retainedTeams: []});
 
-        let result = await this.props.actions.saveTheme(teamId, theme);
-        if (result.data && applyToAllTeams) {
-            result = await this.props.actions.deleteTeamSpecificThemes(themePreferences);
-        }
-        if (!result.data) {
+        const saved = await this.props.actions.saveTheme(teamId, theme);
+        if (!saved.data) {
             this.setState({isSaving: false, saveFailed: true});
             return;
+        }
+        if (applyToAllTeams) {
+            const {data: retainedTeams} = await this.props.actions.deleteTeamSpecificThemes(themePreferences);
+            if (!retainedTeams) {
+                this.setState({isSaving: false, saveFailed: true});
+                return;
+            }
+            if (retainedTeams.length) {
+                this.resetFields();
+                this.setState({retainedTeams, applyToAllTeams: false});
+                return;
+            }
         }
 
         this.props.setRequireConfirm?.(false);
@@ -150,7 +161,13 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
     handleUpdateSection = (section: string): void => this.props.updateSection(section);
 
     render() {
-        const serverError = this.state.saveFailed && (
+        const serverError = this.state.retainedTeams.length > 0 ? (
+            <FormattedMessage
+                id='user.settings.display.theme.retainedTeams'
+                defaultMessage='Default theme saved. These teams kept their recently changed themes: {teams}.'
+                values={{teams: this.state.retainedTeams.join(', ')}}
+            />
+        ) : this.state.saveFailed && (
             <FormattedMessage
                 id='user.settings.display.theme.saveError'
                 defaultMessage='Could not apply the theme. Please try again.'

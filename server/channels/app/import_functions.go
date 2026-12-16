@@ -998,7 +998,7 @@ func (a *App) importUser(rctx request.CTX, data *imports.UserImportData, dryRun 
 			UserId:   savedUser.Id,
 			Category: model.PreferenceCategoryTheme,
 			Name:     "",
-			Value:    *data.Theme,
+			Value:    model.NormalizeImportedTheme(*data.Theme),
 		})
 	}
 
@@ -1514,7 +1514,7 @@ func (a *App) importUserTeams(rctx request.CTX, user *model.User, sourceUsername
 				UserId:   user.Id,
 				Category: model.PreferenceCategoryTheme,
 				Name:     team.Id,
-				Value:    *tdata.Theme,
+				Value:    model.NormalizeImportedTheme(*tdata.Theme),
 			})
 		}
 

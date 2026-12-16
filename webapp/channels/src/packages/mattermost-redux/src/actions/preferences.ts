@@ -7,6 +7,7 @@ import {PreferenceTypes} from 'mattermost-redux/action_types';
 import {Client4} from 'mattermost-redux/client';
 import {getMyPreferences as getMyPreferencesSelector, getThemePreferences} from 'mattermost-redux/selectors/entities/preferences';
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
+import {getTeam} from 'mattermost-redux/selectors/entities/teams';
 import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 import type {ActionFuncAsync, ThunkActionFunc} from 'mattermost-redux/types/actions';
 import {getPreferenceKey} from 'mattermost-redux/utils/preference_utils';
@@ -118,7 +119,7 @@ export function saveTheme(teamId: string, theme: Theme): ActionFuncAsync {
     };
 }
 
-export function deleteTeamSpecificThemes(snapshot: PreferenceType[]): ActionFuncAsync {
+export function deleteTeamSpecificThemes(snapshot: PreferenceType[]): ActionFuncAsync<string[]> {
     return async (dispatch, getState) => {
         const state = getState();
 
@@ -127,7 +128,10 @@ export function deleteTeamSpecificThemes(snapshot: PreferenceType[]): ActionFunc
 
         // A concurrent session may have added or edited a team theme during the global save.
         const submitted = new Map(snapshot.map((pref) => [pref.name, pref.value]));
-        const toDelete = themePreferences.filter((pref) => pref.name !== '' && pref.user_id === currentUserId && submitted.get(pref.name) === pref.value);
+        const overrides = themePreferences.filter((pref) => pref.name !== '' && pref.user_id === currentUserId);
+        const toDelete = overrides.filter((pref) => submitted.get(pref.name) === pref.value);
+        const retained = overrides.filter((pref) => submitted.get(pref.name) !== pref.value).
+            map((pref) => getTeam(state, pref.name)?.display_name || pref.name);
         if (toDelete.length > 0) {
             try {
                 await Client4.deletePreferences(currentUserId, toDelete);
@@ -137,6 +141,6 @@ export function deleteTeamSpecificThemes(snapshot: PreferenceType[]): ActionFunc
             dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: toDelete});
         }
 
-        return {data: true};
+        return {data: retained};
     };
 }

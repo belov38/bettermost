@@ -299,7 +299,9 @@ describe('Actions.Preferences', () => {
         nock(Client4.getUsersRoute()).
             post(`/${user.id}/preferences/delete`, [existingPreferences[1]]).
             reply(200, OK_RESPONSE);
-        await store.dispatch(Actions.deleteTeamSpecificThemes(snapshot));
+        const result = await store.dispatch(Actions.deleteTeamSpecificThemes(snapshot));
+        expect(result.data).toEqual(expect.arrayContaining([existingPreferences[2].name, added.name]));
+        expect(result.data).toHaveLength(2);
 
         const state = store.getState();
         const {myPreferences} = state.entities.preferences;

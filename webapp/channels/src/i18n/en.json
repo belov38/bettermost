@@ -39047,6 +39047,9 @@
     "defaultMessage": "Preview JSON",
     "description": "Skin editor in Settings > Display > Theme."
   },
+  "user.settings.display.theme.retainedTeams": {
+    "defaultMessage": "Default theme saved. These teams kept their recently changed themes: {teams}."
+  },
   "user.settings.display.theme.saveError": {
     "defaultMessage": "Could not apply the theme. Please try again."
   },
