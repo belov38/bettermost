@@ -1109,6 +1109,16 @@ func (c *Client4) CreateMobileQRLoginToken(ctx context.Context) (*MobileQRLoginT
 	return DecodeJSONFromResponse[*MobileQRLoginToken](r)
 }
 
+// RevokeMobileQRLoginToken cancels an unused code from the workstation session that issued it.
+func (c *Client4) RevokeMobileQRLoginToken(ctx context.Context, token string) (*Response, error) {
+	r, err := c.doAPIPostJSON(ctx, c.userRoute(Me).Join("mobile_login_token", "revoke"), map[string]string{"token": token})
+	if err != nil {
+		return BuildResponse(r), err
+	}
+	defer closeBody(r)
+	return BuildResponse(r), nil
+}
+
 // LoginWithMobileQRToken redeems a code created by CreateMobileQRLoginToken and stores the new session token on the client.
 func (c *Client4) LoginWithMobileQRToken(ctx context.Context, token, deviceId, voipDeviceId string) (*MobileQRLoginResponse, *Response, error) {
 	m := make(map[string]string)

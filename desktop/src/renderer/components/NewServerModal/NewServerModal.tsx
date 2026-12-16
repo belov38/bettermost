@@ -6,6 +6,7 @@ import type {IntlShape} from 'react-intl';
 import {FormattedMessage, injectIntl} from 'react-intl';
 
 import {URLValidationStatus} from 'common/utils/constants';
+import {isMobileQRLoginLink} from 'common/utils/mobileQRLogin';
 import Input, {SIZE, STATUS} from 'renderer/components/Input';
 import {Modal} from 'renderer/components/Modal';
 import Toggle from 'renderer/components/Toggle';
@@ -75,8 +76,7 @@ class NewServerModal extends React.PureComponent<Props, State> {
 
     componentDidUpdate(prevProps: Readonly<Props>): void {
         if (this.props.prefillURL && this.props.prefillURL !== prevProps.prefillURL) {
-            this.setState({serverUrl: this.props.prefillURL});
-            this.validateServerURL(this.props.prefillURL);
+            this.updateServerUrl(this.props.prefillURL);
         }
     }
 
@@ -108,7 +108,17 @@ class NewServerModal extends React.PureComponent<Props, State> {
     };
 
     handleServerUrlChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const serverUrl = e.target.value;
+        this.updateServerUrl(e.target.value);
+    };
+
+    updateServerUrl = (serverUrl: string) => {
+        if (isMobileQRLoginLink(serverUrl)) {
+            clearTimeout(this.validationTimeout as unknown as number);
+            this.validationTimeout = undefined;
+            this.setState({serverUrl: '', validationStarted: false, validationResult: {status: URLValidationStatus.MobileQRLogin}});
+            return;
+        }
+
         this.setState({serverUrl, validationResult: undefined});
         this.validateServerURL(serverUrl);
     };
@@ -151,7 +161,8 @@ class NewServerModal extends React.PureComponent<Props, State> {
     };
 
     isServerURLErrored = () => {
-        return this.state.validationResult?.status === URLValidationStatus.Invalid ||
+        return this.state.validationResult?.status === URLValidationStatus.MobileQRLogin ||
+            this.state.validationResult?.status === URLValidationStatus.Invalid ||
             this.state.validationResult?.status === URLValidationStatus.Missing;
     };
 
@@ -171,6 +182,14 @@ class NewServerModal extends React.PureComponent<Props, State> {
         }
 
         switch (this.state.validationResult?.status) {
+        case URLValidationStatus.MobileQRLogin:
+            return {
+                type: STATUS.ERROR,
+                value: this.props.intl.formatMessage({
+                    id: 'renderer.components.configureServer.url.mobileLogin',
+                    defaultMessage: 'This link signs you in on your phone. Keep it private and paste the server address instead.',
+                }),
+            };
         case URLValidationStatus.Missing:
             return {
                 type: STATUS.ERROR,
@@ -246,7 +265,7 @@ class NewServerModal extends React.PureComponent<Props, State> {
                 type: STATUS.WARNING,
                 value: this.props.intl.formatMessage({
                     id: 'renderer.components.configureServer.error.preAuthRequired',
-                    defaultMessage: 'This server requires an authentication secret. You will be prompted to enter it when you connect to the server.',
+                    defaultMessage: 'The server will ask for an access password when you connect.',
                 }),
             };
         case URLValidationStatus.ClientCertRequired:

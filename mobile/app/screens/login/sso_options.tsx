@@ -8,6 +8,7 @@ import {StyleSheet, View} from 'react-native';
 
 import Button from '@components/button';
 import {Sso} from '@constants';
+import {golosFonts} from '@utils/golos_typography';
 
 import type {CompassIconName} from '@components/compass_icon';
 
@@ -21,12 +22,11 @@ type Props = {
     goToSso: (ssoType: string) => void;
     intuneAuthService?: string;
     isIntuneEnabled?: boolean;
-    ssoOnly: boolean;
     ssoOptions: SsoWithOptions;
     theme: Theme;
 }
 
-const SsoOptions = ({goToSso, intuneAuthService, isIntuneEnabled, ssoOnly, ssoOptions, theme}: Props) => {
+const SsoOptions = ({goToSso, intuneAuthService, isIntuneEnabled, ssoOptions, theme}: Props) => {
     const {formatMessage} = useIntl();
 
     const getSsoButtonOptions = ((ssoType: string): SsoInfo => {
@@ -64,60 +64,47 @@ const SsoOptions = ({goToSso, intuneAuthService, isIntuneEnabled, ssoOnly, ssoOp
     });
 
     const enabledSSOs = Object.keys(ssoOptions).filter((ssoType: string) => ssoOptions[ssoType].enabled);
-    const styleViewContainer = enabledSSOs.length === 2 && !ssoOnly ? styles.containerAsRow : undefined;
-    const styleButtonWrapper = enabledSSOs.length === 2 && !ssoOnly ? styles.buttonWrapper : undefined;
-
-    const componentArray = [];
-    for (const ssoType of enabledSSOs) {
-        const {compassIcon, text, imageSrc} = getSsoButtonOptions(ssoType);
-        const handlePress = () => {
-            goToSso(ssoType);
-        };
-
-        componentArray.push(
-            <View
-                style={styleButtonWrapper}
-                key={ssoType}
-            >
-                <Button
-                    key={ssoType}
-                    onPress={handlePress}
-                    size='lg'
-                    theme={theme}
-                    iconName={compassIcon}
-                    emphasis='secondary'
-                    iconComponent={imageSrc ? (
-                        <Image
-                            key={'image' + ssoType}
-                            source={imageSrc}
-                            style={styles.logoStyle}
-                            cachePolicy='memory'
-                        />
-                    ) : undefined}
-                    text={text}
-                />
-            </View>,
-        );
-    }
 
     return (
-        <View style={[styleViewContainer, styles.container]}>
-            {componentArray}
+        <View style={styles.container}>
+            {enabledSSOs.map((ssoType) => {
+                const {compassIcon, text, imageSrc} = getSsoButtonOptions(ssoType);
+                return (
+                    <Button
+                        key={ssoType}
+                        accessibilityLabel={text}
+                        onPress={() => goToSso(ssoType)}
+                        textStyle={styles.label}
+                        labelNumberOfLines={0}
+                        size='lg'
+                        theme={theme}
+                        iconName={compassIcon}
+                        emphasis='secondary'
+                        iconComponent={imageSrc ? (
+                            <Image
+                                source={imageSrc}
+                                style={styles.logoStyle}
+                                cachePolicy='memory'
+                            />
+                        ) : undefined}
+                        text={text}
+                        testID={`login_options.sso.${ssoType}`}
+                    />
+                );
+            })}
         </View>
     );
 };
 
 const styles = StyleSheet.create({
     container: {
-        marginVertical: 24,
-        gap: 8,
+        marginVertical: 20,
+        gap: 12,
     },
-    containerAsRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-    },
-    buttonWrapper: {
-        flex: 1,
+    label: {
+        ...golosFonts.semiBold,
+        flexShrink: 1,
+        textAlign: 'center',
     },
     logoStyle: {
         height: 18,

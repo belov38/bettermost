@@ -5,6 +5,7 @@ import React from 'react';
 import {View} from 'react-native';
 
 import FormattedText from '@components/formatted_text';
+import {golosFonts} from '@utils/golos_typography';
 import {makeStyleSheetFromTheme, changeOpacity} from '@utils/theme';
 
 type LoginOptionsSeparatorProps = {
@@ -27,7 +28,7 @@ const getStyleFromTheme = makeStyleSheetFromTheme((theme: Theme) => ({
         marginLeft: 6,
         textAlign: 'center',
         color: changeOpacity(theme.centerChannelColor, 0.64),
-        fontFamily: 'OpenSans',
+        ...golosFonts.regular,
         fontSize: 12,
         top: -2,
     },

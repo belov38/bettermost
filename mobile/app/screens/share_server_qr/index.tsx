@@ -45,7 +45,7 @@ const messages = defineMessages({
     },
     subtitle: {
         id: 'share_server_qr.subtitle',
-        defaultMessage: 'Have a colleague scan this QR code to connect directly to this server.',
+        defaultMessage: 'This code only shares the server address. Each person signs in with their own account.',
     },
     modeLanding: {
         id: 'share_server_qr.mode.landing',

@@ -49,7 +49,7 @@ describe('UserAccountMenu mobile QR login item', () => {
         renderWithContext(<UserAccountMenu/>, makeState('true', 'https://chat.example.com'));
         await openMenu();
 
-        expect(screen.getByRole('menuitem', {name: 'Sign in on mobile'})).toBeInTheDocument();
+        expect(screen.getByRole('menuitem', {name: 'Sign in on your phone'})).toBeInTheDocument();
     });
 
     test.each([
@@ -63,14 +63,14 @@ describe('UserAccountMenu mobile QR login item', () => {
         await openMenu();
 
         expect(screen.getByRole('menuitem', {name: /Profile/})).toBeInTheDocument();
-        expect(screen.queryByRole('menuitem', {name: 'Sign in on mobile'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', {name: 'Sign in on your phone'})).not.toBeInTheDocument();
     });
 
     test('opens the mobile QR login modal when clicked', async () => {
         renderWithContext(<UserAccountMenu/>, makeState('true', 'https://chat.example.com'));
         await openMenu();
 
-        await userEvent.click(screen.getByRole('menuitem', {name: 'Sign in on mobile'}));
+        await userEvent.click(screen.getByRole('menuitem', {name: 'Sign in on your phone'}));
 
         await waitFor(() => {
             expect(openModal).toHaveBeenCalledWith(expect.objectContaining({modalId: ModalIdentifiers.MOBILE_QR_LOGIN}));

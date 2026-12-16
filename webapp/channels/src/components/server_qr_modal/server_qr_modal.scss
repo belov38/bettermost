@@ -24,37 +24,6 @@
         color: rgba(var(--center-channel-color-rgb), 0.72);
     }
 
-    &__tabs {
-        display: inline-flex;
-        padding: 3px;
-        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
-        border-radius: var(--radius-m);
-        background: rgba(var(--center-channel-color-rgb), 0.04);
-        gap: 4px;
-    }
-
-    &__tab {
-        padding: 6px 14px;
-        border: 0;
-        border-radius: var(--radius-s);
-        background: transparent;
-        color: rgba(var(--center-channel-color-rgb), 0.72);
-        cursor: pointer;
-        font-size: 13px;
-        font-weight: 600;
-        line-height: 18px;
-
-        &:hover {
-            color: var(--center-channel-color);
-        }
-
-        &--active {
-            background: var(--center-channel-bg);
-            box-shadow: var(--elevation-1);
-            color: var(--center-channel-color);
-        }
-    }
-
     &__modeGroup {
         display: flex;
         width: 100%;

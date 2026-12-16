@@ -7,9 +7,11 @@
     display: flex;
     flex-direction: column;
     margin: auto;
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
 
     .signup-body-action {
         display: flex;
+        min-width: 0;
         flex-direction: column;
         align-items: flex-end;
 
@@ -37,12 +39,13 @@
 
             .signup-body-no-login-title {
                 color: var(--title-color-indigo-500);
-                font-family: Metropolis;
-                font-size: 40px;
+                font-family: inherit;
+                font-size: 34px;
                 font-weight: 600;
                 letter-spacing: -0.02em;
-                line-height: 48px;
+                line-height: 1.2;
                 text-align: center;
+                text-wrap: balance;
             }
 
             .signup-body-no-login-subtitle {
@@ -71,11 +74,12 @@
             .signup-body-message-title {
                 padding-right: 60px;
                 color: var(--title-color-indigo-500);
-                font-family: Metropolis;
-                font-size: 80px;
+                font-family: inherit;
+                font-size: 48px;
                 font-weight: 600;
-                letter-spacing: -0.01em;
-                line-height: 88px;
+                letter-spacing: -0.025em;
+                line-height: 1.15;
+                text-wrap: balance;
             }
 
             .signup-body-message-svg {
@@ -144,7 +148,7 @@
                 .signup-body-card-title {
                     margin: 0;
                     color: var(--center-channel-color);
-                    font-family: 'Metropolis';
+                    font-family: inherit;
                     font-size: 22px;
                     font-style: normal;
                     font-weight: 600;
@@ -294,8 +298,7 @@
 
                 .signup-body-message-title {
                     padding-right: 0;
-                    font-size: 64px;
-                    line-height: 76px;
+                    font-size: 40px;
                 }
 
                 .signup-body-message-subtitle {
@@ -365,10 +368,12 @@
 
 @media screen and (max-width: 699px) {
     .signup-body {
+        width: 100%;
+        min-width: 0;
         margin: auto 0;
 
         .signup-body-content {
-            min-width: 375px;
+            min-width: 0;
 
             .signup-body-card,
             .signup-body-no-login {
@@ -378,12 +383,18 @@
             .signup-body-message {
                 width: auto;
                 align-self: flex-start;
-                padding: 24px;
+                padding: 12px 24px;
+
+                .signup-body-message-subtitle {
+                    font-size: 16px;
+                    line-height: 1.45;
+                }
 
                 .signup-body-message-title {
                     padding-right: 0;
-                    font-size: 45px;
-                    line-height: 56px;
+                    margin-top: 6px;
+                    font-size: clamp(25px, 7.5vw, 32px);
+                    overflow-wrap: anywhere;
                 }
             }
         }

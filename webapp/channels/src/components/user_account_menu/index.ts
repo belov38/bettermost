@@ -33,6 +33,7 @@ function makeMapStateToProps() {
         const userLastName = currentUser?.last_name;
         const customStatus = getCustomStatus(state, userId);
         const config = getConfig(state);
+        const serverAddress = buildServerOnboardingUrls(config.SiteURL ?? '')?.normalizedSiteUrl;
 
         return {
             userId,
@@ -46,8 +47,8 @@ function makeMapStateToProps() {
             isCustomStatusExpired: isCustomStatusExpired(state, customStatus),
             isCustomStatusEnabled: isCustomStatusEnabled(state),
             timezone: getCurrentTimezone(state),
-            isMobileQRLoginEnabled: config.EnableMobileQRLogin === 'true' && Boolean(config.SiteURL?.trim()),
-            isServerQREnabled: Boolean(buildServerOnboardingUrls(config.SiteURL ?? '')),
+            isMobileQRLoginEnabled: config.EnableMobileQRLogin === 'true' && Boolean(serverAddress),
+            serverAddress,
         };
     };
 }

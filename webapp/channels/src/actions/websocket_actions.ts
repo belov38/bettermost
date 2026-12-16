@@ -2362,6 +2362,7 @@ function handleMobileQRLoginRedeemed(msg: WebSocketMessages.MobileQRLoginRedeeme
     }
 
     dispatch(mobileQRLoginRedeemed({
+        codeId: msg.data.code_id,
         sourceSessionId: msg.data.source_session_id,
         sessionId: msg.data.session_id,
         platform: msg.data.platform,

@@ -10,8 +10,8 @@ import Button from '@components/button';
 import CompassIcon from '@components/compass_icon';
 import FloatingTextInput, {type FloatingTextInputRef} from '@components/floating_input/floating_text_input_label';
 import FormattedText from '@components/formatted_text';
+import {golosFonts, golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 type Props = {
     autoFocus?: boolean;
@@ -25,6 +25,7 @@ type Props = {
     handlePreauthSecretTextChanged: (text: string) => void;
     handleUrlTextChanged: (text: string) => void;
     onScanQr?: () => void;
+    scannedServer?: boolean;
     preauthSecret?: string;
     preauthSecretError?: string;
     setShowAdvancedOptions: React.Dispatch<React.SetStateAction<boolean>>;
@@ -48,7 +49,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         alignSelf: 'flex-start',
         color: changeOpacity(theme.centerChannelColor, 0.64),
         marginTop: 8,
-        ...typography('Body', 75, 'Regular'),
+        ...golosTypography('Body', 75, 'Regular'),
     },
     advancedOptionsContainer: {
         width: '100%',
@@ -63,20 +64,44 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     advancedOptionsTitle: {
         color: theme.linkColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     advancedOptionsContent: {
         width: '100%',
+        paddingTop: 8,
     },
+    aliasHelp: {marginBottom: 20},
     connectButtonContainer: {
         width: '100%',
-        marginTop: 32,
-        marginLeft: 20,
-        marginRight: 20,
+        marginTop: 22,
     },
     scanQrButtonContainer: {
         width: '100%',
-        marginTop: 12,
+        marginBottom: 20,
+    },
+    methodDivider: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        marginTop: 22,
+        marginBottom: 4,
+    },
+    line: {
+        flex: 1,
+        height: 1,
+        backgroundColor: changeOpacity(theme.centerChannelColor, 0.16),
+    },
+    method: {
+        flexShrink: 1,
+        color: theme.centerChannelColor,
+        textAlign: 'center',
+        ...golosTypography('Body', 100, 'SemiBold'),
+    },
+    methodHelp: {
+        textAlign: 'center',
+        marginTop: 6,
+        color: changeOpacity(theme.centerChannelColor, 0.74),
+        ...golosTypography('Body', 75),
     },
     endAdornment: {
         top: 2,
@@ -109,13 +134,10 @@ const messages = defineMessages({
         defaultMessage: 'The authentication secret shared by the administrator',
     },
     scanQrCode: {
-        id: 'mobile.components.select_server_view.scanQrCode',
-        defaultMessage: 'Scan QR code',
+        id: 'servers.sign_in.scan',
+        defaultMessage: 'Sign in with a QR code',
     },
 });
-
-const ADVANCED_OPTIONS_EXPANDED = 114;
-const ADVANCED_OPTIONS_COLLAPSED = 40;
 
 const ServerForm = ({
     autoFocus = false,
@@ -129,6 +151,7 @@ const ServerForm = ({
     handlePreauthSecretTextChanged,
     handleUrlTextChanged,
     onScanQr,
+    scannedServer = false,
     preauthSecret = '',
     preauthSecretError,
     setShowAdvancedOptions,
@@ -158,8 +181,12 @@ const ServerForm = ({
     }, [connecting, disableServerUrl, onScanQr]);
 
     const onUrlSubmit = useCallback(() => {
-        displayNameRef.current?.focus();
-    }, []);
+        if (showAdvancedOptions) {
+            displayNameRef.current?.focus();
+        } else if (url.trim() && !buttonDisabled) {
+            onConnect();
+        }
+    }, [showAdvancedOptions, url, buttonDisabled, onConnect]);
 
     const onDisplayNameSubmit = useCallback(() => {
         if (showAdvancedOptions || preauthSecretError) {
@@ -169,14 +196,17 @@ const ServerForm = ({
         }
     }, [showAdvancedOptions, preauthSecretError, onConnect]);
 
+    useEffect(() => {
+        if (displayNameError || preauthSecretError) {
+            setShowAdvancedOptions(true);
+        }
+    }, [displayNameError, preauthSecretError, setShowAdvancedOptions]);
+
     const toggleAdvancedOptions = useCallback(() => {
         setShowAdvancedOptions((prev: boolean) => !prev);
     }, [setShowAdvancedOptions]);
 
     const chevronRotation = useSharedValue(showAdvancedOptions ? 180 : 0);
-    const advancedOptionsStyle = useAnimatedStyle(() => ({
-        height: showAdvancedOptions ? ADVANCED_OPTIONS_EXPANDED : withTiming(ADVANCED_OPTIONS_COLLAPSED, {duration: 250}),
-    }));
 
     useEffect(() => {
         chevronRotation.value = withTiming(showAdvancedOptions ? 180 : 0, {duration: 250});
@@ -193,8 +223,56 @@ const ServerForm = ({
 
     return (
         <View style={styles.formContainer}>
+            {!disableServerUrl && onScanQr && (
+                <View style={styles.scanQrButtonContainer}>
+                    <Button
+                        textStyle={golosFonts.semiBold}
+                        disabled={connecting}
+                        emphasis={url?.trim() ? 'secondary' : 'primary'}
+                        accessibilityLabel={formatMessage(messages.scanQrCode)}
+                        iconName='camera-outline'
+                        onPress={onPressScanQr}
+                        size='lg'
+                        testID='server_form.scan_qr.button'
+                        text={formatMessage(messages.scanQrCode)}
+                        theme={theme}
+                    />
+                    <FormattedText
+                        defaultMessage='Your sign-in code is for your own phone only. Never share it.'
+                        id='servers.sign_in.private'
+                        style={styles.methodHelp}
+                        testID='server_form.private_code_hint'
+                    />
+                    <View style={styles.methodDivider}>
+                        <View style={styles.line}/>
+                        <FormattedText
+                            defaultMessage='Or use a server address'
+                            id='servers.sign_in.address'
+                            style={styles.method}
+                        />
+                        <View style={styles.line}/>
+                    </View>
+                    {scannedServer ? (
+                        <FormattedText
+                            defaultMessage='This code only contains a server address. Sign in after connecting.'
+                            id='servers.sign_in.scanned_address'
+                            style={styles.methodHelp}
+                            testID='server_form.address_hint'
+                        />
+                    ) : (
+                        <FormattedText
+                            defaultMessage='No code? Ask your administrator for the address. You’ll still need to sign in.'
+                            id='servers.sign_in.fallback'
+                            style={styles.methodHelp}
+                            testID='server_form.address_hint'
+                        />
+                    )}
+                </View>
+            )}
             <View style={styles.inputsContainer}>
                 <FloatingTextInput
+                    accessibleInput={true}
+                    fontFamily={golosFonts.regular.fontFamily}
                     rawInput={true}
                     autoFocus={autoFocus}
                     enablesReturnKeyAutomatically={true}
@@ -208,40 +286,18 @@ const ServerForm = ({
                     onChangeText={handleUrlTextChanged}
                     onSubmitEditing={onUrlSubmit}
                     ref={urlRef}
-                    returnKeyType='next'
+                    returnKeyType={showAdvancedOptions ? 'next' : 'go'}
                     testID='server_form.server_url.input'
                     theme={theme}
                     value={url}
                 />
-                <FloatingTextInput
-                    rawInput={true}
-                    enablesReturnKeyAutomatically={true}
-                    error={displayNameError}
-                    label={formatMessage({
-                        id: 'mobile.components.select_server_view.displayName',
-                        defaultMessage: 'Display Name',
-                    })}
-                    onChangeText={handleDisplayNameTextChanged}
-                    onSubmitEditing={onDisplayNameSubmit}
-                    ref={displayNameRef}
-                    returnKeyType={showAdvancedOptions ? 'next' : 'done'}
-                    testID='server_form.server_display_name.input'
-                    theme={theme}
-                    value={displayName}
-                />
             </View>
 
-            {!displayNameError &&
-            <FormattedText
-                defaultMessage={'Choose a display name for your server'}
-                id={'mobile.components.select_server_view.displayHelp'}
-                style={styles.chooseText}
-                testID={'server_form.display_help'}
-            />
-            }
-
-            <Animated.View style={[styles.advancedOptionsContainer, advancedOptionsStyle]}>
+            <View style={styles.advancedOptionsContainer}>
                 <Pressable
+                    accessibilityRole='button'
+                    accessibilityState={{expanded: showAdvancedOptions}}
+                    accessibilityLabel={formatMessage(messages.advancedOptions)}
                     onPress={toggleAdvancedOptions}
                     style={styles.advancedOptionsHeader}
                     testID='server_form.advanced_options.toggle'
@@ -267,6 +323,34 @@ const ServerForm = ({
                         exiting={FlipOutXUp.duration(250)}
                     >
                         <FloatingTextInput
+                            accessibleInput={true}
+                            fontFamily={golosFonts.regular.fontFamily}
+                            rawInput={true}
+                            enablesReturnKeyAutomatically={true}
+                            error={displayNameError}
+                            label={formatMessage({
+                                id: 'servers.sign_in.display_name',
+                                defaultMessage: 'Server name (optional)',
+                            })}
+                            onChangeText={handleDisplayNameTextChanged}
+                            onSubmitEditing={onDisplayNameSubmit}
+                            ref={displayNameRef}
+                            returnKeyType={showAdvancedOptions ? 'next' : 'done'}
+                            testID='server_form.server_display_name.input'
+                            theme={theme}
+                            value={displayName}
+                        />
+                        {!displayNameError && (
+                            <FormattedText
+                                defaultMessage='Leave blank to use the server’s name.'
+                                id='servers.sign_in.display_help'
+                                style={[styles.chooseText, styles.aliasHelp]}
+                                testID='server_form.display_help'
+                            />
+                        )}
+                        <FloatingTextInput
+                            accessibleInput={true}
+                            fontFamily={golosFonts.regular.fontFamily}
                             rawInput={true}
                             enablesReturnKeyAutomatically={true}
                             error={preauthSecretError}
@@ -288,11 +372,13 @@ const ServerForm = ({
                         />
                     </Animated.View>
                 )}
-            </Animated.View>
+            </View>
 
             <View style={styles.connectButtonContainer}>
                 <Button
+                    textStyle={golosFonts.semiBold}
                     disabled={buttonDisabled}
+                    emphasis={!disableServerUrl && onScanQr && !url?.trim() ? 'secondary' : 'primary'}
                     onPress={onConnect}
                     testID={connectButtonTestId}
                     size='lg'
@@ -301,21 +387,6 @@ const ServerForm = ({
                     showLoader={connecting}
                 />
             </View>
-
-            {!disableServerUrl && onScanQr && (
-                <View style={styles.scanQrButtonContainer}>
-                    <Button
-                        disabled={connecting}
-                        emphasis='secondary'
-                        iconName='camera-outline'
-                        onPress={onPressScanQr}
-                        size='lg'
-                        testID='server_form.scan_qr.button'
-                        text={formatMessage(messages.scanQrCode)}
-                        theme={theme}
-                    />
-                </View>
-            )}
         </View>
     );
 };

@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {useManagedConfig} from '@mattermost/react-native-emm';
 import React from 'react';
 import {useIntl} from 'react-intl';
 import {Animated, StyleSheet, View} from 'react-native';
@@ -17,7 +18,7 @@ type Props = {
     onLogin: () => void;
     onLogout: () => void;
     onRemove: () => void;
-    onShareQr: () => void;
+    onCopyAddress: () => void;
     progress: Animated.AnimatedInterpolation<number>;
     server: ServersModel;
 }
@@ -28,13 +29,15 @@ const styles = StyleSheet.create({
         marginLeft: 12,
         width: OPTION_SIZE * 4,
     },
+    noCopy: {width: OPTION_SIZE * 3},
     left: {borderTopLeftRadius: 8, borderBottomLeftRadius: 8},
     right: {borderTopRightRadius: 8, borderBottomRightRadius: 8},
 });
 
-const ServerOptions = ({onEdit, onLogin, onLogout, onRemove, onShareQr, progress, server}: Props) => {
+const ServerOptions = ({onEdit, onLogin, onLogout, onRemove, onCopyAddress, progress, server}: Props) => {
     const intl = useIntl();
     const theme = useTheme();
+    const canCopy = useManagedConfig<ManagedConfig>()?.copyAndPasteProtection !== 'true';
     const isLoggedIn = server.lastActiveAt > 0;
     const sessionColor = isLoggedIn ? '#F58B00' : theme.sidebarTextActiveBorder;
     const sessionIcon = isLoggedIn ? 'logout-variant' : 'exit-to-app';
@@ -50,23 +53,27 @@ const ServerOptions = ({onEdit, onLogin, onLogout, onRemove, onShareQr, progress
     const loginOrLogoutOptionTestId = isLoggedIn ? `${serverItem}.logout.option` : `${serverItem}.login.option`;
 
     return (
-        <View style={styles.container}>
-            <Option
-                color={theme.buttonBg}
-                icon='share-variant-outline'
-                onPress={onShareQr}
-                positionX={OPTION_SIZE * 4}
-                progress={progress}
-                style={styles.left}
-                testID={`${serverItem}.share_qr.option`}
-                text={intl.formatMessage({id: 'servers.share_qr', defaultMessage: 'Share QR'})}
-            />
+        <View style={[styles.container, !canCopy && styles.noCopy]}>
+            {canCopy && (
+                <Option
+                    accessibilityLabel={intl.formatMessage({id: 'general_settings.copy_server_address', defaultMessage: 'Copy server address'})}
+                    color={theme.buttonBg}
+                    icon='content-copy'
+                    onPress={onCopyAddress}
+                    positionX={OPTION_SIZE * 4}
+                    progress={progress}
+                    style={styles.left}
+                    testID={`${serverItem}.copy_address.option`}
+                    text={intl.formatMessage({id: 'servers.address.copy_short', defaultMessage: 'Copy address'})}
+                />
+            )}
             <Option
                 color={changeOpacity(theme.centerChannelColor, 0.48)}
                 icon='pencil-outline'
                 onPress={onEdit}
                 positionX={OPTION_SIZE * 3}
                 progress={progress}
+                style={!canCopy && styles.left}
                 testID={`${serverItem}.edit.option`}
                 text={intl.formatMessage({id: 'servers.edit', defaultMessage: 'Edit'})}
             />

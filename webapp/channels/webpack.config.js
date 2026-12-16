@@ -193,6 +193,7 @@ var config = {
                 {from: 'src/images/cloud-upgrade-person-hand-to-face.png', to: 'images'},
                 {from: 'src/images/payment_processing.png', to: 'images'},
                 {from: 'src/images/purchase_alert.png', to: 'images'},
+                {from: 'src/fonts/GolosText-OFL.txt', to: 'fonts'},
                 {from: 'src/fonts/Metropolis-SemiBold.woff', to: 'fonts'},
                 {from: 'src/fonts/open-sans-v18-vietnamese_latin-ext_latin_greek-ext_greek_cyrillic-ext_cyrillic-regular.woff2', to: 'fonts'},
                 {from: 'src/fonts/open-sans-v18-vietnamese_latin-ext_latin_greek-ext_greek_cyrillic-ext_cyrillic-regular.woff', to: 'fonts'},

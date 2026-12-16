@@ -17,6 +17,17 @@ describe('Client4', () => {
         nock.restore();
     });
 
+    test('cancels a mobile login code in the request body, never in the URL', async () => {
+        const client = new Client4();
+        client.setUrl('https://example.invalid');
+        const endpoint = nock(client.getBaseRoute()).
+            post('/users/me/mobile_login_token/revoke', {token: 'test-only'}).
+            reply(200, {status: 'OK'});
+
+        await expect(client.revokeMobileQRLoginToken('test-only')).resolves.toEqual({status: 'OK'});
+        expect(endpoint.isDone()).toBe(true);
+    });
+
     describe('property field routes', () => {
         let client: Client4;
 

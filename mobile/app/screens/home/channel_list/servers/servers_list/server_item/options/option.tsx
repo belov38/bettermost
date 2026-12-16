@@ -11,6 +11,7 @@ import {makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
 
 type Props = {
+    accessibilityLabel?: string;
     color: string;
     icon: CompassIconName;
     onPress: () => void;
@@ -33,12 +34,13 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         width: OPTION_SIZE,
     },
     text: {
+        textAlign: 'center',
         color: theme.buttonColor,
         ...typography('Body', 75, 'SemiBold'),
     },
 }));
 
-const ServerOption = ({color, icon, onPress, positionX, progress, style, testID, text}: Props) => {
+const ServerOption = ({accessibilityLabel, color, icon, onPress, positionX, progress, style, testID, text}: Props) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const containerStyle = useMemo(() => {
@@ -57,6 +59,9 @@ const ServerOption = ({color, icon, onPress, positionX, progress, style, testID,
                 style={containerStyle}
             >
                 <RectButton
+                    accessible={true}
+                    accessibilityLabel={accessibilityLabel || text}
+                    accessibilityRole='button'
                     style={centeredStyle}
                     onPress={onPress}
                     testID={testID}
@@ -67,7 +72,7 @@ const ServerOption = ({color, icon, onPress, positionX, progress, style, testID,
                         size={24}
                     />
                     <Text
-                        numberOfLines={1}
+                        numberOfLines={2}
                         adjustsFontSizeToFit={true}
                         style={styles.text}
                     >

@@ -142,6 +142,8 @@ export type MobileQRLoginToken = {
     qr_code: string;
     expires_at: number;
     expires_in?: number;
+    code_id?: string;
+    can_revoke?: boolean;
     session_id: string;
 };
 

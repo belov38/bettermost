@@ -59,6 +59,7 @@ export type EditingPostDetails = {
 };
 
 export type MobileQRLoginRedeemed = {
+    codeId?: string;
     sourceSessionId: string;
     sessionId: string;
     platform: string;

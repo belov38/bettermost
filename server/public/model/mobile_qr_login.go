@@ -16,15 +16,19 @@ const (
 
 // MobileQRLoginToken is returned to a signed-in workstation so it can display a QR code.
 type MobileQRLoginToken struct {
+	// CodeId identifies the displayed code across tabs. It cannot authorize a login.
+	CodeId    string `json:"code_id,omitempty"`
 	Link      string `json:"link"`
 	QRCode    string `json:"qr_code"`
 	ExpiresAt int64  `json:"expires_at"`
 	ExpiresIn int    `json:"expires_in,omitempty"`
 	SessionId string `json:"session_id"`
+	CanRevoke bool   `json:"can_revoke,omitempty"`
 }
 
 // MobileQRLoginTokenExtra is stored in Token.Extra for tokens of type TokenTypeMobileQRLogin.
 type MobileQRLoginTokenExtra struct {
+	CodeId          string `json:"code_id,omitempty"`
 	UserId          string `json:"user_id"`
 	SourceSessionId string `json:"source_session_id"`
 	ExpiresAt       int64  `json:"expires_at"`

@@ -135,6 +135,9 @@ func TestMobileQRLoginCreateToken(t *testing.T) {
 		require.Nil(t, appErr)
 		assert.Equal(t, th.BasicUser.Id, extra.UserId)
 		assert.Equal(t, session.Id, extra.SourceSessionId)
+		assert.True(t, model.IsValidId(result.CodeId))
+		assert.Equal(t, result.CodeId, extra.CodeId)
+		assert.NotContains(t, result.Link, result.CodeId)
 		assert.Equal(t, result.ExpiresAt, extra.ExpiresAt)
 		assert.Equal(t, session.Id, result.SessionId)
 	})
@@ -329,6 +332,116 @@ func TestMobileQRLoginCreateTokenAudit(t *testing.T) {
 		require.NotNil(t, entry, "expected audit record for successful creation")
 		assert.Equal(t, model.AuditStatusSuccess, entry.Status)
 	})
+	t.Run("audits cancellation without recording the one-time code", func(t *testing.T) {
+		ctx := context.Background()
+		created, _, createErr := th.Client.CreateMobileQRLoginToken(ctx)
+		require.NoError(t, createErr)
+		code := mobileQRTokenFromLink(t, created.Link)
+		resetAudit(t)
+
+		_, cancelErr := th.Client.RevokeMobileQRLoginToken(ctx, code)
+		require.NoError(t, cancelErr)
+		log := readAudit(t)
+		entry := FindAuditEntry(log, model.AuditEventRevokeMobileQRLoginToken, th.BasicUser.Id)
+		require.NotNil(t, entry)
+		assert.Equal(t, model.AuditStatusSuccess, entry.Status)
+		assert.False(t, strings.Contains(log, code), "one-time code appeared in the audit log")
+	})
+}
+
+func TestMobileQRLoginRevoke(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := setupMobileQRLogin(t)
+	ctx := context.Background()
+	source, _ := newSessionClient(t, th, th.BasicUser, &model.Session{})
+	other, _ := newSessionClient(t, th, th.BasicUser, &model.Session{})
+	created, _, err := source.CreateMobileQRLoginToken(ctx)
+	require.NoError(t, err)
+	require.True(t, created.CanRevoke)
+	code := mobileQRTokenFromLink(t, created.Link)
+	body, err := json.Marshal(map[string]string{"token": code})
+	require.NoError(t, err)
+
+	post := func(client *model.Client4, userID string, payload string, expected int) {
+		t.Helper()
+		r, postErr := client.DoAPIPost(ctx, "/users/"+userID+"/mobile_login_token/revoke", payload)
+		require.NotNil(t, r)
+		defer r.Body.Close()
+		assert.Equal(t, expected, r.StatusCode)
+		if expected == http.StatusOK {
+			require.NoError(t, postErr)
+		} else {
+			require.Error(t, postErr)
+		}
+	}
+
+	post(th.CreateClient(), "me", string(body), http.StatusUnauthorized)
+	post(source, th.BasicUser2.Id, string(body), http.StatusForbidden)
+	post(other, "me", string(body), http.StatusForbidden)
+	post(source, "me", "{}", http.StatusBadRequest)
+	_, _, err = th.CreateClient().PreviewMobileQRLoginToken(ctx, code)
+	require.NoError(t, err, "an unrelated session must not consume the code")
+
+	resp, err := source.RevokeMobileQRLoginToken(ctx, code)
+	require.NoError(t, err)
+	CheckOKStatus(t, resp)
+	post(source, "me", string(body), http.StatusConflict)
+	_, resp, err = th.CreateClient().PreviewMobileQRLoginToken(ctx, code)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	_, resp, err = th.CreateClient().LoginWithMobileQRToken(ctx, code, mobileQRTestDeviceId(), "")
+	require.Error(t, err)
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+func TestMobileQRLoginRevokeAndSignIn(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := setupMobileQRLogin(t)
+	ctx := context.Background()
+	created, _, err := th.Client.CreateMobileQRLoginToken(ctx)
+	require.NoError(t, err)
+	code := mobileQRTokenFromLink(t, created.Link)
+	phone := th.CreateClient()
+	deviceID := mobileQRTestDeviceId()
+	start := make(chan struct{})
+	cancelResult := make(chan error, 1)
+	go func() {
+		<-start
+		_, cancelErr := th.Client.RevokeMobileQRLoginToken(ctx, code)
+		cancelResult <- cancelErr
+	}()
+	close(start)
+	_, _, loginErr := phone.LoginWithMobileQRToken(ctx, code, deviceID, "")
+	cancelErr := <-cancelResult
+	require.NotEqual(t, loginErr == nil, cancelErr == nil, "exactly one operation must succeed")
+	if loginErr == nil {
+		user, _, userErr := phone.GetMe(ctx, "")
+		require.NoError(t, userErr)
+		assert.Equal(t, th.BasicUser.Id, user.Id)
+	} else {
+		CheckErrorID(t, loginErr, "api.user.mobile_qr_login.invalid_token.app_error")
+	}
+	_, _, previewErr := th.CreateClient().PreviewMobileQRLoginToken(ctx, code)
+	require.Error(t, previewErr)
+}
+
+func TestMobileQRLoginRevokeAfterSignIn(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := setupMobileQRLogin(t)
+	ctx := context.Background()
+	created, _, err := th.Client.CreateMobileQRLoginToken(ctx)
+	require.NoError(t, err)
+	code := mobileQRTokenFromLink(t, created.Link)
+	phone := th.CreateClient()
+	_, _, err = phone.LoginWithMobileQRToken(ctx, code, mobileQRTestDeviceId(), "")
+	require.NoError(t, err)
+
+	resp, err := th.Client.RevokeMobileQRLoginToken(ctx, code)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	user, _, err := phone.GetMe(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, th.BasicUser.Id, user.Id)
 }
 
 func TestMobileQRLoginRedeem(t *testing.T) {
@@ -412,6 +525,7 @@ func TestMobileQRLoginRedeem(t *testing.T) {
 					}
 					assert.Equal(t, map[string]any{
 						"source_session_id": sourceSession.Id,
+						"code_id":           created.CodeId,
 						"session_id":        session.Id,
 						"platform":          "Android",
 						"os":                "Android",

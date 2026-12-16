@@ -720,6 +720,7 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         );
 
         fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://stale.example.com');
+        fireEvent.press(getByTestId('server_form.advanced_options.toggle'));
         fireEvent.changeText(getByTestId('server_form.server_display_name.input'), 'Stale Server');
         await waitFor(() => {
             expect(getByTestId('server_form.connect.button')).toBeTruthy();
@@ -1085,6 +1086,24 @@ describe('Server screen in-app QR scanner', () => {
         setActiveDbSpy.mockRestore();
     });
 
+    it('distinguishes a private sign-in code from an address before opening the camera', () => {
+        const {getByTestId, getByText} = renderWithIntl(
+            <Server
+                launchType={Launch.Normal}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+        expect(getByText('Sign in with a QR code')).toBeOnTheScreen();
+        expect(getByTestId('server_form.scan_qr.button')).toHaveProp('accessibilityLabel', 'Sign in with a QR code');
+        expect(getByTestId('server_form.server_url.input')).toHaveProp('accessibilityLabel', 'Enter Server URL');
+        expect(getByTestId('server_form.private_code_hint')).toHaveTextContent(/Never share it/);
+        expect(getByTestId('server_form.address_hint')).toHaveTextContent(/You’ll still need to sign in/);
+        fireEvent.press(getByTestId('server_form.scan_qr.button'));
+        expect(getByTestId('scan_server_qr.instruction')).toHaveTextContent(/on your own computer/);
+        expect(getByTestId('scan_server_qr.address_hint')).toHaveTextContent(/only fills in the address/);
+        expect(handleDeepLink).not.toHaveBeenCalled();
+    });
+
     it('hides the Scan QR code button when EMM locks servers', () => {
         searchUrlSpy.mockReturnValue('https://corp.example.com');
         jest.mocked(useManagedConfig).mockReturnValue({
@@ -1101,6 +1120,28 @@ describe('Server screen in-app QR scanner', () => {
         );
 
         expect(queryByTestId('server_form.scan_qr.button')).toBeNull();
+        expect(queryByTestId('server_form.private_code_hint')).toBeNull();
+        expect(queryByTestId('server_form.address_hint')).toBeNull();
+    });
+
+    it('uses the server name for manual connections when the local name is empty', async () => {
+        const {getByTestId} = renderWithIntl(
+            <Server
+                launchType={Launch.Normal}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        expect(getByTestId('server_form.connect.button.disabled')).toBeDisabled();
+        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://chat.example.com');
+        fireEvent.press(getByTestId('server_form.connect.button'));
+        await waitFor(() => {
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.LOGIN, expect.objectContaining({
+                serverUrl: 'https://chat.example.com',
+                serverDisplayName: 'Acme Chat',
+            }));
+        });
+        expect(handleDeepLink).not.toHaveBeenCalled();
     });
 
     it('disables the Scan QR code button while connecting', async () => {
@@ -1114,6 +1155,7 @@ describe('Server screen in-app QR scanner', () => {
         );
 
         fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://chat.example.com');
+        fireEvent.press(getByTestId('server_form.advanced_options.toggle'));
         fireEvent.changeText(getByTestId('server_form.server_display_name.input'), 'Acme');
         await act(async () => {
             fireEvent.press(getByTestId('server_form.connect.button'));

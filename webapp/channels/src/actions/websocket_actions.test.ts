@@ -316,6 +316,7 @@ describe('mobile QR login redeemed', () => {
         event: WebSocketEvents.MobileQRLoginRedeemed,
         data: {
             source_session_id: 'source_session',
+            code_id: 'display_id',
             session_id: 'new_session',
             platform: 'iPhone',
             os: 'iOS 18',
@@ -346,6 +347,7 @@ describe('mobile QR login redeemed', () => {
             type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED,
             data: {
                 sourceSessionId: 'source_session',
+                codeId: 'display_id',
                 sessionId: 'new_session',
                 platform: 'iPhone',
                 os: 'iOS 18',

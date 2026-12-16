@@ -16,6 +16,7 @@ type Props = Omit<ButtonProps, 'size'> & {
     backgroundStyle?: StyleProp<ViewStyle>;
     buttonContainerStyle?: StyleProp<ViewStyle>;
     textStyle?: StyleProp<TextStyle>;
+    labelNumberOfLines?: number;
     size?: ButtonSize;
     emphasis?: ButtonEmphasis;
     testID?: string;
@@ -52,6 +53,8 @@ const Button = ({
     backgroundStyle,
     buttonContainerStyle,
     textStyle,
+    labelNumberOfLines = 1,
+    accessibilityLabel,
     size = 'm',
     emphasis,
     onPress,
@@ -133,7 +136,7 @@ const Button = ({
     ) : (
         <Text
             style={txtStyleToUse}
-            numberOfLines={1}
+            numberOfLines={labelNumberOfLines}
             testID={labelTestID}
         >
             {text}
@@ -142,6 +145,7 @@ const Button = ({
 
     return (
         <ElementButton
+            accessibilityLabel={accessibilityLabel}
             buttonStyle={bgStyle}
             containerStyle={buttonContainerStyle}
             disabledStyle={bgDisabledStyle}

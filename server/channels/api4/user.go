@@ -66,6 +66,7 @@ func (api *API) InitUser() {
 	api.BaseRoutes.User.Handle("/auth", api.APISessionRequired(updateUserAuth)).Methods(http.MethodPut)
 
 	api.BaseRoutes.User.Handle("/mobile_login_token", api.APISessionRequired(createMobileQRLoginToken)).Methods(http.MethodPost)
+	api.BaseRoutes.User.Handle("/mobile_login_token/revoke", api.APISessionRequired(revokeMobileQRLoginToken)).Methods(http.MethodPost)
 
 	api.BaseRoutes.User.Handle("/mfa", api.APISessionRequiredMfa(updateUserMfa)).Methods(http.MethodPut)
 	api.BaseRoutes.User.Handle("/mfa/generate", api.APISessionRequiredMfa(generateMfaSecret)).Methods(http.MethodPost)
@@ -2513,6 +2514,59 @@ func createMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Request
 	if err := json.NewEncoder(w).Encode(token); err != nil {
 		c.Logger.Warn("Error while writing response", mlog.Err(err))
 	}
+}
+
+// Revoke only the pending code, never a session already created by redeeming it.
+// Neither audit metadata nor the route may contain the one-time credential.
+func revokeMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Request) {
+	auditRec := c.MakeAuditRecord(model.AuditEventRevokeMobileQRLoginToken, model.AuditStatusFail)
+	defer c.LogAuditRec(auditRec)
+
+	c.RequireUserId()
+	if c.Err != nil {
+		return
+	}
+	session := c.AppContext.Session()
+	denied := func() *model.AppError {
+		return model.NewAppError("revokeMobileQRLoginToken", "api.user.mobile_qr_login.session_not_allowed.app_error", nil, "", http.StatusForbidden)
+	}
+	if session.Local || session.IsMobileApp() || session.IsIntegration() || session.Id == "" || c.Params.UserId != session.UserId {
+		c.Err = denied()
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Token) != model.TokenSize {
+		c.SetInvalidParam("token")
+		return
+	}
+
+	tokenError := func(err *model.AppError) *model.AppError {
+		if err.StatusCode == http.StatusNotFound {
+			return model.NewAppError("revokeMobileQRLoginToken", "api.user.mobile_qr_login.invalid_token.app_error", nil, "", http.StatusConflict)
+		}
+		return err
+	}
+	token, appErr := c.App.GetTokenById(req.Token)
+	if appErr != nil {
+		c.Err = tokenError(appErr)
+		return
+	}
+	var extra model.MobileQRLoginTokenExtra
+	if token.Type != model.TokenTypeMobileQRLogin || json.Unmarshal([]byte(token.Extra), &extra) != nil ||
+		extra.UserId != session.UserId || extra.SourceSessionId != session.Id {
+		c.Err = denied()
+		return
+	}
+
+	// Redemption uses the same atomic operation. Only one of the two can succeed.
+	if _, appErr = c.App.ConsumeTokenOnce(model.TokenTypeMobileQRLogin, req.Token); appErr != nil {
+		c.Err = tokenError(appErr)
+		return
+	}
+	auditRec.Success()
+	ReturnStatusOK(w)
 }
 
 func loginCWS(c *Context, w http.ResponseWriter, r *http.Request) {

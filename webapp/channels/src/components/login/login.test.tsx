@@ -37,6 +37,7 @@ jest.mock('utils/desktop_api', () => ({
 }));
 
 jest.mock('@mattermost/shared/utils/user_agent', () => ({
+    ...jest.requireActual('@mattermost/shared/utils/user_agent'),
     isDesktopApp: jest.fn(),
 }));
 
@@ -150,6 +151,45 @@ describe('components/login/Login', () => {
 
         expect(screen.queryByText('This server doesn’t have any sign-in methods enabled')).not.toBeInTheDocument();
         expect(screen.queryByText('Log in to your account')).toBeVisible();
+    });
+
+    it('identifies the server and keeps the sign-in field named while it is in use', () => {
+        const state = mergeObjects(baseState, {
+            entities: {
+                general: {
+                    config: {EnableSignInWithEmail: 'true', EnableSignInWithUsername: 'true', SiteName: 'North Finance'},
+                },
+            },
+        });
+
+        renderWithContext(<Login/>, state);
+        expect(screen.getByText(window.location.origin)).toBeVisible();
+        expect(screen.getByTestId('login-id-input')).toHaveAccessibleName('Email or Username');
+    });
+
+    it('keeps a long corporate identifier visible separately from a short sign-in placeholder', async () => {
+        const state = mergeObjects(baseState, {
+            entities: {
+                general: {
+                    config: {
+                        EnableSignInWithEmail: 'true',
+                        EnableSignInWithUsername: 'true',
+                        EnableLdap: 'true',
+                        LdapLoginFieldName: 'North Finance employee number',
+                    },
+                    license: {IsLicensed: 'true'},
+                },
+            },
+        });
+        renderWithContext(<Login/>, state);
+        const field = screen.getByTestId('login-id-input');
+        expect(field).toHaveAccessibleName('Email, Username or North Finance employee number');
+
+        // The auto-focused input renders the placeholder as a floating legend.
+        expect(screen.getByText('Email or Username')).toBeVisible();
+        await userEvent.tab();
+        expect(field).toHaveAttribute('placeholder', 'Email or Username');
+        expect(screen.getByText('You can also use North Finance employee number.')).toBeVisible();
     });
 
     it('should handle session expired', async () => {
@@ -761,46 +801,21 @@ describe('components/login/Login', () => {
         });
     });
 
-    describe('server onboarding QR modal', () => {
-        it('should show Open in mobile app (QR) when SiteURL is configured and open the modal unauthenticated', async () => {
-            const state = mergeObjects(baseState, {
-                entities: {
-                    general: {
-                        config: {
-                            EnableSignInWithEmail: 'true',
-                            SiteURL: 'https://chat.example.com',
-                            SiteName: 'Bettermost',
-                        },
+    it('keeps server QR sharing off the sign-in form, even with a configured SiteURL', () => {
+        const state = mergeObjects(baseState, {
+            entities: {
+                general: {
+                    config: {
+                        EnableSignInWithEmail: 'true',
+                        SiteURL: 'https://chat.example.com',
                     },
                 },
-            });
-
-            renderWithContext(<Login/>, state);
-
-            const qrButton = screen.getByTestId('login-server-qr-button');
-            expect(qrButton).toBeInTheDocument();
-
-            await userEvent.click(qrButton);
-
-            expect(screen.getByText('Share server QR code')).toBeInTheDocument();
-            expect(screen.getByTestId('ServerQRModal__urlPreview')).toHaveTextContent('https://chat.example.com/landing');
+            },
         });
 
-        it('should hide Open in mobile app (QR) when SiteURL is empty', () => {
-            const state = mergeObjects(baseState, {
-                entities: {
-                    general: {
-                        config: {
-                            EnableSignInWithEmail: 'true',
-                            SiteURL: '',
-                        },
-                    },
-                },
-            });
+        renderWithContext(<Login/>, state);
 
-            renderWithContext(<Login/>, state);
-
-            expect(screen.queryByTestId('login-server-qr-button')).not.toBeInTheDocument();
-        });
+        expect(screen.queryByTestId('login-server-qr-button')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Share server QR/)).not.toBeInTheDocument();
     });
 });

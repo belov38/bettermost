@@ -2,6 +2,8 @@
 // See LICENSE.txt for license information.
 
 .MobileQRLoginModal {
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
+
     &__body {
         display: flex;
         flex-direction: column;
@@ -9,6 +11,40 @@
         padding-bottom: 24px;
         gap: 16px;
         text-align: center;
+    }
+
+    &__warning {
+        display: flex;
+        align-items: flex-start;
+        padding: 12px 16px;
+        border-radius: var(--radius-m);
+        background: rgba(var(--dnd-indicator-rgb), 0.08);
+        gap: 10px;
+        line-height: 20px;
+        text-align: start;
+
+        svg {
+            flex: 0 0 auto;
+            color: var(--dnd-indicator);
+        }
+
+        strong {
+            display: block;
+            margin-bottom: 4px;
+        }
+    }
+
+    &__gate {
+        display: flex;
+        max-width: 340px;
+        flex-direction: column;
+        align-items: center;
+        padding-top: 8px;
+        gap: 16px;
+
+        > svg {
+            color: var(--button-bg);
+        }
     }
 
     &__instructions {
@@ -38,6 +74,8 @@
         // The code is scanned by a camera, so it must stay dark on light in every theme.
         background: #fff;
         image-rendering: pixelated;
+        pointer-events: none;
+        user-select: none;
     }
 
     &__status {

@@ -16,6 +16,9 @@
 		27C667AA295241B600E590D5 /* Sentry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27C667A8295241B600E590D5 /* Sentry.swift */; };
 		32A3F3AD8F4368BB084B42E2 /* ringback.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 7EA84AC8A268F71872C0B505 /* ringback.mp3 */; };
 		536CC6C323E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.m in Sources */ = {isa = PBXBuildFile; fileRef = 536CC6C123E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.m */; };
+		14216745B6AFD725FB24F7F4 /* GolosText-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 40D035AE9FDF391A1188E757 /* GolosText-Regular.ttf */; };
+		BF42C14B6D70FE6AF6B928EE /* GolosText-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 5803E184F290398B947996A7 /* GolosText-SemiBold.ttf */; };
+		14A45B0B9AAABA313DE895C5 /* OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 06B5FF42539C0700A0343FD2 /* OFL.txt */; };
 		58495E36BF1A4EAB93609E57 /* Metropolis-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 54956DEFEBB74EF78C3A6AE5 /* Metropolis-SemiBold.ttf */; };
 		63A22C643F2AC11D1F536FFD /* Pods_NotificationService.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 482CD108BF5FC3AC64EB73F4 /* Pods_NotificationService.framework */; };
 		672D988829F1927F004228D6 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 672D984629F1927E004228D6 /* InfoPlist.strings */; };
@@ -246,6 +249,9 @@
 		531BEBC52513E93C00BC05B1 /* compass-icons.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "compass-icons.ttf"; path = "../assets/fonts/compass-icons.ttf"; sourceTree = "<group>"; };
 		536CC6C123E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "RNNotificationEventHandler+HandleReplyAction.m"; sourceTree = "<group>"; };
 		536CC6C223E79287002C478C /* RNNotificationEventHandler+HandleReplyAction.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "RNNotificationEventHandler+HandleReplyAction.h"; sourceTree = "<group>"; };
+		40D035AE9FDF391A1188E757 /* GolosText-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "GolosText-Regular.ttf"; path = "../assets/fonts/GolosText-Regular.ttf"; sourceTree = "<group>"; };
+		5803E184F290398B947996A7 /* GolosText-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "GolosText-SemiBold.ttf"; path = "../assets/fonts/GolosText-SemiBold.ttf"; sourceTree = "<group>"; };
+		06B5FF42539C0700A0343FD2 /* OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "OFL.txt"; path = "../assets/fonts/golos-text/OFL.txt"; sourceTree = "<group>"; };
 		54956DEFEBB74EF78C3A6AE5 /* Metropolis-SemiBold.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = "Metropolis-SemiBold.ttf"; path = "../assets/fonts/Metropolis-SemiBold.ttf"; sourceTree = "<group>"; };
 		5DC9B91994D9C1D5E83DBFEC /* Pods-Mattermost.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Mattermost.release.xcconfig"; path = "Target Support Files/Pods-Mattermost/Pods-Mattermost.release.xcconfig"; sourceTree = "<group>"; };
 		6561AEAC21CC40B8A72ABB93 /* OpenSans-Light.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = "OpenSans-Light.ttf"; path = "../assets/fonts/OpenSans-Light.ttf"; sourceTree = "<group>"; };
@@ -466,6 +472,9 @@
 				531BEBC52513E93C00BC05B1 /* compass-icons.ttf */,
 				7F25B626270F666D00F32373 /* Metropolis-Light.ttf */,
 				7F25B628270F666D00F32373 /* Metropolis-Regular.ttf */,
+				40D035AE9FDF391A1188E757 /* GolosText-Regular.ttf */,
+				5803E184F290398B947996A7 /* GolosText-SemiBold.ttf */,
+				06B5FF42539C0700A0343FD2 /* OFL.txt */,
 				54956DEFEBB74EF78C3A6AE5 /* Metropolis-SemiBold.ttf */,
 				D4B1B363C2414DA19C1AC521 /* OpenSans-Bold.ttf */,
 				32AC3D4EA79E44738A6E9766 /* OpenSans-BoldItalic.ttf */,
@@ -1230,6 +1239,9 @@
 				32A3F3AD8F4368BB084B42E2 /* ringback.mp3 in Resources */,
 				7FB31F8B2710996D0032E2E5 /* OpenSans-Regular.ttf in Resources */,
 				7FB31F8E2710996D0032E2E5 /* compass-icons.ttf in Resources */,
+				14216745B6AFD725FB24F7F4 /* GolosText-Regular.ttf in Resources */,
+				BF42C14B6D70FE6AF6B928EE /* GolosText-SemiBold.ttf in Resources */,
+				14A45B0B9AAABA313DE895C5 /* OFL.txt in Resources */,
 				58495E36BF1A4EAB93609E57 /* Metropolis-SemiBold.ttf in Resources */,
 				A94508A396424B2DB778AFE9 /* OpenSans-SemiBold.ttf in Resources */,
 				02860A1AC3334896837E96B7 /* OpenSans-SemiBoldItalic.ttf in Resources */,

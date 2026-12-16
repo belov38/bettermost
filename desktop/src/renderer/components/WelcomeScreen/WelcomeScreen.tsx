@@ -45,26 +45,25 @@ function WelcomeScreen({
             subtitle: (
                 <FormattedMessage
                     id='renderer.components.welcomeScreen.slides.welcome.subtitle'
-                    defaultMessage='Bettermost is a sovereign collaboration platform built for operational environments and uncompromising security.'
+                    defaultMessage='Discuss projects with colleagues, share files and ask AI agents to help with everyday work.'
                 />
             ),
             image: (
                 <ThreadsEmptyImage/>
             ),
-            main: true,
         },
         {
             key: 'Collaborate in real-time',
             title: (
                 <FormattedMessage
                     id='renderer.components.welcomeScreen.slides.collaborate.title'
-                    defaultMessage='Collaborate in real-time'
+                    defaultMessage='Collaborate in real time'
                 />
             ),
             subtitle: (
                 <FormattedMessage
                     id='renderer.components.welcomeScreen.slides.collaborate.subtitle'
-                    defaultMessage='Coordinate across teams with persistent mission channels, secure file sharing, and automated workflows.'
+                    defaultMessage='Keep messages, documents and decisions together in a channel for each project.'
                 />
             ),
             image: (
@@ -82,7 +81,7 @@ function WelcomeScreen({
             subtitle: (
                 <FormattedMessage
                     id='renderer.components.welcomeScreen.slides.calls.subtitle'
-                    defaultMessage='Seamlessly move from chat to audio calls and screen sharing without switching tools or losing context.'
+                    defaultMessage='Start a call from a conversation and share your screen to review a document together.'
                 />
             ),
             image: (
@@ -100,7 +99,7 @@ function WelcomeScreen({
             subtitle: (
                 <FormattedMessage
                     id='renderer.components.welcomeScreen.slides.integrate.subtitle'
-                    defaultMessage='Centralize data feeds, automate alerts, and integrate custom tooling directly into your operational hub.'
+                    defaultMessage='Where enabled, ask an AI agent to compare invoices or summarize a meeting using a file or connected service.'
                 />
             ),
             image: (
@@ -110,6 +109,9 @@ function WelcomeScreen({
     ], []);
 
     const handleOnGetStartedClick = () => {
+        if (transition) {
+            return;
+        }
         setTransition('outToLeft');
 
         setTimeout(() => {
@@ -127,7 +129,7 @@ function WelcomeScreen({
                 <div className={classNames('WelcomeScreen__body', transition)}>
                     <div className='WelcomeScreen__content'>
                         <Carousel
-                            slides={slides.map(({key, title, subtitle, image, main}) => ({
+                            slides={slides.map(({key, title, subtitle, image}) => ({
                                 key,
                                 content: (
                                     <WelcomeScreenSlide
@@ -135,13 +137,15 @@ function WelcomeScreen({
                                         title={title}
                                         subtitle={subtitle}
                                         image={image}
-                                        isMain={main}
                                     />
                                 ),
                             }))}
                         />
                         <button
                             id='getStartedWelcomeScreen'
+                            type='button'
+                            autoFocus={true}
+                            disabled={Boolean(transition)}
                             className={classNames(
                                 'WelcomeScreen__button',
                                 'primary-button primary-medium-button',
@@ -150,9 +154,15 @@ function WelcomeScreen({
                         >
                             <FormattedMessage
                                 id='renderer.components.welcomeScreen.button.getStarted'
-                                defaultMessage='Get started'
+                                defaultMessage='Connect to a server'
                             />
                         </button>
+                        <p className='WelcomeScreen__hint'>
+                            <FormattedMessage
+                                id='renderer.components.welcomeScreen.addressHint'
+                                defaultMessage='You will need the Bettermost address your team uses.'
+                            />
+                        </p>
                     </div>
                 </div>
             )}

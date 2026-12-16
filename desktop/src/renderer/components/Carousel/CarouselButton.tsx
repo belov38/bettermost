@@ -3,6 +3,7 @@
 
 import classNames from 'classnames';
 import React from 'react';
+import {useIntl} from 'react-intl';
 
 import 'renderer/css/components/Button.scss';
 import './CarouselButton.scss';
@@ -23,12 +24,21 @@ function CarouselButton({
     disabled = false,
     onClick = () => null,
 }: CarouselButtonProps) {
+    const {formatMessage} = useIntl();
     const handleOnClick = () => {
         onClick();
     };
 
     return (
         <button
+            type='button'
+            aria-label={direction === ButtonDirection.PREV ? formatMessage({
+                id: 'renderer.components.carousel.previous',
+                defaultMessage: 'Previous slide',
+            }) : formatMessage({
+                id: 'renderer.components.carousel.next',
+                defaultMessage: 'Next slide',
+            })}
             id={`${direction}CarouselButton`}
             className={classNames(
                 'CarouselButton',

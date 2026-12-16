@@ -336,6 +336,16 @@ describe('app/serverViewState', () => {
             expect(result.status).toBe(URLValidationStatus.Invalid);
         });
 
+        it.each([
+            'bettermost://server.com/login/mobile_qr?t=sample',
+            'https://server.com/company/login/mobile_qr/?t=sample',
+            'server.com/login/mobile_qr?t=sample',
+        ])('rejects a private mobile sign-in link before any network request (%s)', async (link) => {
+            const result = await serverViewState.handleServerURLValidation({}, link);
+            expect(result).toEqual({status: URLValidationStatus.MobileQRLogin});
+            expect(ServerInfo).not.toHaveBeenCalled();
+        });
+
         it('should include HTTPS when missing', async () => {
             const result = await serverViewState.handleServerURLValidation({}, 'server.com');
             expect(result.status).toBe(URLValidationStatus.OK);

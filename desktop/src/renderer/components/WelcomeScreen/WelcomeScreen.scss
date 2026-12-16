@@ -3,7 +3,25 @@
 .WelcomeScreen {
     flex-direction: column;
     z-index: 20;
-    justify-content: flex-end;
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
+
+    button,
+    input,
+    .Input_container {
+        font-family: inherit;
+    }
+    justify-content: flex-start;
+    overflow-y: auto;
+
+    .WelcomeScreen__hint {
+        max-width: 420px;
+        padding: 0 20px;
+        margin: 12px 0 0;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+        font: 14px/20px 'Golos Text', 'Open Sans', sans-serif;
+        text-align: center;
+        text-wrap: balance;
+    }
     
     * {
         z-index: 21;
@@ -25,7 +43,8 @@
             justify-content: center;
 
             .WelcomeScreen__button {
-                margin-top: 22px;
+                min-width: 220px;
+                margin-top: 26px;
             }
         }
 
@@ -40,6 +59,14 @@
     .WelcomeScreen__footer {
         display: block;
         width: 100%;
-        height: 100px;
+        height: clamp(28px, 10vh, 100px);
+        flex-shrink: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .WelcomeScreen .Carousel__slide,
+    .WelcomeScreen .WelcomeScreen__body.outToLeft {
+        animation: none;
     }
 }

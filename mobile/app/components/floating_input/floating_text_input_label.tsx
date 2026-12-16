@@ -52,6 +52,9 @@ type FloatingTextInputProps = /*TextInputProps &*/ {
     error?: string;
     errorIcon?: string;
     label: string;
+    fontFamily?: string;
+    accessibleInput?: boolean;
+    helpText?: string;
     multiline?: boolean;
     multilineInputHeight?: number;
     onBlur?: (event: NativeSyntheticEvent<TargetedEvent>) => void;
@@ -83,6 +86,9 @@ const FloatingTextInput = forwardRef<FloatingTextInputRef, FloatingTextInputProp
     error,
     endAdornment,
     label = '',
+    fontFamily,
+    accessibleInput = false,
+    helpText,
     multiline,
     multilineInputHeight,
     onBlur,
@@ -129,13 +135,16 @@ const FloatingTextInput = forwardRef<FloatingTextInputRef, FloatingTextInputProp
     const combinedTextInputStyle = useMemo(() => {
         const res: StyleProp<TextStyle> = [styles.input];
 
+        if (fontFamily) {
+            res.push({fontFamily});
+        }
         if (multiline) {
             const height = multilineInputHeight ? multilineInputHeight - 20 : 80;
             res.push({height, textAlignVertical: 'top'});
         }
 
         return res;
-    }, [styles, multiline, multilineInputHeight]);
+    }, [styles, fontFamily, multiline, multilineInputHeight]);
 
     const focus = useCallback(() => {
         inputRef.current?.focus();
@@ -150,6 +159,7 @@ const FloatingTextInput = forwardRef<FloatingTextInputRef, FloatingTextInputProp
         multiline,
         textAlignVertical: 'top',
         value,
+        accessibilityLabel: accessibleInput ? label : undefined,
         accessibilityValue: isRunningE2e ? {text: value} : undefined,
         onFocus: onTextInputFocus,
         onBlur: onTextInputBlur,
@@ -166,6 +176,9 @@ const FloatingTextInput = forwardRef<FloatingTextInputRef, FloatingTextInputProp
             defaultHeight={defaultHeight}
             onLayout={onLayout}
             label={label}
+            fontFamily={fontFamily}
+            accessibleInput={accessibleInput}
+            helpText={helpText}
             error={error}
             hideErrorIcon={hideErrorIcon}
             theme={theme}
