@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type {AgentThread} from '@mattermost/types/agent_harness';
 import type {Channel} from '@mattermost/types/channels';
 import type {Post} from '@mattermost/types/posts';
 
@@ -13,13 +14,16 @@ import {isCollapsedThreadsEnabled} from 'mattermost-redux/selectors/entities/pre
 import {getCurrentTeam, getTeam} from 'mattermost-redux/selectors/entities/teams';
 import {getUserIdFromChannelName} from 'mattermost-redux/utils/channel_utils';
 
+import {getAgentThreadRoute} from 'actions/agent_harness';
 import {loadChannelsForCurrentUser} from 'actions/channel_actions';
 import {loadNewDMIfNeeded, loadNewGMIfNeeded} from 'actions/user_actions';
 import {selectPostAndHighlight} from 'actions/views/rhs';
+import {getAgentThreadForContext, isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
 import {getHistory} from 'utils/browser_history';
 import {joinPrivateChannelPrompt} from 'utils/channel_utils';
 import {ActionTypes, Constants, ErrorPageTypes} from 'utils/constants';
+import {ID_PATH_REGEX} from 'utils/path';
 import {isComment, getPostURL} from 'utils/post_utils';
 
 import type {ActionFuncAsync, ThunkActionFunc} from 'types/store';
@@ -85,8 +89,49 @@ function focusReplyPost(post: Post, channel: Channel, teamId: string, returnTo: 
     };
 }
 
+// A permalink can arrive before the sidebar loads, or point into the archive.
+// A post property is only a hint. Validate the full relationship before routing
+// and avoid hydrating the store with a potentially stale run snapshot.
+async function resolvePrivateChat(
+    channel: Channel,
+    ownerId: string,
+    post: Post,
+    posts: Record<string, Post>,
+    cached?: AgentThread,
+): Promise<string | undefined> {
+    const rootId = post.root_id || post.id;
+    const botId = getUserIdFromChannelName(ownerId, channel.name);
+    let thread = cached;
+    if (!thread) {
+        const reply = Object.values(posts).find((candidate) =>
+            String(candidate.type) === 'custom_llmbot' && candidate.root_id === rootId &&
+            candidate.user_id === botId && candidate.channel_id === channel.id && candidate.props?.harness_thread_id,
+        );
+        const hint = reply?.props?.harness_thread_id;
+        if (typeof hint !== 'string' || !ID_PATH_REGEX.test(hint)) {
+            return undefined;
+        }
+        try {
+            const detail = await Client4.getHarnessThread(hint);
+            if (detail?.thread?.id !== hint) {
+                return undefined;
+            }
+            thread = detail.thread;
+        } catch {
+            return undefined;
+        }
+    }
+    if (thread.owner_user_id !== ownerId || thread.channel_id !== channel.id || thread.root_post_id !== rootId ||
+        thread.bot_user_id !== botId || thread.delete_at || !ID_PATH_REGEX.test(thread.id)) {
+        return undefined;
+    }
+    return thread.id;
+}
+
 export function focusPost(postId: string, returnTo = '', currentUserId: string, option: Option = {skipRedirectReplyPermalink: false}): ThunkActionFunc<Promise<void>> {
     return async (dispatch, getState) => {
+        const initialLocation = getHistory().location;
+
         // Ignore if prompt is still visible
         if (privateChannelJoinPromptVisible) {
             return;
@@ -175,15 +220,29 @@ export function focusPost(postId: string, returnTo = '', currentUserId: string, 
             return;
         }
 
+        const post = threadData.posts[postId];
         if (channel && channel.type === Constants.DM_CHANNEL) {
+            const current = getState();
+            if (post && !post.delete_at && !option.skipRedirectReplyPermalink &&
+                current.entities.users.currentUserId === currentUserId && isAgentHarnessEnabled(current)) {
+                const cached = getAgentThreadForContext(current, channel.id, post.root_id || post.id);
+                const chatId = await resolvePrivateChat(channel, currentUserId, post, threadData.posts, cached);
+                const latest = getState();
+                if (getHistory().location !== initialLocation || latest.entities.users.currentUserId !== currentUserId ||
+                    getCurrentTeam(latest)?.id !== currentTeam.id) {
+                    return;
+                }
+                if (chatId && isAgentHarnessEnabled(latest)) {
+                    getHistory().replace(getAgentThreadRoute(currentTeam.name, chatId) + '?post=' + encodeURIComponent(post.id));
+                    return;
+                }
+            }
             const userId = getUserIdFromChannelName(currentUserId, channel.name);
             await dispatch(getMissingProfilesByIds([userId]));
             dispatch(loadNewDMIfNeeded(channel.id));
         } else if (channel && channel.type === Constants.GM_CHANNEL) {
             dispatch(loadNewGMIfNeeded(channel.id));
         }
-
-        const post = threadData.posts[postId];
 
         if (isCollapsed && isComment(post)) {
             const {data} = await dispatch(focusReplyPost(post, channel, teamId, returnTo, option));

@@ -43,7 +43,7 @@ export type CompressImageFileResult = {
 
 export type PreparedAttachmentFiles = {
     files: File[];
-    warnings: string[];
+    warnings: Array<{name: string; reason: ImageCompressionFailureReason}>;
     compressedCount: number;
 };
 
@@ -363,7 +363,7 @@ export async function prepareFilesForAttachment(
     maxConcurrency: number = MAX_CONCURRENT_IMAGE_COMPRESSIONS,
 ): Promise<PreparedAttachmentFiles> {
     const ready: File[] = [];
-    const warnings: string[] = [];
+    const warnings: PreparedAttachmentFiles['warnings'] = [];
     let compressedCount = 0;
 
     const results = await mapWithConcurrency(
@@ -371,14 +371,14 @@ export async function prepareFilesForAttachment(
         maxConcurrency,
         (file) => prepareImageForAttachment(file, maxBytes),
     );
-    for (const result of results) {
+    for (const [index, result] of results.entries()) {
         if (result.ok) {
             ready.push(result.file);
             if (result.recompressed) {
                 compressedCount += 1;
             }
         } else {
-            warnings.push(result.warning);
+            warnings.push({name: files[index].name, reason: result.reason});
         }
     }
 

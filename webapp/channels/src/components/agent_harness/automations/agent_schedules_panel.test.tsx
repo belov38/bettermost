@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {within} from '@testing-library/react';
 import React from 'react';
 
 import type {AgentProviderInstance} from '@mattermost/types/agent_harness';
@@ -170,7 +171,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
                 driver: 'claude',
                 model: 'claude-sonnet-4-5',
                 cwd: '',
-                runtime_mode: 'full-access',
+                runtime_mode: 'approval-required',
                 channel_id: '',
                 enabled: true,
             }));
@@ -179,6 +180,95 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
         await waitFor(() => {
             expect(screen.getByTestId('agent-schedules-list')).toBeInTheDocument();
         });
+    });
+
+    test.each(['approval-required', 'auto', 'auto-accept-edits', 'full-access'])('respects the actual %s policy in new schedules and templates', async (policy) => {
+        jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([]);
+        const create = jest.spyOn(scheduleApi, 'createAgentSchedule').mockResolvedValue(sampleSchedules[0]);
+        renderWithContext(
+            <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            {entities: {...signedInState.entities, general: {config: {AgentHarnessDefaultRuntimeMode: policy}}}},
+        );
+        await userEvent.click(await screen.findByTestId('agent-schedule-template-friday-wrapup'));
+        await userEvent.click(screen.getByTestId('agent-schedule-form-submit'));
+        await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({runtime_mode: policy, channel_id: ''})));
+    });
+
+    test('requires an explicit choice if automatic access is the only supported mode', async () => {
+        const automated: AgentProviderInstance = {...eligibleClaude, capabilities: {...eligibleClaude.capabilities, runtime_modes: ['full-access']}};
+        jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([]);
+        const create = jest.spyOn(scheduleApi, 'createAgentSchedule').mockResolvedValue(sampleSchedules[0]);
+        renderWithContext(<AgentSchedulesPanel providers={[automated]}/>, signedInState);
+        await userEvent.click(await screen.findByTestId('agent-schedule-template-morning-digest'));
+        expect(screen.getByTestId('agent-schedule-mode-ask')).toBeDisabled();
+        expect(screen.getByTestId('agent-schedule-form-submit')).toBeDisabled();
+        await userEvent.click(screen.getByTestId('agent-schedule-mode-auto'));
+        await userEvent.click(screen.getByTestId('agent-schedule-form-submit'));
+        await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({runtime_mode: 'full-access'})));
+    });
+
+    test('keeps two accounts from the same service distinct when choosing a scheduled agent', async () => {
+        const second = {...eligibleClaude, id: 'agent2', display_name: 'Accounting'};
+        jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([]);
+        const create = jest.spyOn(scheduleApi, 'createAgentSchedule').mockResolvedValue(sampleSchedules[0]);
+        renderWithContext(<AgentSchedulesPanel providers={[eligibleClaude, second]}/>, signedInState);
+        await userEvent.click(await screen.findByTestId('agent-schedule-template-morning-digest'));
+        await userEvent.selectOptions(screen.getByTestId('agent-schedule-provider-select'), 'Accounting');
+        await userEvent.click(screen.getByTestId('agent-schedule-form-submit'));
+        await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({provider_instance_id: 'agent2'})));
+    });
+
+    test('warns that the task text will be posted to the selected channel under the user’s name', async () => {
+        jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([{
+            ...sampleSchedules[0],
+            channel_id: 'restricted',
+        }]);
+        renderWithContext(<AgentSchedulesPanel providers={[eligibleClaude]}/>, signedInState);
+        await userEvent.click(await screen.findByTestId('agent-schedule-edit-sched_1'));
+        expect(screen.getByText(/your name/)).toHaveTextContent(/title, request and answer/);
+        expect(screen.getByTestId('agent-schedule-channel-select')).toHaveValue('restricted');
+        await userEvent.selectOptions(screen.getByTestId('agent-schedule-channel-select'), '');
+        expect(screen.queryByText(/your name/)).not.toBeInTheDocument();
+    });
+
+    test.each(['run', 'toggle', 'edit'])('checks the channel and full task before %s can share an agent request', async (action) => {
+        const schedule = {...sampleSchedules[0], channel_id: 'finance', enabled: action !== 'toggle'};
+        jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([schedule]);
+        const run = jest.spyOn(scheduleApi, 'runAgentScheduleNow').mockResolvedValue({id: 'run1'} as any);
+        const update = jest.spyOn(scheduleApi, 'updateAgentSchedule').mockResolvedValue({...schedule, enabled: true});
+        renderWithContext(
+            <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            {entities: {
+                ...signedInState.entities,
+                channels: {channels: {finance: {id: 'finance', display_name: 'Finance', type: 'P', delete_at: 0}}},
+            }},
+        );
+        const open = async () => {
+            if (action === 'edit' && screen.queryByTestId('agent-schedule-form-submit')) {
+                await userEvent.click(screen.getByTestId('agent-schedule-form-submit'));
+                return;
+            }
+            await userEvent.click(await screen.findByTestId('agent-schedule-' + action + '-sched_1'));
+            if (action === 'edit') {
+                await userEvent.click(screen.getByTestId('agent-schedule-form-submit'));
+            }
+        };
+        await open();
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent('Finance');
+        expect(dialog).toHaveTextContent(schedule.prompt);
+        expect(dialog).toHaveTextContent('under your name');
+        await userEvent.click(within(dialog).getByRole('button', {name: 'Cancel'}));
+        expect(run).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        await open();
+        const confirm = await screen.findByRole('dialog');
+        await userEvent.click(within(confirm).getByRole('button', {name: action === 'run' ? 'Run and post' : 'Enable posting'}));
+        if (action === 'run') {
+            await waitFor(() => expect(run).toHaveBeenCalledWith(schedule.id));
+        } else {
+            await waitFor(() => expect(update).toHaveBeenCalledWith(schedule.id, expect.objectContaining({enabled: true})));
+        }
     });
 
     test('renders Active, Error, and Paused schedules and supports Run now, Pause/Resume, Edit, and inline Delete', async () => {

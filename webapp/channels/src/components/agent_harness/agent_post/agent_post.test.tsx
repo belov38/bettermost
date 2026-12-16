@@ -9,6 +9,7 @@ import type {Post} from '@mattermost/types/posts';
 import {Client4} from 'mattermost-redux/client';
 
 import AgentPost, {WAKING_STATUS_DELAY_MS} from 'components/agent_harness/agent_post/agent_post';
+import {AgentThreadSurfaceContext} from 'components/agent_harness/agent_thread_surface_context';
 
 import {act, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
 
@@ -324,6 +325,75 @@ describe('components/agent_harness/AgentPost', () => {
 
         expect(screen.queryByTestId('agent-post-steer-toggle-post_ai_1')).not.toBeInTheDocument();
         expect(screen.getByTestId('agent-post-stop-post_ai_1')).toBeInTheDocument();
+    });
+
+    test('keeps private activity compact and distinguishes a rejected action from a completed action', async () => {
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'completed',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [{
+                id: 'persisted',
+                native_item_id: 'first',
+                run_id: 'run_1',
+                title: 'tool',
+                kind: 'tool_call',
+                ordinal: 1,
+                status: 'completed',
+                payload: {mcp_server: 'Accounting', mcp_tool: 'read_payments'},
+                create_at: 101,
+                update_at: 102,
+            }],
+            requests: [{
+                id: 'denied',
+                run_id: 'run_1',
+                agent_thread_id: 'th_1',
+                kind: 'approval',
+                status: 'rejected',
+                payload: {tool_name: 'mcp__Mail__send_email'},
+                create_at: 100,
+                resolved_at: 110,
+            }],
+        };
+        const post = {
+            ...basePost,
+            props: {
+                ...basePost.props,
+                harness_status: 'completed',
+                tool_calls: [
+                    {id: 'first', name: 'mcp__Accounting__read_payments', status: 4},
+                    {id: 'second', name: 'mcp::Mail::send_email', status: 2, arguments: {api_key: 'never-visible'}},
+                    {id: 'third', name: 'read_file', status: 4, arguments: {path: '/tmp/Receipts.csv'}},
+                ],
+            },
+        };
+        renderWithContext(
+            <AgentThreadSurfaceContext.Provider value={{hideExecutionControls: true, dockPendingRequests: true, minimalPostChrome: true}}>
+                <AgentPost post={post}/>
+            </AgentThreadSurfaceContext.Provider>,
+            {views: {agentHarness: {runDetailsByRunId: {run_1: runDetail}}}},
+        );
+
+        const toggle = screen.getByTestId('agent-post-steps-toggle-post_ai_1');
+        expect(toggle).toHaveTextContent('3 steps');
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText('Thought process')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agent-runtime-request-denied')).toHaveTextContent('Declined');
+        expect(screen.getByTestId('agent-runtime-request-denied')).not.toHaveTextContent('Approval required');
+        await userEvent.click(toggle);
+        const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
+        expect(list).toHaveTextContent('Accounting · Review payments');
+        expect(list).toHaveTextContent('Mail · Send email');
+        expect(list).toHaveTextContent('Declined');
+        expect(list).toHaveTextContent('Receipts.csv');
+        expect(list).not.toHaveTextContent('never-visible');
+        expect(list).not.toHaveTextContent('mcp__');
     });
 
     test('hides AskUserQuestion and raw JSON payloads while displaying human-readable WorkLog entries', async () => {
@@ -644,9 +714,42 @@ describe('components/agent_harness/AgentPost', () => {
         // Allow for this thread is shown on req_human_1 and hidden on suppressedReq
         expect(screen.queryByTestId('agent-request-allow-thread-req_suppressed_1')).not.toBeInTheDocument();
         await userEvent.click(screen.getByTestId('agent-request-allow-thread-req_human_1'));
+        expect(respondSpy).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', {name: 'Allow and change access'}));
         await waitFor(() => {
             expect(respondSpy).toHaveBeenCalledWith('req_human_1', 'approved', {decision: 'acceptForSession'});
         });
+    });
+
+    test('explains a service failure in the language of the private chat and keeps the raw error collapsed', async () => {
+        const message = 'HTTP 429 Too Many Requests';
+        const post = {
+            ...basePost,
+            message,
+            props: {
+                ...basePost.props,
+                harness_status: 'failed',
+                agent_error: message,
+                agent_error_structured: {
+                    code: 'rate_limited',
+                    title: 'Raw provider title',
+                    description: 'Raw provider description',
+                    retry_after_at: Date.now() + 120000,
+                    recovery_action: 'retry',
+                },
+            },
+        };
+        renderWithContext(
+            <AgentThreadSurfaceContext.Provider value={{hideExecutionControls: true, dockPendingRequests: true, minimalPostChrome: true}}>
+                <AgentPost post={post}/>
+            </AgentThreadSurfaceContext.Provider>,
+        );
+        expect(screen.getByText('Too many requests')).toBeInTheDocument();
+        expect(screen.queryByText('Raw provider title')).not.toBeInTheDocument();
+        expect(screen.queryByText(message)).not.toBeInTheDocument();
+        expect(screen.getByTestId('agent-post-error-retry-after-post_ai_1')).toHaveTextContent(/Try again after/);
+        await userEvent.click(screen.getByTestId('agent-post-error-details-toggle-post_ai_1'));
+        expect(screen.getByText(message)).toBeInTheDocument();
     });
 
     test('renders structured error recovery cards with actionable retry and quota/auth recovery', async () => {

@@ -79,10 +79,14 @@ describe('components/agent_harness/composer/AgentComposer', () => {
 
         expect(container.querySelector('[data-provider-icon="claude"]')).toBeInTheDocument();
         expect(screen.getByTestId('agent-composer-provider')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-composer-model')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('agent-composer-settings-trigger'));
         expect(screen.getByTestId('agent-composer-model')).toHaveAttribute('data-value', 'opus');
         expect(screen.getByTestId('agent-composer-model')).toHaveTextContent('Opus 5.5');
         expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
         expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveTextContent('Autonomous');
+
+        fireEvent.click(screen.getByRole('button', {name: 'Done'}));
 
         // Plan mode toggle and Mattermost formatting buttons are absent
         expect(screen.queryByTestId('agent-composer-plan-toggle')).not.toBeInTheDocument();
@@ -113,13 +117,15 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             />,
         );
 
-        // Single eligible provider remains clickable via menu so Manage providers… stays one click away
-        expect(screen.getByTestId('agent-composer-provider')).toHaveAttribute('aria-haspopup', 'menu');
+        expect(screen.getByTestId('agent-composer-provider-static')).toHaveTextContent('Claude');
+        expect(screen.queryByTestId('agent-composer-provider')).not.toBeInTheDocument();
         expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
 
         fireEvent.click(screen.getByTestId('agent-composer-runtime-mode'));
         const runtimeListbox = screen.getByTestId('agent-composer-runtime-mode-listbox');
         expect(runtimeListbox).toHaveTextContent('Autonomous');
+        expect(runtimeListbox).toHaveTextContent('without your confirmation');
+        expect(runtimeListbox).toHaveTextContent('depends on the service');
         expect(runtimeListbox).toHaveTextContent('Ask first');
         expect(runtimeListbox).not.toHaveTextContent('Auto-accept edits');
         expect(runtimeListbox).not.toHaveTextContent('Supervised');
@@ -129,6 +135,63 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         fireEvent.click(screen.getByTestId('agent-composer-runtime-mode'));
         fireEvent.click(screen.getByTestId('agent-composer-runtime-mode-option-full-access'));
         expect(onRuntimeModeChange).toHaveBeenCalledWith('full-access');
+    });
+
+    test('prevents incomplete file submissions and keeps the draft while an approval is pending', () => {
+        const props = {
+            value: 'Check these invoices',
+            onChange: jest.fn(),
+            providers: [claudeProvider],
+            driverKind: claudeProvider.driver_kind,
+            model: 'sonnet',
+            runtimeMode: 'approval-required' as const,
+            onProviderChange: jest.fn(),
+            onModelChange: jest.fn(),
+            onRuntimeModeChange: jest.fn(),
+            onSubmit: jest.fn(),
+            onStop: jest.fn(),
+            supportsSteer: true,
+            onSteer: jest.fn(),
+        };
+        const attachments = [{id: 'f1', name: 'April.xlsx', fileId: 'f1'}, {id: 'f2', name: 'May.xlsx', error: 'Upload failed'}];
+        const {rerender} = renderWithContext(
+            <AgentComposer
+                {...props}
+                attachments={attachments}
+            />,
+        );
+
+        expect(screen.getByTestId('agent-composer-send-btn')).toBeDisabled();
+        expect(screen.getByRole('alert')).toHaveTextContent('Remove');
+        fireEvent.keyDown(screen.getByTestId('agent-composer-input'), {key: 'Enter'});
+        expect(props.onSubmit).not.toHaveBeenCalled();
+
+        rerender(
+            <AgentComposer
+                {...props}
+                isRunning={true}
+                attachments={attachments.slice(0, 1)}
+            />,
+        );
+        fireEvent.keyDown(screen.getByTestId('agent-composer-input'), {key: 'Enter', metaKey: true});
+        expect(props.onSteer).not.toHaveBeenCalled();
+        expect(screen.getByTestId('agent-composer-steer-btn')).toBeDisabled();
+        expect(screen.getByRole('status')).toHaveTextContent('next message');
+
+        rerender(
+            <AgentComposer
+                {...props}
+                isRunning={true}
+                pendingRequestDrawer={<div>{'Approval'}</div>}
+            />,
+        );
+        expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agent-composer-steer-btn')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('agent-composer-stop-btn'));
+        expect(props.onStop).toHaveBeenCalledTimes(1);
+        rerender(<AgentComposer {...props}/>);
+        expect(screen.getByRole('textbox')).toHaveValue(props.value);
+        expect(screen.getByTestId('agent-composer-send-btn')).toBeEnabled();
     });
 
     test('shows Steer and circular Stop when running and does not send on plain Enter', () => {
@@ -515,6 +578,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
                 runtimeMode='full-access'
             />,
         );
+        fireEvent.click(screen.getByTestId('agent-composer-settings-trigger'));
         expect(screen.queryByTestId('agent-composer-effort')).not.toBeInTheDocument();
 
         rerender(
@@ -598,6 +662,8 @@ describe('components/agent_harness/composer/AgentComposer', () => {
                 onSubmit={jest.fn()}
             />,
         );
+
+        fireEvent.click(screen.getByTestId('agent-composer-settings-trigger'));
 
         // Empty model resolves to concrete first model ("Opus 5.5"), NOT "Default model"
         const modelTrigger = screen.getByTestId('agent-composer-model');
@@ -762,7 +828,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             <AgentComposer
                 value='Draft preserved'
                 onChange={jest.fn()}
-                providers={[claudeProvider, unauthCodex]}
+                providers={[claudeProvider, {...claudeProvider, id: 'second', display_name: 'Marketing'}, unauthCodex]}
                 driverKind='claude'
                 providerInstanceId='prov_claude'
                 model='opus'
@@ -787,6 +853,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(menu).toBeInTheDocument();
         expect(screen.getByRole('menuitemradio', {name: /Claude/i})).toHaveAttribute('aria-checked', 'true');
         expect(screen.queryByRole('menuitemradio', {name: /Codex/i})).not.toBeInTheDocument();
+        expect(screen.getByRole('menuitemradio', {name: /Marketing/i})).toHaveAttribute('aria-checked', 'false');
 
         const manageItem = screen.getByRole('menuitem', {name: /Manage providers/i});
         fireEvent.click(manageItem);
@@ -948,12 +1015,13 @@ describe('components/agent_harness/composer/AgentComposer', () => {
 
         try {
             const onAddFiles = jest.fn();
+            const onSubmit = jest.fn();
             const heicFile = new File(['heic-bytes'], 'IMG_99.heic', {type: 'image/heic'});
             const docFile = new File(['hello'], 'brief.txt', {type: 'text/plain'});
 
             renderWithContext(
                 <AgentComposer
-                    value=''
+                    value='Compare the invoices'
                     onChange={jest.fn()}
                     providers={[claudeProvider]}
                     driverKind='claude'
@@ -963,7 +1031,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
                     onProviderChange={jest.fn()}
                     onModelChange={jest.fn()}
                     onRuntimeModeChange={jest.fn()}
-                    onSubmit={jest.fn()}
+                    onSubmit={onSubmit}
                     onAddFiles={onAddFiles}
                 />,
             );
@@ -982,6 +1050,13 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             expect((onAddFiles.mock.calls[0][0] as File[]).map((f) => f.name)).toEqual(['brief.txt']);
             const notice = await screen.findByTestId('agent-composer-notice');
             expect(notice).toHaveTextContent(/HEIC\/HEIF/i);
+            expect(notice).toHaveTextContent('IMG_99.heic');
+            expect(screen.getByTestId('agent-composer-send-btn')).toBeDisabled();
+            fireEvent.keyDown(screen.getByTestId('agent-composer-input'), {key: 'Enter'});
+            expect(onSubmit).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByRole('button', {name: 'Continue without this file'}));
+            expect(screen.getByTestId('agent-composer-send-btn')).toBeEnabled();
+            expect(onSubmit).not.toHaveBeenCalled();
         } finally {
             globalThis.createImageBitmap = originalCreateImageBitmap;
         }

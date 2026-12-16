@@ -16,21 +16,14 @@ import {
 } from '@mattermost/compass-icons/components';
 import type {AgentRuntimeRequest} from '@mattermost/types/agent_harness';
 
+import {AllowInChatButton, ApprovalContext} from 'components/agent_harness/approval_actions';
 import {
+    asRecord,
     extractQuestionsFromRequest,
+    getToolArguments,
+    getToolIdentity,
     getRuntimeRequestMeta,
 } from 'components/agent_harness/runtime_request_utils';
-
-function asString(value: unknown): string {
-    return typeof value === 'string' ? value : '';
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-        return value as Record<string, unknown>;
-    }
-    return undefined;
-}
 
 export function supportsThreadApproval(request: AgentRuntimeRequest): boolean {
     if (request.kind !== 'approval') {
@@ -44,6 +37,7 @@ export function supportsThreadApproval(request: AgentRuntimeRequest): boolean {
         payload.suppress_always_allow === true ||
         payload.suppressAlwaysAllowRule === true ||
         payload.allow_session === false ||
+        payload.allows_session === false ||
         payload.supports_session_approval === false ||
         payload.allow_for_thread === false
     ) {
@@ -54,44 +48,61 @@ export function supportsThreadApproval(request: AgentRuntimeRequest): boolean {
 
 export function buildHumanApprovalSummary(
     request: AgentRuntimeRequest,
-    meta: {title: string; command: string; reason: string; details: string[]},
+    meta: ReturnType<typeof getRuntimeRequestMeta>,
+    formatMessage: ReturnType<typeof useIntl>['formatMessage'],
 ): string {
     if (meta.reason) {
         return meta.reason;
     }
-    const payload = asRecord(request.payload);
-    const approvalType = asString(payload?.approval_type);
-    const toolName = (asString(payload?.tool_name) || asString(payload?.toolName)).toLowerCase();
-
-    if (approvalType === 'file_change' || toolName.includes('edit') || toolName.includes('write')) {
-        if (meta.details.length === 1) {
-            return `The assistant wants to update a file in your workspace (${meta.details[0]}).`;
-        }
-        if (meta.details.length > 1) {
-            return `The assistant wants to update ${meta.details.length} files in your workspace.`;
-        }
-        return 'The assistant wants to edit files in your workspace.';
+    const payload = asRecord(request.payload) || {};
+    const {service, action} = getToolIdentity(payload);
+    if (service) {
+        return formatMessage({
+            id: 'agent_harness.request.review_service',
+            defaultMessage: 'Check the details before allowing this action.',
+            description: 'Reminder before authorizing an action in a connected service',
+        });
     }
-    if (approvalType === 'permissions') {
-        return 'The assistant is asking for additional workspace permissions to continue.';
+    const toolName = action.toLowerCase();
+    if (payload.approval_type === 'file_change' || toolName.includes('edit') || toolName.includes('write')) {
+        return formatMessage({
+            id: 'agent_harness.request.review_files',
+            defaultMessage: 'The agent wants to change files. Review the details before allowing changes.',
+            description: 'Request to change files in the agent workspace',
+        });
+    }
+    if (payload.approval_type === 'permissions') {
+        return formatMessage({
+            id: 'agent_harness.request.review_permissions',
+            defaultMessage: 'The agent needs additional access to continue.',
+            description: 'Agent requests more permissions for the current task',
+        });
     }
     if (meta.command) {
-        return 'The assistant wants to run an action in your workspace to complete your request.';
+        return formatMessage({
+            id: 'agent_harness.request.review_command',
+            defaultMessage: 'The agent wants to run a command. Review it before continuing.',
+            description: 'Request to run a command in the agent workspace',
+        });
     }
-    if (toolName.includes('web') || toolName.includes('fetch') || toolName.includes('search')) {
-        return 'The assistant wants to look up external information for your request.';
-    }
-    return 'The assistant is asking for your permission before continuing this step.';
+    return formatMessage({
+        id: 'agent_harness.request.review_action',
+        defaultMessage: 'The agent needs your permission to continue.',
+        description: 'Fallback when an agent requests permission without specifying a reason',
+    });
 }
 
 export function extractTechnicalArgumentsPreview(request: AgentRuntimeRequest): string {
     const payload = asRecord(request.payload);
-    const args = asRecord(payload?.arguments) || asRecord(payload?.input);
+    const args = getToolArguments(payload);
     if (!args || Object.keys(args).length === 0) {
         return '';
     }
     try {
-        return JSON.stringify(args, null, 2);
+        return JSON.stringify(args, (key, value) => {
+            const sensitive = /content[_-]?bytes|password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key/i;
+            return sensitive.test(key) ? '••••••' : value;
+        }, 2);
     } catch {
         return '';
     }
@@ -280,13 +291,16 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
         formatMessage({id: 'agent_harness.request.approval', defaultMessage: 'Approval required'});
 
     const meta = getRuntimeRequestMeta(request, defaultTitle);
-    const plainSummary = useMemo(() => buildHumanApprovalSummary(request, meta), [request, meta]);
-    const allowForThread = useMemo(() => supportsThreadApproval(request), [request]);
+    const plainSummary = buildHumanApprovalSummary(request, meta, formatMessage);
+
+    // This drawer only shows one action at a time. An approval for the
+    // entire conversation would also authorize actions hidden in the queue.
+    const allowForThread = !disabled && pendingCount === 1 && supportsThreadApproval(request);
     const technicalArgsPreview = useMemo(() => extractTechnicalArgumentsPreview(request), [request]);
     const hasTechnicalDetails = Boolean(meta.command || meta.details.length > 0 || technicalArgsPreview);
 
     // Legacy plan_review requests are never rendered as generic approvals in Bettermost cowork.
-    if (request.kind === 'plan_review') {
+    if (request.kind === 'plan_review' || request.status !== 'pending') {
         return null;
     }
 
@@ -518,6 +532,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                         >
                             {plainSummary}
                         </p>
+                        <ApprovalContext request={request}/>
                         {hasTechnicalDetails && (
                             <div className='AgentPendingDrawer__detailsWrap'>
                                 <button
@@ -599,7 +614,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                                                 </>
                                             );
                                         })()}
-                                        {!meta.command && meta.details.length === 0 && technicalArgsPreview && (
+                                        {technicalArgsPreview && (
                                             <pre
                                                 className='AgentPendingDrawer__command'
                                                 data-testid={`agent-drawer-args-${request.id}`}
@@ -637,18 +652,13 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                         </button>
                         <div className='AgentPendingDrawer__actionsRight'>
                             {allowForThread && (
-                                <button
-                                    type='button'
+                                <AllowInChatButton
+                                    key={request.id}
                                     className='AgentPendingDrawer__ghostBtn'
+                                    requestId={request.id}
                                     disabled={disabled || submitting}
-                                    onClick={() => handleAction('approved', {decision: 'acceptForSession'})}
-                                    data-testid={`agent-request-allow-thread-${request.id}`}
-                                >
-                                    <FormattedMessage
-                                        id='agent_harness.request.allow_for_thread'
-                                        defaultMessage='Allow for this thread'
-                                    />
-                                </button>
+                                    onApprove={() => handleAction('approved', {decision: 'acceptForSession'})}
+                                />
                             )}
                             <button
                                 type='button'
@@ -660,7 +670,8 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                                 <CheckIcon size={14}/>
                                 <FormattedMessage
                                     id='agent_harness.request.approve'
-                                    defaultMessage='Approve'
+                                    defaultMessage='Allow once'
+                                    description='Only allow the current action, without changing access for this chat'
                                 />
                             </button>
                         </div>

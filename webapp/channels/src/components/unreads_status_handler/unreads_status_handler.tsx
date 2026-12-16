@@ -47,6 +47,7 @@ type Props = {
     inGlobalThreads: boolean;
     inDrafts: boolean;
     inScheduledPosts: boolean;
+    agentView?: 'new' | 'schedules' | 'chat';
 };
 
 export class UnreadsStatusHandlerClass extends React.PureComponent<Props> {
@@ -92,6 +93,7 @@ export class UnreadsStatusHandlerClass extends React.PureComponent<Props> {
             inGlobalThreads,
             inDrafts,
             inScheduledPosts,
+            agentView,
         } = this.props;
         const {formatMessage} = this.props.intl;
 
@@ -102,7 +104,24 @@ export class UnreadsStatusHandlerClass extends React.PureComponent<Props> {
         const mentionTitle = unreadMentionCount > 0 ? `(${unreadMentionCount}) ` : '';
         const unreadTitle = !this.isDynamicFaviconSupported && isUnread ? '* ' : '';
 
-        if (currentChannel && currentTeam && currentChannel.id) {
+        if (currentTeam && agentView) {
+            // Keep confidential task titles out of the browser history and window switcher.
+            let label = formatMessage({
+                id: 'agent_harness.center_view.chat_tab',
+                defaultMessage: 'Agent chat',
+                description: 'Browser tab title for a private agent conversation',
+            });
+            if (agentView === 'new') {
+                label = formatMessage({
+                    id: 'agent_harness.new_view.new_task',
+                    defaultMessage: 'New task',
+                    description: 'Title of the screen for starting a private agent chat',
+                });
+            } else if (agentView === 'schedules') {
+                label = formatMessage({id: 'agent_harness.sidebar.schedules', defaultMessage: 'Schedules'});
+            }
+            document.title = `${mentionTitle}${unreadTitle}${label} - ${currentTeam.display_name} ${currentSiteName}`;
+        } else if (currentChannel && currentTeam && currentChannel.id) {
             let currentChannelName = currentChannel.display_name;
             if (currentChannel.type === Constants.DM_CHANNEL) {
                 if (currentTeammate != null) {

@@ -1,17 +1,32 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type {AgentDriverKind, AgentReasoningEffort, AgentRuntimeMode} from '@mattermost/types/agent_harness';
+
 export const DRAFT_STORAGE_PREFIX = 'bm_agent_draft:';
 export const DEFAULT_DRAFT_DEBOUNCE_MS = 250;
 
-type StoredDraftPayload = {
-    v: 1;
+// The first prompt and its execution policy are one atomic record. Never
+// restore the prompt against an unrelated default in another tab or account.
+export type DraftSettings = {
+    providerId: string;
+    driver: AgentDriverKind;
+    model: string;
+    effort: AgentReasoningEffort;
+    runtimeMode: AgentRuntimeMode;
+};
+
+type Draft = {
     text: string;
+    settings?: DraftSettings;
+};
+
+type StoredDraftPayload = Draft & {
+    v: 1;
     updatedAt: number;
 };
 
-type MemoryDraftEntry = {
-    text: string;
+type MemoryDraftEntry = Draft & {
     persisted: boolean;
 };
 
@@ -86,49 +101,75 @@ export function clearComposerDraftMemoryCache(): void {
     memoryDraftCache.clear();
 }
 
-export function setMemoryComposerDraft(scopedKey: string, text: string): void {
+export function setMemoryComposerDraft(scopedKey: string, text: string, settings?: DraftSettings): void {
     if (!isValidScopedDraftKey(scopedKey)) {
         return;
     }
-    memoryDraftCache.set(scopedKey, {text, persisted: false});
+    memoryDraftCache.set(scopedKey, {text, settings, persisted: false});
 }
 
-export function loadComposerDraft(scopedKey: string): string {
+function isDraftSettings(value: Partial<DraftSettings> | undefined): value is DraftSettings {
+    return Boolean(value && typeof value.providerId === 'string' && value.providerId &&
+        typeof value.driver === 'string' && ['claude', 'codex', 'opencode', 'antigravity', 'acp'].includes(value.driver) &&
+        typeof value.model === 'string' && typeof value.effort === 'string' && value.runtimeMode &&
+        ['approval-required', 'auto-accept-edits', 'auto', 'full-access'].includes(value.runtimeMode));
+}
+
+export function loadComposerDraftState(scopedKey: string): Draft {
     if (!isValidScopedDraftKey(scopedKey)) {
-        return '';
+        return {text: ''};
     }
     const mem = memoryDraftCache.get(scopedKey);
     if (mem && !mem.persisted) {
-        return mem.text;
-    }
-    if (typeof window === 'undefined') {
-        return mem?.text || '';
+        return mem;
     }
     try {
         const raw = window.localStorage.getItem(scopedKey);
         if (!raw) {
-            if (mem?.persisted) {
-                memoryDraftCache.delete(scopedKey);
-            }
-            return '';
+            memoryDraftCache.delete(scopedKey);
+            return {text: ''};
         }
         const parsed = JSON.parse(raw) as Partial<StoredDraftPayload> | null;
-        if (!parsed || typeof parsed !== 'object' || typeof parsed.text !== 'string') {
-            return '';
+        if (!parsed || typeof parsed.text !== 'string') {
+            return {text: ''};
         }
-        return parsed.text;
+        return {text: parsed.text, settings: isDraftSettings(parsed.settings) ? parsed.settings : undefined};
     } catch {
-        return mem?.text || '';
+        return mem ?? {text: ''};
     }
 }
 
-export function saveComposerDraft(scopedKey: string, text: string): boolean {
+export function loadComposerDraft(scopedKey: string): string {
+    return loadComposerDraftState(scopedKey).text;
+}
+
+// Only remember the account for the next blank chat. Permission changes and
+// model overrides belong to a particular draft, never to future requests.
+export function getLastAgent(scopedKey: string): string {
+    try {
+        return (isValidScopedDraftKey(scopedKey) && window.localStorage.getItem(scopedKey + ':agent')) || '';
+    } catch {
+        return '';
+    }
+}
+
+export function rememberAgent(scopedKey: string, id: string): void {
+    if (isValidScopedDraftKey(scopedKey)) {
+        try {
+            window.localStorage.setItem(scopedKey + ':agent', id);
+        } catch {
+            // Private browsing may disallow preferences.
+        }
+    }
+}
+
+export function saveComposerDraft(scopedKey: string, text: string, settings?: DraftSettings): boolean {
     if (!isValidScopedDraftKey(scopedKey)) {
         return false;
     }
     if (typeof window === 'undefined') {
         if (text) {
-            memoryDraftCache.set(scopedKey, {text, persisted: false});
+            memoryDraftCache.set(scopedKey, {text, settings, persisted: false});
         } else {
             memoryDraftCache.delete(scopedKey);
         }
@@ -143,15 +184,16 @@ export function saveComposerDraft(scopedKey: string, text: string): boolean {
         const payload: StoredDraftPayload = {
             v: 1,
             text,
+            settings,
             updatedAt: Date.now(),
         };
         window.localStorage.setItem(scopedKey, JSON.stringify(payload));
-        memoryDraftCache.set(scopedKey, {text, persisted: true});
+        memoryDraftCache.set(scopedKey, {text, settings, persisted: true});
         return true;
     } catch {
         // Ignore QuotaExceededError or restricted storage errors gracefully,
         // keeping the scoped in-memory draft intact for the current session.
-        memoryDraftCache.set(scopedKey, {text, persisted: false});
+        memoryDraftCache.set(scopedKey, {text, settings, persisted: false});
         return false;
     }
 }
@@ -173,7 +215,7 @@ export function clearComposerDraft(scopedKey: string): void {
 }
 
 export type DebouncedDraftSaver = {
-    schedule: (scopedKey: string, text: string) => void;
+    schedule: (scopedKey: string, text: string, settings?: DraftSettings) => void;
     flush: () => void;
     cancel: () => void;
     clear: (scopedKey: string) => void;
@@ -181,7 +223,7 @@ export type DebouncedDraftSaver = {
 
 export function createDebouncedDraftSaver(delayMs: number = DEFAULT_DRAFT_DEBOUNCE_MS): DebouncedDraftSaver {
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let pending: {scopedKey: string; text: string} | null = null;
+    let pending: (Draft & {scopedKey: string}) | null = null;
 
     const cancel = () => {
         if (timer !== null) {
@@ -203,11 +245,11 @@ export function createDebouncedDraftSaver(delayMs: number = DEFAULT_DRAFT_DEBOUN
             const toWrite = pending;
             unregisterPendingSaver(toWrite.scopedKey, cancel);
             pending = null;
-            saveComposerDraft(toWrite.scopedKey, toWrite.text);
+            saveComposerDraft(toWrite.scopedKey, toWrite.text, toWrite.settings);
         }
     };
 
-    const schedule = (scopedKey: string, text: string) => {
+    const schedule = (scopedKey: string, text: string, settings?: DraftSettings) => {
         if (!isValidScopedDraftKey(scopedKey)) {
             return;
         }
@@ -221,7 +263,7 @@ export function createDebouncedDraftSaver(delayMs: number = DEFAULT_DRAFT_DEBOUN
         if (pending) {
             unregisterPendingSaver(pending.scopedKey, cancel);
         }
-        pending = {scopedKey, text};
+        pending = {scopedKey, text, settings};
         registerPendingSaver(scopedKey, cancel);
         timer = setTimeout(() => {
             flush();

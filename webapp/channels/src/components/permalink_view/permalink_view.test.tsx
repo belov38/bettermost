@@ -49,6 +49,19 @@ jest.mock('mattermost-redux/actions/posts', () => ({
             return {type: 'MOCK_GET_POST_THREAD', data: {posts: {replypostid1: replyPost1, postid1: post}, order: [post.id, replyPost1.id]}};
         case 'postid2':
             return {type: 'MOCK_GET_POST_THREAD', data: {posts: {postid2: post2}, order: [post2.id]}};
+        case 'agentroot':
+        case 'agentreply': {
+            const root = {...dmPost, id: 'agentroot', root_id: '', user_id: 'current_user_id'};
+            const reply = {
+                ...dmPost,
+                id: 'agentreply',
+                root_id: 'agentroot',
+                user_id: 'dmchannel',
+                type: 'custom_llmbot',
+                props: {harness_thread_id: 'abcdefghijklmnopqrstuvwx12'},
+            };
+            return {type: 'MOCK_GET_POST_THREAD', data: {posts: {agentroot: root, agentreply: reply}, order: [reply.id, root.id]}};
+        }
         case 'dmpostid1':
             return {type: 'MOCK_GET_POST_THREAD', data: {posts: {dmpostid1: dmPost}, order: [dmPost.id]}};
         case 'gmpostid1':
@@ -186,6 +199,58 @@ describe('components/PermalinkView', () => {
                         has_joined_channel: true,
                     });
             }
+            const agentChat = {
+                id: 'abcdefghijklmnopqrstuvwx12',
+                owner_user_id: 'current_user_id',
+                bot_user_id: 'dmchannel',
+                root_post_id: 'agentroot',
+                channel_id: 'dmchannelid',
+                delete_at: 0,
+            };
+
+            const agentState = (cached = true) => ({
+                entities: {
+                    ...initialState.entities,
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    channels: {
+                        ...initialState.entities.channels,
+                        myMembers: {dmchannelid: {channel_id: 'dmchannelid', user_id: 'current_user_id'}},
+                    },
+                },
+                views: {agentHarness: {threadsById: cached ? {[agentChat.id]: agentChat} : {}}},
+            });
+
+            test.each(['agentroot', 'agentreply'])('a link to an owned private %s stays in the agent view', async (id) => {
+                nockInfoForPost(id);
+                const store = mockStore(agentState());
+                await store.dispatch(focusPost(id, '', 'current_user_id'));
+                expect(getHistory().replace).toHaveBeenCalledWith('/currentteam/agents/abcdefghijklmnopqrstuvwx12?post=' + id);
+                expect(store.getActions()).not.toContainEqual(expect.objectContaining({type: 'MOCK_SELECT_CHANNEL'}));
+            });
+
+            test('an uncached reply can identify its private chat without changing the conversation cache', async () => {
+                nockInfoForPost('agentreply');
+                nock(Client4.getHarnessRoute()).get('/threads/' + agentChat.id).reply(200, {thread: agentChat});
+                const store = mockStore(agentState(false));
+                await store.dispatch(focusPost('agentreply', '', 'current_user_id'));
+                expect(getHistory().replace).toHaveBeenCalledWith('/currentteam/agents/abcdefghijklmnopqrstuvwx12?post=agentreply');
+                expect(store.getActions().map((action) => action.type)).toEqual(['MOCK_GET_POST_THREAD']);
+            });
+
+            test.each([
+                {owner_user_id: 'somebody_else'},
+                {root_post_id: 'different_root'},
+                {channel_id: 'another_dm'},
+                {delete_at: 42},
+            ])('mismatched agent metadata cannot redirect ordinary DMs (%o)', async (override) => {
+                nockInfoForPost('agentroot');
+                nock(Client4.getHarnessRoute()).get('/threads/' + agentChat.id).reply(200, {thread: {...agentChat, ...override}});
+                nock(Client4.getUsersRoute()).put('/current_user_id/preferences').reply(200, {status: 'OK'});
+                const store = mockStore(agentState(false));
+                await store.dispatch(focusPost('agentroot', '', 'current_user_id'));
+                expect(getHistory().replace).toHaveBeenCalledWith('/currentteam/messages/@otherUser/agentroot');
+            });
+
             test('should redirect to error page for DM channel not a member of', async () => {
                 const postId = 'dmpostid1';
                 TestHelper.initBasic(Client4);

@@ -2,12 +2,14 @@
 // See LICENSE.txt for license information.
 
 .AgentSchedulesView {
+
     display: flex;
     height: 100%;
     min-height: 0;
     flex-direction: column;
     background: var(--center-channel-bg);
     color: var(--center-channel-color);
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
 
     &__header {
         display: flex;
@@ -46,6 +48,7 @@
     &__title {
         margin: 0;
         color: var(--center-channel-color);
+        font-family: inherit;
         font-size: 18px;
         font-weight: 700;
         line-height: 24px;

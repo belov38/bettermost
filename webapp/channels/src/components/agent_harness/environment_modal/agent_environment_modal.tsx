@@ -3,7 +3,7 @@
 
 import classNames from 'classnames';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {FormattedMessage, useIntl} from 'react-intl';
+import {FormattedMessage, type IntlShape, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
 import {
@@ -65,6 +65,7 @@ import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_har
 
 import type {DispatchFunc} from 'types/store';
 
+import {AdminInstructions, RemoveAccessButton} from './connection_controls';
 import ProviderAuthPanel, {isHttpsOrigin} from './provider_auth_panel';
 import ProviderUsageLimits from './provider_usage_limits';
 import './agent_environment_modal.scss';
@@ -92,35 +93,18 @@ const OPENCODE_UPSTREAMS: Array<{label: string; envKey: string}> = [
     {label: 'DeepSeek', envKey: 'DEEPSEEK_API_KEY'},
 ];
 
-function formatRelativeTime(ms: number | undefined): string {
-    if (!ms || ms <= 0) {
-        return '—';
+function formatRelativeTime(ms: number, intl: IntlShape): string {
+    const minutes = Math.floor(Math.max(0, Date.now() - ms) / 60000);
+    if (minutes < 1) {
+        return intl.formatRelativeTime(0, 'second', {numeric: 'auto'});
     }
-    const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
-    if (diffSec < 60) {
-        return 'just now';
+    if (minutes < 60) {
+        return intl.formatRelativeTime(-minutes, 'minute');
     }
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) {
-        return `${diffMin}m ago`;
+    if (minutes < 1440) {
+        return intl.formatRelativeTime(-Math.floor(minutes / 60), 'hour');
     }
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) {
-        return `${diffHr}h ago`;
-    }
-    const diffDays = Math.floor(diffHr / 24);
-    return `${diffDays}d ago`;
-}
-
-function formatAbsoluteTime(ms: number | undefined): string {
-    if (!ms || ms <= 0) {
-        return '—';
-    }
-    try {
-        return new Date(ms).toLocaleString();
-    } catch {
-        return String(ms);
-    }
+    return intl.formatRelativeTime(-Math.floor(minutes / 1440), 'day');
 }
 
 function summarizeProviderModels(provider: AgentProviderInstance): {
@@ -139,40 +123,27 @@ function summarizeProviderModels(provider: AgentProviderInstance): {
     const shown = sorted.slice(0, 2).map((m) => m.display_name || m.id);
     const extra = sorted.length - shown.length;
     if (extra > 0) {
-        return {text: `${shown.join(' · ')} +${extra} more`, isDefaultFallback: false};
+        return {text: `${shown.join(' · ')} +${extra}`, isDefaultFallback: false};
     }
     return {text: shown.join(' · '), isDefaultFallback: false};
 }
 
-function getProvisionerLabel(kind: string | undefined): string {
-    switch (kind) {
-    case 'k8s':
-        return 'Kubernetes workspace';
-    case 'docker':
-        return 'Docker workspace';
-    case 'external':
-        return 'External runner';
-    default:
-        return kind || 'Workspace';
-    }
-}
-
-function getWorkspaceStatusLabel(status: string | undefined): string {
+function getWorkspaceStatusLabel(status: string, {formatMessage}: IntlShape): string {
     switch (status) {
     case 'ready':
-        return 'Connected';
+        return formatMessage({id: 'agent_harness.workspace.connected', defaultMessage: 'Connected', description: 'The workspace is ready for tasks'});
     case 'suspended':
-        return 'Suspended';
+        return formatMessage({id: 'agent_harness.workspace.suspended', defaultMessage: 'Suspended', description: 'The workspace is paused'});
     case 'waking':
-        return 'Waking…';
+        return formatMessage({id: 'agent_harness.workspace.waking', defaultMessage: 'Waking…', description: 'A paused agent workspace is resuming'});
     case 'provisioning':
-        return 'Provisioning…';
+        return formatMessage({id: 'agent_harness.workspace.preparing', defaultMessage: 'Preparing…', description: 'The workspace is being created'});
     case 'degraded':
-        return 'Disconnected';
+        return formatMessage({id: 'agent_harness.workspace.offline', defaultMessage: 'Disconnected', description: 'The workspace lost its connection'});
     case 'error':
-        return 'Error';
+        return formatMessage({id: 'agent_harness.provider_state.error', defaultMessage: 'Error'});
     default:
-        return status || 'Unknown';
+        return formatMessage({id: 'agent_harness.provider_state.unknown', defaultMessage: 'Status unknown'});
     }
 }
 
@@ -183,7 +154,8 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     embedded = false,
 }) => {
     const dispatch = useDispatch<DispatchFunc>();
-    const {formatMessage} = useIntl();
+    const intl = useIntl();
+    const {formatMessage} = intl;
 
     const environment = useSelector(getAgentEnvironment);
     const providers = useSelector(getAgentProviders);
@@ -358,7 +330,18 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     useEffect(() => {
         setInlineKeyValue('');
         setInlineKeyError(null);
-    }, [expandedProviderId]);
+    }, [expandedProviderId, activeTab, inlineKeyUpstream]);
+
+    useEffect(() => {
+        if (activeTab !== 'workspace') {
+            setConfirmAction(null);
+            setTechnicalOpen(false);
+            setAdvancedSecretsOpen(false);
+        }
+        if (!advancedSecretsOpen || activeTab !== 'workspace') {
+            setNewSecretValue('');
+        }
+    }, [activeTab, advancedSecretsOpen]);
 
     const handleCopyText = useCallback(async (key: string, text: string) => {
         let copied = false;
@@ -632,7 +615,9 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     const managedWorkspace = isManagedProvisioner(environment?.provisioner_kind);
     const canSaveManagedKey = managedWorkspace && secretsSupported;
 
-    const sortedProviders = useMemo(() => [...providers], [providers]);
+    const sortedProviders = useMemo(() => [...providers].sort((a, b) => (
+        Number(getProviderEligibility(b).eligible) - Number(getProviderEligibility(a).eligible)
+    )), [providers]);
 
     const handleSigningInChange = useCallback((providerId: string, active: boolean) => {
         setSigningInProviders((prev) => {
@@ -819,7 +804,13 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                 !methods.includes('browser_callback');
             const isOpenCodeConnect = prov.driver_kind === 'opencode';
             let actionLabel = formatMessage({id: 'agent_harness.provider_action.sign_in', defaultMessage: 'Sign in'});
-            if (isApiKeyOnly) {
+            if (!methods.some((method) => method !== 'sign_out') && !canSaveManagedKey) {
+                actionLabel = formatMessage({
+                    id: 'agent_harness.provider_action.setup',
+                    defaultMessage: 'How to connect',
+                    description: 'Connection instructions when no in-app sign-in methods are available',
+                });
+            } else if (isApiKeyOnly) {
                 actionLabel = formatMessage({id: 'agent_harness.provider_action.add_api_key', defaultMessage: 'Add API key'});
             } else if (isOpenCodeConnect) {
                 actionLabel = formatMessage({id: 'agent_harness.provider_action.add_connection', defaultMessage: 'Add connection'});
@@ -904,7 +895,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
         const eligibility = getProviderEligibility(prov);
         const meta = getProviderCardMeta(prov, eligibility.reason);
         const isExpanded = expandedProviderId === prov.id && !meta.disabledByAdmin;
-        const modelSummary = summarizeProviderModels(prov);
+        const modelSummary = eligibility.eligible ? summarizeProviderModels(prov) : {text: null, isDefaultFallback: false};
         const setupCmd = getProviderSetupCommand(prov.driver_kind, prov.capabilities?.auth_env);
         const primarySecretKey = getProviderPrimarySecretKey(prov.driver_kind);
         const hasManagedKey = primarySecretKey ? secretKeys.includes(primarySecretKey) : false;
@@ -1237,46 +1228,58 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                 </form>
                             )}
 
+                            {!canSaveManagedKey && (
+                                <p className='AgentSettings__setupText'>
+                                    <FormattedMessage
+                                        id='agent_harness.provider_setup.ask_admin'
+                                        defaultMessage='Ask your administrator to connect {provider}. Once they finish, check the connection here.'
+                                        description='Guidance for an account on an external workspace with no browser sign-in'
+                                        values={{provider: displayName}}
+                                    />
+                                </p>
+                            )}
                             {setupCmd && (
-                                <div className='AgentSettings__terminalBox'>
-                                    <div className='AgentSettings__setupSubhead'>
-                                        <FormattedMessage
-                                            id='agent_harness.provider_setup.terminal_heading'
-                                            defaultMessage='On the machine or container running this workspace, run:'
-                                        />
-                                    </div>
-                                    <div className='AgentSettings__cmdRow'>
-                                        <code className='AgentSettings__cmdCode'>{setupCmd}</code>
-                                        <button
-                                            type='button'
-                                            className='btn btn-tertiary btn-xs'
-                                            onClick={() => handleCopyText(`cmd-${prov.id}`, setupCmd)}
-                                            data-testid={`agent-provider-copy-cmd-${prov.driver_kind}`}
-                                        >
-                                            <ContentCopyIcon size={13}/>
-                                            {copiedKey === `cmd-${prov.id}` ? (
-                                                <FormattedMessage
-                                                    id='agent_harness.modal.copied_short'
-                                                    defaultMessage='Copied'
-                                                />
-                                            ) : (
-                                                <FormattedMessage
-                                                    id='agent_harness.modal.copy'
-                                                    defaultMessage='Copy'
-                                                />
-                                            )}
-                                        </button>
-                                    </div>
-                                    {environment?.workspace_root && (
-                                        <p className='AgentSettings__helperText'>
+                                <AdminInstructions>
+                                    <div className='AgentSettings__terminalBox'>
+                                        <div className='AgentSettings__setupSubhead'>
                                             <FormattedMessage
-                                                id='agent_harness.provider_setup.runner_home_hint'
-                                                defaultMessage='Run this as the workspace runner user ({workspace}).'
-                                                values={{workspace: environment.workspace_root}}
+                                                id='agent_harness.provider_setup.terminal_heading'
+                                                defaultMessage='On the machine or container running this workspace, run:'
                                             />
-                                        </p>
-                                    )}
-                                </div>
+                                        </div>
+                                        <div className='AgentSettings__cmdRow'>
+                                            <code className='AgentSettings__cmdCode'>{setupCmd}</code>
+                                            <button
+                                                type='button'
+                                                className='btn btn-tertiary btn-xs'
+                                                onClick={() => handleCopyText(`cmd-${prov.id}`, setupCmd)}
+                                                data-testid={`agent-provider-copy-cmd-${prov.driver_kind}`}
+                                            >
+                                                <ContentCopyIcon size={13}/>
+                                                {copiedKey === `cmd-${prov.id}` ? (
+                                                    <FormattedMessage
+                                                        id='agent_harness.modal.copied_short'
+                                                        defaultMessage='Copied'
+                                                    />
+                                                ) : (
+                                                    <FormattedMessage
+                                                        id='agent_harness.modal.copy'
+                                                        defaultMessage='Copy'
+                                                    />
+                                                )}
+                                            </button>
+                                        </div>
+                                        {environment?.workspace_root && (
+                                            <p className='AgentSettings__helperText'>
+                                                <FormattedMessage
+                                                    id='agent_harness.provider_setup.runner_home_hint'
+                                                    defaultMessage='Run this as the workspace runner user ({workspace}).'
+                                                    values={{workspace: environment.workspace_root}}
+                                                />
+                                            </p>
+                                        )}
+                                    </div>
+                                </AdminInstructions>
                             )}
                         </>
                     )}
@@ -1317,7 +1320,12 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                             size={20}
                             className='AgentSettings__cardIcon'
                         />
-                        <span className='AgentSettings__cardName'>{displayName}</span>
+                        <span
+                            id={'agent-provider-name-' + prov.id}
+                            className='AgentSettings__cardName'
+                        >
+                            {displayName}
+                        </span>
                         <span
                             className={`AgentSettings__badge AgentSettings__badge--${meta.badgeTone}`}
                             data-testid={`agent-provider-badge-${prov.driver_kind}`}
@@ -1340,6 +1348,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                 'btn-tertiary': !meta.actionPrimary || isExpanded,
                             })}
                             aria-expanded={isExpanded}
+                            aria-describedby={'agent-provider-name-' + prov.id}
                             onClick={handleCardAction}
                             data-testid={`agent-provider-action-${prov.driver_kind}`}
                         >
@@ -1510,11 +1519,12 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                 data-testid={`agent-secret-row-${key}`}
             >
                 <code className='AgentEnvironmentModal__secretKey'>{key}</code>
-                <button
-                    type='button'
+                <RemoveAccessButton
+                    target={key}
+                    secret={true}
                     className='btn btn-danger btn-xs'
                     disabled={busyAction !== null}
-                    onClick={() => handleDeleteSecret(key)}
+                    onConfirm={() => handleDeleteSecret(key)}
                     data-testid={`agent-secret-delete-${key}`}
                 >
                     <TrashCanOutlineIcon size={13}/>
@@ -1522,7 +1532,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                         id='agent_harness.secrets.delete'
                         defaultMessage='Remove'
                     />
-                </button>
+                </RemoveAccessButton>
             </div>
         ));
     };
@@ -1585,18 +1595,33 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                     <div className='AgentEnvironmentModal__statusHeader'>
                         <div>
                             <div className='AgentEnvironmentModal__envName'>
-                                {environment.name || getProvisionerLabel(environment.provisioner_kind)}
+                                <FormattedMessage
+                                    id='agent_harness.workspace.connection'
+                                    defaultMessage='Agent connection'
+                                    description='Technical connection shared by the user’s AI accounts'
+                                />
                             </div>
                             <div className='AgentEnvironmentModal__envSub'>
-                                {getProvisionerLabel(environment.provisioner_kind)}
-                                {environment.workspace_root ? ` · ${environment.workspace_root}` : ''}
+                                {managedWorkspace ? (
+                                    <FormattedMessage
+                                        id='agent_harness.workspace.managed'
+                                        defaultMessage='This is where your agents run tasks. A paused workspace starts automatically with your next request.'
+                                        description='The server manages the lifecycle of this workspace'
+                                    />
+                                ) : (
+                                    <FormattedMessage
+                                        id='agent_harness.workspace.external'
+                                        defaultMessage='Your organization manages this connection. If an agent cannot start, contact your administrator.'
+                                        description='An external machine hosts the agents'
+                                    />
+                                )}
                             </div>
                         </div>
                         <span
                             className={`AgentEnvironmentModal__statusBadge AgentEnvironmentModal__statusBadge--${environment.status}`}
                             data-testid='agent-env-status-badge'
                         >
-                            {getWorkspaceStatusLabel(environment.status)}
+                            {getWorkspaceStatusLabel(environment.status, intl)}
                         </span>
                     </div>
 
@@ -1605,7 +1630,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                             <FormattedMessage
                                 id='agent_harness.workspace.last_seen'
                                 defaultMessage='Last seen {relativeTime}'
-                                values={{relativeTime: formatRelativeTime(environment.last_heartbeat_at)}}
+                                values={{relativeTime: formatRelativeTime(environment.last_heartbeat_at, intl)}}
                             />
                         </div>
                     )}
@@ -1756,6 +1781,28 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                 <div>
                                     <dt>
                                         <FormattedMessage
+                                            id='agent_harness.workspace.environment'
+                                            defaultMessage='Environment'
+                                            description='Name and type of the workspace running agents'
+                                        />
+                                    </dt>
+                                    <dd>{[environment.name, environment.provisioner_kind].filter(Boolean).join(' · ')}</dd>
+                                </div>
+                                {environment.workspace_root && (
+                                    <div>
+                                        <dt>
+                                            <FormattedMessage
+                                                id='agent_harness.workspace.path'
+                                                defaultMessage='Workspace folder'
+                                                description='Path on the machine where the selected agent runs'
+                                            />
+                                        </dt>
+                                        <dd><code>{environment.workspace_root}</code></dd>
+                                    </div>
+                                )}
+                                <div>
+                                    <dt>
+                                        <FormattedMessage
                                             id='agent_harness.workspace.env_id'
                                             defaultMessage='Workspace ID'
                                         />
@@ -1782,7 +1829,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                             defaultMessage='Last heartbeat'
                                         />
                                     </dt>
-                                    <dd>{formatAbsoluteTime(environment.last_heartbeat_at)}</dd>
+                                    <dd>{environment.last_heartbeat_at ? intl.formatDate(environment.last_heartbeat_at, {dateStyle: 'medium', timeStyle: 'short'}) : '—'}</dd>
                                 </div>
                                 <div>
                                     <dt>
@@ -1791,7 +1838,13 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                             defaultMessage='Idle suspend'
                                         />
                                     </dt>
-                                    <dd>{`${environment.idle_suspend_minutes}m`}</dd>
+                                    <dd>
+                                        {environment.idle_suspend_minutes ? formatMessage({
+                                            id: 'agent_harness.workspace.duration_minutes',
+                                            defaultMessage: '{minutes} min',
+                                            description: 'Inactivity duration before the workspace is paused',
+                                        }, {minutes: environment.idle_suspend_minutes}) : '—'}
+                                    </dd>
                                 </div>
                             </dl>
 
@@ -1913,7 +1966,8 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                 >
                     <FormattedMessage
                         id='agent_harness.settings.tab.providers'
-                        defaultMessage='Providers'
+                        defaultMessage='AI accounts'
+                        description='Sign in to the AI services used for personal tasks'
                     />
                 </button>
                 <button
@@ -1958,10 +2012,19 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                     >
                         <div className='AgentEnvironmentModal__sectionHeader'>
                             <p className='AgentSettings__intro'>
-                                <FormattedMessage
-                                    id='agent_harness.providers.intro'
-                                    defaultMessage='Only connected providers appear in the thread composer.'
-                                />
+                                {providers.some((provider) => getProviderEligibility(provider).eligible) ? (
+                                    <FormattedMessage
+                                        id='agent_harness.providers.intro'
+                                        defaultMessage='Choose a connected agent and its access level in each chat.'
+                                        description='Where to change settings for just one task'
+                                    />
+                                ) : (
+                                    <FormattedMessage
+                                        id='agent_harness.providers.start'
+                                        defaultMessage='Connect one AI account to start. You can add others later.'
+                                        description='One connection is sufficient for a first agent task'
+                                    />
+                                )}
                             </p>
                             <button
                                 type='button'
@@ -2059,6 +2122,26 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                         )}
 
                         {renderProvidersContent()}
+
+                        <section
+                            className='AgentSettings__serviceInfo'
+                            data-testid='agent-services-help'
+                        >
+                            <strong>
+                                <FormattedMessage
+                                    id='agent_harness.providers.services'
+                                    defaultMessage='Business services'
+                                    description='Connections to corporate services are distinct from model accounts'
+                                />
+                            </strong>
+                            <p>
+                                <FormattedMessage
+                                    id='agent_harness.providers.services_hint'
+                                    defaultMessage='Your organization controls access to services such as mail, accounting or CRM. Ask your administrator which ones are available to this agent.'
+                                    description='This screen does not receive a list of the tools available in a workspace'
+                                />
+                            </p>
+                        </section>
                     </div>
                 )}
 

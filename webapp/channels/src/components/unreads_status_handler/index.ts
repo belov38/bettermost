@@ -21,7 +21,15 @@ function mapStateToProps(state: GlobalState, {location: {pathname}}: Props) {
     const currentTeammate = (currentChannel && currentChannel.teammate_id) ? currentChannel : null;
     const currentTeam = getCurrentTeam(state);
 
+    const agentRoute = matchPath<{section: string}>(pathname, {path: '/:team/agents/:section'});
+    const section = agentRoute?.params.section;
+    let agentView: 'new' | 'schedules' | 'chat' | undefined;
+    if (section) {
+        agentView = section === 'new' || section === 'schedules' ? section : 'chat';
+    }
+
     return {
+        agentView,
         currentChannel,
         currentTeam,
         currentTeammate,

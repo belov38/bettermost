@@ -93,6 +93,30 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
         jest.mocked(openModal).mockClear();
     });
 
+    test('labels the main action, keeps it available when collapsed, and supports keyboard navigation in the list menu', async () => {
+        jest.spyOn(Client4, 'listHarnessThreads').mockResolvedValue([]);
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([]);
+        renderWithContext(<AgentThreadsSidebarSection/>, {
+            entities: {
+                general: {config: {EnableAgentHarness: 'true'}},
+                users: {currentUserId: 'u1', profiles: {}},
+            },
+        });
+
+        expect(screen.getByTestId('agent-sidebar-new-thread-btn')).toHaveTextContent('New task');
+        const more = screen.getByTestId('agent-sidebar-overflow-btn');
+        more.focus();
+        await userEvent.keyboard('{Enter}');
+        await waitFor(() => expect(screen.getByTestId('agent-sidebar-group-toggle')).toHaveFocus());
+        await userEvent.keyboard('{ArrowDown}');
+        expect(screen.getByTestId('agent-sidebar-archived-toggle')).toHaveFocus();
+        await userEvent.keyboard('{Escape}');
+        await waitFor(() => expect(more).toHaveFocus());
+        await userEvent.click(screen.getByTestId('agent-sidebar-collapse-toggle'));
+        expect(screen.getByTestId('agent-sidebar-new-thread-btn')).toHaveAccessibleName('New task');
+        expect(screen.queryByText('New task')).not.toBeInTheDocument();
+    });
+
     test('renders nothing and makes zero API calls when EnableAgentHarness is false', () => {
         const listThreadsSpy = jest.spyOn(Client4, 'listHarnessThreads').mockResolvedValue([]);
         const listProvidersSpy = jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([]);
@@ -198,7 +222,7 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             expect(listThreadsSpy).toHaveBeenCalledWith(false, 0, 200);
         });
 
-        // Header keeps only + New Agent Thread (no archive toggle in header)
+        // A single button starts a task, with archive options in the list menu.
         expect(screen.getByTestId('agent-sidebar-new-thread-btn')).toBeInTheDocument();
 
         // Thread 8 (waiting_input) is promoted into the 5 visible rows with distinct accessible label
@@ -1301,7 +1325,7 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             },
         );
 
-        // Header has only overflow + New agent thread (no gear, bell, or nested Schedules row)
+        // A single menu and start action, with no extra settings, sound, or schedule controls.
         expect(screen.getByTestId('agent-sidebar-overflow-btn')).toBeInTheDocument();
         expect(screen.getByTestId('agent-sidebar-new-thread-btn')).toBeInTheDocument();
         expect(screen.queryByTestId('agent-sidebar-settings-btn')).not.toBeInTheDocument();

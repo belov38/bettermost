@@ -1,12 +1,25 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+.app__body .settings-modal:has(.AgentEnvironmentModal__body--embedded) {
+    .modal-header__title,
+    .userSettingDesktopHeader .tab-header,
+    .nav-pills__tab {
+        font-family: 'Golos Text', 'Open Sans', sans-serif;
+    }
+}
+
 .AgentSettingsModal.modal-dialog {
     width: min(640px, calc(100vw - 32px));
     max-width: 640px;
 }
 
 .AgentEnvironmentModal {
+    &,
+    &__body {
+        font-family: 'Golos Text', 'Open Sans', sans-serif;
+    }
+
     &__headerTitle {
         display: inline-flex;
         align-items: center;
@@ -15,15 +28,15 @@
 
     &__body {
         display: flex;
-        flex-direction: column;
         min-height: 320px;
+        flex-direction: column;
     }
 
     &__tabs {
         display: flex;
-        gap: 4px;
         padding: 0 24px;
         border-bottom: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
+        gap: 4px;
 
         @media (max-width: 600px) {
             padding: 0 16px;
@@ -33,15 +46,15 @@
     &__tab {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
         padding: 10px 14px;
         border: 0;
         border-bottom: 2px solid transparent;
         background: transparent;
         color: rgba(var(--center-channel-color-rgb), 0.72);
+        cursor: pointer;
         font-size: 13px;
         font-weight: 600;
-        cursor: pointer;
+        gap: 6px;
         transition: color 120ms ease, border-color 120ms ease;
 
         &:hover {
@@ -49,9 +62,9 @@
         }
 
         &:focus-visible {
+            border-radius: 4px 4px 0 0;
             outline: 2px solid var(--button-bg);
             outline-offset: -2px;
-            border-radius: 4px 4px 0 0;
         }
 
         &--active {
@@ -70,15 +83,15 @@
 
     &__loading {
         padding: 28px 16px;
-        text-align: center;
-        font-size: 13px;
         color: rgba(var(--center-channel-color-rgb), 0.64);
+        font-size: 13px;
+        text-align: center;
     }
 
     &__alert {
-        margin: 12px 24px 0;
         padding: 8px 12px;
         border-radius: 6px;
+        margin: 12px 24px 0;
         font-size: 13px;
 
         &--error {
@@ -101,19 +114,19 @@
 
     &__sectionHeader {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        flex-wrap: wrap;
     }
 
     &__statusCard {
+        display: flex;
+        flex-direction: column;
         padding: 16px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
         border-radius: 8px;
         background: rgba(var(--center-channel-color-rgb), 0.02);
-        display: flex;
-        flex-direction: column;
         gap: 12px;
     }
 
@@ -125,15 +138,15 @@
     }
 
     &__envName {
+        color: var(--center-channel-color);
         font-size: 15px;
         font-weight: 600;
-        color: var(--center-channel-color);
     }
 
     &__envSub {
         margin-top: 2px;
-        font-size: 13px;
         color: rgba(var(--center-channel-color-rgb), 0.68);
+        font-size: 13px;
         word-break: break-word;
     }
 
@@ -142,11 +155,11 @@
         align-items: center;
         padding: 3px 9px;
         border-radius: 12px;
+        background: rgba(var(--center-channel-color-rgb), 0.08);
+        color: var(--center-channel-color);
         font-size: 12px;
         font-weight: 600;
         white-space: nowrap;
-        background: rgba(var(--center-channel-color-rgb), 0.08);
-        color: var(--center-channel-color);
 
         &--ready {
             background: rgba(61, 184, 135, 0.16);
@@ -173,23 +186,23 @@
 
     &__metaGrid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-        gap: 12px;
         margin: 0;
+        gap: 12px;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 
         dt {
+            margin-bottom: 3px;
+            color: rgba(var(--center-channel-color-rgb), 0.56);
             font-size: 11px;
             font-weight: 600;
-            text-transform: uppercase;
             letter-spacing: 0.03em;
-            color: rgba(var(--center-channel-color-rgb), 0.56);
-            margin-bottom: 3px;
+            text-transform: uppercase;
         }
 
         dd {
             margin: 0;
-            font-size: 12px;
             color: var(--center-channel-color);
+            font-size: 12px;
             word-break: break-all;
         }
     }
@@ -207,16 +220,16 @@
     }
 
     &__confirmBox {
-        margin-top: 10px;
         padding: 12px;
         border: 1px solid rgba(210, 75, 78, 0.35);
         border-radius: 6px;
+        margin-top: 10px;
         background: rgba(210, 75, 78, 0.08);
 
         p {
             margin: 0 0 10px;
-            font-size: 13px;
             color: var(--center-channel-color);
+            font-size: 13px;
         }
     }
 
@@ -227,16 +240,16 @@
 
     &__hint {
         margin: 0;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
         font-size: 12px;
         line-height: 17px;
-        color: rgba(var(--center-channel-color-rgb), 0.72);
     }
 
     &__secretForm {
         display: grid;
-        grid-template-columns: 1fr 1fr auto;
-        gap: 8px;
         align-items: center;
+        gap: 8px;
+        grid-template-columns: 1fr 1fr auto;
 
         @media (max-width: 600px) {
             grid-template-columns: 1fr;
@@ -264,16 +277,16 @@
     }
 
     &__empty {
-        padding: 18px 16px;
-        border: 1px dashed rgba(var(--center-channel-color-rgb), 0.16);
-        border-radius: 8px;
-        text-align: center;
-        font-size: 13px;
-        color: rgba(var(--center-channel-color-rgb), 0.68);
         display: flex;
         flex-direction: column;
         align-items: center;
+        padding: 18px 16px;
+        border: 1px dashed rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: 8px;
+        color: rgba(var(--center-channel-color-rgb), 0.68);
+        font-size: 13px;
         gap: 10px;
+        text-align: center;
 
         p {
             margin: 0;
@@ -282,21 +295,43 @@
 }
 
 .AgentSettings {
+    &__serviceInfo {
+        padding-top: 12px;
+        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+        color: var(--center-channel-color);
+        font-size: 14px;
+        line-height: 1.5;
+
+        p {
+            margin: 4px 0 0;
+            color: rgba(var(--center-channel-color-rgb), 0.72);
+            font-size: 13px;
+        }
+    }
+
+    &__adminInstructions {
+        padding: 0 10px;
+        border-radius: 8px;
+        background: rgba(var(--center-channel-color-rgb), 0.035);
+    }
+
     &__intro {
+        flex: 1 1 240px;
         margin: 0;
-        font-size: 13px;
         color: rgba(var(--center-channel-color-rgb), 0.72);
+        font-size: 13px;
+        line-height: 1.5;
     }
 
     &__inlineBanner {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
         padding: 10px 12px;
         border-radius: 8px;
         font-size: 13px;
+        gap: 12px;
         line-height: 18px;
 
         &--warning {
@@ -330,12 +365,12 @@
     }
 
     &__providerCard {
+        display: flex;
+        flex-direction: column;
         padding: 16px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
         border-radius: 10px;
         background: var(--center-channel-bg);
-        display: flex;
-        flex-direction: column;
         gap: 8px;
         transition: border-color 120ms ease, background-color 120ms ease;
 
@@ -347,18 +382,18 @@
 
     &__cardHeader {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        flex-wrap: wrap;
     }
 
     &__cardIdentity {
         display: flex;
-        align-items: center;
-        gap: 10px;
         min-width: 0;
         flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
     }
 
     &__cardIcon {
@@ -366,23 +401,24 @@
     }
 
     &__cardName {
+        color: var(--center-channel-color);
         font-size: 16px;
         font-weight: 600;
         line-height: 22px;
-        color: var(--center-channel-color);
+        overflow-wrap: anywhere;
     }
 
     &__badge {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
         padding: 2px 8px;
         border-radius: 12px;
+        background: rgba(var(--center-channel-color-rgb), 0.08);
+        color: var(--center-channel-color);
         font-size: 12px;
         font-weight: 600;
+        gap: 5px;
         line-height: 18px;
-        color: var(--center-channel-color);
-        background: rgba(var(--center-channel-color-rgb), 0.08);
 
         &--connected {
             background: rgba(61, 184, 135, 0.14);
@@ -417,8 +453,8 @@
 
     &__badgeIcon {
         display: inline-flex;
-        align-items: center;
         flex-shrink: 0;
+        align-items: center;
     }
 
     &__cardAction {
@@ -431,10 +467,10 @@
     }
 
     &__cardSummary {
+        padding-left: 30px;
+        color: rgba(var(--center-channel-color-rgb), 0.68);
         font-size: 13px;
         line-height: 18px;
-        color: rgba(var(--center-channel-color-rgb), 0.68);
-        padding-left: 30px;
 
         @media (max-width: 480px) {
             padding-left: 0;
@@ -442,11 +478,11 @@
     }
 
     &__cardPanel {
-        margin-top: 6px;
-        padding-top: 14px;
-        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
         display: flex;
         flex-direction: column;
+        padding-top: 14px;
+        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+        margin-top: 6px;
         gap: 12px;
     }
 
@@ -460,19 +496,19 @@
         display: flex;
         align-items: baseline;
         justify-content: space-between;
-        gap: 12px;
         font-size: 13px;
+        gap: 12px;
     }
 
     &__detailLabel {
+        color: rgba(var(--center-channel-color-rgb), 0.64);
         font-size: 12px;
         font-weight: 600;
-        color: rgba(var(--center-channel-color-rgb), 0.64);
     }
 
     &__detailValue {
-        font-size: 13px;
         color: var(--center-channel-color);
+        font-size: 13px;
     }
 
     &__modelsSection {
@@ -490,12 +526,12 @@
     &__chip {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
         padding: 3px 8px;
         border-radius: 6px;
-        font-size: 12px;
         background: rgba(var(--center-channel-color-rgb), 0.07);
         color: var(--center-channel-color);
+        font-size: 12px;
+        gap: 5px;
 
         &--default {
             background: rgba(var(--button-bg-rgb), 0.1);
@@ -504,11 +540,11 @@
     }
 
     &__chipTag {
+        color: var(--button-bg);
         font-size: 10px;
         font-weight: 700;
-        text-transform: uppercase;
         letter-spacing: 0.03em;
-        color: var(--button-bg);
+        text-transform: uppercase;
     }
 
     &__setupPanel {
@@ -519,16 +555,16 @@
 
     &__setupText {
         margin: 0;
+        color: var(--center-channel-color);
         font-size: 13px;
         line-height: 19px;
-        color: var(--center-channel-color);
     }
 
     &__setupSubhead {
+        margin-bottom: 6px;
+        color: var(--center-channel-color);
         font-size: 12px;
         font-weight: 600;
-        color: var(--center-channel-color);
-        margin-bottom: 6px;
     }
 
     &__inlineKeyForm {
@@ -540,8 +576,8 @@
     &__inlineKeyFields {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
         align-items: center;
+        gap: 8px;
 
         select.form-control {
             width: 150px;
@@ -549,21 +585,21 @@
         }
 
         input.form-control {
-            flex: 1;
             min-width: 180px;
+            flex: 1;
         }
     }
 
     &__fieldError {
-        font-size: 12px;
         color: var(--error-text);
+        font-size: 12px;
     }
 
     &__helperText {
         margin: 4px 0 0;
+        color: rgba(var(--center-channel-color-rgb), 0.64);
         font-size: 12px;
         line-height: 17px;
-        color: rgba(var(--center-channel-color-rgb), 0.64);
     }
 
     &__terminalBox {
@@ -576,25 +612,25 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
         padding: 8px 10px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
         border-radius: 6px;
         background: rgba(var(--center-channel-color-rgb), 0.04);
+        gap: 8px;
 
         .btn {
             display: inline-flex;
+            flex-shrink: 0;
             align-items: center;
             gap: 4px;
-            flex-shrink: 0;
         }
     }
 
     &__cmdCode {
-        font-size: 12px;
-        background: transparent;
         padding: 0;
+        background: transparent;
         color: var(--center-channel-color);
+        font-size: 12px;
         word-break: break-all;
     }
 
@@ -611,29 +647,29 @@
     }
 
     &__mutedText {
-        font-size: 12px;
         color: rgba(var(--center-channel-color-rgb), 0.64);
+        font-size: 12px;
     }
 
     &__disclosure {
+        overflow: hidden;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
         border-radius: 8px;
-        overflow: hidden;
     }
 
     &__disclosureTrigger {
         display: flex;
-        align-items: center;
-        gap: 6px;
         width: 100%;
+        align-items: center;
         padding: 10px 12px;
         border: 0;
         background: rgba(var(--center-channel-color-rgb), 0.02);
         color: var(--center-channel-color);
+        cursor: pointer;
         font-size: 13px;
         font-weight: 600;
+        gap: 6px;
         text-align: left;
-        cursor: pointer;
 
         &:hover {
             background: rgba(var(--center-channel-color-rgb), 0.05);
@@ -646,10 +682,10 @@
     }
 
     &__disclosureBody {
-        padding: 12px 14px 14px;
-        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
         display: flex;
         flex-direction: column;
+        padding: 12px 14px 14px;
+        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
         gap: 12px;
     }
 
@@ -661,10 +697,10 @@
 
     &__miniCopyBtn {
         display: inline-flex;
-        align-items: center;
-        justify-content: center;
         width: 22px;
         height: 22px;
+        align-items: center;
+        justify-content: center;
         padding: 0;
         border: 0;
         border-radius: 4px;
@@ -679,17 +715,17 @@
     }
 
     &__dangerZone {
-        padding-top: 10px;
-        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
         display: flex;
         flex-direction: column;
+        padding-top: 10px;
+        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
         gap: 8px;
     }
 
     &__dangerHeader {
+        color: rgba(var(--center-channel-color-rgb), 0.72);
         font-size: 12px;
         font-weight: 600;
-        color: rgba(var(--center-channel-color-rgb), 0.72);
     }
 
     &__authPanel {
@@ -701,20 +737,40 @@
     &__authMethodTabs {
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
-        border-bottom: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
         padding-bottom: 8px;
+        border-bottom: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+        gap: 6px;
+    }
+
+    &__otherMethods {
+        align-self: flex-start;
+        padding: 4px 0;
+        border: 0;
+        background: transparent;
+        color: var(--link-color);
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 600;
+
+        &:hover:not(:disabled) {
+            text-decoration: underline;
+        }
+
+        &:disabled {
+            cursor: not-allowed;
+            opacity: 0.55;
+        }
     }
 
     &__authMethodTab {
+        padding: 4px 10px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.14);
         border-radius: 6px;
-        padding: 4px 10px;
         background: transparent;
         color: rgba(var(--center-channel-color-rgb), 0.76);
+        cursor: pointer;
         font-size: 12px;
         font-weight: 600;
-        cursor: pointer;
 
         &:hover:not(:disabled) {
             background: rgba(var(--center-channel-color-rgb), 0.06);
@@ -722,8 +778,8 @@
         }
 
         &:disabled {
-            opacity: 0.45;
             cursor: not-allowed;
+            opacity: 0.45;
         }
 
         &--active {
@@ -755,45 +811,45 @@
     &__authFieldRow {
         display: flex;
         flex-direction: column;
-        gap: 4px;
         margin-top: 6px;
+        gap: 4px;
     }
 
     &__fieldLabel {
+        margin: 0;
+        color: var(--center-channel-color);
         font-size: 12px;
         font-weight: 600;
-        color: var(--center-channel-color);
-        margin: 0;
     }
 
     &__deviceBox,
     &__callbackBox {
         display: flex;
         flex-direction: column;
-        gap: 12px;
         padding: 12px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
         border-radius: 8px;
         background: rgba(var(--center-channel-color-rgb), 0.03);
+        gap: 12px;
     }
 
     &__authSteps {
-        margin: 0;
-        padding-left: 18px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
-        font-size: 13px;
-        line-height: 19px;
+        padding-left: 18px;
+        margin: 0;
         color: var(--center-channel-color);
+        font-size: 13px;
+        gap: 10px;
+        line-height: 19px;
     }
 
     &__authActionRow {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
         margin-top: 8px;
+        gap: 8px;
 
         .btn {
             display: inline-flex;
@@ -806,8 +862,8 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 10px;
         margin-top: 8px;
+        gap: 10px;
 
         .btn {
             display: inline-flex;
@@ -817,53 +873,53 @@
     }
 
     &__deviceCode {
+        padding: 6px 12px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: 6px;
+        background: var(--center-channel-bg);
+        color: var(--center-channel-color);
         font-size: 18px;
         font-weight: 700;
         letter-spacing: 0.1em;
-        padding: 6px 12px;
-        border-radius: 6px;
-        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
-        background: var(--center-channel-bg);
-        color: var(--center-channel-color);
     }
 
     &__authPendingFooter {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
         padding-top: 8px;
         border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+        gap: 8px;
     }
 
     &__authPendingLabel {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        font-size: 12px;
         color: rgba(var(--center-channel-color-rgb), 0.72);
+        font-size: 12px;
+        gap: 6px;
     }
 
     &__authStatus {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        font-size: 12px;
         color: rgba(var(--center-channel-color-rgb), 0.76);
+        font-size: 12px;
+        gap: 6px;
     }
 
     &__authSuccess {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        color: var(--online-indicator);
         font-size: 13px;
         font-weight: 600;
-        color: var(--online-indicator);
+        gap: 6px;
     }
 
     &__authNotice {
-        font-size: 12px;
         color: rgba(var(--center-channel-color-rgb), 0.72);
+        font-size: 12px;
     }
 
     &__authFailure {
@@ -906,21 +962,21 @@
     }
 
     &__addAnotherBox {
-        width: 100%;
         display: flex;
+        width: 100%;
         flex-direction: column;
-        gap: 8px;
         padding: 10px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
         border-radius: 8px;
+        gap: 8px;
     }
 
     &__terminalToggle {
         display: flex;
         flex-direction: column;
         align-items: flex-start;
-        gap: 8px;
         padding-top: 4px;
+        gap: 8px;
     }
 
     &__usageLimits {

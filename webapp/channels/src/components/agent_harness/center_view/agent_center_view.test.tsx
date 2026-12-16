@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {act, fireEvent, screen, waitFor} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import {createMemoryHistory} from 'history';
 import React from 'react';
 import {MemoryRouter, Route} from 'react-router-dom';
@@ -101,6 +102,145 @@ describe('components/agent_harness/center_view', () => {
         clearComposerDraftMemoryCache();
     });
 
+    describe('new task and returning to a draft', () => {
+        const codex: AgentProviderInstance = {
+            ...mockProvider,
+            id: 'prov_codex',
+            driver_kind: 'codex',
+            display_name: 'Codex',
+            models: [{id: 'gpt', display_name: 'GPT', is_default: true}],
+        };
+
+        function showNewTask(providers: AgentProviderInstance[], userId = 'user_1', policy = 'full-access') {
+            jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(providers);
+            jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+            return renderWithContext(
+                <MemoryRouter initialEntries={['/bettermost/agents/new']}>
+                    <Route
+                        path='/:team/agents/new'
+                        component={NewAgentThreadView}
+                    />
+                </MemoryRouter>,
+                {
+                    entities: {
+                        general: {config: {EnableAgentHarness: 'true', AgentHarnessDefaultRuntimeMode: policy}},
+                        users: {currentUserId: userId, profiles: {}},
+                        preferences: {myPreferences: {}},
+                    },
+                    views: {
+                        agentHarness: {
+                            environment: mockEnvironment,
+                            providers,
+                            providersLoaded: true,
+                            threadsById: {},
+                            threadDetailsById: {},
+                            runDetailsByRunId: {},
+                            runtimeRequestsById: {},
+                            streamsByPostId: {},
+                        },
+                    },
+                } as any,
+            );
+        }
+
+        const control = (name: string) => screen.getByTestId('new-agent-composer-' + name);
+        const choose = async (user: ReturnType<typeof userEvent.setup>, field: string, option: string) => {
+            await user.click(control(field));
+            await user.click(control(field + '-option-' + option));
+        };
+
+        test.each([
+            ['Reconcile payments', 'invoices'],
+            ['Summarize a meeting', 'deadlines'],
+            ['Plan social posts', 'audience'],
+        ])('starts %s as an editable task, never overwrites existing text or sends it', async (title, expected) => {
+            const user = userEvent.setup();
+            const create = jest.spyOn(Client4, 'createHarnessThread');
+            showNewTask([mockProvider]);
+            expect(screen.getByRole('heading', {name: 'How can I help?'})).toBeVisible();
+            expect(screen.queryByText(/Runner/)).not.toBeInTheDocument();
+            expect(control('provider-static')).toHaveTextContent('Claude');
+            expect(screen.queryByTestId('new-agent-composer-model')).not.toBeInTheDocument();
+            await user.click(screen.getByRole('button', {name: title}));
+            expect(control('input')).toHaveFocus();
+            expect((control('input') as HTMLTextAreaElement).value).toContain(expected);
+            expect(screen.queryByRole('button', {name: title})).not.toBeInTheDocument();
+
+            await user.keyboard('FY2026');
+            expect((control('input') as HTMLTextAreaElement).value).toMatch(/FY2026$/);
+            expect(create).not.toHaveBeenCalled();
+        });
+
+        test('an agent that cannot use the configured approval policy requires an explicit choice', async () => {
+            const user = userEvent.setup();
+            showNewTask([{...mockProvider, capabilities: {...mockProvider.capabilities, runtime_modes: ['full-access']}}], 'user_1', 'approval-required');
+            await user.type(control('input'), 'Do the report');
+            expect(control('send-btn')).toBeDisabled();
+            await user.click(screen.getByRole('button', {name: 'Allow autonomous work'}));
+            expect(control('send-btn')).toBeEnabled();
+        });
+
+        test('a restored draft uses the chosen agent, model, effort and approval policy in the first request', async () => {
+            const user = userEvent.setup();
+            const create = jest.spyOn(Client4, 'createHarnessThread').mockResolvedValue(baseThread);
+            jest.spyOn(getHistory(), 'replace').mockImplementation(() => {});
+            const first = showNewTask([codex, mockProvider]);
+            await user.type(control('input'), 'Check the invoices');
+            await choose(user, 'provider', 'prov_claude');
+            await user.click(control('settings-trigger'));
+            await choose(user, 'model', 'sonnet');
+            await choose(user, 'effort', 'high');
+            await user.click(screen.getByRole('button', {name: 'Done'}));
+            await choose(user, 'runtime-mode', 'approval-required');
+            first.unmount();
+            clearComposerDraftMemoryCache();
+
+            const second = showNewTask([codex, mockProvider]);
+            expect(control('input')).toHaveValue('Check the invoices');
+            await user.click(control('send-btn'));
+            await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
+                initial_prompt: 'Check the invoices',
+                provider_instance_id: 'prov_claude',
+                model: 'sonnet',
+                reasoning_effort: 'high',
+                runtime_mode: 'approval-required',
+            })));
+            second.unmount();
+            const next = showNewTask([codex, mockProvider]);
+            expect(control('input')).toHaveValue('');
+            expect(control('provider')).toHaveTextContent('Claude');
+            expect(control('runtime-mode')).toHaveAttribute('data-value', 'full-access');
+            next.unmount();
+            showNewTask([codex, mockProvider], 'another_user');
+            expect(control('provider')).toHaveTextContent('Codex');
+        });
+
+        test('a restored draft is not sent to a replacement agent when the selected account disappears', async () => {
+            const user = userEvent.setup();
+            const first = showNewTask([codex, mockProvider]);
+            await choose(user, 'provider', 'prov_claude');
+            await user.type(control('input'), 'Read my report');
+            first.unmount();
+
+            showNewTask([codex]);
+            expect(control('input')).toHaveValue('Read my report');
+            expect(control('send-btn')).toBeDisabled();
+            await choose(user, 'provider', 'prov_codex');
+            expect(control('send-btn')).toBeEnabled();
+        });
+
+        test('a restored approval policy cannot silently become autonomous if capabilities change', async () => {
+            const user = userEvent.setup();
+            const first = showNewTask([mockProvider]);
+            await choose(user, 'runtime-mode', 'approval-required');
+            await user.type(control('input'), 'Review the budget');
+            first.unmount();
+            showNewTask([{...mockProvider, capabilities: {...mockProvider.capabilities, runtime_modes: ['full-access']}}]);
+            expect(control('input')).toHaveValue('Review the budget');
+            expect(control('send-btn')).toBeDisabled();
+        });
+    });
+
     test('NewAgentThreadView creates a private thread with default workspace omitted and replaces route', async () => {
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
         jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
@@ -138,6 +278,7 @@ describe('components/agent_harness/center_view', () => {
 
         expect(screen.getByTestId('new-agent-thread-view')).toBeInTheDocument();
         expect(screen.queryByTestId('new-agent-thread-cwd-mode')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('new-agent-composer-settings-trigger'));
         expect(screen.getByTestId('new-agent-composer-model')).toHaveAttribute('data-value', 'opus');
         expect(screen.getByTestId('new-agent-composer-model')).toHaveTextContent('Opus 5.5');
         expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
@@ -146,6 +287,7 @@ describe('components/agent_harness/center_view', () => {
 
         fireEvent.click(screen.getByTestId('new-agent-composer-effort'));
         fireEvent.click(screen.getByTestId('new-agent-composer-effort-option-high'));
+        fireEvent.click(screen.getByRole('button', {name: 'Done'}));
         fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
             target: {value: 'Check runner_gateway.go'},
         });
@@ -273,7 +415,7 @@ describe('components/agent_harness/center_view', () => {
         });
     });
 
-    test('AgentThreadView renders header with read-only cwd chip, archived footer, and overflow menu', async () => {
+    test('AgentThreadView keeps the agent and model in the header and moves usage and folders into chat details', async () => {
         const archivedThread: AgentThread = {...baseThread, archived_at: 3000};
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
         jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
@@ -316,12 +458,20 @@ describe('components/agent_harness/center_view', () => {
         );
 
         expect(screen.getByTestId('agent-thread-view-th_1')).toBeInTheDocument();
-        expect(screen.getByTestId('agent-center-cwd-chip')).toHaveAttribute('title', '/home/user/workspace');
+        expect(screen.queryByText('/home/user/workspace')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agent-center-identity')).toHaveTextContent('Claude');
+        expect(screen.getByTestId('agent-center-identity')).toHaveTextContent('Opus 5.5');
+        expect(screen.queryByTestId('agent-center-archive-btn')).not.toBeInTheDocument();
         expect(screen.getByTestId('agent-center-archived-footer')).toBeInTheDocument();
         expect(screen.queryByTestId('agent-composer')).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByTestId('agent-center-more-btn'));
-        expect(screen.getByTestId('agent-center-menu')).toBeInTheDocument();
+        const user = userEvent.setup();
+        const details = await screen.findByRole('menuitem', {name: 'Chat details'});
+        await user.click(details);
+        expect(await screen.findByText('/home/user/workspace')).toBeInTheDocument();
+        expect(screen.getByText(/4,000/)).toBeVisible();
+        await user.click(screen.getByRole('button', {name: 'Done'}));
 
         // Archived thread header still supports inline title rename with 256-code-point validation and Escape cancel
         const updateSpy = jest.spyOn(Client4, 'updateHarnessThread').mockResolvedValue({...archivedThread, title: 'Renamed archive'});
@@ -347,6 +497,62 @@ describe('components/agent_harness/center_view', () => {
         await waitFor(() => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {title: 'Renamed archive'});
         });
+    });
+
+    test('returns to an idle composer after Stop even if the live update is lost', async () => {
+        const run = {
+            id: 'run_active',
+            agent_thread_id: baseThread.id,
+            trigger_post_id: 'rp_1',
+            response_post_id: 'answer_1',
+            driver_kind: 'claude' as const,
+            status: 'running' as const,
+            started_at: 2100,
+            completed_at: 0,
+            create_at: 2100,
+        };
+        const detail = {thread: baseThread, runs: [run], pending_requests: []};
+        const fetch = jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue(detail);
+        jest.spyOn(Client4, 'getChannel').mockResolvedValue({id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0} as any);
+        jest.spyOn(Client4, 'getPostThread').mockResolvedValue({order: ['rp_1'], posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}} as any);
+        const stop = jest.spyOn(Client4, 'stopAgentPost').mockResolvedValue(undefined);
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
+                <Route
+                    path='/:team/agents/:threadId'
+                    component={AgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    channels: {channels: {ch_dm_1: {id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0}}},
+                    posts: {posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}},
+                },
+                views: {
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [mockProvider],
+                        threadsById: {th_1: baseThread},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                    },
+                },
+            } as any,
+        );
+
+        const stopButton = await screen.findByTestId('agent-composer-stop-btn');
+        fetch.mockResolvedValue({...detail, runs: [{...run, status: 'interrupted', completed_at: 3000}]});
+        fireEvent.click(stopButton);
+        expect(stopButton).toBeDisabled();
+        await waitFor(() => expect(screen.queryByTestId('agent-composer-stop-btn')).not.toBeInTheDocument(), {timeout: 2100});
+        expect(screen.getByTestId('agent-composer-send-btn')).toBeInTheDocument();
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(stop).toHaveBeenCalledWith('answer_1');
     });
 
     test('AgentThreadView persists concrete model before sending on legacy empty-model thread and aborts send if PATCH fails', async () => {
@@ -396,7 +602,9 @@ describe('components/agent_harness/center_view', () => {
         );
 
         // Displayed model resolves to concrete default 'opus'
+        fireEvent.click(await screen.findByTestId('agent-composer-settings-trigger'));
         expect(await screen.findByTestId('agent-composer-model')).toHaveTextContent('Opus 5.5');
+        fireEvent.click(screen.getByRole('button', {name: 'Done'}));
 
         // Opening thread causes no write
         expect(updateSpy).not.toHaveBeenCalled();
@@ -463,6 +671,7 @@ describe('components/agent_harness/center_view', () => {
             } as any,
         );
 
+        fireEvent.click(await screen.findByTestId('agent-composer-settings-trigger'));
         const modelTrigger = await screen.findByTestId('agent-composer-model');
         fireEvent.change(screen.getByTestId('agent-composer-input'), {target: {value: 'Draft during pending patch'}});
 
@@ -471,6 +680,8 @@ describe('components/agent_harness/center_view', () => {
         fireEvent.click(screen.getByTestId('agent-composer-model-option-sonnet'));
         expect(document.activeElement).toBe(modelTrigger);
         expect(modelTrigger).toHaveAttribute('aria-disabled', 'true');
+
+        fireEvent.click(screen.getByRole('button', {name: 'Done'}));
 
         // Press Send while PATCH is still pending, then fail PATCH -> send must abort & keep draft
         fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
@@ -527,7 +738,7 @@ describe('components/agent_harness/center_view', () => {
         );
 
         const banner = await screen.findByTestId('new-agent-no-providers-banner');
-        expect(banner).toHaveTextContent('Connect a provider to start a thread.');
+        expect(banner).toHaveTextContent('Connect an agent to send your first task. You can write a draft now.');
         expect(banner).toHaveTextContent('Connect Codex');
 
         const input = screen.getByTestId('new-agent-composer-input');
@@ -549,6 +760,7 @@ describe('components/agent_harness/center_view', () => {
             id: 'prov_codex',
             driver_kind: 'codex',
             display_name: 'Codex',
+            capabilities: {...mockProvider.capabilities, runtime_modes: ['full-access']},
             auth_status: 'authenticated',
         };
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([unauthClaude, readyCodex]);
@@ -606,6 +818,22 @@ describe('components/agent_harness/center_view', () => {
         expect(screen.getByRole('menuitemradio', {name: /Codex/i})).toBeInTheDocument();
         expect(screen.queryByRole('menuitemradio', {name: /Claude/i})).not.toBeInTheDocument();
         expect(screen.getByRole('menuitem', {name: /Manage providers/i})).toBeInTheDocument();
+
+        const patch = jest.spyOn(Client4, 'updateHarnessThread').mockResolvedValue({...baseThread, provider_instance_id: 'prov_codex'});
+        fireEvent.click(screen.getByRole('menuitemradio', {name: /Codex/i}));
+        expect(patch).not.toHaveBeenCalled();
+        expect(screen.getByRole('dialog')).toHaveTextContent('without your confirmation');
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
+        expect(patch).not.toHaveBeenCalled();
+        expect(input).toHaveValue('Keep this draft safe');
+
+        fireEvent.click(screen.getByTestId('agent-composer-provider'));
+        fireEvent.click(screen.getByRole('menuitemradio', {name: /Codex/i}));
+        fireEvent.click(screen.getByRole('button', {name: 'Switch and allow'}));
+        await waitFor(() => expect(patch).toHaveBeenCalledWith('th_1', expect.objectContaining({
+            provider_instance_id: 'prov_codex',
+            runtime_mode: 'full-access',
+        })));
     });
 
     test('AgentThreadView preserves draft and shows server admission error when startHarnessTurn rejects', async () => {

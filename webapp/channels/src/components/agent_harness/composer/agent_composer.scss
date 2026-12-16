@@ -1,87 +1,71 @@
 .AgentComposer {
     position: relative;
-    box-sizing: border-box;
     display: flex;
-    flex-direction: column;
-    min-height: 0;
     width: 100%;
     max-width: 760px;
+    min-height: 0;
+    box-sizing: border-box;
+    flex-direction: column;
     margin: 0 auto;
+    container: composer / inline-size;
 }
 
 .AgentComposer__banner {
     margin-bottom: 8px;
 }
 
-.AgentComposer__settingsPopover {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: calc(100% + 10px);
-    z-index: 40;
-    max-width: 360px;
-    max-height: min(360px, 60vh);
-    overflow-y: auto;
-    padding: 12px 14px;
-    border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
-    border-radius: 16px;
-    background: var(--center-channel-bg);
-    box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.24);
+.AgentComposerOptions {
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
 }
 
-.AgentComposer__settingsPopoverHdr {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 10px;
-    color: var(--center-channel-color);
-    font-size: 13px;
+.AgentComposerOptions .modal-dialog {
+    max-width: 460px;
+}
+
+.AgentComposer__optionTitle {
+    margin-top: 8px;
+    font-size: 14px;
     font-weight: 600;
 }
 
-.AgentComposer__popoverClose {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: rgba(var(--center-channel-color-rgb), 0.6);
-    cursor: pointer;
-
-    &:hover {
-        background: rgba(var(--center-channel-color-rgb), 0.07);
-        color: var(--center-channel-color);
-    }
+.AgentComposer__optionHelp,
+.AgentComposer__optionDescription {
+    display: block;
+    margin: 4px 0;
+    color: rgba(var(--center-channel-color-rgb), 0.72);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.45;
+    white-space: normal;
 }
 
-/* Attached T3-style drawer above composer (Pending User Input / Approval) */
+.AgentComposer__menuOptionLabel:has(.AgentComposer__optionDescription) {
+    width: 218px;
+    padding: 4px 0;
+}
+
 .AgentComposer__drawer {
     position: relative;
     z-index: 5;
     display: flex;
-    flex-direction: column;
-    flex: 0 1 auto;
+    width: 100%;
     min-height: 0;
-    max-height: min(46vh, 360px);
-    width: calc(100% - 28px);
-    margin: 0 auto -12px;
+    max-height: min(54vh, 480px);
+    flex: 0 1 auto;
+    flex-direction: column;
 }
 
 .AgentPendingDrawer {
     display: flex;
-    flex-direction: column;
+    overflow: hidden;
     min-height: 0;
     max-height: 100%;
-    overflow: hidden;
+    flex-direction: column;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.11);
-    border-bottom: none;
     border-radius: 16px 16px 0 0;
+    border-bottom: none;
     background: var(--center-channel-bg);
     box-shadow: 0 -4px 20px -12px rgba(0, 0, 0, 0.18);
-    padding-bottom: 12px;
 
     &:focus {
         outline: none;
@@ -90,17 +74,17 @@
 
 .AgentPendingDrawer__header {
     display: flex;
+    width: 100%;
     flex-shrink: 0;
     align-items: center;
-    gap: 8px;
-    width: 100%;
     padding: 9px 14px;
     border: none;
     background: transparent;
     color: var(--center-channel-color);
-    font-size: 12.5px;
-    text-align: left;
     cursor: pointer;
+    font-size: 12.5px;
+    gap: 8px;
+    text-align: left;
 
     &:hover {
         background: rgba(var(--center-channel-color-rgb), 0.03);
@@ -114,27 +98,30 @@
 }
 
 .AgentPendingDrawer__headerTitle {
-    flex-shrink: 0;
+    overflow: hidden;
+    min-width: 0;
+    color: var(--center-channel-color);
     font-weight: 600;
-    color: rgba(var(--center-channel-color-rgb), 0.72);
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .AgentPendingDrawer__headerPreview {
-    flex: 1;
-    min-width: 0;
     overflow: hidden;
+    min-width: 0;
+    flex: 1;
+    color: rgba(var(--center-channel-color-rgb), 0.56);
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: rgba(var(--center-channel-color-rgb), 0.56);
 }
 
 .AgentPendingDrawer__headerRight {
     display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-left: auto;
     flex-shrink: 0;
+    align-items: center;
+    margin-left: auto;
     color: rgba(var(--center-channel-color-rgb), 0.52);
+    gap: 6px;
 }
 
 .AgentPendingDrawer__pendingBadge {
@@ -143,14 +130,14 @@
     background: rgba(var(--center-channel-color-rgb), 0.08);
     color: rgba(var(--center-channel-color-rgb), 0.7);
     font-size: 10.5px;
-    font-weight: 600;
     font-variant-numeric: tabular-nums;
+    font-weight: 600;
 }
 
 .AgentPendingDrawer__counter {
     font-size: 11px;
-    font-weight: 600;
     font-variant-numeric: tabular-nums;
+    font-weight: 600;
 }
 
 .AgentPendingDrawer__chevron {
@@ -160,19 +147,19 @@
 .AgentPendingDrawer__form,
 .AgentPendingDrawer__approval {
     display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
     min-height: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
 }
 
 .AgentPendingDrawer__scrollBody {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 2px 14px 10px;
     display: flex;
+    min-height: 0;
+    flex: 1 1 auto;
     flex-direction: column;
+    padding: 2px 14px 10px;
     gap: 8px;
+    overflow-y: auto;
 
     > * {
         flex-shrink: 0;
@@ -186,10 +173,10 @@
 }
 
 .AgentPendingDrawer__details {
-    margin: 0;
     padding: 7px 10px 7px 22px;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.09);
     border-radius: 8px;
+    margin: 0;
     background: rgba(var(--center-channel-color-rgb), 0.03);
     color: rgba(var(--center-channel-color-rgb), 0.8);
     font-size: 12.5px;
@@ -208,9 +195,9 @@
     border-radius: 5px;
     background: transparent;
     color: var(--link-color, var(--button-bg));
+    cursor: pointer;
     font-size: 12px;
     font-weight: 600;
-    cursor: pointer;
 
     &:hover {
         text-decoration: underline;
@@ -218,13 +205,13 @@
 }
 
 .AgentPendingDrawer__footer {
-    flex-shrink: 0;
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 8px 14px 4px;
+    padding: 10px 14px;
     border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.07);
+    gap: 8px;
 }
 
 .AgentPendingDrawer__question {
@@ -248,17 +235,17 @@
 
 .AgentPendingDrawer__option {
     display: flex;
+    width: 100%;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    width: 100%;
     padding: 7px 10px;
     border: 1px solid transparent;
     border-radius: 9px;
     background: transparent;
     color: var(--center-channel-color);
-    text-align: left;
     cursor: pointer;
+    gap: 10px;
+    text-align: left;
     transition: background-color 120ms ease, border-color 120ms ease;
 
     &:hover:not(:disabled) {
@@ -271,17 +258,17 @@
     }
 
     &:disabled {
-        opacity: 0.5;
         cursor: not-allowed;
+        opacity: 0.5;
     }
 }
 
 .AgentPendingDrawer__optionText {
     display: flex;
-    flex-direction: column;
-    gap: 1px;
     min-width: 0;
     flex: 1;
+    flex-direction: column;
+    gap: 1px;
 }
 
 .AgentPendingDrawer__optionLabel {
@@ -298,9 +285,9 @@
 
 .AgentPendingDrawer__optionTrailing {
     display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
-    flex-shrink: 0;
 }
 
 .AgentPendingDrawer__checkIcon {
@@ -309,19 +296,19 @@
 
 .AgentPendingDrawer__kbd {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     min-width: 20px;
     height: 20px;
+    align-items: center;
+    justify-content: center;
     padding: 0 5px;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.14);
     border-radius: 5px;
     background: rgba(var(--center-channel-color-rgb), 0.04);
+    box-shadow: none;
     color: rgba(var(--center-channel-color-rgb), 0.56);
     font-family: inherit;
     font-size: 11px;
     font-weight: 500;
-    box-shadow: none;
 }
 
 .AgentPendingDrawer__input {
@@ -335,9 +322,9 @@
     font-size: 13px;
 
     &:focus {
-        outline: none;
         border-color: rgba(var(--button-bg-rgb), 0.55);
         background: var(--center-channel-bg);
+        outline: none;
     }
 
     &::placeholder {
@@ -347,16 +334,16 @@
 }
 
 .AgentPendingDrawer__command {
-    margin: 0;
+    overflow: auto;
+    max-height: 96px;
     padding: 8px 10px;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.09);
     border-radius: 8px;
+    margin: 0;
     background: rgba(var(--center-channel-color-rgb), 0.04);
     color: var(--center-channel-color);
     font-family: var(--font-family-monospace, monospace);
     font-size: 12px;
-    max-height: 96px;
-    overflow: auto;
     white-space: pre-wrap;
     word-break: break-word;
 }
@@ -365,8 +352,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
     padding-top: 2px;
+    gap: 8px;
 }
 
 .AgentPendingDrawer__actionsRight {
@@ -377,42 +364,42 @@
 
 .AgentPendingDrawer__primaryBtn {
     display: inline-flex;
+    height: 30px;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    height: 30px;
     padding: 0 14px;
     border: none;
     border-radius: 9999px;
     background: var(--button-bg);
     color: var(--button-color);
+    cursor: pointer;
     font-size: 12.5px;
     font-weight: 600;
-    cursor: pointer;
+    gap: 5px;
 
     &:hover:not(:disabled) {
         filter: brightness(0.94);
     }
 
     &:disabled {
-        opacity: 0.45;
         cursor: not-allowed;
+        opacity: 0.45;
     }
 }
 
 .AgentPendingDrawer__ghostBtn {
     display: inline-flex;
+    height: 30px;
     align-items: center;
     justify-content: center;
-    height: 30px;
     padding: 0 12px;
     border: 1px solid transparent;
     border-radius: 9999px;
     background: transparent;
     color: rgba(var(--center-channel-color-rgb), 0.68);
+    cursor: pointer;
     font-size: 12.5px;
     font-weight: 500;
-    cursor: pointer;
 
     &:hover:not(:disabled) {
         background: rgba(var(--center-channel-color-rgb), 0.07);
@@ -420,33 +407,33 @@
     }
 
     &:disabled {
-        opacity: 0.45;
         cursor: not-allowed;
+        opacity: 0.45;
     }
 }
 
 .AgentPendingDrawer__dangerBtn {
     display: inline-flex;
+    height: 30px;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    height: 30px;
     padding: 0 12px;
     border: 1px solid rgba(var(--error-text-color-rgb), 0.25);
     border-radius: 9999px;
     background: rgba(var(--error-text-color-rgb), 0.08);
     color: var(--error-text);
+    cursor: pointer;
     font-size: 12.5px;
     font-weight: 600;
-    cursor: pointer;
+    gap: 5px;
 
     &:hover:not(:disabled) {
         background: rgba(var(--error-text-color-rgb), 0.14);
     }
 
     &:disabled {
-        opacity: 0.45;
         cursor: not-allowed;
+        opacity: 0.45;
     }
 }
 
@@ -456,21 +443,36 @@
     font-size: 12px;
 }
 
-/* Main T3-style Composer Card (rounded-3xl glass/elevated surface) */
 .AgentComposer__card {
     position: relative;
     z-index: 10;
-    flex-shrink: 0;
     overflow: hidden;
+    flex-shrink: 0;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.11);
-    border-radius: 22px;
+    border-radius: 18px;
     background: var(--center-channel-bg);
     box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.04);
     transition: border-color 140ms ease, box-shadow 140ms ease;
 
+    &--withDrawer {
+        border-radius: 0 0 16px 16px;
+
+        .AgentComposer__bar {
+            padding: 8px 14px;
+        }
+
+        .AgentComposer__stopBtn {
+            width: auto;
+            padding: 0 12px;
+            background: transparent;
+            box-shadow: none;
+            color: var(--error-text);
+        }
+    }
+
     &--focused {
-        border-color: rgba(var(--center-channel-color-rgb), 0.22);
-        box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.42), 0 0 0 3px rgba(var(--button-bg-rgb), 0.09);
+        border-color: rgba(var(--button-bg-rgb), 0.6);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06), 0 0 0 3px rgba(var(--button-bg-rgb), 0.08);
     }
 
     &--dragOver {
@@ -483,21 +485,21 @@
 .AgentComposer__files {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
     padding: 12px 16px 0;
+    gap: 6px;
 }
 
 .AgentComposer__fileChip {
     display: inline-flex;
-    align-items: center;
-    gap: 6px;
     max-width: 240px;
+    align-items: center;
     padding: 4px 9px;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.11);
     border-radius: 10px;
     background: rgba(var(--center-channel-color-rgb), 0.04);
     color: var(--center-channel-color);
     font-size: 12px;
+    gap: 6px;
 
     &--error {
         border-color: rgba(var(--error-text-color-rgb), 0.35);
@@ -508,9 +510,9 @@
 
 .AgentComposer__fileName {
     overflow: hidden;
+    font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 500;
 }
 
 .AgentComposer__fileMeta {
@@ -525,10 +527,10 @@
 
 .AgentComposer__fileRemove {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     width: 18px;
     height: 18px;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border: none;
     border-radius: 5px;
@@ -574,19 +576,18 @@ input.AgentComposer__fileInput {
     display: none !important;
 }
 
-/* Seamless bottom control bar (T3 Code ComposerControl aesthetic) */
 .AgentComposer__bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
     padding: 6px 10px 10px;
+    gap: 8px;
 }
 
 .AgentComposer__left {
     display: flex;
-    flex: 1;
     min-width: 0;
+    flex: 1;
     flex-wrap: wrap;
     align-items: center;
     gap: 2px;
@@ -620,28 +621,20 @@ input.AgentComposer__fileInput {
     }
 }
 
-.AgentComposer__lockedRow,
-.AgentComposer__narrowRow {
+.AgentComposer__lockedRow {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 4px;
 }
 
-.AgentComposer__divider {
-    display: inline-block;
-    width: 1px;
-    height: 15px;
-    margin: 0 4px;
-    background: rgba(var(--center-channel-color-rgb), 0.12);
-}
 
 .AgentComposer__iconBtn {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     width: 28px;
     height: 28px;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border: 1px solid transparent;
     border-radius: 8px;
@@ -656,29 +649,28 @@ input.AgentComposer__fileInput {
     }
 
     &:disabled {
-        opacity: 0.4;
         cursor: not-allowed;
+        opacity: 0.4;
     }
 }
 
-/* Borderless ghost ComposerControl (matches T3 Code's ComposerControl.tsx) */
 .AgentComposer__control {
     position: relative;
     display: inline-flex;
-    align-items: center;
-    gap: 6px;
     height: 28px;
+    align-items: center;
     padding: 0 8px;
-    margin: 0;
     border: 1px solid transparent;
     border-radius: 8px;
+    margin: 0;
     background: transparent;
     color: rgba(var(--center-channel-color-rgb), 0.72);
+    cursor: pointer;
     font-size: 13px;
     font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
+    gap: 6px;
     transition: background-color 120ms ease, color 120ms ease;
+    white-space: nowrap;
 
     &:hover:not(&--static):not(&--locked) {
         background: rgba(var(--center-channel-color-rgb), 0.06);
@@ -687,8 +679,8 @@ input.AgentComposer__fileInput {
 
     &--static,
     &--locked {
-        cursor: default;
         color: rgba(var(--center-channel-color-rgb), 0.68);
+        cursor: default;
     }
 }
 
@@ -713,8 +705,8 @@ input.AgentComposer__fileInput {
     }
 
     &:disabled {
-        opacity: 0.48;
         cursor: not-allowed;
+        opacity: 0.48;
     }
 }
 
@@ -725,14 +717,14 @@ input.AgentComposer__fileInput {
 
 .AgentComposer__triggerContent {
     display: inline-flex;
+    min-width: 0;
     align-items: center;
     gap: 6px;
-    min-width: 0;
 }
 
 .AgentComposer__controlLabel {
-    max-width: 170px;
     overflow: hidden;
+    max-width: 170px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -749,8 +741,8 @@ input.AgentComposer__fileInput {
 .AgentComposer__chevron {
     flex-shrink: 0;
     margin-left: -2px;
-    pointer-events: none;
     opacity: 0.55;
+    pointer-events: none;
     transition: transform 120ms ease;
 
     &--open {
@@ -759,19 +751,19 @@ input.AgentComposer__fileInput {
 }
 
 .AgentComposer__menu {
-    box-sizing: border-box;
     display: flex;
+    box-sizing: border-box;
     flex-direction: column;
-    gap: 1px;
     padding: 4px;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
     border-radius: 10px;
     background: var(--center-channel-bg);
+    box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.24);
     color: var(--center-channel-color);
     font-family: inherit;
     font-size: 13px;
+    gap: 1px;
     line-height: 18px;
-    box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.24);
     overflow-y: auto;
     overscroll-behavior: contain;
 
@@ -787,27 +779,27 @@ input.AgentComposer__fileInput {
     &--inline {
         position: static;
         width: 100%;
-        margin-top: 4px;
         max-height: 220px;
+        margin-top: 4px;
         box-shadow: none;
     }
 }
 
 .AgentComposer__menuOption {
-    box-sizing: border-box;
     display: flex;
-    align-items: center;
-    gap: 8px;
     min-height: 28px;
+    box-sizing: border-box;
+    align-items: center;
     padding: 5px 8px;
     border-radius: 6px;
     color: var(--center-channel-color);
+    cursor: pointer;
     font-size: 13px;
     font-weight: 500;
+    gap: 8px;
     line-height: 18px;
-    cursor: pointer;
-    user-select: none;
     transition: background-color 100ms ease;
+    user-select: none;
 
     &:hover {
         background: rgba(var(--center-channel-color-rgb), 0.06);
@@ -836,8 +828,8 @@ input.AgentComposer__fileInput {
     width: 100%;
     border: none;
     background: transparent;
-    text-align: left;
     font-family: inherit;
+    text-align: left;
 
     &:focus {
         outline: none;
@@ -856,26 +848,26 @@ input.AgentComposer__fileInput {
 }
 
 .AgentComposer__popoverFooter {
-    margin-top: 8px;
     padding-top: 8px;
     border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+    margin-top: 8px;
 }
 
 .AgentComposer__popoverManageBtn {
     display: flex;
-    align-items: center;
-    gap: 8px;
     width: 100%;
     min-height: 32px;
+    align-items: center;
     padding: 6px 10px;
     border: none;
     border-radius: 6px;
     background: transparent;
     color: var(--center-channel-color);
+    cursor: pointer;
     font-size: 13px;
     font-weight: 500;
+    gap: 8px;
     text-align: left;
-    cursor: pointer;
 
     &:hover {
         background: rgba(var(--center-channel-color-rgb), 0.06);
@@ -889,45 +881,41 @@ input.AgentComposer__fileInput {
 
 .AgentComposer__menuOptionIcon {
     display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
-    flex-shrink: 0;
 }
 
 .AgentComposer__menuOptionLabel {
-    flex: 1;
-    min-width: 0;
     overflow: hidden;
+    min-width: 0;
+    flex: 1;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .AgentComposer__menuOptionCheck {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     width: 16px;
     flex: 0 0 16px;
+    align-items: center;
+    justify-content: center;
     color: var(--button-bg);
 }
 
-.AgentComposer__dotSep {
-    opacity: 0.45;
-}
 
-/* Circular T3 Code primary actions (Send ↑ / Stop ■ / Steer pill) */
 .AgentComposer__sendBtn {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     width: 32px;
     height: 32px;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border: none;
     border-radius: 9999px;
     background: var(--button-bg);
-    color: var(--button-color);
     box-shadow: 0 2px 6px -2px rgba(var(--button-bg-rgb), 0.4);
+    color: var(--button-color);
     cursor: pointer;
     transition: opacity 120ms ease, transform 120ms ease, filter 120ms ease;
 
@@ -937,25 +925,25 @@ input.AgentComposer__fileInput {
     }
 
     &:disabled {
-        opacity: 0.34;
         box-shadow: none;
         cursor: not-allowed;
+        opacity: 0.34;
     }
 }
 
 .AgentComposer__steerBtn {
     display: inline-flex;
-    align-items: center;
-    gap: 5px;
     height: 32px;
+    align-items: center;
     padding: 0 13px;
     border: none;
     border-radius: 9999px;
     background: var(--button-bg);
     color: var(--button-color);
+    cursor: pointer;
     font-size: 12.5px;
     font-weight: 600;
-    cursor: pointer;
+    gap: 5px;
     transition: opacity 120ms ease, filter 120ms ease;
 
     &:hover:not(:disabled) {
@@ -963,23 +951,23 @@ input.AgentComposer__fileInput {
     }
 
     &:disabled {
-        opacity: 0.38;
         cursor: not-allowed;
+        opacity: 0.38;
     }
 }
 
 .AgentComposer__stopBtn {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     width: 32px;
     height: 32px;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border: none;
     border-radius: 9999px;
     background: var(--error-text, #d24b4e);
-    color: #fff;
     box-shadow: 0 2px 6px -2px rgba(210, 75, 78, 0.42);
+    color: #fff;
     cursor: pointer;
     transition: transform 120ms ease, filter 120ms ease;
 
@@ -989,8 +977,27 @@ input.AgentComposer__fileInput {
     }
 
     &:disabled {
-        opacity: 0.55;
         cursor: wait;
+        opacity: 0.55;
+    }
+}
+
+.AgentComposer__stopText {
+    font-size: 12.5px;
+    font-weight: 600;
+    margin-inline-start: 7px;
+}
+
+@container composer (width >= 510px) {
+    .AgentComposer__stopBtn {
+        width: auto;
+        padding: 0 12px;
+    }
+}
+
+@container composer (width < 510px) {
+    .AgentComposer__card:not(.AgentComposer__card--withDrawer) .AgentComposer__stopText {
+        display: none;
     }
 }
 
@@ -1004,38 +1011,59 @@ input.AgentComposer__fileInput {
 
 .AgentComposer__notice {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    flex-shrink: 0;
-    margin-top: 6px;
     padding: 5px 10px;
     border: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
     border-radius: 10px;
+    margin-top: 6px;
     background: rgba(var(--center-channel-color-rgb), 0.04);
     color: rgba(var(--center-channel-color-rgb), 0.78);
     font-size: 12px;
+    gap: 8px;
     line-height: 1.4;
 
     &--warning {
+        flex-wrap: wrap;
         border-color: rgba(var(--away-indicator-rgb, 255, 188, 31), 0.36);
         background: rgba(var(--away-indicator-rgb, 255, 188, 31), 0.1);
         color: var(--center-channel-color);
     }
 }
 
+.AgentComposer__skippedFiles {
+    overflow: auto;
+    max-height: min(120px, 18vh);
+    flex: 1 1 260px;
+    overflow-wrap: anywhere;
+}
+
+.AgentComposer__continue {
+    padding: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--link-color);
+    font-weight: 600;
+    text-align: start;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
 .AgentComposer__noticeText {
-    flex: 1;
     min-width: 0;
+    flex: 1;
 }
 
 .AgentComposer__noticeDismiss {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
     width: 20px;
     height: 20px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border: none;
     border-radius: 5px;
@@ -1051,8 +1079,8 @@ input.AgentComposer__fileInput {
 
 .AgentComposer__feedback {
     flex-shrink: 0;
-    margin-top: 6px;
     padding: 0 8px;
+    margin-top: 6px;
     font-size: 12px;
 
     &--error {
@@ -1069,13 +1097,13 @@ input.AgentComposer__fileInput {
     flex-shrink: 0;
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 8px;
     padding: 6px 8px 0;
-    color: rgba(var(--center-channel-color-rgb), 0.44);
+    color: rgba(var(--center-channel-color-rgb), 0.64);
     font-size: 11px;
+    gap: 8px;
 }
 
-@media screen and (max-width: 520px) {
+@container composer (width < 520px) {
     .AgentComposer__inputWrap {
         padding: 10px 14px 2px;
     }
@@ -1090,38 +1118,134 @@ input.AgentComposer__fileInput {
     }
 
     .AgentComposer__left {
-        flex-wrap: nowrap;
-        overflow: hidden;
+        gap: 2px;
+    }
+
+    .AgentComposer__control {
+        gap: 4px;
+        padding-inline: 5px;
+    }
+
+    .AgentComposer__controlLabel {
+        max-width: 134px;
     }
 
     .AgentComposer__lockedRow {
-        flex-wrap: nowrap;
-        min-width: 0;
         overflow: hidden;
+        min-width: 0;
+        flex-wrap: nowrap;
 
         .AgentComposer__control {
-            flex: 0 1 auto;
-            min-width: 0;
             overflow: hidden;
+            min-width: 0;
+            flex: 0 1 auto;
             padding: 0 5px;
             font-size: 12px;
 
             > span:last-child {
-                min-width: 0;
                 overflow: hidden;
+                min-width: 0;
                 text-overflow: ellipsis;
             }
         }
 
-        .AgentComposer__dotSep,
-        .AgentComposer__dotSep + span {
-            display: none;
+    }
+
+    .AgentPendingDrawer__footer {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .AgentPendingDrawer__actionsRight {
+        flex-wrap: wrap;
+    }
+
+    .AgentPendingDrawer__approval {
+        .AgentPendingDrawer__actionsRight {
+            display: contents;
+        }
+
+        .AgentPendingDrawer__primaryBtn {
+            flex: 1 0 100%;
         }
     }
 
     .AgentComposer__footnote {
-        gap: 4px 8px;
         padding-top: 4px;
         font-size: 10.5px;
+        gap: 4px 8px;
+    }
+}
+
+// On narrow screens keep the permission mode and settings on the same
+// row. Only the selected agent name may shorten, never the access label.
+@container composer (328px <= width < 440px) {
+    .AgentComposer__left:has(.AgentComposer__selectField) {
+        flex-wrap: nowrap;
+        gap: 0;
+
+        .AgentComposer__control {
+            gap: 3px;
+            padding-inline: 3px;
+        }
+
+        .AgentComposer__iconBtn,
+        .AgentComposer__selectField:has(.AgentComposer__triggerContent) {
+            flex-shrink: 0;
+        }
+
+        .AgentComposer__selectField,
+        .AgentComposer__control {
+            min-width: 0;
+        }
+
+        .AgentComposer__selectField:has(.AgentComposer__controlIcon),
+        .AgentComposer__control--static {
+            flex-shrink: 1;
+        }
+    }
+}
+
+@container composer (width < 366px) {
+    .AgentComposer__left .AgentComposer__controlIcon,
+    .AgentComposer__control--static .AgentComposer__providerIcon {
+        display: none;
+    }
+}
+
+@container composer (width < 328px) {
+    .AgentComposer__left .AgentComposer__selectField:has(.AgentComposer__controlIcon),
+    .AgentComposer__left .AgentComposer__control--static {
+        flex: 1 0 calc(100% - 34px);
+        align-items: flex-start;
+    }
+}
+
+@container composer (width < 400px) {
+    .AgentComposer__control,
+    .AgentComposer__selectTrigger {
+        font-size: 12px;
+    }
+
+    .AgentComposer__left .AgentComposer__selectField:first-of-type .AgentComposer__controlLabel,
+    .AgentComposer__control--static .AgentComposer__controlLabel {
+        max-width: max(48px, 18cqi);
+    }
+
+    .AgentComposer__footnote {
+        display: none;
+    }
+
+    .AgentPendingDrawer__footer {
+        padding-inline: 10px;
+    }
+
+    .AgentPendingDrawer__ghostBtn,
+    .AgentPendingDrawer__dangerBtn {
+        padding-inline: 8px;
+    }
+
+    .AgentComposer__triggerContent {
+        gap: 4px;
     }
 }

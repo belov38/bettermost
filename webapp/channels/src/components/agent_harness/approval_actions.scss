@@ -1,0 +1,22 @@
+.AgentApprovalContext {
+    display: grid;
+    padding: 10px 12px;
+    border-radius: 8px;
+    margin: 8px 0;
+    background: rgba(var(--center-channel-color-rgb), 0.045);
+    font-size: 13px;
+    gap: 4px 16px;
+    grid-template-columns: fit-content(36%) minmax(0, 1fr);
+    overflow-wrap: anywhere;
+
+    dt {
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+        font-weight: 400;
+    }
+
+    dd {
+        margin: 0;
+        font-weight: 600;
+        white-space: pre-wrap;
+    }
+}
