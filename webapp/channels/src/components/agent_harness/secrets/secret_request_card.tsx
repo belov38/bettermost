@@ -16,6 +16,8 @@ import {
 
 import {Client4} from 'mattermost-redux/client';
 
+import {getIntl} from 'utils/i18n';
+
 import './secret_request_card.scss';
 
 export type SecretRequestState = 'pending' | 'submitted' | 'declined' | 'expired';
@@ -64,16 +66,17 @@ async function parseSecretApiError(response: Response): Promise<string> {
     } catch {
         // Ignore parse failures and fall back to status-based copy.
     }
-    if (response.status === 403) {
-        return 'Secure HTTPS connection or permission required.';
+    const {formatMessage} = getIntl();
+    switch (response.status) {
+    case 403:
+        return formatMessage({id: 'agent_harness.secret_request.forbidden', defaultMessage: 'Secure HTTPS connection or permission required.', description: 'Fallback error when submitting an agent credential is forbidden'});
+    case 410:
+        return formatMessage({id: 'agent_harness.secret_request.expired', defaultMessage: 'This request has expired. Ask the assistant to try again.', description: 'Fallback error for an expired agent credential request'});
+    case 413:
+        return formatMessage({id: 'agent_harness.secret_request.too_large', defaultMessage: 'The secret value is too large to submit.', description: 'Fallback error when an agent credential exceeds the size limit'});
+    default:
+        return formatMessage({id: 'agent_harness.secret_request.request_error', defaultMessage: 'Request failed ({status}).', description: 'HTTP status code when the server has no message for an agent credential request'}, {status: response.status});
     }
-    if (response.status === 410) {
-        return 'This request has expired. Ask the assistant to try again.';
-    }
-    if (response.status === 413) {
-        return 'The secret value is too large to submit.';
-    }
-    return `Request failed (${response.status}).`;
 }
 
 export async function fetchPendingSecretRequests(
@@ -525,6 +528,7 @@ export const SecretRequestCardList: React.FC<SecretRequestCardListProps> = ({
     isHttps,
     basePath,
 }) => {
+    const {formatMessage} = useIntl();
     const [requests, setRequests] = useState<AgentSecretRequest[]>([]);
     const currentThreadIdRef = useRef(threadId);
     currentThreadIdRef.current = threadId;
@@ -571,6 +575,12 @@ export const SecretRequestCardList: React.FC<SecretRequestCardListProps> = ({
         return null;
     }
 
+    const rejectMismatchedRequest = () => Promise.reject(new Error(formatMessage({
+        id: 'agent_harness.secret_request.wrong_thread',
+        defaultMessage: 'This secret request belongs to a different thread.',
+        description: 'An agent asked for a credential in a different chat from the one currently open.',
+    })));
+
     return (
         <div
             className='SecretRequestCardList'
@@ -585,13 +595,13 @@ export const SecretRequestCardList: React.FC<SecretRequestCardListProps> = ({
                     onResolved={handleResolved}
                     onSubmitSecret={(requestId, value) => {
                         if (req.thread_id !== threadId || req.thread_id !== currentThreadIdRef.current) {
-                            return Promise.reject(new Error('This secret request belongs to a different thread.'));
+                            return rejectMismatchedRequest();
                         }
                         return submitSecretRequest(requestId, value, basePath);
                     }}
                     onDeclineSecret={(requestId) => {
                         if (req.thread_id !== threadId || req.thread_id !== currentThreadIdRef.current) {
-                            return Promise.reject(new Error('This secret request belongs to a different thread.'));
+                            return rejectMismatchedRequest();
                         }
                         return declineSecretRequest(requestId, basePath);
                     }}

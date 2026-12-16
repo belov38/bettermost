@@ -4,9 +4,10 @@
 import {CommandArgs} from '@mattermost/types/integrations';
 import {getChannel as getChannelAction} from 'mattermost-redux/actions/channels';
 import {getChannel} from 'mattermost-redux/selectors/entities/channels';
+import {getCurrentUserLocale} from 'mattermost-redux/selectors/entities/i18n';
 import {getCurrentUserId, isCurrentUserSystemAdmin} from 'mattermost-redux/selectors/entities/users';
 import {ActionResult} from 'mattermost-redux/types/actions';
-import {defineMessage} from 'react-intl';
+import {createIntl, defineMessage} from 'react-intl';
 import {
     displayGenericErrorModal,
     hostEndCallForEveryone,
@@ -30,7 +31,7 @@ import {
     isRecordingInCurrentCall,
 } from './selectors';
 import {Store} from './types/mattermost-webapp';
-import {getCallsClient, getCallsWindow, getPersistentStorage, getPluginPath, isDMChannel, sendDesktopEvent, shouldRenderDesktopWidget} from './utils';
+import {getCallsClient, getCallsWindow, getPersistentStorage, getPluginPath, getTranslations, isDMChannel, sendDesktopEvent, shouldRenderDesktopWidget} from './utils';
 
 type joinCallFn = (channelId: string, teamId?: string, title?: string, rootId?: string) => void;
 type dialPhoneNumberFn = (number: string) => void;
@@ -208,8 +209,10 @@ export default async function slashCommandsHandler(store: Store, joinCall: joinC
             allLogs = flushAndGetLogs();
         }
 
+        const locale = getCurrentUserLocale(store.getState()) || 'en';
+        const intl = createIntl({locale, messages: getTranslations(locale)});
         if (!allLogs || allLogs.trim().length === 0) {
-            return {error: {message: 'No call logs available'}};
+            return {error: {message: intl.formatMessage({defaultMessage: 'No call logs available'})}};
         }
 
         try {
@@ -226,7 +229,7 @@ export default async function slashCommandsHandler(store: Store, joinCall: joinC
             );
             return {};
         } catch (err) {
-            return {error: {message: `Failed to upload logs: ${(err as Error).message}`}};
+            return {error: {message: intl.formatMessage({defaultMessage: 'Failed to upload logs: {error}'}, {error: (err as Error).message})}};
         }
     }
     case 'diag':

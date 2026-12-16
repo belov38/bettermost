@@ -23,7 +23,7 @@ const InfoBox = ({channelId, containerStyle, showAsLabel = false, testID}: Props
 
     const onViewInfo = useCallback(async () => {
         await dismissBottomSheet();
-        const title = intl.formatMessage({id: 'screens.channel_info', defaultMessage: 'Channel Info'});
+        const title = intl.formatMessage({id: 'screens.channel_info', defaultMessage: 'Channel info'});
         navigateToScreen(Screens.CHANNEL_INFO, {channelId, title});
     }, [intl, channelId]);
 

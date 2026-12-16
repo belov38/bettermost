@@ -5,13 +5,15 @@ import {searchChannels} from '@actions/remote/channel';
 import {searchUsers} from '@actions/remote/user';
 import {COMMAND_SUGGESTION_CHANNEL, COMMAND_SUGGESTION_USER} from '@constants/apps';
 
-export async function inTextMentionSuggestions(serverUrl: string, pretext: string, channelID: string, teamID: string, delimiter = ''): Promise<AutocompleteSuggestion[] | null> {
+import type {IntlShape} from 'react-intl';
+
+export async function inTextMentionSuggestions(serverUrl: string, pretext: string, channelID: string, teamID: string, intl: IntlShape, delimiter = ''): Promise<AutocompleteSuggestion[] | null> {
     const separatedWords = pretext.split(' ');
     const incompleteLessLastWord = separatedWords.slice(0, -1).join(' ');
     const lastWord = separatedWords[separatedWords.length - 1];
     if (lastWord.startsWith('@')) {
         const res = await searchUsers(serverUrl, lastWord.substring(1), teamID, channelID);
-        const users = await getUserSuggestions(res.users);
+        const users = await getUserSuggestions(intl, res.users);
         users.forEach((u) => {
             let complete = incompleteLessLastWord ? incompleteLessLastWord + ' ' + u.Complete : u.Complete;
             if (delimiter) {
@@ -24,7 +26,7 @@ export async function inTextMentionSuggestions(serverUrl: string, pretext: strin
 
     if (lastWord.startsWith('~') && !lastWord.startsWith('~~')) {
         const res = await searchChannels(serverUrl, lastWord.substring(1), teamID);
-        const channels = await getChannelSuggestions(res.channels);
+        const channels = await getChannelSuggestions(intl, res.channels);
         channels.forEach((c) => {
             let complete = incompleteLessLastWord ? incompleteLessLastWord + ' ' + c.Complete : c.Complete;
             if (delimiter) {
@@ -38,11 +40,11 @@ export async function inTextMentionSuggestions(serverUrl: string, pretext: strin
     return null;
 }
 
-export async function getUserSuggestions(usersAutocomplete?: {users: UserProfile[]; out_of_channel?: UserProfile[]}): Promise<AutocompleteSuggestion[]> {
+export async function getUserSuggestions(intl: IntlShape, usersAutocomplete?: {users: UserProfile[]; out_of_channel?: UserProfile[]}): Promise<AutocompleteSuggestion[]> {
     const notFoundSuggestions = [{
         Complete: '',
         Suggestion: '',
-        Description: 'No user found',
+        Description: intl.formatMessage({id: 'apps.suggestion.no_user', defaultMessage: 'No user found'}),
         Hint: '',
         IconData: '',
     }];
@@ -65,11 +67,11 @@ export async function getUserSuggestions(usersAutocomplete?: {users: UserProfile
     return items;
 }
 
-export async function getChannelSuggestions(channels?: Channel[]): Promise<AutocompleteSuggestion[]> {
+export async function getChannelSuggestions(intl: IntlShape, channels?: Channel[]): Promise<AutocompleteSuggestion[]> {
     const notFoundSuggestion = [{
         Complete: '',
         Suggestion: '',
-        Description: 'No channel found',
+        Description: intl.formatMessage({id: 'apps.suggestion.no_channel', defaultMessage: 'No channel found'}),
         Hint: '',
         IconData: '',
     }];

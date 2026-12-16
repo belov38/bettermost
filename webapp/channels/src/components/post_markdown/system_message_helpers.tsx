@@ -48,8 +48,15 @@ function renderFormattedText(value: unknown, options?: Partial<TextFormattingOpt
     );
 }
 
-function renderJoinChannelMessage(post: Post, kind: ChannelKind): ReactNode {
-    const username = renderUsername(post.props.username);
+type SystemMessageOptions = {
+    kind: ChannelKind;
+    hideGuestTags: boolean;
+    renderName: typeof renderUsername;
+    renderText: typeof renderFormattedText;
+};
+
+function renderJoinChannelMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -59,11 +66,12 @@ function renderJoinChannelMessage(post: Post, kind: ChannelKind): ReactNode {
     );
 }
 
-function renderGuestJoinChannelMessage(post: Post, hideGuestTags: boolean, kind: ChannelKind): ReactNode {
+function renderGuestJoinChannelMessage(post: Post, options: SystemMessageOptions): ReactNode {
+    const {kind, hideGuestTags, renderName} = options;
     if (hideGuestTags) {
-        return renderJoinChannelMessage(post, kind);
+        return renderJoinChannelMessage(post, options);
     }
-    const username = renderUsername(post.props.username);
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -73,8 +81,8 @@ function renderGuestJoinChannelMessage(post: Post, hideGuestTags: boolean, kind:
     );
 }
 
-function renderLeaveChannelMessage(post: Post, kind: ChannelKind): ReactNode {
-    const username = renderUsername(post.props.username);
+function renderLeaveChannelMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -84,9 +92,9 @@ function renderLeaveChannelMessage(post: Post, kind: ChannelKind): ReactNode {
     );
 }
 
-function renderAddToChannelMessage(post: Post, kind: ChannelKind): ReactNode {
-    const username = renderUsername(post.props.username);
-    const addedUsername = renderUsername(post.props.addedUsername);
+function renderAddToChannelMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
+    const username = renderName(post.props.username);
+    const addedUsername = renderName(post.props.addedUsername);
 
     return (
         <FormattedMessage
@@ -99,12 +107,13 @@ function renderAddToChannelMessage(post: Post, kind: ChannelKind): ReactNode {
     );
 }
 
-function renderAddGuestToChannelMessage(post: Post, hideGuestTags: boolean, kind: ChannelKind): ReactNode {
+function renderAddGuestToChannelMessage(post: Post, options: SystemMessageOptions): ReactNode {
+    const {kind, hideGuestTags, renderName} = options;
     if (hideGuestTags) {
-        return renderAddToChannelMessage(post, kind);
+        return renderAddToChannelMessage(post, options);
     }
-    const username = renderUsername(post.props.username);
-    const addedUsername = renderUsername(post.props.addedUsername);
+    const username = renderName(post.props.username);
+    const addedUsername = renderName(post.props.addedUsername);
 
     return (
         <FormattedMessage
@@ -117,8 +126,8 @@ function renderAddGuestToChannelMessage(post: Post, hideGuestTags: boolean, kind
     );
 }
 
-function renderRemoveFromChannelMessage(post: Post, kind: ChannelKind): ReactNode {
-    const removedUsername = renderUsername(post.props.removedUsername);
+function renderRemoveFromChannelMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
+    const removedUsername = renderName(post.props.removedUsername);
 
     return (
         <FormattedMessage
@@ -130,8 +139,8 @@ function renderRemoveFromChannelMessage(post: Post, kind: ChannelKind): ReactNod
     );
 }
 
-function renderJoinTeamMessage(post: Post): ReactNode {
-    const username = renderUsername(post.props.username);
+function renderJoinTeamMessage(post: Post, {renderName}: SystemMessageOptions): ReactNode {
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -142,8 +151,8 @@ function renderJoinTeamMessage(post: Post): ReactNode {
     );
 }
 
-function renderLeaveTeamMessage(post: Post): ReactNode {
-    const username = renderUsername(post.props.username);
+function renderLeaveTeamMessage(post: Post, {renderName}: SystemMessageOptions): ReactNode {
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -154,9 +163,9 @@ function renderLeaveTeamMessage(post: Post): ReactNode {
     );
 }
 
-function renderAddToTeamMessage(post: Post): ReactNode {
-    const username = renderUsername(post.props.username);
-    const addedUsername = renderUsername(post.props.addedUsername);
+function renderAddToTeamMessage(post: Post, {renderName}: SystemMessageOptions): ReactNode {
+    const username = renderName(post.props.username);
+    const addedUsername = renderName(post.props.addedUsername);
 
     return (
         <FormattedMessage
@@ -170,8 +179,8 @@ function renderAddToTeamMessage(post: Post): ReactNode {
     );
 }
 
-function renderRemoveFromTeamMessage(post: Post): ReactNode {
-    const removedUsername = renderUsername(post.props.username);
+function renderRemoveFromTeamMessage(post: Post, {renderName}: SystemMessageOptions): ReactNode {
+    const removedUsername = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -220,7 +229,7 @@ function renderTeamAccessControlAdditionMessage(post: Post): ReactNode {
     );
 }
 
-function renderHeaderChangeMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderHeaderChangeMessage(post: Post, {kind, renderName, renderText}: SystemMessageOptions): ReactNode {
     if (!post.props.username) {
         return null;
     }
@@ -230,9 +239,9 @@ function renderHeaderChangeMessage(post: Post, kind: ChannelKind): ReactNode {
         mentionHighlight: true,
     };
 
-    const username = renderUsername(post.props.username);
-    const oldHeader = post.props.old_header ? renderFormattedText(post.props.old_header, headerOptions, post) : null;
-    const newHeader = post.props.new_header ? renderFormattedText(post.props.new_header, headerOptions, post) : null;
+    const username = renderName(post.props.username);
+    const oldHeader = post.props.old_header ? renderText(post.props.old_header, headerOptions, post) : null;
+    const newHeader = post.props.new_header ? renderText(post.props.new_header, headerOptions, post) : null;
 
     if (post.props.new_header) {
         if (post.props.old_header) {
@@ -274,12 +283,12 @@ function renderHeaderChangeMessage(post: Post, kind: ChannelKind): ReactNode {
     return null;
 }
 
-function renderDisplayNameChangeMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderDisplayNameChangeMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
     if (!(post.props.username && post.props.old_displayname && post.props.new_displayname)) {
         return null;
     }
 
-    const username = renderUsername(post.props.username);
+    const username = renderName(post.props.username);
     const oldDisplayName = ensureString(post.props.old_displayname);
     const newDisplayName = ensureString(post.props.new_displayname);
 
@@ -295,12 +304,12 @@ function renderDisplayNameChangeMessage(post: Post, kind: ChannelKind): ReactNod
     );
 }
 
-function renderConvertChannelToPrivateMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderConvertChannelToPrivateMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
     if (!(post.props.username)) {
         return null;
     }
 
-    const username = renderUsername(post.props.username);
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -312,12 +321,12 @@ function renderConvertChannelToPrivateMessage(post: Post, kind: ChannelKind): Re
     );
 }
 
-function renderPurposeChangeMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderPurposeChangeMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
     if (!post.props.username) {
         return null;
     }
 
-    const username = renderUsername(post.props.username);
+    const username = renderName(post.props.username);
     const oldPurpose = ensureString(post.props.old_purpose);
     const newPurpose = ensureString(post.props.new_purpose);
 
@@ -359,12 +368,12 @@ function renderPurposeChangeMessage(post: Post, kind: ChannelKind): ReactNode {
     return null;
 }
 
-function renderChannelDeletedMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderChannelDeletedMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
     if (!post.props.username) {
         return null;
     }
 
-    const username = renderUsername(post.props.username);
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -374,12 +383,12 @@ function renderChannelDeletedMessage(post: Post, kind: ChannelKind): ReactNode {
     );
 }
 
-function renderChannelUnarchivedMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderChannelUnarchivedMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
     if (!post.props.username) {
         return null;
     }
 
-    const username = renderUsername(post.props.username);
+    const username = renderName(post.props.username);
 
     return (
         <FormattedMessage
@@ -389,12 +398,12 @@ function renderChannelUnarchivedMessage(post: Post, kind: ChannelKind): ReactNod
     );
 }
 
-function renderAutoTranslationChangeMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderAutoTranslationChangeMessage(post: Post, {kind, renderName}: SystemMessageOptions): ReactNode {
     if (!post.props.username) {
         return null;
     }
 
-    const username = renderUsername(post.props.username);
+    const username = renderName(post.props.username);
     const enabled = post.props.enabled;
     return (
         <FormattedMessage
@@ -404,7 +413,7 @@ function renderAutoTranslationChangeMessage(post: Post, kind: ChannelKind): Reac
     );
 }
 
-function renderSharedChannelStateMessage(post: Post, kind: ChannelKind): ReactNode {
+function renderSharedChannelStateMessage(post: Post, {kind}: SystemMessageOptions): ReactNode {
     const state = ensureString(post.props?.shared_channel_state);
     const workspaceName = ensureString(post.props?.workspace_name);
 
@@ -430,14 +439,16 @@ function renderSharedChannelStateMessage(post: Post, kind: ChannelKind): ReactNo
     return null;
 }
 
-function renderMeMessage(post: Post): ReactNode {
+function renderMeMessage(post: Post, {renderText}: SystemMessageOptions): ReactNode {
     // Trim off the leading and trailing asterisk added to /me messages
     const message = post.message.replace(/^\*|\*$/g, '');
 
-    return renderFormattedText(message);
+    return renderText(message);
 }
 
-const systemMessageRenderers: Record<string, (post: Post, kind: ChannelKind) => ReactNode> = {
+const systemMessageRenderers: Record<string, (post: Post, options: SystemMessageOptions) => ReactNode> = {
+    [Posts.POST_TYPES.GUEST_JOIN_CHANNEL]: renderGuestJoinChannelMessage,
+    [Posts.POST_TYPES.ADD_GUEST_TO_CHANNEL]: renderAddGuestToChannelMessage,
     [Posts.POST_TYPES.JOIN_CHANNEL]: renderJoinChannelMessage,
     [Posts.POST_TYPES.LEAVE_CHANNEL]: renderLeaveChannelMessage,
     [Posts.POST_TYPES.ADD_TO_CHANNEL]: renderAddToChannelMessage,
@@ -459,6 +470,17 @@ const systemMessageRenderers: Record<string, (post: Post, kind: ChannelKind) => 
     [Posts.POST_TYPES.AUTO_TRANSLATION_CHANGE]: renderAutoTranslationChangeMessage,
     [Posts.POST_TYPES.SHARED_CHANNEL_STATE]: renderSharedChannelStateMessage,
 };
+
+// The live region needs the same translated activity as the timeline, without
+// a second set of interactive usernames or Markdown links in hidden content.
+export function renderSystemAnnouncement(post: Post, hideGuestTags: boolean, kind: ChannelKind): ReactNode {
+    return systemMessageRenderers[post.type]?.(post, {
+        kind,
+        hideGuestTags,
+        renderName: ensureString,
+        renderText: ensureString,
+    });
+}
 
 export type AddMemberProps = {
     post_id: string;
@@ -514,11 +536,12 @@ export function renderSystemMessage(post: Post, currentTeamName: string, channel
 
         return null;
     } else if (systemMessageRenderers[post.type]) {
-        return systemMessageRenderers[post.type](post, kind);
-    } else if (post.type === Posts.POST_TYPES.GUEST_JOIN_CHANNEL) {
-        return renderGuestJoinChannelMessage(post, hideGuestTags, kind);
-    } else if (post.type === Posts.POST_TYPES.ADD_GUEST_TO_CHANNEL) {
-        return renderAddGuestToChannelMessage(post, hideGuestTags, kind);
+        return systemMessageRenderers[post.type](post, {
+            kind,
+            hideGuestTags,
+            renderName: renderUsername,
+            renderText: renderFormattedText,
+        });
     } else if (post.type === Posts.POST_TYPES.COMBINED_USER_ACTIVITY && isUserActivityProp(post.props.user_activity)) {
         const {allUserIds, allUsernames, messageData} = post.props.user_activity;
 

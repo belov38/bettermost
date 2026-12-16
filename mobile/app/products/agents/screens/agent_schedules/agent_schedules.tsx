@@ -29,7 +29,7 @@ import {
     updateHarnessSchedule,
 } from '@agents/actions/remote/harness';
 import {formatDriverLabel} from '@agents/components/agent_provider_icon';
-import {TOUCH_TARGET_SIZE} from '@agents/constants';
+import {SCHEDULE_LOAD_ERROR, TOUCH_TARGET_SIZE} from '@agents/constants';
 import useAgentStatusBar from '@agents/hooks/use_agent_status_bar';
 import {filterEligibleProviders} from '@agents/provider_eligibility';
 import {
@@ -525,6 +525,12 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled, defaultRuntime
 
     const harnessState = useHarnessState(serverUrl);
     const schedules = useHarnessSchedules(serverUrl);
+    let schedulesError = harnessState.schedulesError;
+    if (schedulesError === SCHEDULE_LOAD_ERROR.CHANGED) {
+        schedulesError = intl.formatMessage(messages.changed);
+    } else if (schedulesError === SCHEDULE_LOAD_ERROR.FAILED) {
+        schedulesError = intl.formatMessage(messages.load_failed);
+    }
     const summary = useHarnessSchedulesSummary(serverUrl);
 
     const eligibleProviders = useMemo(() => filterEligibleProviders(harnessState.providers), [harnessState.providers]);
@@ -1450,12 +1456,12 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled, defaultRuntime
                         }
                         testID='agent_schedules.list'
                     >
-                        {Boolean(harnessState.schedulesError || actionError) && (
+                        {Boolean(schedulesError || actionError) && (
                             <View
                                 style={styles.alertError}
                                 testID='agent_schedules.error_alert'
                             >
-                                <Text style={styles.alertErrorText}>{actionError || harnessState.schedulesError}</Text>
+                                <Text style={styles.alertErrorText}>{actionError || schedulesError}</Text>
                             </View>
                         )}
                         {Boolean(notice) && (

@@ -74,7 +74,7 @@ const RecentMentionsScreen = ({appsEnabled, currentUser, customEmojiNames, menti
     const translateX = useSharedValue(isFocused ? 0 : translateSide);
 
     const title = formatMessage({id: 'screen.mentions.title', defaultMessage: 'Recent Mentions'});
-    const subtitle = formatMessage({id: 'screen.mentions.subtitle', defaultMessage: 'Messages you\'ve been mentioned in'});
+    const subtitle = formatMessage({id: 'screen.mentions.subtitle', defaultMessage: 'Messages that mention you'});
 
     const onSnap = (offset: number) => {
         scrollRef.current?.scrollToOffset({offset, animated: true});

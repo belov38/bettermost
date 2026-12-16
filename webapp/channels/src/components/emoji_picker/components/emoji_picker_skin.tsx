@@ -168,7 +168,7 @@ export class EmojiPickerSkin extends React.PureComponent<Props, State> {
                         title={expandButtonLabel}
                     >
                         <img
-                            alt={'emoji skin tone picker'}
+                            alt=''
                             src={imgTrans}
                             className={spriteClassName}
                         />
@@ -193,7 +193,7 @@ export class EmojiPickerSkin extends React.PureComponent<Props, State> {
                     onClick={() => this.hideSkinTonePicker(skin)}
                 >
                     <img
-                        alt={skinTone.label.defaultMessage}
+                        alt=''
                         src={imgTrans}
                         className={spriteClassName}
                     />

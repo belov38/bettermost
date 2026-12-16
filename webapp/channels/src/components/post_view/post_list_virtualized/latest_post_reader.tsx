@@ -6,9 +6,13 @@ import {useSelector} from 'react-redux';
 
 import type {Post} from '@mattermost/types/posts';
 
+import {getConfig} from 'mattermost-redux/selectors/entities/general';
 import {getPost} from 'mattermost-redux/selectors/entities/posts';
 
-import {getLatestPostId, usePostAriaLabel} from 'utils/post_utils';
+import {renderSystemAnnouncement} from 'components/post_markdown/system_message_helpers';
+
+import {getChannelKind} from 'utils/channel_kind';
+import {getLatestPostId, isSystemMessage, usePostAriaLabel} from 'utils/post_utils';
 
 import type {GlobalState} from 'types/store';
 
@@ -22,7 +26,10 @@ const LatestPostReader = (props: Props): JSX.Element => {
     const latestPostId = useMemo(() => getLatestPostId(postIds || []), [postIds]);
     const latestPost = useSelector<GlobalState, Post>((state) => getPost(state, latestPostId));
 
-    const ariaLabel = usePostAriaLabel(latestPost, autotranslated);
+    const hideGuestTags = useSelector((state: GlobalState) => getConfig(state).HideGuestTags === 'true');
+    const channelKind = useSelector((state: GlobalState) => getChannelKind(state, latestPost ? {id: latestPost.channel_id} : null));
+    const activity = latestPost && isSystemMessage(latestPost) ? renderSystemAnnouncement(latestPost, hideGuestTags, channelKind) : null;
+    const ariaLabel = usePostAriaLabel(latestPost, autotranslated, Boolean(activity));
 
     return (
         <span
@@ -30,6 +37,7 @@ const LatestPostReader = (props: Props): JSX.Element => {
             aria-live='polite'
         >
             {ariaLabel}
+            {activity && <>{' '}{activity}</>}
         </span>
     );
 };

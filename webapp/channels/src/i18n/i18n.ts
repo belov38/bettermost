@@ -112,7 +112,7 @@ export const languages = {
     },
     ru: {
         value: 'ru',
-        name: 'Pусский',
+        name: 'Русский',
         order: 15,
         url: langFiles.ru,
     },

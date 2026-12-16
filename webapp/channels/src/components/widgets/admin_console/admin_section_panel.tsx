@@ -3,7 +3,7 @@
 
 import classNames from 'classnames';
 import React from 'react';
-import type {MessageDescriptor} from 'react-intl';
+import {defineMessage, type MessageDescriptor} from 'react-intl';
 
 import {LicenseSkuBadge} from 'components/widgets/badges';
 
@@ -55,10 +55,11 @@ const AdminSectionPanel: React.FC<Props> = ({
     return (
         <AdminPanel
             className={classNames('AdminSectionPanel')}
-            title={titleDescriptor ?? descriptionDescriptor ?? {
+            title={titleDescriptor ?? descriptionDescriptor ?? defineMessage({
                 id: 'admin.section_panel.untitled',
                 defaultMessage: 'Settings',
-            }}
+                description: 'Fallback heading for an unnamed System Console settings panel.',
+            })}
             subtitle={titleDescriptor ? descriptionDescriptor : undefined}
             button={licenseSku ? <LicenseSkuBadge sku={licenseSku}/> : undefined}
             data-testid={dataTestId}

@@ -12,6 +12,8 @@ import type {ActionResult} from 'mattermost-redux/types/actions';
 
 import LocalizedPlaceholderInput from 'components/localized_placeholder_input';
 
+import {getIntl} from 'utils/i18n';
+
 type Props = {
     currentUser: UserProfile;
     siteName?: string;
@@ -168,7 +170,7 @@ export default class Setup extends React.PureComponent<Props, State> {
                     <div className='form-group'>
                         <div className='col-sm-12'>
                             <img
-                                alt={'qr code image'}
+                                alt={getIntl().formatMessage({id: 'accessibility.image.mfaCode', defaultMessage: 'QR code for your authenticator app', description: 'The user scans the code to set up two-factor authentication.'})}
                                 style={style.qrCode}
                                 src={'data:image/png;base64,' + this.state.qrCode}
                             />

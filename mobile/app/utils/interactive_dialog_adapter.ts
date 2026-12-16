@@ -181,7 +181,7 @@ export class InteractiveDialogAdapter {
                 error: {
                     type: AppCallResponseTypes.ERROR,
                     text: result.data.error || intl.formatMessage({
-                        id: 'interactive_dialog.submission_failed_validation',
+                        id: 'interactive_dialog.validation_error',
                         defaultMessage: 'Submission failed with validation errors',
                     }),
                     data: {
@@ -197,7 +197,7 @@ export class InteractiveDialogAdapter {
                 error: {
                     type: AppCallResponseTypes.ERROR,
                     text: intl.formatMessage({
-                        id: 'interactive_dialog.submission_failed',
+                        id: 'interactive_dialog.submission_error',
                         defaultMessage: 'Submission failed',
                     }),
                     data: {

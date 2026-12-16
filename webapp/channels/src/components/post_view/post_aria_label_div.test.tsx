@@ -4,7 +4,10 @@
 import React from 'react';
 import * as reactIntl from 'react-intl';
 
+import {Posts} from 'mattermost-redux/constants';
+
 import esMessages from 'i18n/es.json';
+import ruMessages from 'i18n/ru.json';
 import {renderWithContext, screen} from 'tests/react_testing_utils';
 import {TestHelper} from 'utils/test_helper';
 
@@ -74,6 +77,28 @@ describe('PostAriaLabelDiv', () => {
 
         expect(div.getAttribute('aria-label')).toContain(author.username);
         expect(div.getAttribute('aria-label')).toContain('enero');
+    });
+
+    test('reads the localized system post body with a timestamp instead of the server text', () => {
+        const intl = reactIntl.createIntl({locale: 'ru', messages: ruMessages});
+        (reactIntl.useIntl as jest.Mock).mockReturnValue(intl);
+        const post = TestHelper.getPostMock({type: Posts.POST_TYPES.JOIN_TEAM, message: 'Alex joined the team.'});
+        const body = 'Алексей присоединился к команде.';
+        renderWithContext(
+            <PostAriaLabelDiv
+                {...baseProps}
+                id='post'
+                role='article'
+                post={post}
+                systemMessageId='message'
+            >
+                <span id='message'>{body}</span>
+            </PostAriaLabelDiv>,
+            baseState,
+        );
+
+        const date = intl.formatDate(post.create_at, {weekday: 'long', month: 'long', day: 'numeric'});
+        expect(screen.getByRole('article')).toHaveAccessibleName(`${date}, ${intl.formatTime(post.create_at)} ${body}`);
     });
 
     test('should pass other props through to the rendered div', () => {

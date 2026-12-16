@@ -1681,7 +1681,7 @@ export class AppCommandParser {
                     suggestions.unshift({
                         Complete: '[',
                         Suggestion: '[',
-                        Description: 'Start building a list',
+                        Description: this.intl.formatMessage({id: 'apps.suggestion.start_list', defaultMessage: 'Start building a list'}),
                         Hint: '',
                         IconData: '',
                     });
@@ -1718,14 +1718,14 @@ export class AppCommandParser {
             {
                 Complete: ',',
                 Suggestion: ',',
-                Description: 'Add new element',
+                Description: this.intl.formatMessage({id: 'apps.suggestion.add_item', defaultMessage: 'Add new element'}),
                 Hint: '',
                 IconData: '',
             },
             {
                 Complete: ']',
                 Suggestion: ']',
-                Description: 'End list',
+                Description: this.intl.formatMessage({id: 'apps.suggestion.end_list', defaultMessage: 'End list'}),
                 Hint: '',
                 IconData: '',
             },
@@ -1811,7 +1811,7 @@ export class AppCommandParser {
                 return this.getStaticSelectSuggestions(parsed, delimiter);
         }
 
-        const mentionSuggestions = await inTextMentionSuggestions(this.serverUrl, parsed.incomplete, this.channelID, this.teamID, delimiter);
+        const mentionSuggestions = await inTextMentionSuggestions(this.serverUrl, parsed.incomplete, this.channelID, this.teamID, this.intl, delimiter);
         if (mentionSuggestions) {
             return mentionSuggestions;
         }
@@ -1979,7 +1979,7 @@ export class AppCommandParser {
             input = input.substring(1);
         }
         const res = await searchUsers(this.serverUrl, input, this.teamID, this.channelID);
-        return getUserSuggestions(res.users);
+        return getUserSuggestions(this.intl, res.users);
     };
 
     private getChannelFieldSuggestions = async (parsed: ParsedCommand): Promise<AutocompleteSuggestion[]> => {
@@ -1988,7 +1988,7 @@ export class AppCommandParser {
             input = input.substring(1);
         }
         const res = await searchChannels(this.serverUrl, input, this.teamID);
-        return getChannelSuggestions(res.channels);
+        return getChannelSuggestions(this.intl, res.channels);
     };
 
     // getBooleanSuggestions returns true/false suggestions

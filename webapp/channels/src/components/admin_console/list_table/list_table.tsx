@@ -14,6 +14,8 @@ import {DragVerticalIcon} from '@mattermost/compass-icons/components';
 
 import LoadingSpinner from 'components/widgets/loading/loading_spinner';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import {useListTableDnd} from './hooks/use_list_table_dnd';
 import {useListTableRowDnd} from './hooks/use_list_table_row_dnd';
 import {Pagination} from './pagination';
@@ -410,6 +412,7 @@ export function ListTable<TableType extends TableMandatoryTypes>(
                             defaultMessage='Show'
                         />
                         <ReactSelect
+                            {...getSelectMessages(formatMessage)}
                             className='react-select'
                             classNamePrefix='react-select'
                             autoFocus={false}

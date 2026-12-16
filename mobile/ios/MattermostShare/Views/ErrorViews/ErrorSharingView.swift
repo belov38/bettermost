@@ -23,7 +23,7 @@ struct ErrorSharingView: View {
               }
           } else {
               Text(
-                NSLocalizedString("share_extension.error_screen.label", value: "An error ocurred", comment: "")
+                NSLocalizedString("share_extension.error_screen.label", value: "An error occurred", comment: "")
               )
               .font(Font.custom("Metropolis-SemiBold", size: 20))
               .foregroundColor(Color.theme.centerChannelColor)
@@ -34,7 +34,7 @@ struct ErrorSharingView: View {
                 )
                 .replacingOccurrences(
                   of: "{applicationName}",
-                  with: Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String ?? "Mattermost Beta"
+                  with: Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String ?? "Bettermost"
                 )
               )
               .font(Font.custom("OpenSans", size: 16))
@@ -52,7 +52,7 @@ struct ErrorSharingView: View {
                   retrying = true
               } label: {
                   Text(
-                    NSLocalizedString("mobile.post.failed_retry", value: "Try again", comment: "")
+                    NSLocalizedString("mobile.post.failed_retry", value: "Try Again", comment: "")
                   )
                   .font(Font.custom("OpenSans", size: 16))
                   .foregroundColor(Color.theme.buttonColor)

@@ -1,12 +1,133 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {defineMessages} from 'react-intl';
+
 import {isAppSelectOption, type AppForm, type AppField, type AppFormValue, type AppSelectOption, type AppFormValues, type DateTimeConfig} from '@mattermost/types/apps';
 import type {DialogElement} from '@mattermost/types/integrations';
 
 import {AppFieldLayouts, AppFieldTypes} from 'mattermost-redux/constants/apps';
 
 import {stringToMoment} from 'utils/date_utils';
+import {getIntl} from 'utils/i18n';
+
+const validationMessages = defineMessages({
+    nameRequired: {
+        id: 'interactive_dialog.validation.nameRequired',
+        defaultMessage: '"{field}" field is not valid: Name cannot be empty',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    displayNameRequired: {
+        id: 'interactive_dialog.validation.displayNameRequired',
+        defaultMessage: '"{field}" field is not valid: DisplayName cannot be empty',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    typeRequired: {
+        id: 'interactive_dialog.validation.typeRequired',
+        defaultMessage: '"{field}" field is not valid: Type cannot be empty',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    nameTooLong: {
+        id: 'interactive_dialog.validation.nameTooLong',
+        defaultMessage: '"{field}" field is not valid: Name too long ({length} > {limit})',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    displayNameTooLong: {
+        id: 'interactive_dialog.validation.displayNameTooLong',
+        defaultMessage: '"{field}" field is not valid: DisplayName too long ({length} > {limit})',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    helpTooLong: {
+        id: 'interactive_dialog.validation.helpTooLong',
+        defaultMessage: '"{field}" field is not valid: HelpText too long ({length} > {limit})',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    optionTextRequired: {
+        id: 'interactive_dialog.validation.optionTextRequired',
+        defaultMessage: '"{field}" field is not valid: Option[{index}] text cannot be empty',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    optionValueRequired: {
+        id: 'interactive_dialog.validation.optionValueRequired',
+        defaultMessage: '"{field}" field is not valid: Option[{index}] value cannot be empty',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    minAboveMax: {
+        id: 'interactive_dialog.validation.minAboveMax',
+        defaultMessage: '"{field}" field is not valid: MinLength ({minimum}) cannot be greater than MaxLength ({maximum})',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    maxTooLarge: {
+        id: 'interactive_dialog.validation.maxTooLarge',
+        defaultMessage: '"{field}" field is not valid: MaxLength too large ({maximum} > {limit}) for {type}',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    optionSources: {
+        id: 'interactive_dialog.validation.optionSources',
+        defaultMessage: '"{field}" field is not valid: Select element cannot have both options and data_source',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    unknownType: {
+        id: 'interactive_dialog.validation.unknownType',
+        defaultMessage: '"{field}" field is not valid: Unknown field type: {type}',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    titleRequired: {
+        id: 'interactive_dialog.validation.titleRequired',
+        defaultMessage: 'Dialog title is required',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    conversionFailed: {
+        id: 'interactive_dialog.validation.conversionFailed',
+        defaultMessage: 'Conversion failed: {error}',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    valueRequired: {
+        id: 'interactive_dialog.validation.valueRequired',
+        defaultMessage: '"{field}" field is not valid: Required field has null/undefined value',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    valueTooShort: {
+        id: 'interactive_dialog.validation.valueTooShort',
+        defaultMessage: '"{field}" field is not valid: Field value too short ({length} < {minimum})',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    valueTooLong: {
+        id: 'interactive_dialog.validation.valueTooLong',
+        defaultMessage: '"{field}" field is not valid: Field value too long ({length} > {maximum})',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    missingOption: {
+        id: 'interactive_dialog.validation.missingOption',
+        defaultMessage: '"{field}" field is not valid: Selected value not found in options: {value}',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    selectionRequired: {
+        id: 'interactive_dialog.validation.selectionRequired',
+        defaultMessage: '"{field}" field is not valid: Required field has no selected values',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    unnamed: {
+        id: 'interactive_dialog.validation.unnamed',
+        defaultMessage: 'unnamed',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    invalidField: {
+        id: 'interactive_dialog.validation.invalidField',
+        defaultMessage: 'Invalid Field',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    conversionDescription: {
+        id: 'interactive_dialog.validation.conversionDescription',
+        defaultMessage: 'This field could not be converted properly',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+    unknownError: {
+        id: 'interactive_dialog.validation.unknownError',
+        defaultMessage: 'Unknown error',
+        description: 'Validation feedback when converting an integration dialog to a form.',
+    },
+});
 
 // Dialog element types (from legacy Interactive Dialog spec)
 export const DialogElementTypes = {
@@ -111,7 +232,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
     if (!element.name?.trim()) {
         errors.push({
             field: `${fieldPrefix}.name`,
-            message: `"${elementName}" field is not valid: Name cannot be empty`,
+            message: getIntl().formatMessage(validationMessages.nameRequired, {field: elementName}),
             code: ValidationErrorCode.REQUIRED,
         });
     }
@@ -119,7 +240,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
     if (!element.display_name?.trim()) {
         errors.push({
             field: `${fieldPrefix}.display_name`,
-            message: `"${elementName}" field is not valid: DisplayName cannot be empty`,
+            message: getIntl().formatMessage(validationMessages.displayNameRequired, {field: elementName}),
             code: ValidationErrorCode.REQUIRED,
         });
     }
@@ -127,7 +248,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
     if (!element.type?.trim()) {
         errors.push({
             field: `${fieldPrefix}.type`,
-            message: `"${elementName}" field is not valid: Type cannot be empty`,
+            message: getIntl().formatMessage(validationMessages.typeRequired, {field: elementName}),
             code: ValidationErrorCode.REQUIRED,
         });
     }
@@ -136,7 +257,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
     if (element.name && element.name.length > ELEMENT_NAME_MAX_LENGTH) {
         errors.push({
             field: `${fieldPrefix}.name`,
-            message: `"${elementName}" field is not valid: Name too long (${element.name.length} > ${ELEMENT_NAME_MAX_LENGTH})`,
+            message: getIntl().formatMessage(validationMessages.nameTooLong, {field: elementName, length: element.name.length, limit: ELEMENT_NAME_MAX_LENGTH}),
             code: ValidationErrorCode.TOO_LONG,
         });
     }
@@ -144,7 +265,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
     if (element.display_name && element.display_name.length > ELEMENT_DISPLAY_NAME_MAX_LENGTH) {
         errors.push({
             field: `${fieldPrefix}.display_name`,
-            message: `"${elementName}" field is not valid: DisplayName too long (${element.display_name.length} > ${ELEMENT_DISPLAY_NAME_MAX_LENGTH})`,
+            message: getIntl().formatMessage(validationMessages.displayNameTooLong, {field: elementName, length: element.display_name.length, limit: ELEMENT_DISPLAY_NAME_MAX_LENGTH}),
             code: ValidationErrorCode.TOO_LONG,
         });
     }
@@ -152,7 +273,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
     if (element.help_text && element.help_text.length > ELEMENT_HELP_TEXT_MAX_LENGTH) {
         errors.push({
             field: `${fieldPrefix}.help_text`,
-            message: `"${elementName}" field is not valid: HelpText too long (${element.help_text.length} > ${ELEMENT_HELP_TEXT_MAX_LENGTH})`,
+            message: getIntl().formatMessage(validationMessages.helpTooLong, {field: elementName, length: element.help_text.length, limit: ELEMENT_HELP_TEXT_MAX_LENGTH}),
             code: ValidationErrorCode.TOO_LONG,
         });
     }
@@ -165,14 +286,14 @@ export function validateDialogElement(element: DialogElement, index: number, opt
             if (!option.text?.trim()) {
                 errors.push({
                     field: `${fieldPrefix}.options[${optIndex}].text`,
-                    message: `"${elementName}" field is not valid: Option[${optIndex}] text cannot be empty`,
+                    message: getIntl().formatMessage(validationMessages.optionTextRequired, {field: elementName, index: optIndex}),
                     code: ValidationErrorCode.REQUIRED,
                 });
             }
             if (option.value === null || option.value === undefined || String(option.value).trim() === '') {
                 errors.push({
                     field: `${fieldPrefix}.options[${optIndex}].value`,
-                    message: `"${elementName}" field is not valid: Option[${optIndex}] value cannot be empty`,
+                    message: getIntl().formatMessage(validationMessages.optionValueRequired, {field: elementName, index: optIndex}),
                     code: ValidationErrorCode.REQUIRED,
                 });
             }
@@ -185,7 +306,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
             if (element.min_length > element.max_length) {
                 errors.push({
                     field: `${fieldPrefix}.min_length`,
-                    message: `"${elementName}" field is not valid: MinLength (${element.min_length}) cannot be greater than MaxLength (${element.max_length})`,
+                    message: getIntl().formatMessage(validationMessages.minAboveMax, {field: elementName, minimum: element.min_length, maximum: element.max_length}),
                     code: ValidationErrorCode.INVALID_FORMAT,
                 });
             }
@@ -195,7 +316,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
         if (element.max_length !== undefined && element.max_length > maxLengthLimit) {
             errors.push({
                 field: `${fieldPrefix}.max_length`,
-                message: `"${elementName}" field is not valid: MaxLength too large (${element.max_length} > ${maxLengthLimit}) for ${element.type}`,
+                message: getIntl().formatMessage(validationMessages.maxTooLarge, {field: elementName, maximum: element.max_length, limit: maxLengthLimit, type: element.type}),
                 code: ValidationErrorCode.TOO_LONG,
             });
         }
@@ -206,7 +327,7 @@ export function validateDialogElement(element: DialogElement, index: number, opt
         if (element.options && element.data_source) {
             errors.push({
                 field: `${fieldPrefix}.options`,
-                message: `"${elementName}" field is not valid: Select element cannot have both options and data_source`,
+                message: getIntl().formatMessage(validationMessages.optionSources, {field: elementName}),
                 code: ValidationErrorCode.INVALID_FORMAT,
             });
         }
@@ -441,7 +562,7 @@ export function convertElement(element: DialogElement, options: ConversionOption
         // Add error for unknown field type
         errors.push({
             field: element.name || 'unnamed',
-            message: `"${element.name || 'unnamed'}" field is not valid: Unknown field type: ${element.type}`,
+            message: getIntl().formatMessage(validationMessages.unknownType, {field: element.name || getIntl().formatMessage(validationMessages.unnamed), type: element.type}),
             code: ValidationErrorCode.INVALID_TYPE,
         });
 
@@ -455,7 +576,7 @@ export function convertElement(element: DialogElement, options: ConversionOption
             name: String(element.name),
             type: AppFieldTypes.TEXT,
             label: String(element.display_name),
-            description: 'This field could not be converted properly',
+            description: getIntl().formatMessage(validationMessages.conversionDescription),
             is_required: !element.optional,
             readonly: false,
             value: getDefaultValue(element),
@@ -650,7 +771,7 @@ export function convertDialogToAppForm(
     if (options.enhanced && !title?.trim()) {
         allErrors.push({
             field: 'title',
-            message: 'Dialog title is required',
+            message: getIntl().formatMessage(validationMessages.titleRequired),
             code: ValidationErrorCode.REQUIRED,
         });
     }
@@ -672,7 +793,7 @@ export function convertDialogToAppForm(
             if (options.enhanced) {
                 allErrors.push({
                     field: `elements[${index}]`,
-                    message: `Conversion failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+                    message: getIntl().formatMessage(validationMessages.conversionFailed, {error: error instanceof Error ? error.message : getIntl().formatMessage(validationMessages.unknownError)}),
                     code: ValidationErrorCode.CONVERSION_ERROR,
                 });
             }
@@ -682,8 +803,8 @@ export function convertDialogToAppForm(
                 convertedFields.push({
                     name: element.name || `element_${index}`,
                     type: AppFieldTypes.TEXT,
-                    label: element.display_name || 'Invalid Field',
-                    description: 'This field could not be converted properly',
+                    label: element.display_name || getIntl().formatMessage(validationMessages.invalidField),
+                    description: getIntl().formatMessage(validationMessages.conversionDescription),
                 });
             }
         }
@@ -849,7 +970,7 @@ export function convertAppFormValuesToDialogSubmission(
             if (!element.optional && options.enhanced) {
                 errors.push({
                     field: element.name,
-                    message: `"${element.name}" field is not valid: Required field has null/undefined value`,
+                    message: getIntl().formatMessage(validationMessages.valueRequired, {field: element.name}),
                     code: ValidationErrorCode.REQUIRED,
                 });
             } else if (element.type === DialogElementTypes.CHECKBOX_GROUP || element.type === DialogElementTypes.CHECKBOX_MATRIX) {
@@ -871,14 +992,14 @@ export function convertAppFormValuesToDialogSubmission(
                     if (element.min_length !== undefined && stringValue.length < element.min_length) {
                         errors.push({
                             field: element.name,
-                            message: `"${element.name}" field is not valid: Field value too short (${stringValue.length} < ${element.min_length})`,
+                            message: getIntl().formatMessage(validationMessages.valueTooShort, {field: element.name, length: stringValue.length, minimum: element.min_length}),
                             code: ValidationErrorCode.TOO_SHORT,
                         });
                     }
                     if (element.max_length !== undefined && stringValue.length > element.max_length) {
                         errors.push({
                             field: element.name,
-                            message: `"${element.name}" field is not valid: Field value too long (${stringValue.length} > ${element.max_length})`,
+                            message: getIntl().formatMessage(validationMessages.valueTooLong, {field: element.name, length: stringValue.length, maximum: element.max_length}),
                             code: ValidationErrorCode.TOO_LONG,
                         });
                     }
@@ -912,7 +1033,7 @@ export function convertAppFormValuesToDialogSubmission(
                         if (!isValid) {
                             errors.push({
                                 field: element.name,
-                                message: `"${element.name}" field is not valid: Selected value not found in options: ${val}`,
+                                message: getIntl().formatMessage(validationMessages.missingOption, {field: element.name, value: isAppSelectOption(val) ? val.value : String(val)}),
                                 code: ValidationErrorCode.INVALID_FORMAT,
                             });
                         }
@@ -929,7 +1050,7 @@ export function convertAppFormValuesToDialogSubmission(
                         } else {
                             errors.push({
                                 field: element.name,
-                                message: `"${element.name}" field is not valid: Selected value not found in options: ${firstValue}`,
+                                message: getIntl().formatMessage(validationMessages.missingOption, {field: element.name, value: isAppSelectOption(firstValue) ? firstValue.value : String(firstValue)}),
                                 code: ValidationErrorCode.INVALID_FORMAT,
                             });
                             submission[element.name] = null;
@@ -945,7 +1066,7 @@ export function convertAppFormValuesToDialogSubmission(
                     if (!isValid) {
                         errors.push({
                             field: element.name,
-                            message: `"${element.name}" field is not valid: Selected value not found in options: ${value}`,
+                            message: getIntl().formatMessage(validationMessages.missingOption, {field: element.name, value: isAppSelectOption(value) ? value.value : String(value)}),
                             code: ValidationErrorCode.INVALID_FORMAT,
                         });
                     }
@@ -968,7 +1089,7 @@ export function convertAppFormValuesToDialogSubmission(
             if (arrayValue.length === 0 && !element.optional && options.enhanced) {
                 errors.push({
                     field: element.name,
-                    message: `"${element.name}" field is not valid: Required field has no selected values`,
+                    message: getIntl().formatMessage(validationMessages.selectionRequired, {field: element.name}),
                     code: ValidationErrorCode.REQUIRED,
                 });
             }

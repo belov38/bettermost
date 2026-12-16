@@ -43,7 +43,7 @@ import type {MenuButtonComponentProps} from 'components/menu';
 
 import Pluggable from 'plugins/pluggable';
 import {isBackstagePath, TEAM_NAME_PATH_PATTERN} from 'utils/path';
-import {getProductSwitcherLinkURL, useCurrentProduct} from 'utils/products';
+import {channelsProductName, getProductSwitcherLinkURL, useCurrentProduct} from 'utils/products';
 
 import type {GlobalState} from 'types/store';
 import type {ProductComponent} from 'types/store/plugins';
@@ -58,11 +58,6 @@ const messages = defineMessages({
         id: 'product_rail.ariaLabel',
         defaultMessage: 'Product navigation',
         description: 'Accessible name for the vertical navigation rail beside the team sidebar that switches between Channels and products such as Boards and Playbooks.',
-    },
-    channels: {
-        id: 'product_rail.channels',
-        defaultMessage: 'Channels',
-        description: 'Label under the Channels icon in the product navigation rail. Clicking it shows only channels and direct messages in the left sidebar, leaving out boards.',
     },
     boards: {
         id: 'product_rail.boards',
@@ -367,7 +362,7 @@ export default function ProductRail() {
             to: channelsPath,
             onClick: () => dispatch(setProductRailSection('channels')),
             icon: <ProductChannelsIcon size={20}/>,
-            label: formatMessage(messages.channels),
+            label: formatMessage(channelsProductName),
             active: inChannelsProduct && section === 'channels',
             ...channelsUnreads,
         });
@@ -391,7 +386,7 @@ export default function ProductRail() {
             // the team, making Channels lead back into Threads.
             to: lastChannelPath ?? `/${currentTeam.name}/channels/${defaultChannelName}`,
             icon: <ProductChannelsIcon size={20}/>,
-            label: formatMessage(messages.channels),
+            label: formatMessage(channelsProductName),
             active: inChannelsProduct,
 
             // With no boards split off, the channels section counts everything, direct and group messages included.

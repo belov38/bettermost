@@ -158,7 +158,7 @@ describe('ChannelPopout', () => {
 describe('getPopoutChannelTitle', () => {
     test('should return DM title format for DM channels', () => {
         const result = getPopoutChannelTitle('D');
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             id: 'channel_popout.title.dm',
             defaultMessage: '{channelName} - {serverName}',
         });
@@ -166,7 +166,7 @@ describe('getPopoutChannelTitle', () => {
 
     test('should return DM title format for GM channels', () => {
         const result = getPopoutChannelTitle('G');
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             id: 'channel_popout.title.dm',
             defaultMessage: '{channelName} - {serverName}',
         });
@@ -174,7 +174,7 @@ describe('getPopoutChannelTitle', () => {
 
     test('should return standard title format for regular channels', () => {
         const result = getPopoutChannelTitle('O');
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             id: 'channel_popout.title',
             defaultMessage: '{channelName} - {teamName} - {serverName}',
         });
@@ -182,7 +182,7 @@ describe('getPopoutChannelTitle', () => {
 
     test('should return standard title format when type is undefined', () => {
         const result = getPopoutChannelTitle(undefined);
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             id: 'channel_popout.title',
             defaultMessage: '{channelName} - {teamName} - {serverName}',
         });

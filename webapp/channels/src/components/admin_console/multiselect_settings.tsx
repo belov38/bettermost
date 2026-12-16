@@ -7,6 +7,8 @@ import ReactSelect from 'react-select';
 
 import FormError from 'components/form_error';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import Setting from './setting';
 
 interface Option {
@@ -75,6 +77,7 @@ const MultiSelectSetting: React.FC<Props> = ({
             setByEnv={setByEnv}
         >
             <ReactSelect
+                {...getSelectMessages()}
                 id={id}
                 isMulti={true}
                 getOptionLabel={getOptionLabel}

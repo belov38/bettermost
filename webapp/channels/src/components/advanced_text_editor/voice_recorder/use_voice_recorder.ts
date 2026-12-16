@@ -645,7 +645,7 @@ export function useVoiceRecorder({
                 }));
             } else {
                 showError(formatMessage({
-                    id: 'voice_message.recording_error',
+                    id: 'voice_message.start_recording_error',
                     defaultMessage: 'Unable to start microphone recording. Please try again.',
                 }));
             }

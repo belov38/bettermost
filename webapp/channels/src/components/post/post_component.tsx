@@ -777,12 +777,15 @@ function PostComponent(props: Props) {
     // Don't show file attachments for concealed burn-on-read posts (attachments only fetched after reveal)
     const showFileAttachments = post.file_ids && post.file_ids.length > 0 && !props.isPostBeingEdited && !showConcealedPlaceholder;
     const redactedFileCount = post.metadata?.redacted_file_count ?? 0;
+    const postId = getTestId();
+    const bodyId = isRHS ? `${postId}_message` : `${post.id}_message`;
 
     return (
         <>
             <PostAriaLabelDiv
                 ref={postRef}
-                id={getTestId()}
+                id={postId}
+                systemMessageId={isSystemMessage ? bodyId : undefined}
                 data-testid={postAriaLabelDivTestId}
                 post={post}
                 className={getClassName()}
@@ -928,7 +931,7 @@ function PostComponent(props: Props) {
                         {comment}
                         <div
                             className={postClass}
-                            id={isRHS ? undefined : `${post.id}_message`}
+                            id={bodyId}
                             data-testid='post-body'
                         >
                             {post.failed && <FailedPostOptions post={post}/>}

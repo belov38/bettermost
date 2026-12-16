@@ -135,6 +135,27 @@ describe('AgentEnvironmentScreen', () => {
         expect(fetchHarnessEnvironment).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['Personal Workspace', 'Личная рабочая среда'],
+        ['Personal Sandbox', 'Personal Sandbox'],
+    ])('should translate only the server default for workspace %s', async (name, displayedName) => {
+        const environment: AgentEnvironment = {...sampleEnv, name, provisioner_kind: 'external', workspace_root: '/my-project'};
+        jest.mocked(fetchHarnessEnvironment).mockImplementation(async () => {
+            harnessStore.setEnvironment(SERVER_URL, environment);
+            return {data: environment};
+        });
+        const {findByTestId, getByText} = renderWithIntlAndTheme(
+            <AgentEnvironmentScreen isHarnessEnabled={true}/>,
+            {locale: 'ru'},
+        );
+
+        fireEvent.press(await findByTestId('agent_environment.tab.environment'));
+        await findByTestId('agent_environment.status_badge');
+        expect(getByText(displayedName)).toBeTruthy();
+        expect(getByText('Внешняя · /my-project')).toBeTruthy();
+        expect(getByText('Приостановлена')).toBeTruthy();
+    });
+
     it('renders status badge and supports Wake, Recreate, and Delete flows', async () => {
         const {getByTestId, getByText} = renderWithIntlAndTheme(
             <AgentEnvironmentScreen isHarnessEnabled={true}/>,
@@ -216,6 +237,20 @@ describe('AgentEnvironmentScreen', () => {
         expect(queryByTestId('agent_environment.secrets.value_input')).toBeNull();
         expect(fetchHarnessSecretKeys).not.toHaveBeenCalled();
         jest.mocked(isSecureSecretTransport).mockReturnValue(true);
+    });
+
+    it('should tell Russian users when checking accounts requires an online workspace', async () => {
+        jest.mocked(probeHarnessProviders).mockResolvedValue({
+            error: 'Runner not connected',
+            errorId: 'api.agent_harness.runner_not_connected.app_error',
+        });
+        const {findByTestId, findByText} = renderWithIntlAndTheme(
+            <AgentEnvironmentScreen isHarnessEnabled={true}/>,
+            {locale: 'ru'},
+        );
+
+        fireEvent.press(await findByTestId('agent_environment.providers.probe_button'));
+        expect(await findByText('Рабочая среда агента не в сети. Подключите её и повторите попытку.')).toBeTruthy();
     });
 
     it('lists providers/models and triggers Re-probe', async () => {

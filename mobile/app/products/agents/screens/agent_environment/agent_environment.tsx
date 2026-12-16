@@ -90,6 +90,17 @@ function formatTimestamp(ms: number | undefined, intl: IntlShape): string {
     });
 }
 
+// The server stores this literal in AgentEnvironment.name. FormatJS compiles
+// defaultMessage to an AST, so it cannot serve as the stored value.
+const DEFAULT_WORKSPACE_NAME = 'Personal Workspace';
+
+const workspaceLabels = defineMessages({
+    personal: {id: 'agents.workspace.personal', defaultMessage: 'Personal Workspace'},
+    external: {id: 'agents.workspace.external', defaultMessage: 'External'},
+    offline: {id: 'agents.workspace.offline', defaultMessage: 'Your agent workspace is offline. Connect it and try again.'},
+    actionError: {id: 'agents.harness.env.action_error', defaultMessage: 'Operation failed. Please try again.'},
+});
+
 const workspaceStatuses = defineMessages({
     provisioning: {id: 'agents.workspace.preparing', defaultMessage: 'Preparing'},
     suspended: {id: 'agents.workspace.paused', defaultMessage: 'Paused'},
@@ -263,9 +274,15 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     cardHeader: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 8,
+    },
+    cardDetails: {
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 180,
     },
     cardTitle: {
         color: theme.centerChannelColor,
@@ -276,6 +293,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         ...golosTypography('Body', 75),
     },
     statusBadge: {
+        maxWidth: '100%',
         paddingHorizontal: 10,
         paddingVertical: 4,
         borderRadius: 12,
@@ -487,6 +505,14 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
     const styles = getStyleSheet(theme);
 
     const {environment, providers, secretKeys, secretsSupported, secretTemplates, sharedEnvKeys} = useHarnessState(serverUrl);
+
+    // Only localize the server's default name. Custom names and paths are user data.
+    const workspaceName = environment?.name === DEFAULT_WORKSPACE_NAME ? intl.formatMessage(workspaceLabels.personal) : environment?.name || environment?.id;
+    const provisionerNames = {
+        external: intl.formatMessage(workspaceLabels.external),
+        k8s: 'Kubernetes',
+        docker: 'Docker',
+    };
     const keyTransportAllowed = isSecureSecretTransport(serverUrl);
     const customSecretKeys = useMemo(() => {
         const templateKeys = new Set(secretTemplates.map((t) => t.key));
@@ -572,7 +598,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
 
     const runAction = useCallback(async (
         name: string,
-        fn: () => Promise<{error?: string}>,
+        fn: () => Promise<{error?: string; errorId?: string}>,
         successMsg?: string,
     ): Promise<boolean> => {
         setBusyAction(name);
@@ -586,10 +612,9 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
             return false;
         }
         if (res.error) {
-            setErrorMessage(intl.formatMessage({
-                id: 'agents.harness.env.action_error',
-                defaultMessage: 'Operation failed. Please try again.',
-            }));
+            const offline = res.errorId === 'api.agent_harness.runner_not_connected.app_error' ||
+                res.errorId === 'api.agent_harness.runner_offline.app_error';
+            setErrorMessage(intl.formatMessage(offline ? workspaceLabels.offline : workspaceLabels.actionError));
             return false;
         }
         if (successMsg) {
@@ -962,12 +987,12 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                 <>
                                     <View style={styles.card}>
                                         <View style={styles.cardHeader}>
-                                            <View style={{flex: 1}}>
+                                            <View style={styles.cardDetails}>
                                                 <Text style={styles.cardTitle}>
-                                                    {environment.name || environment.id}
+                                                    {workspaceName}
                                                 </Text>
                                                 <Text style={styles.cardSub}>
-                                                    {environment.provisioner_kind}
+                                                    {provisionerNames[environment.provisioner_kind] || environment.provisioner_kind}
                                                     {environment.workspace_root ? ` · ${environment.workspace_root}` : ''}
                                                 </Text>
                                             </View>

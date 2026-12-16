@@ -8,7 +8,7 @@ import type {AgentSchedule} from '@mattermost/types/agent_harness';
 
 import * as scheduleApi from 'components/agent_harness/automations/schedule_api';
 
-import {act, renderWithContext, screen, waitFor} from 'tests/react_testing_utils';
+import {act, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
 
 import AgentSchedulesLink from './agent_schedules_link';
 
@@ -66,13 +66,14 @@ describe('components/agent_harness/sidebar/AgentSchedulesLink', () => {
     test('renders Schedules link at 0 with no count badge and points to /:team/agents/schedules', async () => {
         const listSpy = jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([]);
 
-        renderWithContext(
+        const {store} = renderWithContext(
             <MemoryRouter initialEntries={['/bettermost/channels/town-square']}>
                 <Route path='/:team'>
                     <AgentSchedulesLink/>
                 </Route>
             </MemoryRouter>,
             {
+                views: {lhs: {isOpen: true}},
                 entities: {
                     general: {config: {EnableAgentHarness: 'true'}},
                     users: {currentUserId: 'u1', profiles: {}},
@@ -83,6 +84,9 @@ describe('components/agent_harness/sidebar/AgentSchedulesLink', () => {
         const link = screen.getByTestId('agent-sidebar-schedules-link');
         expect(link).toHaveAttribute('href', '/bettermost/agents/schedules');
         expect(link).toHaveAttribute('aria-label', 'Schedules');
+        expect(store.getState().views.lhs.isOpen).toBe(true);
+        await userEvent.click(link);
+        expect(store.getState().views.lhs.isOpen).toBe(false);
 
         await waitFor(() => {
             expect(listSpy).toHaveBeenCalledTimes(1);

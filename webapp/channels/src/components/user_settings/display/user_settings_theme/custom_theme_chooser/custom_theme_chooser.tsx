@@ -345,7 +345,7 @@ export class CustomThemeChooser extends React.PureComponent<Props, State> {
                                     <div className='code-popover'>
                                         <img
                                             width='200'
-                                            alt={'code theme image'}
+                                            alt={intl.formatMessage({id: 'accessibility.image.codeTheme', defaultMessage: 'Code theme preview', description: 'Preview of the selected theme for code snippets.'})}
                                             src={codeThemeURL}
                                         />
                                     </div>
@@ -353,7 +353,7 @@ export class CustomThemeChooser extends React.PureComponent<Props, State> {
                             >
                                 <span className='input-group-addon'>
                                     <img
-                                        alt={'code theme image'}
+                                        alt={intl.formatMessage({id: 'accessibility.image.codeTheme', defaultMessage: 'Code theme preview', description: 'Preview of the selected theme for code snippets.'})}
                                         src={codeThemeURL}
                                     />
                                 </span>

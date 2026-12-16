@@ -44,6 +44,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     fieldHeader: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 8,
@@ -56,6 +57,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         flexShrink: 1,
     },
     label: {
+        flexShrink: 1,
         color: theme.centerChannelColor,
         ...typography('Body', 100, 'SemiBold'),
     },
@@ -118,6 +120,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         backgroundColor: theme.buttonBg,
     },
     saveText: {
+        textAlign: 'center',
         color: theme.buttonColor,
         ...typography('Body', 75, 'SemiBold'),
     },
@@ -205,7 +208,7 @@ const SecretTemplateField = ({template, filled, value, disabled, onChange, onRem
                     accessibilityHint={template.description}
                     placeholder={filled ? intl.formatMessage({
                         id: 'agents.harness.secret_templates.replace_placeholder',
-                        defaultMessage: 'Enter a new value to replace it',
+                        defaultMessage: 'New value',
                     }) : template.placeholder}
                     placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
                     testID={`${testID}.input`}

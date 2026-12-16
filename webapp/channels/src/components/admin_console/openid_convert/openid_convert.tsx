@@ -70,7 +70,7 @@ const OpenIdConvert = ({
                 <img
                     className='OpenIdConvert_image'
                     src={imagePath}
-                    alt='OpenId Convert Image'
+                    alt=''
                 />
             </div>
 

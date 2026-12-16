@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {FormattedMessage, useIntl} from 'react-intl';
+import {useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
 import {Button} from '@mattermost/compass-ui/components/button';
@@ -453,10 +453,9 @@ const AppsFormFileUpload: React.FC<Props> = ({
                             disabled={disabled || isUploading || atFileLimit}
                             onClick={handleChooseClick}
                         >
-                            <FormattedMessage
-                                id={allowMultiple ? 'admin.file_upload.chooseFiles' : 'admin.file_upload.chooseFile'}
-                                defaultMessage={allowMultiple ? 'Choose Files' : 'Choose File'}
-                            />
+                            {allowMultiple ?
+                                formatMessage({id: 'admin.file_upload.chooseFiles', defaultMessage: 'Choose Files', description: 'Button to select multiple files to upload.'}) :
+                                formatMessage({id: 'admin.file_upload.chooseFile', defaultMessage: 'Choose File'})}
                         </Button>
                         <input
                             ref={fileInputRef}

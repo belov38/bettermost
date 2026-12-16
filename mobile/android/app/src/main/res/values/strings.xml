@@ -1,12 +1,16 @@
 <resources>
-    <string name="app_name">Bettermost</string>
-    <string name="inAppPinCode_title">in-App Pincode</string>
+    <string name="app_name" translatable="false">Bettermost</string>
+    <string name="notification_reply">Reply</string>
+    <string name="notification_reply_failed">Message failed to send.</string>
+    <string name="notification_high_importance">High importance</string>
+    <string name="notification_min_importance">Minimum importance</string>
+    <string name="inAppPinCode_title">In-app passcode</string>
     <string name="inAppPinCode_description">Require users to authenticate as the owner of the phone before using the app. Prompts for fingerprint or passcode when the app first opens and when the app has been in the background for more than 5 minutes.</string>
     <string name="blurApplicationScreen_title">Blur Application Screen</string>
-    <string name="blurApplicationScreen_description">Blur the app when it’s set to background to protect any confidential on-screen information, it also prevents taking screenshots of the app.</string>
+    <string name="blurApplicationScreen_description">Blur the app in the background to protect confidential information and prevent screenshots.</string>
     <string name="jailbreakProtection_title">Jailbreak &#x2F; Root Detection</string>
     <string name="jailbreakProtection_description">Disable app launch on Jailbroken or rooted devices.</string>
-    <string name="copyAndPasteProtection_title">Copy&amp;Paste Protection</string>
+    <string name="copyAndPasteProtection_title">Copy and paste protection</string>
     <string name="copyAndPasteProtection_description">Disable the ability to copy from or paste into any text inputs in the app.</string>
     <string name="serverUrl_title">Bettermost Server URL</string>
     <string name="serverUrl_description">Set a default Server URL for your Bettermost instance.</string>
@@ -21,5 +25,5 @@
     <string name="vendor_title">EMM Vendor or Company Name</string>
     <string name="vendor_description">Name of the EMM vendor or company deploying the app. Used in help text when prompting for passcodes so users are aware why the app is being protected.</string>
     <string name="inAppSessionAuth_title">In-App Session Auth</string>
-    <string name="inAppSessionAuth_description">Instead of default flow from the mobile browser, enforce SSO with the WebView.</string>
+    <string name="inAppSessionAuth_description">Require single sign-on in a WebView instead of the mobile browser.</string>
 </resources>

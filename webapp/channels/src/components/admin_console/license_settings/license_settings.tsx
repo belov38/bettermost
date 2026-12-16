@@ -165,11 +165,15 @@ export default class LicenseSettings extends React.PureComponent<Props, State> {
     currentPlan = (
         <div className='current-plan-legend'>
             <i className='icon-check-circle'/>
-            {'Current Plan'}
+            <FormattedMessage
+                id='admin.license.current_plan'
+                defaultMessage='Current Plan'
+                description='Indicates the currently selected plan.'
+            />
         </div>
     );
 
-    createLink = (link: string, text: string) => {
+    createLink = (link: string, text: React.ReactNode) => {
         return (
             <ExternalLink
                 location='license_settings'
@@ -183,17 +187,26 @@ export default class LicenseSettings extends React.PureComponent<Props, State> {
 
     termsAndPolicy = (
         <div className='terms-and-policy'>
-            {'See also '}
-            {this.createLink(AboutLinks.TERMS_OF_SERVICE, 'Enterprise Edition Terms of Use')}
-            {' and '}
-            {this.createLink(AboutLinks.PRIVACY_POLICY, 'Privacy Policy')}
+            <FormattedMessage
+                id='admin.license.related_links'
+                defaultMessage='See also <terms>Enterprise Edition Terms of Use</terms> and <privacy>Privacy Policy</privacy>'
+                description='Links below the license notice. The legal documents stay in their original language.'
+                values={{
+                    terms: (text) => this.createLink(AboutLinks.TERMS_OF_SERVICE, text),
+                    privacy: (text) => this.createLink(AboutLinks.PRIVACY_POLICY, text),
+                }}
+            />
         </div>
     );
 
     comparePlans = (this.props.license.SkuShortName === LicenseSkus.Entry ? null : (
         <div className='compare-plans-text'>
-            {'Curious about upgrading? '}
-            {this.createLink(CloudLinks.PRICING, 'Compare Plans')}
+            <FormattedMessage
+                id='admin.license.compare_plans'
+                defaultMessage='Curious about upgrading? <link>Compare Plans</link>'
+                description='Link to plan comparison below the product upgrade card.'
+                values={{link: (text) => this.createLink(CloudLinks.PRICING, text)}}
+            />
         </div>
     ));
 

@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {type JSX} from 'react';
-import {FormattedMessage} from 'react-intl';
+import {FormattedMessage, useIntl} from 'react-intl';
 
 import {isPopoutWindow} from 'utils/popouts/popout_windows';
 
@@ -13,7 +13,10 @@ interface Props {
 }
 
 const HelpLinks = ({excludePage}: Props): JSX.Element => {
+    const {locale} = useIntl();
     const basePath = isPopoutWindow() ? '/_popout/help' : '/help';
+
+    const pageUrl = (page?: HelpPage) => `${basePath}${page ? `/${page}` : ''}?locale=${encodeURIComponent(locale)}`;
 
     return (
         <div className='Help__learn-more'>
@@ -26,7 +29,7 @@ const HelpLinks = ({excludePage}: Props): JSX.Element => {
             <ul>
                 {excludePage !== 'messaging' && (
                     <li>
-                        <a href={basePath}>
+                        <a href={pageUrl()}>
                             <FormattedMessage
                                 id='help.link.messaging'
                                 defaultMessage='Messaging Basics'
@@ -36,7 +39,7 @@ const HelpLinks = ({excludePage}: Props): JSX.Element => {
                 )}
                 {excludePage !== 'sending' && (
                     <li>
-                        <a href={`${basePath}/sending`}>
+                        <a href={pageUrl('sending')}>
                             <FormattedMessage
                                 id='help.link.sending'
                                 defaultMessage='Sending Messages'
@@ -46,7 +49,7 @@ const HelpLinks = ({excludePage}: Props): JSX.Element => {
                 )}
                 {excludePage !== 'mentioning' && (
                     <li>
-                        <a href={`${basePath}/mentioning`}>
+                        <a href={pageUrl('mentioning')}>
                             <FormattedMessage
                                 id='help.link.mentioning'
                                 defaultMessage='Mentioning Teammates'
@@ -56,7 +59,7 @@ const HelpLinks = ({excludePage}: Props): JSX.Element => {
                 )}
                 {excludePage !== 'formatting' && (
                     <li>
-                        <a href={`${basePath}/formatting`}>
+                        <a href={pageUrl('formatting')}>
                             <FormattedMessage
                                 id='help.link.formatting'
                                 defaultMessage='Formatting Messages Using Markdown'
@@ -66,7 +69,7 @@ const HelpLinks = ({excludePage}: Props): JSX.Element => {
                 )}
                 {excludePage !== 'attaching' && (
                     <li>
-                        <a href={`${basePath}/attaching`}>
+                        <a href={pageUrl('attaching')}>
                             <FormattedMessage
                                 id='help.link.attaching'
                                 defaultMessage='Attaching Files'
@@ -76,7 +79,7 @@ const HelpLinks = ({excludePage}: Props): JSX.Element => {
                 )}
                 {excludePage !== 'commands' && (
                     <li>
-                        <a href={`${basePath}/commands`}>
+                        <a href={pageUrl('commands')}>
                             <FormattedMessage
                                 id='help.link.commands'
                                 defaultMessage='Executing Commands'

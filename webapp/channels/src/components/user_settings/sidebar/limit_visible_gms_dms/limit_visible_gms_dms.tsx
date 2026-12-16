@@ -16,6 +16,8 @@ import SettingItemMax from 'components/setting_item_max';
 import SettingItemMin from 'components/setting_item_min';
 import type SettingItemMinComponent from 'components/setting_item_min';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import type {OwnProps} from './index';
 
 type Limit = {
@@ -150,6 +152,7 @@ export default class LimitVisibleGMsDMs extends React.PureComponent<Props, State
                             {title}
                         </legend>
                         <ReactSelect
+                            {...getSelectMessages()}
                             className='react-select'
                             classNamePrefix='react-select'
                             id='limitVisibleGMsDMs'

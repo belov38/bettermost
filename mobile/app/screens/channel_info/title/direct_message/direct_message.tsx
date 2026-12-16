@@ -2,8 +2,10 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import {useIntl} from 'react-intl';
 import {Text, View} from 'react-native';
 
+import {SYSTEM_AGENT_BOT_USERNAME} from '@agents/queries/harness';
 import ProfilePicture from '@components/profile_picture';
 import {BotTag, GuestTag} from '@components/tag';
 import {useTheme} from '@context/theme';
@@ -48,9 +50,13 @@ const DirectMessage = ({
     user,
     hideGuestTags,
 }: Props) => {
+    const intl = useIntl();
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const directMessageUserTestId = `channel_info.title.direct_message.${user?.id}`;
+
+    const botDescription = user?.isBot ? user.props?.bot_description : undefined;
+    const hasDefaultAgentDescription = user?.username === SYSTEM_AGENT_BOT_USERNAME && botDescription === 'Bettermost Native AI Agent';
 
     return (
         <View
@@ -95,12 +101,12 @@ const DirectMessage = ({
                     {user?.position}
                 </Text>
                 }
-                {Boolean(user?.isBot && user.props?.bot_description) &&
+                {Boolean(botDescription) &&
                 <Text
                     style={styles.position}
                     testID={`${directMessageUserTestId}.bot_description`}
                 >
-                    {user?.props?.bot_description}
+                    {hasDefaultAgentDescription ? intl.formatMessage({id: 'agents.system_bot.description', defaultMessage: 'Bettermost Native AI Agent'}) : botDescription}
                 </Text>
                 }
             </View>

@@ -3,6 +3,7 @@
 
 import classNames from 'classnames';
 import React, {useState} from 'react';
+import {useIntl} from 'react-intl';
 import ReactSelect from 'react-select';
 import type {ActionMeta, MultiValue, PropsValue, SingleValue} from 'react-select';
 
@@ -47,11 +48,15 @@ export default function SelectSetting({
     value: propValue,
     placeholder,
 }: Props) {
-    const [value, setValue] = useState<PropsValue<Option>>(valueToOption(propValue, options));
+    const {formatMessage, locale} = useIntl();
+
+    // Selection survives a language change, but the translated labels in
+    // options change. Keep only the keys while saving the preference.
+    const [value, setValue] = useState(propValue);
 
     const save = (newValue: PropsValue<Option>, actionMeta: ActionMeta<Option>) => {
         if (isMulti) {
-            let values = [...(value as MultiValue<Option>).map((v) => v.value)];
+            let values = Array.isArray(value) ? value : [];
             switch (actionMeta.action) {
             case 'select-option':
                 values = [...(newValue as MultiValue<Option>).map((v) => v.value)];
@@ -65,33 +70,75 @@ export default function SelectSetting({
             }
 
             onSave(id, values);
+            setValue(values);
         } else {
             const singleValue = newValue as SingleValue<Option>;
             if (!singleValue) {
                 return;
             }
             onSave(id, singleValue.value);
+            setValue(singleValue.value);
         }
-
-        setValue(newValue);
     };
 
     return (
         <div className={classNames('SelectSetting', {'SelectSetting-bottomBorder': bottomBorder})}>
-            <h3 className='SelectSetting__heading'>
+            <h3
+                id={`selectSettingLabel_${id}`}
+                className='SelectSetting__heading'
+            >
                 {label}
             </h3>
             {subLabel && <div className='SelectSetting__label'>
                 {subLabel}
             </div>}
             <ReactSelect
+                key={locale}
                 inputId={`selectSetting_${id}`}
+                aria-labelledby={`selectSettingLabel_${id}`}
+                noOptionsMessage={() => formatMessage({id: 'renderer.components.selectSetting.empty', defaultMessage: 'No matching languages'})}
+                screenReaderStatus={({count}) => formatMessage({
+                    id: 'renderer.components.selectSetting.count',
+                    defaultMessage: '{count, plural, one {# language} other {# languages}}',
+                }, {count})}
+                ariaLiveMessages={{
+                    guidance: ({context}) => {
+                        if (context === 'menu') {
+                            return formatMessage({id: 'renderer.components.selectSetting.menu', defaultMessage: 'Use the arrow keys to move, Enter to select, or Escape to close.'});
+                        }
+                        if (context === 'value') {
+                            return formatMessage({id: 'renderer.components.selectSetting.value', defaultMessage: 'Use the left and right arrows to move between selected languages. Press Backspace to remove one.'});
+                        }
+                        return formatMessage({id: 'renderer.components.selectSetting.search', defaultMessage: 'Type to search for a language or press the down arrow to open the list.'});
+                    },
+                    onChange: ({action, label: item, labels}) => {
+                        if (action === 'clear') {
+                            return formatMessage({id: 'renderer.components.selectSetting.cleared', defaultMessage: 'Selection cleared.'});
+                        }
+                        if (action === 'remove-value' || action === 'pop-value' || action === 'deselect-option') {
+                            return formatMessage({id: 'renderer.components.selectSetting.removed', defaultMessage: 'Removed {language}.'}, {language: item});
+                        }
+                        const language = item || labels?.join(', ');
+                        return language ? formatMessage({id: 'renderer.components.selectSetting.selected', defaultMessage: 'Selected {language}.'}, {language}) : '';
+                    },
+                    onFocus: ({context, isAppleDevice, label: item, options: items, selectValue, focused}) => {
+                        if (context === 'menu' && !isAppleDevice) {
+                            return '';
+                        }
+                        const list = context === 'menu' ? items : selectValue;
+                        return formatMessage({
+                            id: 'renderer.components.selectSetting.position',
+                            defaultMessage: '{language}, {index} of {total}.',
+                        }, {language: item, index: list.indexOf(focused) + 1, total: list.length});
+                    },
+                    onFilter: ({resultsMessage}) => resultsMessage,
+                }}
                 className='SelectSetting__select'
                 classNamePrefix='SelectSetting__select'
                 options={options}
                 onChange={save}
                 isMulti={isMulti}
-                value={value}
+                value={valueToOption(value, options)}
                 menuPosition='fixed'
                 placeholder={placeholder}
             />

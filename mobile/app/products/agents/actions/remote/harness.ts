@@ -1,9 +1,10 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {SCHEDULE_LOAD_ERROR} from '@agents/constants';
 import harnessStore from '@agents/store/harness_store';
 import NetworkManager from '@managers/network_manager';
-import {getFullErrorMessage} from '@utils/errors';
+import {getFullErrorMessage, getServerError} from '@utils/errors';
 import {logError} from '@utils/log';
 
 import type {
@@ -259,14 +260,14 @@ export async function fetchHarnessProviders(
 export async function probeHarnessProviders(
     serverUrl: string,
     drivers?: string[],
-): Promise<{data?: boolean; error?: string}> {
+): Promise<{data?: boolean; error?: string; errorId?: string}> {
     try {
         const client = NetworkManager.getClient(serverUrl);
         await client.probeHarnessProviders(drivers);
         return {data: true};
     } catch (error) {
         logError('[probeHarnessProviders]', getFullErrorMessage(error));
-        return {error: getFullErrorMessage(error)};
+        return {error: getFullErrorMessage(error), errorId: getServerError(error)};
     }
 }
 
@@ -598,9 +599,8 @@ export async function fetchHarnessSchedules(
                 if (retries < 2) {
                     return fetchHarnessSchedules(serverUrl, {force: true, mutationRetries: retries + 1});
                 }
-                const message = 'Schedules changed while loading. Pull to refresh for the latest list.';
-                harnessStore.setSchedulesError(serverUrl, message, fetchSeq);
-                return {error: message};
+                harnessStore.setSchedulesError(serverUrl, SCHEDULE_LOAD_ERROR.CHANGED, fetchSeq);
+                return {error: SCHEDULE_LOAD_ERROR.CHANGED};
             }
             harnessStore.setSchedules(serverUrl, schedules, fetchSeq, mutationGenAtStart);
             return {data: schedules};

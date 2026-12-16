@@ -264,7 +264,7 @@ export default class InstalledOAuthApp extends React.PureComponent<InstalledOAut
             icon = (
                 <div className='integration__icon integration-list__icon'>
                     <img
-                        alt={'get app screenshot'}
+                        alt=''
                         src={oauthApp.icon_url}
                     />
                 </div>

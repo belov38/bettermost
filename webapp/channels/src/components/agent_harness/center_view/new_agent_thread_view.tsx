@@ -71,14 +71,13 @@ import {
 } from 'components/agent_harness/provider_eligibility';
 import {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
+import {SYSTEM_AGENT_BOT_USERNAME} from 'utils/bot_description';
 import {getHistory} from 'utils/browser_history';
 import {Preferences} from 'utils/constants';
 
 import type {GlobalState} from 'types/store';
 
 import './agent_center_view.scss';
-
-const SYSTEM_AGENT_BOT_USERNAME = 'bettermost-agent';
 
 function TaskExamples({onChoose}: {onChoose: (text: string) => void}) {
     const {formatMessage} = useIntl();

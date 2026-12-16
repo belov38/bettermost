@@ -2,16 +2,17 @@
 // See LICENSE.txt for license information.
 
 import React, {type JSX} from 'react';
+import {FormattedMessage} from 'react-intl';
 
 import glyphMap, {ProductChannelsIcon} from '@mattermost/compass-icons/components';
 import type {IconGlyphTypes} from '@mattermost/compass-icons/IconGlyphs';
 
-import {useCurrentProduct} from 'utils/products';
+import {channelsProductName, useCurrentProduct} from 'utils/products';
 
 const ProductBranding = (): JSX.Element => {
     const currentProduct = useCurrentProduct();
 
-    const productName = currentProduct ? currentProduct.switcherText : 'Channels';
+    const productName = currentProduct ? currentProduct.switcherText : <FormattedMessage {...channelsProductName}/>;
 
     // Products may register either a compass icon name or a React element.
     const renderIcon = () => {

@@ -32,6 +32,7 @@ import GuestTag from 'components/widgets/tag/guest_tag';
 
 import {getArchiveIconComponent} from 'utils/channel_utils';
 import Constants from 'utils/constants';
+import {getSelectMessages} from 'utils/select_messages';
 import * as Utils from 'utils/utils';
 
 import type {GlobalState} from 'types/store';
@@ -296,6 +297,7 @@ function ForwardPostChannelSelect({onSelect, value, currentBodyHeight, validChan
 
     return (
         <AsyncSelect
+            {...getSelectMessages(formatMessage)}
             value={value}
             onChange={onSelect}
             loadOptions={handleInputChange}

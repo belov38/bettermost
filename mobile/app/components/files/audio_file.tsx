@@ -400,7 +400,7 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
                         id: 'mobile.voice_note.play',
                         defaultMessage: 'Play voice message',
                     }) : intl.formatMessage({
-                        id: 'mobile.voice_note.pause',
+                        id: 'mobile.voice_note.pause_playback',
                         defaultMessage: 'Pause voice message',
                     })}
                 >

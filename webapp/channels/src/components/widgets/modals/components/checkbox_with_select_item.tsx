@@ -9,6 +9,8 @@ import type {OnChangeValue} from 'react-select';
 
 import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 
+import {getSelectMessages} from 'utils/select_messages';
+
 import type {BaseSettingItemProps} from './base_setting_item';
 import BaseSettingItem from './base_setting_item';
 import type {FieldsetCheckbox} from './checkbox_setting_item';
@@ -64,6 +66,7 @@ export default function CheckboxWithSelectSettingItem({
             </fieldset>
             <fieldset className='mm-modal-generic-section-item__fieldset-react-select'>
                 <ReactSelect
+                    {...getSelectMessages(intl.formatMessage)}
                     id={selectFieldData.id}
                     inputId={selectFieldData.inputId}
                     aria-labelledby={selectFieldData.ariaLabelledby}

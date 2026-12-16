@@ -8,7 +8,7 @@ import {View, StyleSheet} from 'react-native';
 
 import {fetchCustomEmojis} from '@actions/remote/custom_emoji';
 import EmojiCategoryBar from '@components/emoji_category_bar';
-import {EMOJI_CATEGORY_ICONS, EMOJIS_PER_PAGE, EMOJIS_PER_ROW, EMOJIS_PER_ROW_TABLET} from '@constants/emoji';
+import {DEFAULT_EMOJI_CATEGORY, EMOJI_CATEGORY_ICONS, EMOJIS_PER_PAGE, EMOJIS_PER_ROW, EMOJIS_PER_ROW_TABLET} from '@constants/emoji';
 import {useServerUrl} from '@context/server';
 import {useIsTablet} from '@hooks/device';
 import {setEmojiCategoryBarIcons, setEmojiCategoryBarSection, useEmojiCategoryBar} from '@hooks/emoji_category_bar';
@@ -85,8 +85,7 @@ export default function CustomEmojiSections({customEmojis, customEmojisEnabled, 
         if (imageUrl || file) {
             sectionsArray.unshift({
                 type: 'section',
-                id: 'emoji_picker.default',
-                defaultMessage: 'Default',
+                ...DEFAULT_EMOJI_CATEGORY,
                 icon: 'bookmark-outline',
                 key: 'default',
             });

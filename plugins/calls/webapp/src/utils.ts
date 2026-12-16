@@ -24,6 +24,7 @@ import {STORAGE_CALLS_LOWER_HAND_ON_UNMUTE, STORAGE_CALLS_MIRROR_VIDEO, STORAGE_
 import {CallPostStatus, CallsPostProps} from 'src/types/types';
 import {notificationSounds} from 'src/webapp_globals';
 
+import russianOverrides from '../../../../i18n/overrides/calls/webapp/ru.json';
 import {logDebug, logErr, logInfo, logWarn} from './log';
 import {pluginId, version as pluginVersion} from './manifest';
 import JoinSelfSound from './sounds/join_self.mp3';
@@ -461,7 +462,8 @@ export function getTranslations(locale: string) {
 
         // synchronously loading all translation files from bundle (MM-50811).
         // eslint-disable-next-line global-require
-        return require(`../i18n/${locale}.json`);
+        const messages = require(`../i18n/${locale}.json`);
+        return locale === 'ru' ? {...messages, ...russianOverrides} : messages;
     } catch (err) {
         logWarn(`failed to open translations file for locale '${locale}'`, err);
         return {};

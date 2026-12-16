@@ -45,7 +45,7 @@ export default function TeamUrlStep({teamURL, nameError, isLoading, teamURLInput
         <div>
             <form>
                 <img
-                    alt={'signup team logo'}
+                    alt='Bettermost'
                     className='signup-team-logo'
                     src={logoImage}
                 />

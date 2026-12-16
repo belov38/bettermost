@@ -263,7 +263,7 @@ export default class AbstractOAuthApp extends React.PureComponent<Props, State> 
             icon = (
                 <div className='integration__icon'>
                     <img
-                        alt={'integration icon'}
+                        alt=''
                         src={this.state.icon_url}
                     />
                 </div>

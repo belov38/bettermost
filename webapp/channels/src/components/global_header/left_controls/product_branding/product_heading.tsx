@@ -2,8 +2,9 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import {FormattedMessage} from 'react-intl';
 
-import {useCurrentProduct} from 'utils/products';
+import {channelsProductName, useCurrentProduct} from 'utils/products';
 
 /**
  * Names the current product for assistive technology. It is kept separate from
@@ -15,7 +16,7 @@ export function ProductHeading() {
 
     return (
         <h1 className='sr-only'>
-            {currentProduct ? currentProduct.switcherText : 'Channels'}
+            {currentProduct ? currentProduct.switcherText : <FormattedMessage {...channelsProductName}/>}
         </h1>
     );
 }

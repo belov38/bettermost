@@ -27,6 +27,7 @@ import {
     optionsOfIncomingCallSoundsSelect,
     callNotificationSoundKeys,
 } from 'utils/notification_sounds';
+import {getSelectMessages} from 'utils/select_messages';
 
 import type {Props as UserSettingsNotificationsProps} from '../user_settings_notifications';
 
@@ -130,6 +131,7 @@ function DesktopNotificationSoundsSettings({
                         </span>
                     </Checkbox>
                     <ReactSelect
+                        {...getSelectMessages(intl.formatMessage)}
                         id='messageNotificationSoundSelect'
                         inputId='messageNotificationSoundSelectInput'
                         className='react-select inlineSelect'
@@ -170,6 +172,7 @@ function DesktopNotificationSoundsSettings({
                             />
                         </Checkbox>
                         <ReactSelect
+                            {...getSelectMessages(intl.formatMessage)}
                             id='incomingCallSoundNotificationSelect'
                             inputId='incomingCallSoundNotificationSelectInput'
                             className='react-select inlineSelect'

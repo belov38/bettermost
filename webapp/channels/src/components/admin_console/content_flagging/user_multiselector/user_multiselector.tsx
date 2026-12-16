@@ -24,6 +24,7 @@ import {makeGetUsersByIds} from 'mattermost-redux/selectors/entities/users';
 import type {ActionResult} from 'mattermost-redux/types/actions';
 import {displayUsername} from 'mattermost-redux/utils/user_utils';
 
+import {getSelectMessages} from 'utils/select_messages';
 import {sortUsersAndGroups} from 'utils/utils';
 
 import type {GlobalState} from 'types/store';
@@ -441,6 +442,7 @@ export function UserSelector({id, isMulti, className, multiSelectOnChange, multi
         return (
             <div className={containerClassName}>
                 <AsyncSelect<AutocompleteOptionType<UserProfile | Group | Team>, true>
+                    {...getSelectMessages(formatMessage)}
                     {...baseProps}
                     isMulti={true}
                     onChange={multiSelectHandleOnChange}
@@ -455,6 +457,7 @@ export function UserSelector({id, isMulti, className, multiSelectOnChange, multi
     return (
         <div className={containerClassName}>
             <AsyncSelect<AutocompleteOptionType<UserProfile | Group | Team>, false>
+                {...getSelectMessages(formatMessage)}
                 {...baseProps}
                 isMulti={false}
                 onChange={singleSelectHandleOnChange}

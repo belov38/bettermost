@@ -6,6 +6,7 @@
 
 .adminConsoleListTableContainer {
     overflow: auto;
+    container-type: inline-size;
 }
 
 table.adminConsoleListTable {
@@ -272,7 +273,7 @@ table.adminConsoleListTable {
         margin-inline-end: 12px;
 
         & > .react-select {
-            min-width: 72px;
+            min-width: 86px;
             margin: 0 6px;
 
             .react-select__value-container {
@@ -293,6 +294,24 @@ table.adminConsoleListTable {
 
         & > span {
             padding-inline-end: 12px;
+        }
+    }
+}
+
+@container (max-width: 640px) {
+    .adminConsoleListTabletOptionalHead,
+    .adminConsoleListTabletOptionalFoot {
+        display: grid;
+        gap: 8px;
+        grid-template-columns: minmax(0, 1fr) auto;
+        padding-inline: 12px;
+
+        .adminConsoleListTablePageSize {
+            flex-wrap: wrap;
+            justify-content: flex-start;
+            grid-column: 1 / -1;
+            grid-row: 2;
+            margin-inline-end: 0;
         }
     }
 }

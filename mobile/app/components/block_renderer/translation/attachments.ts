@@ -24,6 +24,7 @@ type ParsedAttachmentField = {
 
 export function translateAttachments(attachments: unknown[], intl: IntlShape): MmBlock[] {
     const result: MmBlock[] = [];
+    const imageAltText = intl.formatMessage({id: 'attachment.imageAltText', defaultMessage: 'Attachment image'});
     for (const attachment of attachments) {
         if (typeof attachment !== 'object' || attachment === null) {
             continue;
@@ -43,6 +44,7 @@ export function translateAttachments(attachments: unknown[], intl: IntlShape): M
             ensureString(a.author_name),
             ensureString(a.author_link),
             ensureString(a.author_icon),
+            intl,
         );
         if (authorBlock) {
             items.push(authorBlock);
@@ -68,7 +70,7 @@ export function translateAttachments(attachments: unknown[], intl: IntlShape): M
             mainBodyItems.push({
                 type: 'image',
                 url: a.image_url,
-                alt_text: 'Attachment image',
+                alt_text: imageAltText,
                 size: 'medium',
             });
         }
@@ -120,7 +122,7 @@ export function translateAttachments(attachments: unknown[], intl: IntlShape): M
                 items: [{
                     type: 'image',
                     url: thumbUrl,
-                    alt_text: intl.formatMessage({id: 'attachment.imageAltText', defaultMessage: 'Attachment image'}),
+                    alt_text: imageAltText,
                     size: 'small',
                 }],
             };
@@ -162,13 +164,14 @@ function buildAttachmentAuthorBlocks(
     authorName: string | undefined,
     authorLink: string | undefined,
     authorIcon: string | undefined,
+    intl: IntlShape,
 ): MmBlock | null {
     const blocks: MmBlock[] = [];
     if (authorIcon) {
         blocks.push({
             type: 'image',
             url: authorIcon,
-            alt_text: 'Attachment author icon',
+            alt_text: intl.formatMessage({id: 'attachment.authorIconAltText', defaultMessage: 'Attachment author icon'}),
             size: 'auto',
             max_width: AUTHOR_ICON_MAX_PX,
             max_height: AUTHOR_ICON_MAX_PX,

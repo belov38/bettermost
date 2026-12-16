@@ -2,11 +2,12 @@
 // See LICENSE.txt for license information.
 
 import React, {type JSX} from 'react';
-import {defineMessage, FormattedMessage} from 'react-intl';
+import {defineMessage, FormattedMessage, useIntl} from 'react-intl';
 
 import ExternalLink from 'components/external_link';
 
 import HelpLinks from './help_links';
+import {examples} from './markdown_examples';
 import useHelpPageTitle from './use_help_page_title';
 
 import './help.scss';
@@ -15,6 +16,7 @@ const title = defineMessage({id: 'help.messaging.title', defaultMessage: 'Messag
 
 const HelpMessaging = (): JSX.Element => {
     useHelpPageTitle(title);
+    const {formatMessage} = useIntl();
 
     return (
         <div className='Help'>
@@ -111,30 +113,30 @@ const HelpMessaging = (): JSX.Element => {
                         </thead>
                         <tbody>
                             <tr>
-                                <td><code>{'_italic_'}</code></td>
-                                <td><em>{'italic'}</em></td>
+                                <td><code>{`_${formatMessage(examples.italic)}_`}</code></td>
+                                <td><em>{formatMessage(examples.italic)}</em></td>
                             </tr>
                             <tr>
-                                <td><code>{'**bold**'}</code></td>
-                                <td><strong>{'bold'}</strong></td>
+                                <td><code>{`**${formatMessage(examples.bold)}**`}</code></td>
+                                <td><strong>{formatMessage(examples.bold)}</strong></td>
                             </tr>
                             <tr>
-                                <td><code>{'~~strikethrough~~'}</code></td>
-                                <td><del>{'strikethrough'}</del></td>
+                                <td><code>{`~~${formatMessage(examples.strike)}~~`}</code></td>
+                                <td><del>{formatMessage(examples.strike)}</del></td>
                             </tr>
                             <tr>
-                                <td><code>{'`In-line code`'}</code></td>
-                                <td><code className='Help__inline-code'>{'In-line code'}</code></td>
+                                <td><code>{`\`${formatMessage(examples.inline)}\``}</code></td>
+                                <td><code className='Help__inline-code'>{formatMessage(examples.inline)}</code></td>
                             </tr>
                             <tr>
-                                <td><code>{'[hyperlink](https://bettermost.org)'}</code></td>
-                                <td><a href='https://bettermost.org'>{'hyperlink'}</a></td>
+                                <td><code>{`[${formatMessage(examples.hyperlink)}](https://bettermost.org)`}</code></td>
+                                <td><a href='https://bettermost.org'>{formatMessage(examples.hyperlink)}</a></td>
                             </tr>
                             <tr>
-                                <td><code>{'![embedded image](travis-ci.org/mattermost/platform.svg)'}</code></td>
+                                <td><code>{`![${formatMessage(examples.image)}](travis-ci.org/mattermost/platform.svg)`}</code></td>
                                 <td>
-                                    <span className='Help__badge'>{'build'}</span>
-                                    <span className='Help__badge Help__badge--secondary'>{'unknown'}</span>
+                                    <span className='Help__badge'>{formatMessage(examples.build)}</span>
+                                    <span className='Help__badge Help__badge--secondary'>{formatMessage(examples.unknown)}</span>
                                 </td>
                             </tr>
                             <tr>

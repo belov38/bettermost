@@ -67,10 +67,9 @@ const PasswordInput = React.forwardRef((
                 <button
                     id='password_toggle'
                     type='button'
-                    aria-label={formatMessage({
-                        id: showPassword ? 'widget.passwordInput.hidePassword' : 'widget.passwordInput.showPassword',
-                        defaultMessage: showPassword ? 'Hide password' : 'Show password',
-                    })}
+                    aria-label={showPassword && !disabled ?
+                        formatMessage({id: 'widget.passwordInput.hidePassword', defaultMessage: 'Hide password', description: 'Conceal the visible password in a password field.'}) :
+                        formatMessage({id: 'widget.passwordInput.showPassword', defaultMessage: 'Show password', description: 'Reveal the password in a password field.'})}
                     className='password-input-toggle'
                     onClick={toggleShowPassword}
                     disabled={disabled}

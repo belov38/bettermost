@@ -10,11 +10,11 @@ export const iosPermissions = defineMessages({
     },
     NSBluetoothAlwaysUsageDescription: {
         id: 'mobile.ios.plist.NSBluetoothAlwaysUsageDescription',
-        defaultMessage: 'Enabling access to Bluetooth means we can synchronize content across your devices and clients.',
+        defaultMessage: 'Bluetooth lets you use audio devices for calls and sync content across your devices.',
     },
     NSBluetoothPeripheralUsageDescription: {
         id: 'mobile.ios.plist.NSBluetoothPeripheralUsageDescription',
-        defaultMessage: 'Enabling access to Bluetooth means we can connect to audio peripherals for calls, and synchronize content across your devices and clients.',
+        defaultMessage: 'Bluetooth lets you use audio devices for calls and sync content across your devices.',
     },
     NSCameraUsageDescription: {
         id: 'mobile.ios.plist.NSCameraUsageDescription',
@@ -30,11 +30,11 @@ export const iosPermissions = defineMessages({
     },
     NSLocationWhenInUseUsageDescription: {
         id: 'mobile.ios.plist.NSLocationWhenInUseUsageDescription',
-        defaultMessage: 'Enabling access to your location data means we can add location metadata to pictures and videos you share in {applicationName}.',
+        defaultMessage: 'Your location can be used to report the Wi-Fi network name to your administrator when required by your organization\'s security policy.',
     },
     NSMicrophoneUsageDescription: {
         id: 'mobile.ios.plist.NSMicrophoneUsageDescription',
-        defaultMessage: 'Enabling access to your device\'s microphones means you can capture audio for calls or videos to share in {applicationName}.',
+        defaultMessage: 'Allow microphone access to make calls and record voice messages or videos in {applicationName}.',
     },
     NSPhotoLibraryAddUsageDescription: {
         id: 'mobile.ios.plist.NSPhotoLibraryAddUsageDescription',
@@ -46,7 +46,7 @@ export const iosPermissions = defineMessages({
     },
     NSSpeechRecognitionUsageDescription: {
         id: 'mobile.ios.plist.NSSpeechRecognitionUsageDescription',
-        defaultMessage: 'Enabling your device to send user data to Apple means you can send voice messages to {applicationName}.',
+        defaultMessage: 'To let you dictate messages in {applicationName}, your device may send audio to Apple for speech recognition.',
     },
 });
 

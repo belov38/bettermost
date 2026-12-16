@@ -1,7 +1,13 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type {IntlShape} from 'react-intl';
+
 import type {WorkLogDisplayCategory, WorkLogDisplayEntry} from 'components/agent_harness/runtime_request_utils';
+
+import {getIntl} from 'utils/i18n';
+
+type FormatMessage = IntlShape['formatMessage'];
 
 export type WorkLogSummaryGroup = {
     category: WorkLogDisplayCategory;
@@ -20,42 +26,10 @@ export type WorkLogSummary = {
 };
 
 export type SummarizeWorkLogOptions = {
+    formatMessage?: FormatMessage;
     isStreaming?: boolean;
     reasoningText?: string;
 };
-
-function basenameFromTarget(raw: string): string {
-    const trimmed = raw.trim().replace(/\s+\+\d+$/, '');
-    if (!trimmed) {
-        return '';
-    }
-    const parts = trimmed.split('/').filter(Boolean);
-    return parts[parts.length - 1] || trimmed;
-}
-
-function extractEntryTarget(entry: WorkLogDisplayEntry): string {
-    const label = entry.label.trim();
-    if (!label) {
-        return '';
-    }
-    const prefixes = [
-        'Read ',
-        'Updated ',
-        'Edit ',
-        'Edited ',
-        'Checked ',
-        'Browsed ',
-        'Searched web for ',
-        'Searched ',
-        'Ran ',
-    ];
-    for (const prefix of prefixes) {
-        if (label.startsWith(prefix)) {
-            return label.slice(prefix.length).trim();
-        }
-    }
-    return '';
-}
 
 function truncateLine(text: string, maxLen = 90): string {
     const clean = text.replace(/\s+/g, ' ').trim();
@@ -65,90 +39,69 @@ function truncateLine(text: string, maxLen = 90): string {
     return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
-function formatGroupSummary(category: WorkLogDisplayCategory, entries: WorkLogDisplayEntry[]): string {
+function formatGroupSummary(category: WorkLogDisplayCategory, entries: WorkLogDisplayEntry[], formatMessage: FormatMessage): string {
     const count = entries.length;
-    const singleTarget = count === 1 ? extractEntryTarget(entries[0]) : '';
-    const singleFile = singleTarget ? basenameFromTarget(singleTarget) : '';
-
+    const single = count === 1 ? entries[0] : undefined;
     switch (category) {
     case 'read':
-        if (count === 1) {
-            if (singleFile && singleFile.toLowerCase() !== 'file') {
-                return `Reviewed ${singleFile}`;
-            }
-            return 'Reviewed 1 file';
+        if (single?.fileName) {
+            return formatMessage({id: 'agent_harness.log.reviewed_file', defaultMessage: 'Reviewed {file}', description: 'Activity summary for one named file'}, {file: single.fileName});
         }
-        return `Reviewed ${count} files`;
-
+        return formatMessage({id: 'agent_harness.log.reviewed_count', defaultMessage: 'Reviewed {count, plural, one {# file} other {# files}}', description: 'Files reviewed in an agent task'}, {count});
     case 'edit':
-        if (count === 1) {
-            if (singleFile && singleFile.toLowerCase() !== 'files') {
-                return `Updated ${singleFile}`;
-            }
-            return 'Updated 1 document';
+        if (single?.fileName) {
+            return formatMessage({id: 'agent_harness.log.updated_file', defaultMessage: 'Updated {file}', description: 'Completed action in an agent activity log'}, {file: single.fileName});
         }
-        return `Updated ${count} documents`;
-
-    case 'web': {
-        if (count === 1) {
-            if (entries[0].label.startsWith('Checked ') && singleTarget && singleTarget.toLowerCase() !== 'web page') {
-                return `Checked ${singleTarget}`;
-            }
-            return 'Searched the web';
+        return formatMessage({id: 'agent_harness.log.edited_count', defaultMessage: 'Updated {count, plural, one {# document} other {# documents}}', description: 'Documents updated in an agent task'}, {count});
+    case 'web':
+        if (single) {
+            return single.webHost ? formatMessage({id: 'agent_harness.log.checked_host', defaultMessage: 'Checked {host}', description: 'Completed action in an agent activity log'}, {host: single.webHost}) :
+                formatMessage({id: 'agent_harness.log.searched_web', defaultMessage: 'Searched the web', description: 'Completed action in an agent activity log'});
         }
-        return `Searched the web (${count} queries)`;
-    }
-
+        return formatMessage({id: 'agent_harness.log.web_count', defaultMessage: 'Searched the web ({count, plural, one {# query} other {# queries}})', description: 'Web searches in an agent task'}, {count});
     case 'search':
-        if (count === 1) {
-            return 'Searched workspace';
+        if (single) {
+            return formatMessage({id: 'agent_harness.log.searched_workspace', defaultMessage: 'Searched workspace', description: 'Completed action in an agent activity log'});
         }
-        return `Searched workspace (${count} searches)`;
-
+        return formatMessage({id: 'agent_harness.log.search_count', defaultMessage: 'Searched workspace ({count, plural, one {# search} other {# searches}})', description: 'Searches inside the agent workspace'}, {count});
     case 'command':
-        if (count === 1) {
-            return 'Ran 1 workspace task';
-        }
-        return `Ran ${count} workspace tasks`;
-
-    case 'tool':
+        return formatMessage({id: 'agent_harness.log.task_count', defaultMessage: 'Ran {count, plural, one {# workspace task} other {# workspace tasks}}', description: 'Commands run by an agent in the workspace'}, {count});
     default:
-        if (count === 1) {
-            const label = entries[0].label.trim();
-            return label || 'Completed 1 action';
+        if (single) {
+            return single.label.trim() || formatMessage({id: 'agent_harness.log.completed_action', defaultMessage: 'Completed 1 action', description: 'One agent action without a name'});
         }
-        return `Used ${count} tools`;
+        return formatMessage({id: 'agent_harness.log.tool_count', defaultMessage: 'Used {count, plural, one {# tool} other {# tools}}', description: 'Tools used in an agent task'}, {count});
     }
 }
 
-function buildLiveThoughtFromEntry(entry: WorkLogDisplayEntry): string {
-    const target = extractEntryTarget(entry);
-    const file = target ? basenameFromTarget(target) : '';
-
+// Use the structured file, host and query. A translated label has no stable prefix.
+function buildLiveThoughtFromEntry(entry: WorkLogDisplayEntry, formatMessage: FormatMessage): string {
+    const {fileName, webHost, query} = entry;
     switch (entry.category) {
     case 'read':
-        return file && file.toLowerCase() !== 'file' ? `Reading ${file}…` : 'Reading files…';
+        return fileName ? formatMessage({id: 'agent_harness.log.reading_file', defaultMessage: 'Reading {file}…', description: 'An agent is reading a named file'}, {file: fileName}) :
+            formatMessage({id: 'agent_harness.log.reading_files', defaultMessage: 'Reading files…', description: 'An agent is reading files'});
     case 'edit':
-        return file && file.toLowerCase() !== 'files' ? `Updating ${file}…` : 'Updating documents…';
+        return fileName ? formatMessage({id: 'agent_harness.log.updating_file', defaultMessage: 'Updating {file}…', description: 'An agent is changing a named file'}, {file: fileName}) :
+            formatMessage({id: 'agent_harness.log.updating_documents', defaultMessage: 'Updating documents…', description: 'An agent is editing documents'});
     case 'web':
-        if (entry.label.startsWith('Checked ') && target && target.toLowerCase() !== 'web page') {
-            return `Checking ${target}…`;
+        if (webHost) {
+            return formatMessage({id: 'agent_harness.log.checking_host', defaultMessage: 'Checking {host}…', description: 'An agent is consulting a website'}, {host: webHost});
         }
-        if (entry.label.startsWith('Searched web for ') && target) {
-            return `Searching the web for ${target}…`;
+        if (query) {
+            return formatMessage({id: 'agent_harness.log.searching_web_query', defaultMessage: 'Searching the web for "{query}"…', description: 'Live web search with its original query'}, {query});
         }
-        return 'Searching the web…';
+        return formatMessage({id: 'agent_harness.log.searching_web', defaultMessage: 'Searching the web…', description: 'An agent is searching the web'});
     case 'search':
-        if (entry.label.startsWith('Searched ') && target && target.toLowerCase() !== 'workspace') {
-            return `Searching workspace for ${target}…`;
+        if (query) {
+            return formatMessage({id: 'agent_harness.log.searching_workspace_query', defaultMessage: 'Searching workspace for "{query}"…', description: 'Live workspace search with its original query'}, {query});
         }
-        return 'Searching workspace…';
+        return formatMessage({id: 'agent_harness.log.searching_workspace', defaultMessage: 'Searching workspace…', description: 'An agent is searching the workspace'});
     case 'command':
-        return 'Running a workspace task…';
-    case 'tool':
+        return formatMessage({id: 'agent_harness.log.running_task', defaultMessage: 'Running a workspace task…', description: 'An agent is running a command in the workspace'});
     default: {
         const clean = entry.label.trim().replace(/[.…]+$/, '');
-        return clean ? `${truncateLine(clean, 72)}…` : 'Working on your request…';
+        return clean ? `${truncateLine(clean, 72)}…` : formatMessage({id: 'agent_harness.log.working', defaultMessage: 'Working…', description: 'Agent progress when the action has no name'});
     }
     }
 }
@@ -177,7 +130,7 @@ export function summarizeWorkLog(
     entries: WorkLogDisplayEntry[],
     options: SummarizeWorkLogOptions = {},
 ): WorkLogSummary {
-    const {isStreaming = false, reasoningText} = options;
+    const {isStreaming = false, reasoningText, formatMessage = getIntl().formatMessage} = options;
     const groupsByCategory = new Map<WorkLogDisplayCategory, WorkLogDisplayEntry[]>();
 
     for (const entry of entries) {
@@ -194,7 +147,7 @@ export function summarizeWorkLog(
         groups.push({
             category,
             count: catEntries.length,
-            summary: formatGroupSummary(category, catEntries),
+            summary: formatGroupSummary(category, catEntries, formatMessage),
             hasError: catEntries.some((e) => e.status === 'failed' || e.status === 'rejected' || e.status === 'declined'),
             isRunning: catEntries.some((e) => e.status === 'running' || e.status === 'pending'),
             entries: catEntries,
@@ -207,7 +160,11 @@ export function summarizeWorkLog(
     } else if (groups.length > 1) {
         const primary = groups.slice(0, 3).map((g) => g.summary).join(' · ');
         const remaining = groups.length - 3;
-        headline = remaining > 0 ? `${primary} · +${remaining} more` : primary;
+        headline = remaining > 0 ? formatMessage({
+            id: 'agent_harness.log.more',
+            defaultMessage: '{primary} · +{remaining} more',
+            description: 'The first three activity summaries and the number of additional categories',
+        }, {primary, remaining}) : primary;
     }
 
     let liveThoughtLine: string | null = null;
@@ -223,7 +180,7 @@ export function summarizeWorkLog(
             activeEntry = entries[entries.length - 1];
         }
         if (activeEntry) {
-            liveThoughtLine = buildLiveThoughtFromEntry(activeEntry);
+            liveThoughtLine = buildLiveThoughtFromEntry(activeEntry, formatMessage);
         } else {
             liveThoughtLine = buildLiveThoughtFromReasoning(reasoningText);
         }

@@ -173,7 +173,7 @@ const AiAgentsUserAccess: React.FC<Props> = ({config, disabled}) => {
                 {!serverEnabled && (
                     <FormattedMessage
                         id='admin.ai_agents.user_access.banner.server_disabled'
-                        defaultMessage='AI Agents is currently disabled server-wide. You can pre-configure user overrides now; they take effect once AI Agents is enabled and saved above.'
+                        defaultMessage='AI Agents are disabled on this server. You can set up access now. Changes take effect when you enable AI Agents and save the settings above.'
                     />
                 )}
                 {serverEnabled && accessMode === 'all' && (
@@ -198,7 +198,7 @@ const AiAgentsUserAccess: React.FC<Props> = ({config, disabled}) => {
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder={formatMessage({
                         id: 'admin.ai_agents.user_access.search_placeholder',
-                        defaultMessage: 'Search users by username, name, or email...',
+                        defaultMessage: 'Username, name, or email',
                     })}
                     aria-label={formatMessage({
                         id: 'admin.ai_agents.user_access.search_aria',

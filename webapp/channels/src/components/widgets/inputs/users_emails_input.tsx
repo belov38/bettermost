@@ -25,6 +25,7 @@ import BotTag from 'components/widgets/tag/bot_tag';
 import GuestTag from 'components/widgets/tag/guest_tag';
 import Avatar from 'components/widgets/users/avatar';
 
+import {formatCreateLabel, getSelectMessages} from 'utils/select_messages';
 import {getDisplayName, getLongDisplayNameParts, imageURLForUser} from 'utils/utils';
 
 import './users_emails_input.scss';
@@ -598,6 +599,8 @@ export class UsersEmailsInput extends React.PureComponent<Props, State> {
         return (
             <>
                 <AsyncCreatable
+                    {...getSelectMessages(this.props.intl.formatMessage)}
+                    formatCreateLabel={formatCreateLabel}
                     ref={this.selectRef}
                     onChange={this.onChange}
                     loadOptions={this.optionsLoader}

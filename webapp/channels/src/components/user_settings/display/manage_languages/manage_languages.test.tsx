@@ -2,12 +2,14 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import {createIntl} from 'react-intl';
 
 import type {UserProfile} from '@mattermost/types/users';
 
 import {getAllLanguages} from 'i18n/i18n';
+import ru from 'i18n/ru.json';
 import {defaultIntl} from 'tests/helpers/intl-test-helper';
-import {renderWithContext, screen} from 'tests/react_testing_utils';
+import {renderWithContext, screen, userEvent} from 'tests/react_testing_utils';
 
 import {ManageLanguage} from './manage_languages';
 
@@ -33,6 +35,22 @@ describe('components/user_settings/display/manage_languages/manage_languages', (
 
         expect(screen.getByText('Select which language Bettermost displays in the user interface.')).toBeInTheDocument();
         expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    });
+
+    test('finds Russian by its Cyrillic name and announces the filtered result in Russian', async () => {
+        const intl = createIntl({locale: 'ru', messages: ru});
+        renderWithContext(
+            <ManageLanguage
+                {...requiredProps}
+                intl={intl}
+            />,
+            {},
+            {locale: 'ru', intlMessages: ru},
+        );
+
+        await userEvent.type(screen.getByRole('combobox'), 'русский');
+        expect(await screen.findByRole('option', {name: 'Русский'})).toBeVisible();
+        expect(screen.getByRole('log')).toHaveTextContent('1 результат по запросу «русский»');
     });
 
     test('submitUser() should have called updateMe', async () => {

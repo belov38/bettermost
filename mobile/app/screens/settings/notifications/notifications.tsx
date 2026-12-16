@@ -101,11 +101,10 @@ const Notifications = ({
     const callsNotificationsOn = useMemo(() => Boolean(notifyProps?.calls_mobile_sound ? notifyProps.calls_mobile_sound === 'true' : notifyProps?.calls_desktop_sound === 'true'),
         [notifyProps]);
 
+    const mentionsTitle = intl.formatMessage(isCRTEnabled ? mentionTexts.crtOn : mentionTexts.crtOff);
     const goToNotificationSettingsMentions = useCallback(() => {
-        const message = isCRTEnabled ? mentionTexts.crtOn : mentionTexts.crtOff;
-        const title = intl.formatMessage(message);
-        navigateToSettingsScreen(Screens.SETTINGS_NOTIFICATION_MENTION, {title});
-    }, [intl, isCRTEnabled]);
+        navigateToSettingsScreen(Screens.SETTINGS_NOTIFICATION_MENTION, {title: mentionsTitle});
+    }, [mentionsTitle]);
 
     const goToNotificationSettingsPush = useCallback(() => {
         navigateToSettingsScreen(Screens.SETTINGS_NOTIFICATION_PUSH);
@@ -134,7 +133,7 @@ const Notifications = ({
             <SettingItem
                 onPress={goToNotificationSettingsMentions}
                 optionName='mentions'
-                label={intl.formatMessage(isCRTEnabled ? mentionTexts.callsOn : mentionTexts.callsOff)}
+                label={mentionsTitle}
                 testID='notification_settings.mentions.option'
             />
             <SettingItem

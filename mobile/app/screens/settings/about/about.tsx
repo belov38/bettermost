@@ -3,7 +3,7 @@
 
 import Clipboard from '@react-native-clipboard/clipboard';
 import {applicationId, nativeApplicationVersion, nativeBuildVersion} from 'expo-application';
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {useIntl} from 'react-intl';
 import {Text, View} from 'react-native';
 
@@ -102,11 +102,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
         },
         group: {
             flexDirection: 'row',
+            flexWrap: 'wrap',
         },
         copyInfoButtonContainer: {
-            width: 120,
+            alignSelf: 'flex-start',
+            maxWidth: '100%',
             marginTop: 10,
-            position: 'relative',
         },
         thinLine: {
             height: 0.5,
@@ -171,25 +172,17 @@ const About = ({config, license}: AboutProps) => {
         return openURL(AboutLinks.PRIVACY_POLICY);
     }, [openURL]));
 
-    const serverVersion = useMemo(() => {
-        const buildNumber = config.BuildNumber;
-        const version = config.Version;
-
-        if (buildNumber === version) {
-            return version;
-        }
-
-        return intl.formatMessage({id: 'settings.about.server.version.value', defaultMessage: '{version} (Build {buildNumber})'}, {version, buildNumber});
-    }, [config, intl]);
+    const version = config.Version;
+    const buildNumber = config.BuildNumber?.trim();
+    const showBuild = buildNumber && buildNumber !== version;
+    const serverVersion = showBuild ? intl.formatMessage({id: 'settings.about.server.version.value', defaultMessage: '{version} (Build {buildNumber})'}, {version, buildNumber}) : version;
 
     useAndroidHardwareBackHandler(Screens.ABOUT, navigateBack);
 
     const copyToClipboard = useCallback(
         () => {
             const appVersion = intl.formatMessage({id: 'settings.about.app.version', defaultMessage: 'App Version: {version} (Build {number})'}, {version: nativeApplicationVersion, number: nativeBuildVersion});
-            const buildNumber = config.BuildNumber;
-            const version = config.Version;
-            const server = buildNumber === version ? intl.formatMessage({id: 'settings.about.server.version.noBuild', defaultMessage: 'Server Version: {version}'}, {version}) : intl.formatMessage({id: 'settings.about.server.version', defaultMessage: 'Server Version: {version} (Build {buildNumber})'}, {version, buildNumber});
+            const server = showBuild ? intl.formatMessage({id: 'settings.about.server.version', defaultMessage: 'Server Version: {version} (Build {buildNumber})'}, {version, buildNumber}) : intl.formatMessage({id: 'settings.about.server.version.noBuild', defaultMessage: 'Server Version: {version}'}, {version});
             const database = intl.formatMessage({id: 'settings.about.database', defaultMessage: 'Database: {driverName}'}, {driverName: config.SQLDriverName});
             const databaseSchemaVersion = intl.formatMessage({id: 'settings.about.database.schema', defaultMessage: 'Database Schema Version: {version}'}, {version: config.SchemaVersion});
             let copiedString = `${appVersion}\n${server}\n${database}\n${databaseSchemaVersion}`;
@@ -202,7 +195,7 @@ const About = ({config, license}: AboutProps) => {
             Clipboard.setString(copiedString);
             showSnackBar({barType: SNACK_BAR_TYPE.INFO_COPIED, sourceScreen: Screens.ABOUT});
         },
-        [intl, config.BuildNumber, config.Version, config.SQLDriverName, config.SchemaVersion, loadMetric],
+        [intl, showBuild, buildNumber, version, config.SQLDriverName, config.SchemaVersion, loadMetric],
     );
 
     return (

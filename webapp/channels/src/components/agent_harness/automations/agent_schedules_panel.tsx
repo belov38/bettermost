@@ -503,6 +503,10 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         }
 
         const timing = presetToScheduleTiming(formState.preset);
+        const saveError = formatMessage({
+            id: 'agent_harness.schedules.save_error',
+            defaultMessage: 'Failed to save schedule.',
+        });
         setSaving(true);
         setActionError(null);
         try {
@@ -521,7 +525,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                     enabled: formState.enabled,
                 }));
                 if (res?.error || !res?.data) {
-                    throw res?.error || new Error('Failed to save schedule.');
+                    throw res?.error || new Error(saveError);
                 }
                 const nextList = schedules.map((item) => (item.id === res.data!.id ? res.data! : item));
                 onSchedulesChanged?.(nextList);
@@ -544,7 +548,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                     enabled: true,
                 }));
                 if (res?.error || !res?.data) {
-                    throw res?.error || new Error('Failed to save schedule.');
+                    throw res?.error || new Error(saveError);
                 }
                 onSchedulesChanged?.([res.data, ...schedules]);
                 setStatusNotice(formatMessage({
@@ -554,23 +558,24 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
             }
             setFormState(null);
         } catch (err) {
-            setActionError((err as Error)?.message || formatMessage({
-                id: 'agent_harness.schedules.save_error',
-                defaultMessage: 'Failed to save schedule.',
-            }));
+            setActionError((err as Error)?.message || saveError);
         } finally {
             setSaving(false);
         }
     }, [dispatch, formState, formatMessage, onSchedulesChanged, schedules, accessUnavailable, agentMissing, saving, cronWarning]);
 
     const handleToggleEnabled = useCallback(async (schedule: AgentSchedule) => {
+        const toggleError = formatMessage({
+            id: 'agent_harness.schedules.toggle_error',
+            defaultMessage: 'Failed to update schedule status.',
+        });
         setBusyScheduleId(schedule.id);
         setActionError(null);
         setStatusNotice(null);
         try {
             const res = await dispatch(updateAgentScheduleAction(schedule.id, {enabled: !schedule.enabled}));
             if (res?.error || !res?.data) {
-                throw res?.error || new Error('Failed to update schedule status.');
+                throw res?.error || new Error(toggleError);
             }
             const updated = res.data;
             const nextList = schedules.map((item) => (item.id === updated.id ? updated : item));
@@ -580,10 +585,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                 formatMessage({id: 'agent_harness.schedules.paused_notice', defaultMessage: 'Schedule paused.'}),
             );
         } catch (err) {
-            setActionError((err as Error)?.message || formatMessage({
-                id: 'agent_harness.schedules.toggle_error',
-                defaultMessage: 'Failed to update schedule status.',
-            }));
+            setActionError((err as Error)?.message || toggleError);
         } finally {
             setBusyScheduleId(null);
         }
@@ -1711,11 +1713,19 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                                         data-testid={`agent-schedule-confirm-delete-${schedule.id}`}
                                     >
                                         <p>
-                                            <FormattedMessage
-                                                id='agent_harness.schedules.delete_confirm_text'
-                                                defaultMessage='Delete "{title}"? Future scheduled runs will stop.'
-                                                values={{title: schedule.title || 'this schedule'}}
-                                            />
+                                            {schedule.title ? (
+                                                <FormattedMessage
+                                                    id='agent_harness.schedules.delete_confirm_text'
+                                                    defaultMessage='Delete "{title}"? Future scheduled runs will stop.'
+                                                    values={{title: schedule.title}}
+                                                />
+                                            ) : (
+                                                <FormattedMessage
+                                                    id='agent_harness.schedules.delete_confirm_untitled'
+                                                    defaultMessage='Delete this schedule? Future scheduled runs will stop.'
+                                                    description='Delete confirmation for a schedule without a title.'
+                                                />
+                                            )}
                                         </p>
                                         <div className='AgentSchedulesPanel__confirmActions'>
                                             <button

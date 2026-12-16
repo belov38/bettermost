@@ -132,7 +132,7 @@ export class PasswordResetSendLink extends React.PureComponent<Props, State> {
                             <p>
                                 <FormattedMessage
                                     id='password_send.description'
-                                    defaultMessage='To reset your password, enter the email address you used to sign up'
+                                    defaultMessage='To reset your password, enter the email address you used to sign up.'
                                 />
                             </p>
                             <div className={formClass}>
@@ -146,7 +146,7 @@ export class PasswordResetSendLink extends React.PureComponent<Props, State> {
                                     })}
                                     placeholder={defineMessage({
                                         id: 'password_send.email.placeholder',
-                                        defaultMessage: 'Enter the email address you used to sign up',
+                                        defaultMessage: 'Email address',
                                     })}
                                     ref={this.emailInput}
                                     spellCheck='false'

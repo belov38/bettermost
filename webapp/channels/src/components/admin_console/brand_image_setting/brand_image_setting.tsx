@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
-import {FormattedMessage} from 'react-intl';
+import {FormattedMessage, useIntl} from 'react-intl';
 
 import {Button} from '@mattermost/compass-ui/components/button';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
@@ -53,6 +53,7 @@ const BrandImageSetting = ({
     registerSaveAction,
     unRegisterSaveAction,
 }: Props) => {
+    const {formatMessage} = useIntl();
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const [brandImage, setBrandImage] = useState<File | undefined>();
@@ -165,7 +166,7 @@ const BrandImageSetting = ({
         img = brandImagePreview ? (
             <div className='remove-image__img mb-5'>
                 <img
-                    alt='brand image'
+                    alt={formatMessage({id: 'accessibility.image.brand', defaultMessage: 'brand image', description: 'Alternative text for the custom image on the login and signup pages.'})}
                     src={brandImagePreview}
                 />
             </div>
@@ -197,7 +198,7 @@ const BrandImageSetting = ({
         img = (
             <div className='remove-image__img mb-5'>
                 <img
-                    alt='brand image'
+                    alt={formatMessage({id: 'accessibility.image.brand', defaultMessage: 'brand image', description: 'Alternative text for the custom image on the login and signup pages.'})}
                     src={Client4.getBrandImageUrl(
                         String(brandImageTimestamp),
                     )}

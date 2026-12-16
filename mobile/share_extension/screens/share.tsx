@@ -26,7 +26,7 @@ import type {SharedItem} from '@mattermost/rnshare';
 export const errorScreenMessages = defineMessages({
     label: {
         id: 'share_extension.error_screen.label',
-        defaultMessage: 'An error ocurred',
+        defaultMessage: 'An error occurred',
     },
     description: {
         id: 'share_extension.error_screen.description',

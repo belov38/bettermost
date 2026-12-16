@@ -49,7 +49,7 @@ const FileInfoPreview = ({
             >
                 <span className='file-details__preview-helper'/>
                 <img
-                    alt={'file preview'}
+                    alt={intl.formatMessage({id: 'file_preview.image_alt', defaultMessage: 'file preview', description: 'Alternative text for a preview of an attached file.'})}
                     src={Utils.getFileIconPath(fileInfo)}
                 />
             </a>
@@ -59,7 +59,7 @@ const FileInfoPreview = ({
             <span className='file-details__preview'>
                 <span className='file-details__preview-helper'/>
                 <img
-                    alt={'file preview'}
+                    alt={intl.formatMessage({id: 'file_preview.image_alt', defaultMessage: 'file preview', description: 'Alternative text for a preview of an attached file.'})}
                     src={Utils.getFileIconPath(fileInfo)}
                 />
             </span>

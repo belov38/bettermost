@@ -231,6 +231,8 @@ const messages = defineMessages({
     restrictUnauthenticatedWebappPluginsDesc: {id: 'admin.plugins.settings.restrictUnauthenticatedWebappPluginsDesc', defaultMessage: 'When true, only plugins that declare <code>webapp.pre_auth</code> in their manifest are listed and loaded for visitors who are not logged in, such as on the login page. All other plugins load after the user logs in. When false, all enabled plugins are listed to visitors who are not logged in.'},
     marketplaceUrl: {id: 'admin.plugins.settings.marketplaceUrl', defaultMessage: 'Marketplace URL:'},
     marketplaceUrlDesc: {id: 'admin.plugins.settings.marketplaceUrlDesc', defaultMessage: 'URL of the marketplace server.'},
+    installFromUrl: {id: 'admin.plugin.download.installed', defaultMessage: 'Successfully installed plugin from {url}', description: 'Confirmation after installing a plugin from the supplied URL.'},
+    updateFromUrl: {id: 'admin.plugin.download.updated', defaultMessage: 'Successfully updated plugin from {url}', description: 'Confirmation after updating a plugin from the supplied URL.'},
     uploadSuccess: {id: 'admin.plugin.upload.success', defaultMessage: 'Successfully uploaded plugin: {pluginName}'},
     uploadSuccessUpdated: {id: 'admin.plugin.upload.success_updated', defaultMessage: 'Successfully updated plugin: {pluginName}'},
     uploadSuccessUpgraded: {id: 'admin.plugin.upload.success_upgraded', defaultMessage: 'Successfully upgraded plugin: {pluginName} ({previousVersion} → {version})'},
@@ -479,7 +481,13 @@ const PluginItem = ({
     }
 
     if (pluginStatus.id === appsPluginID && !appsFeatureFlagEnabled) {
-        activateButton = (<>{'Plugin disabled by feature flag'}</>);
+        activateButton = (
+            <FormattedMessage
+                id='admin.plugin.disabledByFeatureFlag'
+                defaultMessage='Plugin disabled by feature flag'
+                description='Explanation in place of the plugin activation button.'
+            />
+        );
         removeButton = null;
     }
 
@@ -871,10 +879,10 @@ export class PluginManagement extends OLDAdminSettings<Props, State> {
         this.setState({loading: true});
         await this.props.actions.getPlugins();
 
-        let msg = `Successfully installed plugin from ${pluginDownloadUrl}`;
-        if (this.state.overwritingInstall) {
-            msg = `Successfully updated plugin from ${pluginDownloadUrl}`;
-        }
+        const msg = this.props.intl.formatMessage(
+            this.state.overwritingInstall ? messages.updateFromUrl : messages.installFromUrl,
+            {url: pluginDownloadUrl},
+        );
 
         this.setState({
             serverError: null,

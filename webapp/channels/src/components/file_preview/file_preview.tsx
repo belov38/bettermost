@@ -95,7 +95,7 @@ export default class FilePreview extends React.PureComponent<Props> {
             if (type === FileTypes.SVG && this.props.enableSVGs) {
                 previewImage = (
                     <img
-                        alt={'file preview'}
+                        alt={Utils.localizeMessage({id: 'file_preview.image_alt', defaultMessage: 'file preview', description: 'Alternative text for a preview of an attached file.'})}
                         className='post-image normal'
                         src={getFileUrl(info.id)}
                     />

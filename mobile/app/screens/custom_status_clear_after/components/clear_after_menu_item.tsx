@@ -43,14 +43,18 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             marginLeft: 5,
             marginBottom: 2,
             alignItems: 'center',
-            width: '70%',
             flex: 1,
             flexDirection: 'row',
-            position: 'relative',
+            justifyContent: 'space-between',
+        },
+        label: {
+            flexShrink: 1,
+            marginRight: 8,
+            color: theme.centerChannelColor,
         },
         rightPosition: {
-            position: 'absolute',
-            right: 14,
+            maxWidth: '55%',
+            marginRight: 14,
         },
         divider: {
             backgroundColor: changeOpacity(theme.centerChannelColor, 0.2),
@@ -103,7 +107,7 @@ const ClearAfterMenuItem = ({currentUser, duration, expiryTime = '', handleItemC
                         <CustomStatusText
                             text={expiryMenuItems[duration]}
                             theme={theme}
-                            textStyle={{color: theme.centerChannelColor}}
+                            textStyle={style.label}
                             testID={`${clearAfterMenuItemTestId}.custom_status_text`}
                         />
                         {isSelected && (

@@ -26,8 +26,9 @@ const MobilePushThread = ({pushThread, onMobilePushThreadChanged}: MobilePushThr
             headerText={headerText}
         >
             <SettingOption
+                labelNumberOfLines={0}
                 action={onMobilePushThreadChanged}
-                label={intl.formatMessage({id: 'notification_settings.push_threads.following', defaultMessage: 'Notify me about replies to threads I\'m following in this channel'})}
+                label={intl.formatMessage({id: 'notification_settings.push_threads.following', defaultMessage: 'Notify me about replies to threads I\'m following'})}
                 selected={pushThread === 'all'}
                 testID='push_notification_settings.push_threads_following.option'
                 type='toggle'

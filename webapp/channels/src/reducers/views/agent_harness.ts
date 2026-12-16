@@ -1052,7 +1052,7 @@ export default function agentHarness(
         return {
             ...state,
             providersLoading: false,
-            providersError: data?.error || 'Failed to load providers.',
+            providersError: data?.error ?? null,
         };
     }
 
@@ -1141,7 +1141,7 @@ export default function agentHarness(
             return {
                 ...state,
                 archivedThreadsLoading: false,
-                archivedThreadsError: data.error || 'Failed to load archived threads.',
+                archivedThreadsError: data.error ?? null,
             };
         }
         return state;
@@ -1578,7 +1578,7 @@ export default function agentHarness(
         return {
             ...state,
             schedulesLoading: false,
-            schedulesError: data?.error || 'Failed to load schedules.',
+            schedulesError: data?.error ?? null,
         };
     }
 

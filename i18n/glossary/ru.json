@@ -368,7 +368,7 @@
   },
   "agent": {
     "target": "агент",
-    "note": "Existing mention suggestion uses 'Агенты'."
+    "note": "Use 'Агенты' for the section on every platform. Keep 'Runner' in technical admin settings. In user-facing messages about the availability of the agent environment, use 'рабочая среда'."
   },
   "burn-on-read": {
     "target": "сгорающее после прочтения",

@@ -31,7 +31,6 @@ const ProfilePopoverPhone = ({attribute, userProfile}: Props) => {
             <i
                 className='icon icon-phone-outline'
                 aria-hidden='true'
-                aria-label='phone icon'
             />
             <a
                 href={`tel:${phone}`}

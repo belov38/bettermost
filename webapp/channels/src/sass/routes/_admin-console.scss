@@ -1145,3 +1145,61 @@ div[disabled] {
     opacity: 0.7;
     pointer-events: none;
 }
+
+.console__root .admin-console__menu-toggle {
+    display: none;
+}
+
+@media screen and (max-width: 768px) {
+    .console__root {
+        .backstage-navbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .backstage-navbar__back {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .admin-console__menu-toggle {
+            display: inline-flex;
+            flex-shrink: 0;
+        }
+
+        .admin-sidebar {
+            display: none;
+        }
+
+        .admin-sidebar--open {
+            display: flex;
+            width: 100%;
+            grid-area: center;
+
+            & + .admin-console {
+                display: none;
+            }
+        }
+
+        .admin-console__header {
+            height: auto;
+            min-height: 64px;
+            flex-basis: auto;
+            flex-wrap: wrap;
+            gap: 8px;
+            overflow-wrap: anywhere;
+        }
+
+        .admin-console__content {
+            min-width: 0;
+            overflow-wrap: anywhere;
+
+            fieldset {
+                min-width: 0;
+            }
+        }
+    }
+}

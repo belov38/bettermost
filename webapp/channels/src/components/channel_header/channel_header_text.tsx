@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {FormattedMessage, defineMessage} from 'react-intl';
+import {FormattedMessage, defineMessage, useIntl} from 'react-intl';
 import {useDispatch} from 'react-redux';
 
 import type {Channel} from '@mattermost/types/channels';
@@ -17,6 +17,7 @@ import EditChannelHeaderModal from 'components/edit_channel_header_modal';
 import ChannelPermissionGate from 'components/permissions_gates/channel_permission_gate';
 
 import {useChannelKind} from 'hooks/useChannelKind';
+import {getBotDescription} from 'utils/bot_description';
 import type {KindMessages} from 'utils/channel_kind';
 import {
     Constants,
@@ -33,12 +34,13 @@ interface Props {
 }
 
 export default function ChannelHeaderText(props: Props) {
+    const {formatMessage} = useIntl();
     const isArchivedChannel = props.channel.delete_at !== 0;
     const isDirectChannel = props.channel.type === Constants.DM_CHANNEL;
     const isGroupChannel = props.channel.type === Constants.GM_CHANNEL;
     const isBotDMChannel = isDirectChannel && (props.dmUser?.is_bot ?? false);
     const isPrivateChannel = props.channel.type === Constants.PRIVATE_CHANNEL;
-    const headerText = isBotDMChannel ? props.dmUser?.bot_description ?? '' : props.channel?.header ?? '';
+    const headerText = isBotDMChannel ? getBotDescription(props.dmUser, formatMessage) : props.channel?.header ?? '';
     const hasHeaderText = headerText.trim().length > 0;
 
     // If it has a channel then show the channel irrespective of the channel type/state etc

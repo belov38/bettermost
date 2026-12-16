@@ -18,6 +18,7 @@ import type {
     AgentProviderAuthAttempt,
     AgentProviderInstance,
     ProviderAuthMethod,
+    ProviderAuthUpstreamInfo,
 } from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
@@ -144,18 +145,31 @@ const ProviderAuthPanel: React.FC<Props> = ({
     const authUpstreams = useMemo(
         () => {
             const list = provider.capabilities?.auth_upstreams ?? [];
-            if (list.length > 0) {
+            if (provider.driver_kind !== 'antigravity') {
                 return list;
             }
-            if (provider.driver_kind === 'antigravity') {
-                return [
-                    {id: 'gemini', display_name: 'Gemini API key'},
-                    {id: 'vertex', display_name: 'Vertex AI API key'},
-                ];
-            }
-            return list;
+
+            // Translate only Antigravity's built-in key names. Preserve the
+            // IDs and connection flags sent by the runner.
+            const upstreams: ProviderAuthUpstreamInfo[] = list.length ? list : [
+                {id: 'gemini', display_name: 'Gemini'},
+                {id: 'vertex', display_name: 'Vertex AI'},
+            ];
+            return upstreams.map((entry) => {
+                const name = {gemini: 'Gemini', vertex: 'Vertex AI'}[entry.id];
+                if (!name || (entry.display_name !== name && entry.display_name !== `${name} API key`)) {
+                    return entry;
+                }
+                return {
+                    ...entry,
+                    display_name: formatMessage({
+                        id: 'agent_harness.provider_auth.upstream_api_key_label',
+                        defaultMessage: '{upstream} API key',
+                    }, {upstream: name}),
+                };
+            });
         },
-        [provider.capabilities?.auth_upstreams, provider.driver_kind],
+        [provider.capabilities?.auth_upstreams, provider.driver_kind, formatMessage],
     );
 
     const hasInteractiveAuth = advertisedMethods.some((m) => m !== 'sign_out');
@@ -734,7 +748,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
     const renderUpstreamApiKeyForm = () => {
         const isAntigravity = provider.driver_kind === 'antigravity';
         const currentUpstream = authUpstreams.find((u) => u.id === selectedUpstream);
-        const upstreamLabel = currentUpstream?.display_name || (isAntigravity ? 'Gemini API key' : 'OpenRouter');
+        const upstreamLabel = currentUpstream?.display_name || (isAntigravity ? authUpstreams[0].display_name : 'OpenRouter');
         return (
             <form
                 className='AgentSettings__authForm'

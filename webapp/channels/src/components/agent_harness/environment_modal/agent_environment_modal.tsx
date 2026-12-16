@@ -1609,6 +1609,17 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
             );
         }
 
+        const workspaceName = environment.name === 'Personal Workspace' ? formatMessage({
+            id: 'agent_harness.workspace.personal_name',
+            defaultMessage: 'Personal Workspace',
+            description: 'Default name assigned by the server to a personal agent workspace. Custom names are shown unchanged.',
+        }) : environment.name;
+        const workspaceType = {
+            external: formatMessage({id: 'agent_harness.workspace.type_external', defaultMessage: 'External', description: 'Workspace hosted outside Bettermost'}),
+            docker: 'Docker',
+            k8s: 'Kubernetes',
+        }[environment.provisioner_kind] || environment.provisioner_kind;
+
         return (
             <>
                 <div className='AgentEnvironmentModal__statusCard'>
@@ -1830,7 +1841,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                             description='Name and type of the workspace running agents'
                                         />
                                     </dt>
-                                    <dd>{[environment.name, environment.provisioner_kind].filter(Boolean).join(' · ')}</dd>
+                                    <dd>{[workspaceName, workspaceType].filter(Boolean).join(' · ')}</dd>
                                 </div>
                                 {environment.workspace_root && (
                                     <div>

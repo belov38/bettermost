@@ -749,7 +749,7 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
         if (result.error) {
             setAlertBanner({
                 mode: 'danger',
-                title: result.error.message || 'Failed to check login type',
+                title: result.error.message || formatMessage({id: 'login.check_type_failed', defaultMessage: 'Failed to check login type', description: 'Fallback when the server cannot determine how an account signs in.'}),
             });
             setHasError(true);
             return;
@@ -906,9 +906,11 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
         }
 
         if (enableSignInWithUsername || enableSignInWithEmail) {
+            const locale = searchParam.get('locale');
+            const resetPath = locale ? `/reset_password?locale=${encodeURIComponent(locale)}` : '/reset_password';
             return (
                 <div className='login-body-card-form-link'>
-                    <Link to='/reset_password'>
+                    <Link to={resetPath}>
                         {formatMessage({id: 'login.forgot', defaultMessage: 'Forgot your password?'})}
                     </Link>
                 </div>
@@ -968,7 +970,7 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
                     {enableCustomBrand && !brandImageError ? (
                         <img
                             className={classNames('login-body-custom-branding-image')}
-                            alt='brand'
+                            alt={formatMessage({id: 'accessibility.image.brand', defaultMessage: 'brand image', description: 'Alternative text for the custom image on the login and signup pages.'})}
                             src={Client4.getBrandImageUrl('0')}
                             onError={handleBrandImageError}
                         />

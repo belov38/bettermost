@@ -1,6 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type {IntlShape} from 'react-intl';
+
 /**
  * Formats milliseconds into HH:MM:SS or MM:SS format for countdown timer display
  * @param ms - Milliseconds remaining
@@ -75,22 +77,38 @@ export function getAriaAnnouncementInterval(remainingMs: number): number {
  * @param ms - Milliseconds remaining
  * @returns Human-readable announcement like "10 minutes remaining" or "30 seconds remaining"
  */
-export function formatAriaAnnouncement(ms: number): string {
+export function formatAriaAnnouncement(ms: number, formatMessage: IntlShape['formatMessage']): string {
     const remaining = Math.max(0, ms);
     const totalSeconds = Math.ceil(remaining / 1000);
 
     if (totalSeconds === 0) {
-        return 'Message deleting now';
+        return formatMessage({
+            id: 'post.burn_on_read.timer.deleting',
+            defaultMessage: 'Message deleting now',
+            description: 'Screen reader announcement when the self-destruct timer ends.',
+        });
     }
 
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
 
     if (minutes > 0 && seconds > 0) {
-        return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ${seconds} ${seconds === 1 ? 'second' : 'seconds'} remaining`;
+        return formatMessage({
+            id: 'post.burn_on_read.timer.minutes_seconds',
+            defaultMessage: '{minutes, plural, one {# minute} other {# minutes}} {seconds, plural, one {# second} other {# seconds}} remaining',
+            description: 'Screen reader announcement of the time left until a message is deleted.',
+        }, {minutes, seconds});
     }
     if (minutes > 0) {
-        return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'} remaining`;
+        return formatMessage({
+            id: 'post.burn_on_read.timer.minutes',
+            defaultMessage: '{minutes, plural, one {# minute} other {# minutes}} remaining',
+            description: 'Screen reader announcement of whole minutes left until a message is deleted.',
+        }, {minutes});
     }
-    return `${seconds} ${seconds === 1 ? 'second' : 'seconds'} remaining`;
+    return formatMessage({
+        id: 'post.burn_on_read.timer.seconds',
+        defaultMessage: '{seconds, plural, one {# second} other {# seconds}} remaining',
+        description: 'Screen reader announcement of seconds left until a message is deleted.',
+    }, {seconds});
 }

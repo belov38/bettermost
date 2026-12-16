@@ -124,7 +124,7 @@ export const languages: Record<string, Language> = {
     },
     ru: {
         value: 'ru',
-        name: 'Pусский',
+        name: 'Русский',
         order: 15,
         url: ru,
     },

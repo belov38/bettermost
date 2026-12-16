@@ -1,6 +1,10 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {createIntl} from 'react-intl';
+
+import ru from 'i18n/ru.json';
+
 import {
     formatTimeRemaining,
     calculateRemainingTime,
@@ -130,36 +134,45 @@ describe('burn_on_read_timer_utils', () => {
     });
 
     describe('formatAriaAnnouncement', () => {
+        const {formatMessage} = createIntl({locale: 'en'});
+
+        it('announces Russian minutes and seconds with independent plural forms', () => {
+            const intl = createIntl({locale: 'ru', messages: ru});
+            expect(formatAriaAnnouncement(62000, intl.formatMessage)).toBe('До удаления сообщения 1 минута 2 секунды');
+            expect(formatAriaAnnouncement(125000, intl.formatMessage)).toBe('До удаления сообщения 2 минуты 5 секунд');
+            expect(formatAriaAnnouncement(21000, intl.formatMessage)).toBe('До удаления сообщения 21 секунда');
+        });
+
         it('should format 0 as "Message deleting now"', () => {
-            expect(formatAriaAnnouncement(0)).toBe('Message deleting now');
+            expect(formatAriaAnnouncement(0, formatMessage)).toBe('Message deleting now');
         });
 
         it('should format minutes and seconds', () => {
-            expect(formatAriaAnnouncement(90000)).toBe('1 minute 30 seconds remaining');
-            expect(formatAriaAnnouncement(150000)).toBe('2 minutes 30 seconds remaining');
+            expect(formatAriaAnnouncement(90000, formatMessage)).toBe('1 minute 30 seconds remaining');
+            expect(formatAriaAnnouncement(150000, formatMessage)).toBe('2 minutes 30 seconds remaining');
         });
 
         it('should format only minutes when no seconds', () => {
-            expect(formatAriaAnnouncement(60000)).toBe('1 minute remaining');
-            expect(formatAriaAnnouncement(120000)).toBe('2 minutes remaining');
+            expect(formatAriaAnnouncement(60000, formatMessage)).toBe('1 minute remaining');
+            expect(formatAriaAnnouncement(120000, formatMessage)).toBe('2 minutes remaining');
         });
 
         it('should format only seconds when less than 1 minute', () => {
-            expect(formatAriaAnnouncement(30000)).toBe('30 seconds remaining');
-            expect(formatAriaAnnouncement(1000)).toBe('1 second remaining');
-            expect(formatAriaAnnouncement(5000)).toBe('5 seconds remaining');
+            expect(formatAriaAnnouncement(30000, formatMessage)).toBe('30 seconds remaining');
+            expect(formatAriaAnnouncement(1000, formatMessage)).toBe('1 second remaining');
+            expect(formatAriaAnnouncement(5000, formatMessage)).toBe('5 seconds remaining');
         });
 
         it('should use singular for 1 minute', () => {
-            expect(formatAriaAnnouncement(60000)).toContain('1 minute');
+            expect(formatAriaAnnouncement(60000, formatMessage)).toContain('1 minute');
         });
 
         it('should use singular for 1 second', () => {
-            expect(formatAriaAnnouncement(1000)).toContain('1 second');
+            expect(formatAriaAnnouncement(1000, formatMessage)).toContain('1 second');
         });
 
         it('should handle negative values as 0', () => {
-            expect(formatAriaAnnouncement(-5000)).toBe('Message deleting now');
+            expect(formatAriaAnnouncement(-5000, formatMessage)).toBe('Message deleting now');
         });
     });
 });

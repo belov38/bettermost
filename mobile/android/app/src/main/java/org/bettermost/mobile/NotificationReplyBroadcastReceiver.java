@@ -118,7 +118,7 @@ public class NotificationReplyBroadcastReceiver extends BroadcastReceiver {
     }
 
     protected void onReplyFailed(int notificationId) {
-        recreateNotification(notificationId, "Message failed to send.");
+        recreateNotification(notificationId, mContext.getText(R.string.notification_reply_failed));
     }
 
     protected void onReplySuccess(int notificationId, final CharSequence message) {

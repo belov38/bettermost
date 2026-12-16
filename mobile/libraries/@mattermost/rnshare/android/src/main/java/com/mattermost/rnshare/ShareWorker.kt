@@ -221,10 +221,11 @@ class ShareWorker(private val context: Context, workerParameters: WorkerParamete
     }
 
     private fun createForegroundInfo(): ForegroundInfo {
+        val title = applicationContext.getText(R.string.rnshare_upload_title)
         val notification = NotificationCompat.Builder(applicationContext, "SHARE_CHANNEL")
-                .setContentTitle("Uploading Files")
-                .setTicker("Uploading Files")
-                .setContentText("File upload in progress")
+                .setContentTitle(title)
+                .setTicker(title)
+                .setContentText(applicationContext.getText(R.string.rnshare_upload_in_progress))
                 .setSmallIcon(applicationContext.resources.getIdentifier("ic_notification", "mipmap", applicationContext.packageName))
                 .setOngoing(true)
                 .build()

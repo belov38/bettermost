@@ -42,9 +42,9 @@ export const CallAlertConfigs: { [key: string]: CallAlertConfig } = {
     missingAudioInputPermissions: {
         type: CallAlertType.Error,
         icon: 'microphone-off',
-        bannerText: defineMessage({defaultMessage: 'Allow microphone access to Bettermost.'}),
+        bannerText: defineMessage({id: '6XllQM', defaultMessage: 'Allow microphone access to Bettermost.'}),
         tooltipText: defineMessage({defaultMessage: 'No audio input permissions'}),
-        tooltipSubtext: defineMessage({defaultMessage: 'Allow microphone access to Bettermost.'}),
+        tooltipSubtext: defineMessage({id: '6XllQM', defaultMessage: 'Allow microphone access to Bettermost.'}),
         dismissable: true,
     },
     missingScreenPermissions: {
@@ -52,7 +52,7 @@ export const CallAlertConfigs: { [key: string]: CallAlertConfig } = {
         icon: 'monitor-off',
         bannerText: defineMessage({defaultMessage: 'Screen sharing access is not currently allowed or was canceled.'}),
         tooltipText: defineMessage({defaultMessage: 'No screen sharing permissions'}),
-        tooltipSubtext: defineMessage({defaultMessage: 'Allow screen sharing access to Bettermost.'}),
+        tooltipSubtext: defineMessage({id: 'bgfiP8', defaultMessage: 'Allow screen sharing access to Bettermost.'}),
         dismissable: true,
     },
     screenShareBlockedByRemote: {
@@ -89,9 +89,9 @@ export const CallAlertConfigs: { [key: string]: CallAlertConfig } = {
     cameraPermissionDenied: {
         type: CallAlertType.Error,
         icon: 'video-outline',
-        bannerText: defineMessage({defaultMessage: 'Allow camera access to Bettermost to turn on your camera.'}),
+        bannerText: defineMessage({id: 'qLQJ+W', defaultMessage: 'Allow camera access to Bettermost to turn on your camera.'}),
         tooltipText: defineMessage({defaultMessage: 'No camera permissions'}),
-        tooltipSubtext: defineMessage({defaultMessage: 'Allow camera access to Bettermost.'}),
+        tooltipSubtext: defineMessage({id: 'sxRGRa', defaultMessage: 'Allow camera access to Bettermost.'}),
         dismissable: true,
     },
     cameraNotFound: {

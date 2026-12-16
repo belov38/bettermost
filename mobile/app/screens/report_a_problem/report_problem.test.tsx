@@ -99,6 +99,7 @@ describe('screens/report_a_problem/report_problem', () => {
         await act(async () => {
             fireEvent.press(getByText('Report a problem'));
             expect(emailLogs).toHaveBeenCalledWith(
+                expect.objectContaining({locale: 'en'}),
                 props.metadata,
                 props.siteName,
                 props.reportAProblemMail,
@@ -123,6 +124,7 @@ describe('screens/report_a_problem/report_problem', () => {
         await act(async () => {
             fireEvent.press(getByText('Report a problem'));
             expect(emailLogs).toHaveBeenCalledWith(
+                expect.objectContaining({locale: 'en'}),
                 props.metadata,
                 props.siteName,
                 props.reportAProblemMail,
@@ -180,7 +182,7 @@ describe('screens/report_a_problem/report_problem', () => {
 
         await act(async () => {
             fireEvent.press(getByText('Report a problem'));
-            expect(emailLogs).toHaveBeenCalledWith(props.metadata, props.siteName, DEFAULT_REPORT_A_PROBLEM_EMAIL, false);
+            expect(emailLogs).toHaveBeenCalledWith(expect.objectContaining({locale: 'en'}), props.metadata, props.siteName, DEFAULT_REPORT_A_PROBLEM_EMAIL, false);
             expect(tryOpenURL).not.toHaveBeenCalled();
         });
     });
@@ -253,6 +255,7 @@ describe('screens/report_a_problem/report_problem', () => {
         await act(async () => {
             fireEvent.press(getByText('Report a problem'));
             expect(shareLogs).toHaveBeenCalledWith(
+                expect.objectContaining({locale: 'en'}),
                 props.metadata,
                 props.siteName,
                 undefined,

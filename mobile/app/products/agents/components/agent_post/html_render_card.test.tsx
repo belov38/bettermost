@@ -144,6 +144,15 @@ describe('agents/components/agent_post/html_render_card', () => {
         expect(isVerifiedServerArtifactHtml('<html><head><title>App</title></head><body><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; img-src data:; font-src data:; form-action &#39;none&#39;; base-uri &#39;none&#39;"></body></html>')).toBe(false);
     });
 
+    it('should display a localized fallback when the artifact has no title', async () => {
+        jest.spyOn(harnessActions, 'fetchHarnessArtifactHtml').mockResolvedValue({data: VALID_SERVER_ARTIFACT_HTML});
+        const {artifacts} = stripHtmlArtifactFences('```bettermost-html-artifact\n{"artifact_id":"art_12345678"}\n```');
+        const {getByTestId} = renderWithIntlAndTheme(<HTMLRenderCard artifact={artifacts[0]}/>, {locale: 'ru'});
+
+        await waitFor(() => expect(getByTestId('agents.html_render.webview.art_12345678')).toBeTruthy());
+        expect(getByTestId('agents.html_render.title.art_12345678')).toHaveTextContent('Интерактивный результат');
+    });
+
     test('HTMLRenderCard loads verified server HTML with script-free sandbox + strict guard and opens fullscreen modal', async () => {
         const fetchSpy = jest.spyOn(harnessActions, 'fetchHarnessArtifactHtml').mockResolvedValue({
             data: VALID_SERVER_ARTIFACT_HTML,

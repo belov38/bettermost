@@ -74,6 +74,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => ({
     },
     waveform: {
         flex: 1,
+        overflow: 'hidden',
         flexDirection: 'row',
         alignItems: 'center',
         height: 28,
@@ -88,10 +89,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => ({
     },
     slideHint: {
         flexDirection: 'row',
+        flexShrink: 1,
         alignItems: 'center',
         gap: 2,
     },
     slideHintText: {
+        flexShrink: 1,
         color: changeOpacity(theme.centerChannelColor, 0.64),
         ...typography('Body', 75, 'Regular'),
     },

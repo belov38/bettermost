@@ -328,7 +328,15 @@ export default function ChannelMembersRHS({
                         title={formatMessage((channel.type === Constants.OPEN_CHANNEL ? messages.policyRecommended : messages.policyRestricted)[channelKind])}
                     >
                         {accessControlTags}
-                        {loading && <span className='loading-indicator'>{'Loading...'}</span>}
+                        {loading && (
+                            <span className='loading-indicator'>
+                                <FormattedMessage
+                                    id='channel_members_rhs.loading'
+                                    defaultMessage='Loading...'
+                                    description='Fetching more channel members'
+                                />
+                            </span>
+                        )}
                     </AlertBanner>
                 </div>
             )}

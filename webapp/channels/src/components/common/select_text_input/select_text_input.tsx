@@ -6,6 +6,8 @@ import type {KeyboardEventHandler} from 'react';
 import type {StylesConfig} from 'react-select';
 import CreatableSelect from 'react-select/creatable';
 
+import {formatCreateLabel, getSelectMessages} from 'utils/select_messages';
+
 import './select_text_input.scss';
 
 const components = {
@@ -104,6 +106,8 @@ const SelectTextInput = ({placeholder, value, handleNewSelection, onChange, id, 
     return (
         <>
             <CreatableSelect<SelectTextInputOption, true>
+                {...getSelectMessages()}
+                formatCreateLabel={formatCreateLabel}
                 id={id}
                 className='select-text-input'
                 styles={styles}

@@ -415,7 +415,11 @@ function CELEditor({
             return (
                 <span className='cel-editor__valid'>
                     <i className='icon icon-check'/>
-                    {'Valid'}
+                    <FormattedMessage
+                        id='admin.access_control.cel.valid'
+                        defaultMessage='Valid'
+                        description='The access policy expression is valid'
+                    />
                 </span>
             );
         case 'validating':
@@ -475,7 +479,7 @@ function CELEditor({
                 {!editorState.expression && (
                     <div
                         className='policy-editor-placeholder'
-                        aria-label='CEL Expression Editor'
+                        aria-label={intl.formatMessage({id: 'admin.access_control.cel.editor', defaultMessage: 'CEL Expression Editor', description: 'Accessible name of the access policy editor'})}
                     >
                         {placeholder}
                     </div>

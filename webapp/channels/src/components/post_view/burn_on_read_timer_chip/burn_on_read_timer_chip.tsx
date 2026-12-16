@@ -50,10 +50,10 @@ const BurnOnReadTimerChip = ({expireAt, onClick}: Props) => {
         if (now - lastAnnouncement >= announcementInterval) {
             setLastAnnouncement(now);
             if (ariaLiveRef.current) {
-                ariaLiveRef.current.textContent = formatAriaAnnouncement(remainingMs);
+                ariaLiveRef.current.textContent = formatAriaAnnouncement(remainingMs, formatMessage);
             }
         }
-    }, [remainingMs, lastAnnouncement]);
+    }, [remainingMs, lastAnnouncement, formatMessage]);
 
     const ariaLabel = useMemo(() => formatMessage(
         {

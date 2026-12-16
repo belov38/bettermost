@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import {useIntl} from 'react-intl';
 
 import type {UserProfile} from '@mattermost/types/users';
 
@@ -10,6 +11,7 @@ import FullName from 'components/profile_popover/profile_popover_full_name';
 import Position from 'components/profile_popover/profile_popover_position';
 import UserName from 'components/profile_popover/profile_popover_user_name';
 
+import {getBotDescription} from 'utils/bot_description';
 import {getUsername} from 'utils/utils';
 
 type Props = {
@@ -22,6 +24,8 @@ const ProfilePopoverName = ({
     haveOverrideProp,
     fullname,
 }: Props) => {
+    const {formatMessage} = useIntl();
+
     return (
         <>
             <FullName
@@ -31,7 +35,7 @@ const ProfilePopoverName = ({
             />
             {(user.is_bot && !haveOverrideProp) && (
                 <BotDescription
-                    botDescription={user.bot_description}
+                    botDescription={getBotDescription(user, formatMessage)}
                 />
             )}
             <UserName

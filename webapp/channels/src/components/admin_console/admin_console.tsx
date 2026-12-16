@@ -4,9 +4,11 @@
 import type {Location} from 'history';
 import type {RefCallback} from 'react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {FormattedMessage} from 'react-intl';
 import {Route, Switch, Redirect} from 'react-router-dom';
 import type {RouteComponentProps} from 'react-router-dom';
 
+import {Button} from '@mattermost/compass-ui/components/button';
 import type {CloudState} from '@mattermost/types/cloud';
 import type {AdminConfig, ClientLicense, EnvironmentConfig} from '@mattermost/types/config';
 import type {Role} from '@mattermost/types/roles';
@@ -86,6 +88,30 @@ const useFocusScroller = (location: Location): RefCallback<HTMLElement> => {
 
 const AdminConsole = (props: Props) => {
     const [search, setSearch] = useState('');
+    const [showMenu, setShowMenu] = useState(false);
+    const menuButton = useRef<HTMLButtonElement>(null);
+
+    useEffect(() => {
+        // Filtering the sidebar can replace the route as the user types.
+        if (document.activeElement?.id !== 'adminSidebarFilter') {
+            setShowMenu(false);
+        }
+    }, [props.location]);
+
+    useEffect(() => {
+        if (!showMenu) {
+            return undefined;
+        }
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' && !event.defaultPrevented) {
+                setShowMenu(false);
+                menuButton.current?.focus();
+            }
+        };
+        document.addEventListener('keydown', closeOnEscape);
+        return () => document.removeEventListener('keydown', closeOnEscape);
+    }, [showMenu]);
+
     const handleFocusScroller = useFocusScroller(props.location);
 
     // Keep the config fresh while the System Console is open so that concurrent
@@ -247,8 +273,27 @@ const AdminConsole = (props: Props) => {
             <GlobalClassificationBanner position='top'/>
             <AnnouncementBarController/>
             <SystemNotice/>
-            <BackstageNavbar team={props.team}/>
-            <AdminSidebar onSearchChange={handleSearchChange}/>
+            <BackstageNavbar team={props.team}>
+                <Button
+                    ref={menuButton}
+                    className='admin-console__menu-toggle'
+                    size='small'
+                    emphasis='tertiary'
+                    aria-expanded={showMenu}
+                    aria-controls='adminSidebar'
+                    onClick={() => setShowMenu(!showMenu)}
+                >
+                    <FormattedMessage
+                        id='admin.sidebar.toggle'
+                        defaultMessage='Menu'
+                        description='Toggle the System Console navigation on narrow screens.'
+                    />
+                </Button>
+            </BackstageNavbar>
+            <AdminSidebar
+                onSearchChange={handleSearchChange}
+                showMenu={showMenu}
+            />
             <div
                 className='admin-console__wrapper admin-console'
                 id='adminConsoleWrapper'

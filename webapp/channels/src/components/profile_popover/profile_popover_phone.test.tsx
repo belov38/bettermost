@@ -79,15 +79,13 @@ describe('components/ProfilePopoverPhone', () => {
         expect(container.firstChild).toBeNull();
     });
 
-    test('should render phone with icon', () => {
-        renderWithContext(<ProfilePopoverPhone {...baseProps}/>);
+    test('should expose the phone link and keep its decorative icon hidden from screen readers', () => {
+        const {container} = renderWithContext(<ProfilePopoverPhone {...baseProps}/>);
 
         const phone = '+1 (555) 123-4567';
-        const phoneLink = screen.getByText(phone);
-        expect(phoneLink).toBeInTheDocument();
-        expect(phoneLink.tagName).toBe('A');
+        expect(screen.getByRole('link', {name: phone})).toHaveAttribute('href', 'tel:' + phone);
         expect(screen.getByTitle(phone)).toBeInTheDocument();
-        expect(screen.getByLabelText('phone icon')).toBeInTheDocument();
+        expect(container.querySelector('.icon-phone-outline')).toHaveAttribute('aria-hidden', 'true');
     });
 
     test('should handle international phone numbers', () => {

@@ -5,7 +5,7 @@ import React from 'react';
 import {FormattedMessage, injectIntl} from 'react-intl';
 import type {IntlShape} from 'react-intl';
 import ReactSelect from 'react-select';
-import type {StylesConfig, OnChangeValue, AriaOnFocus, AriaOnChange} from 'react-select';
+import type {StylesConfig, OnChangeValue} from 'react-select';
 
 import type {UserProfile} from '@mattermost/types/users';
 
@@ -16,6 +16,7 @@ import SettingItemMax from 'components/setting_item_max';
 import type {Language} from 'i18n/i18n';
 import Constants from 'utils/constants';
 import {isKeyPressed} from 'utils/keyboard';
+import {getSelectMessages} from 'utils/select_messages';
 
 type Actions = {
     updateMe: (user: UserProfile) => Promise<ActionResult>;
@@ -194,14 +195,6 @@ export class ManageLanguage extends React.PureComponent<Props, State> {
             }),
         } satisfies StylesConfig<SelectedOption, boolean>;
 
-        const onFocusMessage: AriaOnFocus<SelectedOption> = ({focused}) => {
-            return `option ${focused.label} focused`;
-        };
-
-        const onChangeMessage: AriaOnChange<SelectedOption, boolean> = (option) => {
-            return `option ${option.label} selected`;
-        };
-
         const interfaceLanguageLabelAria = intl.formatMessage({id: 'user.settings.languages.dropdown.arialabel', defaultMessage: 'Dropdown selector to change the interface language'});
 
         const input = (
@@ -223,12 +216,9 @@ export class ManageLanguage extends React.PureComponent<Props, State> {
                     className='pt-2'
                 >
                     <ReactSelect
+                        {...getSelectMessages(intl.formatMessage)}
                         className='react-select react-select-top'
                         classNamePrefix='react-select'
-                        ariaLiveMessages={{
-                            onFocus: onFocusMessage,
-                            onChange: onChangeMessage,
-                        }}
                         id='displayLanguage'
                         menuIsOpen={this.state.openMenu}
                         menuPortalTarget={document.body}

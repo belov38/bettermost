@@ -279,7 +279,7 @@ const CustomProfileAttributes: React.FC<Props> = (props: Props): JSX.Element | n
                                 }}
                                 setByEnv={false}
                                 disabled={props.disabled || isProtected || isLinkedUnsyncable || conflicts.length > 0}
-                                placeholder={{id: 'admin.customProfileAttr.placeholder', defaultMessage: 'E.g.: "fieldName"'}}
+                                placeholder={defineMessage({id: 'admin.customProfileAttr.placeholder', defaultMessage: 'E.g.: "fieldName"', description: 'Example name of an external profile attribute. Keep the field identifier literal.'})}
                                 helpText={helpText}
                             />
                         );

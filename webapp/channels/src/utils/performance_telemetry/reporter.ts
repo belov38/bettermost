@@ -256,8 +256,10 @@ export default class PerformanceReporter {
         let labels: Record<string, string> | undefined;
 
         if (isLCPMetric(metric)) {
-            const selector = metric.attribution?.target;
-            const element = selector ? document.querySelector(selector) : null;
+            // Web Vitals' target is a diagnostic label, not necessarily a CSS
+            // selector. System Console navigation IDs can contain slashes.
+            const entry = metric.attribution?.lcpEntry;
+            const element = entry?.element ?? (entry?.id ? document.getElementById(entry.id) : null);
 
             if (element) {
                 labels = {

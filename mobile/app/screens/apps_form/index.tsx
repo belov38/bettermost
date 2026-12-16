@@ -41,7 +41,7 @@ function AppsFormScreen({form, context}: AppFormScreenProps) {
             return {error: makeCallErrorResponse(makeErrorMsg(intl.formatMessage(
                 {
                     id: 'apps.error.form.no_form',
-                    defaultMessage: '`form` is not defined',
+                    defaultMessage: '`form` is not defined.',
                 },
             )))};
         }
@@ -97,7 +97,7 @@ function AppsFormScreen({form, context}: AppFormScreenProps) {
     const refreshOnSelect = useCallback(async (field: AppField, values: AppFormValues): Promise<DoAppCallResult<FormResponseData>> => {
         const makeErrorMsg = (message: string) => intl.formatMessage(
             {
-                id: 'apps.error.form.refresh',
+                id: 'apps.error.form.update',
                 defaultMessage: 'There has been an error updating the modal. Contact the app developer. Details: {details}',
             },
             {details: message},

@@ -6,6 +6,31 @@
 const fs = require('fs');
 const fsPath = require('path');
 
+// Xcode also builds directly, without Fastlane's replace_assets lane. Generate the
+// same native resources from the merged catalogs for the app and its extensions.
+function generateIOSStrings(language, translations) {
+    const directory = fsPath.join('dist', 'ios', language + '.lproj');
+    const permissions = [];
+    const messages = [];
+    const prefix = 'mobile.ios.plist.';
+    for (const [key, text] of Object.entries(translations)) {
+        if (!text) {
+            continue;
+        }
+        if (key.startsWith(prefix)) {
+            const permission = key.slice(prefix.length);
+            const value = text.replaceAll('{applicationName}', 'Bettermost');
+            permissions.push(`${permission} = ${JSON.stringify(value)};\n`);
+        } else {
+            messages.push(`${JSON.stringify(key)} = ${JSON.stringify(text)};\n`);
+        }
+    }
+
+    fs.mkdirSync(directory, {recursive: true});
+    fs.writeFileSync(fsPath.join(directory, 'InfoPlist.strings'), permissions.join(''));
+    fs.writeFileSync(fsPath.join(directory, 'Localizable.strings'), messages.join(''));
+}
+
 // Takes the files in rootA/path, overwrites or merges them with the corresponding file in rootB/path, and places the
 // resulting file in dest/path. JSON files that exist in both places are shallowly (TODO maybe deeply) merged and all
 // other types of files are overwritten.
@@ -47,14 +72,6 @@ function leftMergeDirs(rootA, rootB, dest, path) {
             }
 
             const outPath = dest + path + file;
-            let out;
-            try {
-                out = fs.createWriteStream(outPath);
-            } catch (e) {
-                console.error('Failed to open output file ' + dest + path + file);
-                throw e;
-            }
-
             let fileB = null;
             try {
                 fileB = fs.readFileSync(filePathB);
@@ -62,23 +79,17 @@ function leftMergeDirs(rootA, rootB, dest, path) {
                 // do nothing
             }
 
-            if (fileB) {
-                if (file.endsWith('.json')) {
-                    // We need to merge these files
-                    const objA = JSON.parse(fileA);
-                    const objB = JSON.parse(fileB);
-
-                    console.log('Merging ' + filePathA + ' with ' + filePathB + ' into ' + outPath);
-                    out.write(JSON.stringify(Object.assign({}, objA, objB)));
-                } else {
-                    // Copy fileB instead of fileA
-                    console.log('Copying ' + filePathB + ' from override to ' + outPath);
-                    out.write(fileB);
-                }
+            let output = fileB || fileA;
+            if (fileB && file.endsWith('.json')) {
+                console.log('Merging ' + filePathA + ' with ' + filePathB + ' into ' + outPath);
+                output = JSON.stringify(Object.assign({}, JSON.parse(fileA), JSON.parse(fileB)));
             } else {
-                // Copy fileA to the destination
-                console.log('Copying ' + filePathA + ' from base to ' + outPath);
-                out.write(fileA);
+                console.log('Copying ' + (fileB ? filePathB : filePathA) + ' to ' + outPath);
+            }
+
+            fs.writeFileSync(outPath, output);
+            if (path === 'i18n/' && (file === 'en.json' || file === 'ru.json')) {
+                generateIOSStrings(fsPath.basename(file, '.json'), JSON.parse(output));
             }
         }
     }

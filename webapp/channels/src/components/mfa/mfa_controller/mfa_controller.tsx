@@ -90,7 +90,7 @@ export default class MFAController extends React.PureComponent<Props & RouteComp
                                     />
                                 </h3>
                                 <img
-                                    alt={'signup team logo'}
+                                    alt='Bettermost'
                                     className='signup-team-logo'
                                     src={logoImage}
                                 />

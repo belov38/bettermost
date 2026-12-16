@@ -2452,7 +2452,7 @@ const AdminDefinition: AdminDefinitionType = {
                     sections: [
                         {
                             key: 'MobileSecuritySettings.General',
-                            title: 'General Mobile Security',
+                            title: defineMessage({id: 'admin.mobileSecurity.sections.general.title', defaultMessage: 'General Mobile Security', description: 'Section heading on the Mobile Security page in the System Console.'}),
                             description: defineMessage({id: 'admin.mobileSecurity.sections.general.description', defaultMessage: 'Configure device security features for the mobile app.'}),
                             isHidden: it.not(it.minLicenseTier(LicenseSkus.Enterprise)),
                             settings: [
@@ -2546,7 +2546,7 @@ const AdminDefinition: AdminDefinitionType = {
                         },
                         {
                             key: 'MobileSecuritySettings.Intune',
-                            title: 'Microsoft Intune',
+                            title: defineMessage({id: 'admin.mobileSecurity.sections.intune.title', defaultMessage: 'Microsoft Intune', description: 'Section heading on the Mobile Security page in the System Console.'}),
                             description: defineMessage({id: 'admin.mobileSecurity.sections.intune.description', defaultMessage: 'Configure Microsoft Intune Mobile Application Management (MAM) for App Protection Policies.'}),
                             license_sku: LicenseSkus.EnterpriseAdvanced,
                             isHidden: it.not(it.minLicenseTier(LicenseSkus.EnterpriseAdvanced)),
@@ -2628,7 +2628,7 @@ const AdminDefinition: AdminDefinitionType = {
                         },
                         {
                             key: 'MobileSecuritySettings.EphemeralMode',
-                            title: 'Mobile Ephemeral Mode',
+                            title: defineMessage({id: 'admin.mobileSecurity.sections.ephemeralMode.title', defaultMessage: 'Mobile Ephemeral Mode', description: 'Section heading on the Mobile Security page in the System Console.'}),
                             description: defineMessage({id: 'admin.mobileSecurity.sections.ephemeralMode.description', defaultMessage: 'Configure data persistence and cache management policies for mobile devices.'}),
                             license_sku: LicenseSkus.EnterpriseAdvanced,
                             component: LicensedSectionContainer,
@@ -6106,11 +6106,11 @@ const AdminDefinition: AdminDefinitionType = {
                             options: [
                                 {
                                     value: 'all',
-                                    display_name: defineMessage({id: 'admin.aiAgents.accessMode.all', defaultMessage: 'All users (except explicitly disabled)'}),
+                                    display_name: defineMessage({id: 'admin.aiAgents.accessMode.all', defaultMessage: 'All users by default'}),
                                 },
                                 {
                                     value: 'allowlist',
-                                    display_name: defineMessage({id: 'admin.aiAgents.accessMode.allowlist', defaultMessage: 'Selected users only (allowlist)'}),
+                                    display_name: defineMessage({id: 'admin.aiAgents.accessMode.allowlist', defaultMessage: 'Selected users only'}),
                                 },
                             ],
                         },

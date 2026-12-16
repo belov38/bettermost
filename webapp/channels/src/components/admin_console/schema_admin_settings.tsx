@@ -1409,7 +1409,7 @@ export class SchemaAdminSettings extends React.PureComponent<SchemaAdminSettings
                             <SettingsGroup
                                 show={true}
                                 title={section.title}
-                                subtitle={section.subtitle}
+                                subtitle={typeof section.subtitle === 'object' ? <FormattedMessage {...section.subtitle}/> : section.subtitle}
                             >
                                 <div className={'section-body'}>
                                     {header}

@@ -12,9 +12,10 @@ import BackIcon from 'components/widgets/icons/fa_back_icon';
 type Props = {
     team?: Team;
     siteName?: string;
+    children?: React.ReactNode;
 };
 
-const BackstageNavbar = ({team, siteName}: Props) => {
+const BackstageNavbar = ({team, siteName, children}: Props) => {
     const teamExists = team?.delete_at === 0;
 
     return (
@@ -43,6 +44,7 @@ const BackstageNavbar = ({team, siteName}: Props) => {
                     )}
                 </span>
             </BlockableLink>
+            {children}
         </div>
     );
 };

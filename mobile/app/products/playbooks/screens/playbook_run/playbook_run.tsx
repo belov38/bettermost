@@ -67,10 +67,6 @@ const messages = defineMessages({
         id: 'playbooks.playbook_run.filter_tasks',
         defaultMessage: 'Filter tasks',
     },
-    statusUpdateDue: {
-        id: 'playbooks.playbook_run.status_update_due',
-        defaultMessage: 'Status update due in {time}',
-    },
     participantsTitle: {
         id: 'playbooks.playbook_run.participants_title',
         defaultMessage: 'Participants',

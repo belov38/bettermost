@@ -20,6 +20,7 @@ import {getOptionLabel, type SelectOption} from 'components/widgets/modals/compo
 
 import Constants, {NotificationLevels, UserSettingsNotificationSections} from 'utils/constants';
 import {formatAsComponent} from 'utils/i18n';
+import {getSelectMessages} from 'utils/select_messages';
 
 import type {Props as UserSettingsNotificationsProps} from '../user_settings_notifications';
 
@@ -191,6 +192,7 @@ function DesktopAndMobileNotificationSettings({
                         />
                     </label>
                     <ReactSelect
+                        {...getSelectMessages(intl.formatMessage)}
                         inputId='sendMobileNotificationsSelectInput'
                         aria-labelledby='sendMobileNotificationsLabel'
                         className='react-select singleSelect'
@@ -244,6 +246,7 @@ function DesktopAndMobileNotificationSettings({
                         />
                     </label>
                     <ReactSelect
+                        {...getSelectMessages(intl.formatMessage)}
                         inputId='pushMobileNotificationSelectInput'
                         aria-labelledby='pushMobileNotificationsLabel'
                         className='react-select singleSelect'

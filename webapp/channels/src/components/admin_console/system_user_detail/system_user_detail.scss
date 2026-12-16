@@ -174,8 +174,28 @@
 
     .AdminUserCard__footer {
         .manageUserSettingsBtn {
+            max-width: 100%;
+            height: auto;
             margin-left: auto;
             cursor: pointer;
+            white-space: normal;
+        }
+    }
+
+    @media screen and (max-width: 540px) {
+        .AdminUserCard__header-start {
+            flex-direction: column;
+            align-items: flex-start;
+            margin-bottom: 0;
+        }
+
+        .AdminUserCard__title-stack {
+            max-width: 100%;
+            padding-bottom: 0;
+        }
+
+        #teamMembershipPanel header > div {
+            flex-wrap: wrap;
         }
     }
 

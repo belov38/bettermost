@@ -176,12 +176,12 @@ public class CustomPushNotificationHelper {
                     PendingIntent.FLAG_UPDATE_CURRENT);
         }
 
+        CharSequence title = context.getText(R.string.notification_reply);
         RemoteInput remoteInput = new RemoteInput.Builder(KEY_TEXT_REPLY)
-                .setLabel("Reply")
+                .setLabel(title)
                 .build();
 
         int icon = R.drawable.ic_notif_action_reply;
-        CharSequence title = "Reply";
         NotificationCompat.Action replyAction = new NotificationCompat.Action.Builder(icon, title, replyPendingIntent)
                 .addRemoteInput(remoteInput)
                 .setAllowGeneratedReplies(true)
@@ -227,13 +227,13 @@ public class CustomPushNotificationHelper {
         final NotificationManagerCompat notificationManager = NotificationManagerCompat.from(context);
 
         if (mHighImportanceChannel == null) {
-            mHighImportanceChannel = new NotificationChannel(CHANNEL_HIGH_IMPORTANCE_ID, "High Importance", NotificationManager.IMPORTANCE_HIGH);
+            mHighImportanceChannel = new NotificationChannel(CHANNEL_HIGH_IMPORTANCE_ID, context.getText(R.string.notification_high_importance), NotificationManager.IMPORTANCE_HIGH);
             mHighImportanceChannel.setShowBadge(true);
             notificationManager.createNotificationChannel(mHighImportanceChannel);
         }
 
         if (mMinImportanceChannel == null) {
-            mMinImportanceChannel = new NotificationChannel(CHANNEL_MIN_IMPORTANCE_ID, "Min Importance", NotificationManager.IMPORTANCE_MIN);
+            mMinImportanceChannel = new NotificationChannel(CHANNEL_MIN_IMPORTANCE_ID, context.getText(R.string.notification_min_importance), NotificationManager.IMPORTANCE_MIN);
             mMinImportanceChannel.setShowBadge(true);
             notificationManager.createNotificationChannel(mMinImportanceChannel);
         }

@@ -25,6 +25,7 @@ import RestrictedIndicator from 'components/widgets/menu/menu_items/restricted_i
 
 import Constants, {NotificationLevels, MattermostFeatures, LicenseSkus, UserSettingsNotificationSections} from 'utils/constants';
 import {notificationSoundKeys, stopTryNotificationRing} from 'utils/notification_sounds';
+import {formatCreateLabel, getSelectMessages} from 'utils/select_messages';
 import {a11yFocus} from 'utils/utils';
 
 import AgentChimesSetting from './agent_chimes_setting';
@@ -671,6 +672,8 @@ class NotificationsTab extends React.PureComponent<Props, State> {
                         </Checkbox>
                     </div>
                     <CreatableReactSelect
+                        {...getSelectMessages(this.props.intl.formatMessage)}
+                        formatCreateLabel={formatCreateLabel}
                         inputId='notificationTriggerCustomText'
                         autoFocus={true}
                         isClearable={false}
@@ -772,6 +775,8 @@ class NotificationsTab extends React.PureComponent<Props, State> {
                         />
                     </label>
                     <CreatableReactSelect
+                        {...getSelectMessages(this.props.intl.formatMessage)}
+                        formatCreateLabel={formatCreateLabel}
                         inputId='mentionKeysWithHighlightInput'
                         autoFocus={true}
                         isClearable={false}

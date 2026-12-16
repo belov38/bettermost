@@ -44,6 +44,8 @@
 		672D98AE29F1927F004228D6 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 672D987F29F1927F004228D6 /* InfoPlist.strings */; };
 		672D98B029F1927F004228D6 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 672D988229F1927F004228D6 /* InfoPlist.strings */; };
 		672D98B229F1927F004228D6 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 672D988529F1927F004228D6 /* InfoPlist.strings */; };
+		065B2AE04B88B7EC233FB6A6 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 67AE0FC32A0556A500810C56 /* Localizable.strings */; };
+		D3B6126CAE3A0FD09A1882A5 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 67FEADD62A0E96DD00DDF4AE /* Localizable.strings */; };
 		67AE0FC52A0556A500810C56 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 67AE0FC32A0556A500810C56 /* Localizable.strings */; };
 		67FEADD92A0E96DD00DDF4AE /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 67FEADD62A0E96DD00DDF4AE /* Localizable.strings */; };
 		67FEADDD2A12602A00DDF4AE /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 67FEADDA2A12602A00DDF4AE /* Localizable.strings */; };
@@ -645,7 +647,7 @@
 				672D985829F1927F004228D6 /* InfoPlist.strings */,
 			);
 			name = ru.lproj;
-			path = Mattermost/i18n/ru.lproj;
+			path = ../dist/ios/ru.lproj;
 			sourceTree = "<group>";
 		};
 		672D985A29F1927F004228D6 /* ro.lproj */ = {
@@ -695,7 +697,7 @@
 				672D986729F1927F004228D6 /* InfoPlist.strings */,
 			);
 			name = en.lproj;
-			path = Mattermost/i18n/en.lproj;
+			path = ../dist/ios/en.lproj;
 			sourceTree = "<group>";
 		};
 		672D986929F1927F004228D6 /* en_AU.lproj */ = {
@@ -1274,6 +1276,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				065B2AE04B88B7EC233FB6A6 /* Localizable.strings in Resources */,
+				D3B6126CAE3A0FD09A1882A5 /* Localizable.strings in Resources */,
 				CA4AB155812543F687346A70 /* Assets.xcassets in Resources */,
 				C9A107122BBDA00200753CDC /* PrivacyInfo.xcprivacy in Resources */,
 			);

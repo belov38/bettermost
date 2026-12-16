@@ -15,6 +15,7 @@ import {AppFieldTypes} from 'mattermost-redux/constants/apps';
 import type {ActionResult} from 'mattermost-redux/types/actions';
 import {displayUsername} from 'mattermost-redux/utils/user_utils';
 
+import {getSelectMessages} from 'utils/select_messages';
 import {imageURLForUser} from 'utils/utils';
 
 import {SelectChannelOption} from './select_channel_option';
@@ -119,6 +120,7 @@ export default class AppsFormSelectField extends React.PureComponent<Props, Stat
         return (
             <div className={'react-select'}>
                 <AsyncSelect<AppSelectOption, boolean>
+                    {...getSelectMessages()}
                     id={`MultiInput_${field.name}`}
                     loadOptions={this.loadDynamicOptions}
                     defaultOptions={true}
@@ -142,6 +144,7 @@ export default class AppsFormSelectField extends React.PureComponent<Props, Stat
         return (
             <div className={'react-select'}>
                 <AsyncSelect<UserProfile, boolean>
+                    {...getSelectMessages()}
                     id={`MultiInput_${name}`}
                     loadOptions={this.loadDynamicUserOptions}
                     defaultOptions={true}
@@ -165,6 +168,7 @@ export default class AppsFormSelectField extends React.PureComponent<Props, Stat
         return (
             <div className={'react-select'}>
                 <AsyncSelect<Channel, boolean>
+                    {...getSelectMessages()}
                     id={`MultiInput_${name}`}
                     loadOptions={this.loadDynamicChannelOptions}
                     defaultOptions={true}
@@ -191,6 +195,7 @@ export default class AppsFormSelectField extends React.PureComponent<Props, Stat
         return (
             <div className={'react-select'}>
                 <ReactSelect
+                    {...getSelectMessages()}
                     id={`MultiInput_${field.name}`}
                     options={options}
                     isMulti={field.multiselect || false}

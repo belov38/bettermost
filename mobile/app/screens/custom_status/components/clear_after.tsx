@@ -23,24 +23,26 @@ type Props = {
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     return {
         rightIcon: {
-            position: 'absolute',
-            right: 18,
+            marginRight: 18,
             color: changeOpacity(theme.centerChannelColor, 0.5),
         },
         expiryTimeLabel: {
             fontSize: 17,
             paddingLeft: 16,
+            paddingRight: 8,
+            flex: 1,
             textAlignVertical: 'center',
             color: theme.centerChannelColor,
         },
         inputContainer: {
-            justifyContent: 'center',
-            height: 48,
+            flexDirection: 'row',
+            alignItems: 'center',
+            minHeight: 48,
             backgroundColor: theme.centerChannelBg,
         },
         expiryTime: {
-            position: 'absolute',
-            right: 42,
+            flexShrink: 1,
+            maxWidth: '55%',
             color: changeOpacity(theme.centerChannelColor, 0.5),
         },
         customStatusExpiry: {

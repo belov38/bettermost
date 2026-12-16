@@ -196,12 +196,14 @@ const MultiValueSelector = ({
                     key='filter_values'
                     id='filter_values'
                     type='text'
-                    placeholder={formatMessage(actualAllowCreateForMenu ? {
+                    placeholder={actualAllowCreateForMenu ? formatMessage({
                         id: 'admin.access_control.table_editor.selector.filter_or_create',
                         defaultMessage: 'Search or create value...',
-                    } : {
+                        description: 'Search field in an access rule where a new attribute value can also be added.',
+                    }) : formatMessage({
                         id: 'admin.access_control.table_editor.selector.filter_values',
                         defaultMessage: 'Search values...',
+                        description: 'Search field for existing attribute values in an access rule.',
                     })}
                     className='attribute-selector-search'
                     value={filter}

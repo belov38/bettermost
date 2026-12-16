@@ -135,7 +135,7 @@ export function extractHTMLArtifactsFromText(text: string): ExtractedHTMLArtifac
                 seenIds.add(rawId);
                 artifacts.push({
                     artifactId: rawId,
-                    title: rawTitle || 'HTML Deliverable',
+                    title: rawTitle,
                     ...(rawChannelId ? {channelId: rawChannelId} : {}),
                     ...(rawHeight === undefined ? {} : {height: rawHeight}),
                 });
@@ -243,7 +243,7 @@ function parseHTMLArtifactPayload(raw: unknown): HTMLArtifactReference | null {
         undefined;
     return {
         artifactId: rawId,
-        title: rawTitle || 'HTML Deliverable',
+        title: rawTitle,
         ...(rawChannelId ? {channelId: rawChannelId} : {}),
         ...(rawHeight === undefined ? {} : {height: rawHeight}),
     };

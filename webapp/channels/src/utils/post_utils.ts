@@ -482,7 +482,7 @@ export function makeGetMentionsFromMessage(): (state: GlobalState, post: Post) =
     );
 }
 
-export function usePostAriaLabel(post: Post | undefined, autotranslated: boolean) {
+export function usePostAriaLabel(post: Post | undefined, autotranslated: boolean, hasLocalizedBody = false) {
     const intl = useIntl();
 
     const getDisplayName = useMemo(() => makeGetDisplayName(), []);
@@ -494,6 +494,19 @@ export function usePostAriaLabel(post: Post | undefined, autotranslated: boolean
     return useSelector((state: GlobalState) => {
         if (!post) {
             return '';
+        }
+
+        // Avoid repeating a server-language message if the caller already
+        // provides the translated post body, either as text or via aria-labelledby.
+        if (hasLocalizedBody) {
+            return intl.formatMessage({
+                id: 'post.ariaLabel.system',
+                defaultMessage: 'At {time} {date}',
+                description: 'Time and date read out before the translated text of a system post.',
+            }, {
+                time: intl.formatTime(post.create_at),
+                date: intl.formatDate(post.create_at, {weekday: 'long', month: 'long', day: 'numeric'}),
+            });
         }
 
         const authorDisplayName = getDisplayName(state, post.user_id);

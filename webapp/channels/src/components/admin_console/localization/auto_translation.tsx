@@ -15,6 +15,7 @@ import useGetAgentsBridgeEnabled from 'components/common/hooks/useGetAgentsBridg
 import AdminPanel from 'components/widgets/admin_console/admin_panel';
 
 import * as I18n from 'i18n/i18n';
+import {agentsBridgeMessages} from 'utils/agents_bridge_messages';
 
 import AgentsSettings from './agents_settings';
 import AutoTranslationInfo from './auto_translation_info';
@@ -54,7 +55,7 @@ export default function AutoTranslation(props: SystemConsoleCustomSettingsCompon
     const [timeoutInputValue, setTimeoutInputValue] = useState<string>(
         String(autoTranslationSettings.TimeoutMs || 5000),
     );
-    const [timeoutError, setTimeoutError] = useState<string>('');
+    const [timeoutError, setTimeoutError] = useState(false);
 
     const handleChange = useCallback((id: string, value: AutoTranslationSettings[keyof AutoTranslationSettings] | string[]) => {
         const updatedSettings = {
@@ -70,14 +71,14 @@ export default function AutoTranslation(props: SystemConsoleCustomSettingsCompon
 
         const numValue = parseInt(value, 10);
         if (value === '' || isNaN(numValue) || numValue <= 0) {
-            setTimeoutError('Timeout must be a positive number');
+            setTimeoutError(true);
 
             // Propagate 0 so backend validation will reject the save
             handleChange(id, 0);
             return;
         }
 
-        setTimeoutError('');
+        setTimeoutError(false);
         handleChange(id, numValue);
     }, [handleChange]);
 
@@ -186,8 +187,8 @@ export default function AutoTranslation(props: SystemConsoleCustomSettingsCompon
                                 <div className='auto-translation-provider-error-message'>
                                     <i className='icon icon-alert-outline'/>
                                     <FormattedMessage
-                                        id={agentsBridgeUnavailableReason || 'admin.site.localization.autoTranslationAgentsError'}
-                                        defaultMessage={agentsBridgeUnavailableReason ? 'Mattermost AI plugin is unavailable.' : 'Mattermost Agents plugin is either disabled or not configured properly.'}
+                                        id={agentsBridgeUnavailableReason || agentsBridgeMessages.agentsBridgeUnavailableDefault.id}
+                                        defaultMessage={agentsBridgeMessages.agentsBridgeUnavailableReason.defaultMessage}
                                     />
                                 </div>
                             )}
@@ -251,7 +252,13 @@ export default function AutoTranslation(props: SystemConsoleCustomSettingsCompon
                         defaultMessage: 'e.g.: 5000',
                     })}
                     helpText={timeoutError ? (
-                        <span className='autotranslation-error error-message'>{timeoutError}</span>
+                        <span className='autotranslation-error error-message'>
+                            <FormattedMessage
+                                id='admin.site.localization.autoTranslationTimeoutError'
+                                defaultMessage='Timeout must be a positive number'
+                                description='Validation error when the translation timeout is zero, negative or empty.'
+                            />
+                        </span>
                     ) : (
                         <FormattedMessage
                             id='admin.site.localization.autoTranslationTimeoutDescription'

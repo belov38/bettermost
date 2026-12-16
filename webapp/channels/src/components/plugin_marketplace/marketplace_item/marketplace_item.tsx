@@ -11,6 +11,8 @@ import ExternalLink from 'components/external_link';
 import PluginIcon from 'components/widgets/icons/plugin_icon';
 import Tag from 'components/widgets/tag/tag';
 
+import {getIntl} from 'utils/i18n';
+
 // Label renders a tag showing a name and a description in a tooltip.
 // If a URL is provided, clicking on the tag will open the URL in a new tab.
 export const Label = ({name, description, url}: MarketplaceLabel): JSX.Element => {
@@ -156,7 +158,11 @@ export default class MarketplaceItem extends React.PureComponent <MarketplaceIte
                     </ExternalLink>
                     {labelComponents}
                     <ExternalLink
-                        aria-label="Plugin's website"
+                        aria-label={getIntl().formatMessage({
+                            id: 'marketplace.plugin.website',
+                            defaultMessage: 'Website for {plugin}',
+                            description: 'Link to a plugin homepage in the marketplace.',
+                        }, {plugin: this.props.name})}
                         className='style--none more-modal__row--link'
                         href={this.props.homepageUrl}
                         location='marketplace_item'
@@ -175,10 +181,7 @@ export default class MarketplaceItem extends React.PureComponent <MarketplaceIte
                         {pluginDetailsInner}
                     </span>
                     {labelComponents}
-                    <span
-                        aria-label="Plugin\'s website"
-                        className='style--none'
-                    >
+                    <span className='style--none'>
                         {description}
                     </span>
                 </>

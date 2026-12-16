@@ -34,7 +34,7 @@ export function alertDownloadDocumentDisabled(intl: IntlShape) {
         }),
         intl.formatMessage({
             id: 'mobile.downloader.disabled_description',
-            defaultMessage: 'File downloads are disabled on this server. Please contact your System Admin for more details.\n',
+            defaultMessage: 'File downloads are disabled on this server. Please contact your System Admin for more details.',
         }),
         [{
             text: intl.formatMessage({
@@ -53,7 +53,7 @@ export function alertOnlyPDFSupported(intl: IntlShape) {
         }),
         intl.formatMessage({
             id: 'mobile.document_preview.only_pdf_description',
-            defaultMessage: 'Only PDF files can be previewed. Downloads are not allowed on this server.\n',
+            defaultMessage: 'Only PDF files can be previewed. Downloads are not allowed on this server.',
         }),
         [{
             text: intl.formatMessage({

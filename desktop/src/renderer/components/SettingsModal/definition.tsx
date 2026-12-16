@@ -20,10 +20,15 @@ import SessionAttributesSetting from './components/SessionAttributesSetting';
 import SpellCheckerSetting from './components/SpellCheckerSetting';
 import UpdatesSetting from './components/UpdatesSetting';
 
-const getLanguages = async (func: () => Promise<string[]>) => {
+const getLanguages = async (func: () => Promise<string[]>, locale: string) => {
+    const names = new Intl.DisplayNames([locale], {type: 'language', fallback: 'none'});
     return (await func()).filter((language) => localeTranslations[language]).
-        map((language) => ({label: localeTranslations[language], value: language})).
-        sort((a, b) => a.label.localeCompare(b.label));
+        map((language) => {
+            const name = names.of(language) ?? localeTranslations[language];
+            const label = name.charAt(0).toLocaleUpperCase(locale) + name.slice(1);
+            return {label, value: language};
+        }).
+        sort((a, b) => a.label.localeCompare(b.label, locale));
 };
 
 const definition: (intl: IntlShape) => Promise<SettingsDefinition> = async (intl: IntlShape) => {
@@ -343,7 +348,7 @@ const definition: (intl: IntlShape) => Promise<SettingsDefinition> = async (intl
                                 defaultMessage='Use system default'
                             />
                         ),
-                        options: await getLanguages(window.desktop.getAvailableLanguages),
+                        options: await getLanguages(window.desktop.getAvailableLanguages, intl.locale),
                     },
                 },
                 {
@@ -377,7 +382,7 @@ const definition: (intl: IntlShape) => Promise<SettingsDefinition> = async (intl
                                 />
                             </>
                         ),
-                        options: await getLanguages(window.desktop.getAvailableSpellCheckerLanguages),
+                        options: await getLanguages(window.desktop.getAvailableSpellCheckerLanguages, intl.locale),
                     },
                 },
             ],

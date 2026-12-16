@@ -433,6 +433,28 @@ describe('PerformanceReporter.sendReport content-type', () => {
     });
 });
 
+describe('PerformanceReporter LCP labels', () => {
+    test('handles System Console menu IDs containing slashes without evaluating them as selectors', () => {
+        const {reporter} = newTestReporter();
+        const internals = reporter as unknown as {
+            handleWebVital: (metric: unknown) => void;
+            histogramMeasures: Array<{labels?: Record<string, string>}>;
+        };
+        const sidebar = document.createElement('div');
+        sidebar.id = 'SidebarContainer';
+        const link = document.createElement('a');
+        link.id = 'user_management/system_roles';
+        sidebar.appendChild(link);
+
+        const target = `#${link.id}`;
+        internals.handleWebVital({name: 'LCP', value: 2100, attribution: {target, lcpEntry: {element: link}}});
+        internals.handleWebVital({name: 'LCP', value: 2100, attribution: {target, lcpEntry: {id: link.id}}});
+
+        expect(internals.histogramMeasures[0].labels).toEqual({region: 'channel_sidebar'});
+        expect(internals.histogramMeasures[1].labels).toBeUndefined();
+    });
+});
+
 describe('PerformanceReporter INP labels', () => {
     function reportINP(attribution?: {interactionType?: string}) {
         const {reporter} = newTestReporter();

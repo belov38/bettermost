@@ -98,7 +98,7 @@ function SavedMessages({appsEnabled, currentUser, customEmojiNames, database}: P
     const translateX = useSharedValue(isFocused ? 0 : translateSide);
 
     const title = intl.formatMessage({id: 'screen.saved_messages.title', defaultMessage: 'Saved Messages'});
-    const subtitle = intl.formatMessage({id: 'screen.saved_messages.subtitle', defaultMessage: 'All messages you\'ve saved for follow up'});
+    const subtitle = intl.formatMessage({id: 'screen.saved_messages.subtitle', defaultMessage: 'Messages saved for later'});
 
     const onSnap = (offset: number) => {
         scrollRef.current?.scrollToOffset({offset, animated: true});

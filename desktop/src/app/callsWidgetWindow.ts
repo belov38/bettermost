@@ -218,7 +218,7 @@ export class CallsWidgetWindow {
         this.win = new BrowserWindow({
             width: MINIMUM_CALLS_WIDGET_WIDTH,
             height: MINIMUM_CALLS_WIDGET_HEIGHT,
-            title: 'Calls Widget',
+            title: localizeMessage('callsWidgetWindow.title', 'Calls Widget'),
             fullscreen: false,
             resizable: false,
             frame: false,

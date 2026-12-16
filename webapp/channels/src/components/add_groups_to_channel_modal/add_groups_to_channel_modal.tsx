@@ -196,7 +196,7 @@ export class AddGroupsToChannelModal extends React.PureComponent<Props, State> {
                 <img
                     className='more-modal__image'
                     src={groupsAvatar}
-                    alt='group picture'
+                    alt=''
                     width='32'
                     height='32'
                 />

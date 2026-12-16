@@ -49,7 +49,8 @@ export const OnPremTrialSuccess = (modalProps: Props) => {
             <VerticalSpacer $size={8}/>
             <ModalBody css={'text-align: left'}>
                 <FormattedMessage
-                    defaultMessage={'Welcome to your Mattermost Enterprise trial! It expires on {trialExpirationDate}. ' +
+                    id='TyskrG'
+                    defaultMessage={'Welcome to your Bettermost Enterprise trial! It expires on {trialExpirationDate}. ' +
                         'You now have access to <recordingsDocsLink>Call recordings</recordingsDocsLink>,' +
                         '<rtcdDocsLink>RTCD services</rtcdDocsLink>, ' +
                         '<guestAccountsLink>guest accounts</guestAccountsLink>, ' +

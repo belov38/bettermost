@@ -112,7 +112,7 @@ const OptionBox = ({
                         size={24}
                     />
                     <Text
-                        numberOfLines={1}
+                        numberOfLines={2}
                         style={[styles.text, {color: destructColor || ((pressed || activated) ? theme.buttonBg : changeOpacity(theme.centerChannelColor, 0.56))}]}
                         testID={`${testID}.label`}
                     >

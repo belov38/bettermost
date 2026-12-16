@@ -59,7 +59,7 @@ const Participants = ({baseTextStyle, participantIds, users, location}: Props) =
     const showParticipantsList = usePreventDoubleTap(useCallback(() => {
         const bottomSheetTitle = intl.formatMessage({
             id: 'playbooks.playbook_run.participants_title',
-            defaultMessage: 'Run Participants',
+            defaultMessage: 'Participants',
         });
 
         const renderContent = () => (
