@@ -1886,7 +1886,7 @@
                     type: integer
                     format: int64
                   expires_in:
-                    description: The number of seconds until the code expires
+                    description: Code lifetime in seconds from issuance on the server. The client can stop displaying the code earlier, but should allow cancellation for the full lifetime from receipt unless the server confirms the code is inactive.
                     type: integer
                   code_id:
                     description: Public identifier for matching this code to a mobile_qr_login_redeemed event when both include it. An older node may omit it during a rolling upgrade or rollback. A session-only event identifies the signed-in device but cannot confirm use of this code. The identifier cannot be used to sign in.

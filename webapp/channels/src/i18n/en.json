@@ -27856,7 +27856,7 @@
     "description": "Removing a personal QR sign-in code on the server"
   },
   "mobile_qr_login_modal.countdown": {
-    "defaultMessage": "Expires in {time}",
+    "defaultMessage": "Scan within {time}",
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; countdown under the QR code, {time} is minutes:seconds remaining such as 1:05."
   },
   "mobile_qr_login_modal.device_signed_out": {
@@ -27883,8 +27883,16 @@
     "defaultMessage": "Generate new code",
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; button that creates a fresh QR code after the previous one expired."
   },
+  "mobile_qr_login_modal.hidden": {
+    "defaultMessage": "This code is hidden but may still work. You can cancel it now.",
+    "description": "Scanning ended before the latest possible server expiry"
+  },
+  "mobile_qr_login_modal.inactive": {
+    "defaultMessage": "This code no longer works. If someone else may have used it, check your active sessions.",
+    "description": "The code expired, was cancelled earlier, or has already signed in a phone"
+  },
   "mobile_qr_login_modal.instructions": {
-    "defaultMessage": "Scan with your own phone. This code works once and expires in {seconds, plural, one {# second} other {# seconds}}.",
+    "defaultMessage": "Scan with your own phone. This code works once and is valid for up to {seconds, plural, one {# second} other {# seconds}}.",
     "description": "How to use a personal, time-limited sign-in QR code"
   },
   "mobile_qr_login_modal.loading": {
