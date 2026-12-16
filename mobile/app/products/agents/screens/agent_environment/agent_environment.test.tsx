@@ -3,29 +3,29 @@
 
 import {act, waitFor} from '@testing-library/react-native';
 import React from 'react';
+import {Alert} from 'react-native';
 
 import {
-    archiveHarnessThread,
-    createHarnessThread,
     deleteHarnessEnvironment,
     fetchHarnessEnvironment,
     fetchHarnessProviders,
     fetchHarnessSecretKeys,
-    fetchHarnessThreads,
+    isSecureSecretTransport,
     probeHarnessProviders,
     recreateHarnessEnvironment,
     suspendHarnessEnvironment,
     syncHarnessSecrets,
-    unarchiveHarnessThread,
     wakeHarnessEnvironment,
 } from '@agents/actions/remote/harness';
+import AgentScreens from '@agents/constants/screens';
 import {goToAgentEnvironment} from '@agents/screens/navigation';
 import harnessStore from '@agents/store/harness_store';
+import {navigateToScreen} from '@screens/navigation';
 import {fireEvent, renderWithIntlAndTheme} from '@test/intl-test-helper';
 
 import AgentEnvironmentScreen from './agent_environment';
 
-import type {AgentEnvironment, AgentProviderInstance, AgentThread} from '@agents/types';
+import type {AgentEnvironment, AgentProviderInstance} from '@agents/types';
 
 const SERVER_URL = 'https://test.mattermost.com';
 
@@ -40,24 +40,17 @@ jest.mock('@screens/navigation', () => ({
     navigateToScreen: jest.fn(),
 }));
 
-jest.mock('@actions/remote/thread', () => ({
-    fetchAndSwitchToThread: jest.fn(),
-}));
-
 jest.mock('@agents/actions/remote/harness', () => ({
     fetchHarnessEnvironment: jest.fn(),
     fetchHarnessProviders: jest.fn(),
     fetchHarnessSecretKeys: jest.fn(),
-    fetchHarnessThreads: jest.fn(),
     wakeHarnessEnvironment: jest.fn(),
     suspendHarnessEnvironment: jest.fn(),
     recreateHarnessEnvironment: jest.fn(),
     deleteHarnessEnvironment: jest.fn(),
     syncHarnessSecrets: jest.fn(),
     probeHarnessProviders: jest.fn(),
-    createHarnessThread: jest.fn(),
-    archiveHarnessThread: jest.fn(),
-    unarchiveHarnessThread: jest.fn(),
+    isSecureSecretTransport: jest.fn(() => true),
 }));
 
 const sampleEnv: AgentEnvironment = {
@@ -101,31 +94,6 @@ const sampleProvider: AgentProviderInstance = {
     update_at: 1700000000000,
 };
 
-const activeThread: AgentThread = {
-    id: 'th-active',
-    owner_user_id: 'user1',
-    environment_id: 'env1',
-    channel_id: 'dm1',
-    root_post_id: 'post-active',
-    bot_user_id: 'bot1',
-    title: 'Active Harness Thread',
-    title_source: 'user',
-    driver_kind: 'codex',
-    model: 'gpt-5-codex',
-    archived_at: 0,
-    create_at: 1000,
-    update_at: 2000,
-    delete_at: 0,
-};
-
-const archivedThread: AgentThread = {
-    ...activeThread,
-    id: 'th-archived',
-    root_post_id: 'post-archived',
-    title: 'Archived Harness Thread',
-    archived_at: 3000,
-};
-
 describe('AgentEnvironmentScreen', () => {
     beforeEach(() => {
         jest.clearAllMocks();
@@ -150,20 +118,12 @@ describe('AgentEnvironmentScreen', () => {
             harnessStore.setSecretKeys(SERVER_URL, ['OPENAI_API_KEY']);
             return {data: ['OPENAI_API_KEY']};
         });
-        jest.mocked(fetchHarnessThreads).mockImplementation(async (_url, archived) => {
-            const list = archived ? [archivedThread] : [activeThread];
-            harnessStore.setThreads(SERVER_URL, list);
-            return {data: list};
-        });
         jest.mocked(wakeHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'ready'}});
         jest.mocked(suspendHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'suspended'}});
         jest.mocked(recreateHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'provisioning'}});
         jest.mocked(deleteHarnessEnvironment).mockResolvedValue({data: true});
         jest.mocked(syncHarnessSecrets).mockResolvedValue({data: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY']});
         jest.mocked(probeHarnessProviders).mockResolvedValue({data: true});
-        jest.mocked(createHarnessThread).mockResolvedValue({data: {...activeThread, id: 'th-new', title: 'New Task'}});
-        jest.mocked(archiveHarnessThread).mockResolvedValue({data: {...activeThread, archived_at: 9999}});
-        jest.mocked(unarchiveHarnessThread).mockResolvedValue({data: {...archivedThread, archived_at: 0}});
     });
 
     it('renders disabled message and skips fetching when EnableAgentHarness is false', () => {
@@ -181,9 +141,13 @@ describe('AgentEnvironmentScreen', () => {
         );
 
         await waitFor(() => {
+            expect(getByTestId('agent_environment.tab.environment')).toBeTruthy();
+        });
+        fireEvent.press(getByTestId('agent_environment.tab.environment'));
+        await waitFor(() => {
             expect(getByTestId('agent_environment.status_badge')).toBeTruthy();
         });
-        expect(getByText('suspended')).toBeTruthy();
+        expect(getByText('Paused')).toBeTruthy();
 
         await act(async () => {
             fireEvent.press(getByTestId('agent_environment.wake_button'));
@@ -216,7 +180,7 @@ describe('AgentEnvironmentScreen', () => {
         });
 
         fireEvent.press(getByTestId('agent_environment.tab.secrets'));
-        expect(getByText('OPENAI_API_KEY')).toBeTruthy();
+        await waitFor(() => expect(getByText('OPENAI_API_KEY')).toBeTruthy());
 
         fireEvent.changeText(getByTestId('agent_environment.secrets.key_input'), 'ANTHROPIC_API_KEY');
         fireEvent.changeText(getByTestId('agent_environment.secrets.value_input'), 'sk-ant-123');
@@ -225,10 +189,13 @@ describe('AgentEnvironmentScreen', () => {
         });
         expect(syncHarnessSecrets).toHaveBeenCalledWith(SERVER_URL, {ANTHROPIC_API_KEY: 'sk-ant-123'}, []);
 
-        // Remove key
+        const confirm = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        fireEvent.press(getByTestId('agent_environment.secrets.delete.OPENAI_API_KEY'));
+        expect(syncHarnessSecrets).toHaveBeenCalledTimes(1);
         await act(async () => {
-            fireEvent.press(getByTestId('agent_environment.secrets.delete.OPENAI_API_KEY'));
+            confirm.mock.calls[0][2]?.[1]?.onPress?.();
         });
+        confirm.mockRestore();
         expect(syncHarnessSecrets).toHaveBeenCalledWith(SERVER_URL, {}, ['OPENAI_API_KEY']);
 
         // Simulate 501 external runner
@@ -237,6 +204,18 @@ describe('AgentEnvironmentScreen', () => {
         });
         expect(getByTestId('agent_environment.secrets.unsupported')).toBeTruthy();
         expect(queryByTestId('agent_environment.secrets.key_input')).toBeNull();
+    });
+
+    it('hides access key inputs on servers that cannot receive secrets securely', async () => {
+        jest.mocked(isSecureSecretTransport).mockReturnValue(false);
+        const {findByTestId, queryByTestId} = renderWithIntlAndTheme(
+            <AgentEnvironmentScreen isHarnessEnabled={true}/>,
+        );
+        fireEvent.press(await findByTestId('agent_environment.tab.secrets'));
+        expect(await findByTestId('agent_environment.secrets.insecure')).toBeVisible();
+        expect(queryByTestId('agent_environment.secrets.value_input')).toBeNull();
+        expect(fetchHarnessSecretKeys).not.toHaveBeenCalled();
+        jest.mocked(isSecureSecretTransport).mockReturnValue(true);
     });
 
     it('lists providers/models and triggers Re-probe', async () => {
@@ -248,8 +227,8 @@ describe('AgentEnvironmentScreen', () => {
             expect(getByTestId('agent_environment.tab.providers')).toBeTruthy();
         });
 
-        fireEvent.press(getByTestId('agent_environment.tab.providers'));
         expect(getByText('Codex CLI')).toBeTruthy();
+        fireEvent.press(getByTestId('agent_environment.account.prov1'));
         expect(getByText('GPT-5 Codex')).toBeTruthy();
 
         await act(async () => {
@@ -281,7 +260,6 @@ describe('AgentEnvironmentScreen', () => {
             expect(getByTestId('agent_environment.tab.providers')).toBeTruthy();
         });
 
-        fireEvent.press(getByTestId('agent_environment.tab.providers'));
         expect(getByTestId('agent_environment.provider.antigravity')).toBeTruthy();
         expect(getByText('Antigravity')).toBeTruthy();
         expect(getByText('Installing…')).toBeTruthy();
@@ -344,7 +322,8 @@ describe('AgentEnvironmentScreen', () => {
             expect(getByTestId('agent_environment.tab.providers')).toBeTruthy();
         });
 
-        fireEvent.press(getByTestId('agent_environment.tab.providers'));
+        fireEvent.press(getByTestId('agent_environment.account.prov-agy'));
+        fireEvent.press(getByTestId('agent_environment.account.prov-oc'));
         expect(getByTestId('agent_environment.provider.antigravity.usage_limits')).toBeTruthy();
         expect(getByText('Gemini')).toBeTruthy();
         expect(getByText('Claude and GPT')).toBeTruthy();
@@ -354,45 +333,20 @@ describe('AgentEnvironmentScreen', () => {
         expect(getByText('OpenCode does not report usage limits for this connection.')).toBeTruthy();
     });
 
-    it('lists active/archived threads, creates a new thread, and archives/restores', async () => {
-        const {getByTestId, getByText, queryByText} = renderWithIntlAndTheme(
+    it('opens accounts first and links to the shared inbox and schedules without provisioning or reading keys', async () => {
+        const {findByTestId, getByTestId, queryByTestId, getByText} = renderWithIntlAndTheme(
             <AgentEnvironmentScreen isHarnessEnabled={true}/>,
         );
-
-        await waitFor(() => {
-            expect(getByTestId('agent_environment.tab.threads')).toBeTruthy();
-        });
-
+        await findByTestId('agent_environment.tab.providers');
+        expect(fetchHarnessEnvironment).not.toHaveBeenCalled();
+        expect(fetchHarnessSecretKeys).not.toHaveBeenCalled();
+        expect(getByText('AI accounts')).toBeOnTheScreen();
+        expect(getByText('Work apps')).toBeOnTheScreen();
+        expect(queryByTestId('agent_environment.threads.prompt_input')).toBeNull();
         fireEvent.press(getByTestId('agent_environment.tab.threads'));
-        expect(getByText('Active Harness Thread')).toBeTruthy();
-        expect(queryByText('Archived Harness Thread')).toBeNull();
-
-        // Create new thread
-        fireEvent.press(getByTestId('agent_environment.threads.driver.claude'));
-        fireEvent.changeText(getByTestId('agent_environment.threads.title_input'), 'Ship Stage 3');
-        fireEvent.changeText(getByTestId('agent_environment.threads.prompt_input'), 'Verify mobile tests');
-        await act(async () => {
-            fireEvent.press(getByTestId('agent_environment.threads.create_button'));
-        });
-        expect(createHarnessThread).toHaveBeenCalledWith(SERVER_URL, {
-            title: 'Ship Stage 3',
-            driver_kind: 'claude',
-            initial_prompt: 'Verify mobile tests',
-        });
-
-        // Archive active thread
-        await act(async () => {
-            fireEvent.press(getByTestId('agent_environment.thread.th-active.archive_toggle'));
-        });
-        expect(archiveHarnessThread).toHaveBeenCalledWith(SERVER_URL, 'th-active');
-
-        // Switch to archived filter & restore
-        fireEvent.press(getByTestId('agent_environment.threads.filter.archived'));
-        expect(getByText('Archived Harness Thread')).toBeTruthy();
-        await act(async () => {
-            fireEvent.press(getByTestId('agent_environment.thread.th-archived.archive_toggle'));
-        });
-        expect(unarchiveHarnessThread).toHaveBeenCalledWith(SERVER_URL, 'th-archived');
+        expect(navigateToScreen).toHaveBeenCalledWith(AgentScreens.AGENT_THREADS_LIST, undefined);
+        fireEvent.press(getByTestId('agent_environment.tab.schedules'));
+        expect(navigateToScreen).toHaveBeenCalledWith(AgentScreens.AGENT_SCHEDULES);
     });
 
     it('opens directly on the Providers tab when navigated with tab=providers', async () => {
@@ -407,7 +361,7 @@ describe('AgentEnvironmentScreen', () => {
         });
     });
 
-    it('shows Connect a provider CTA on Threads tab when no providers are eligible', async () => {
+    it('explains where to sign in without suggesting the app has connected any work tools', async () => {
         const unauthProvider: AgentProviderInstance = {
             ...sampleProvider,
             id: 'prov-unauth',
@@ -418,19 +372,11 @@ describe('AgentEnvironmentScreen', () => {
             return {data: [unauthProvider]};
         });
 
-        const {getByTestId, queryByTestId, getByText} = renderWithIntlAndTheme(
+        const {findByText, getByText, queryByText} = renderWithIntlAndTheme(
             <AgentEnvironmentScreen isHarnessEnabled={true}/>,
         );
-
-        await waitFor(() => {
-            expect(getByTestId('agent_environment.tab.threads')).toBeTruthy();
-        });
-
-        fireEvent.press(getByTestId('agent_environment.tab.threads'));
-        expect(getByTestId('agent_environment.threads.connect_provider_cta')).toBeTruthy();
-        expect(queryByTestId('agent_environment.threads.driver.codex')).toBeNull();
-
-        fireEvent.press(getByTestId('agent_environment.threads.connect_provider_button'));
-        expect(getByText('Codex CLI')).toBeTruthy();
+        expect(await findByText('Sign in required')).toBeOnTheScreen();
+        expect(getByText(/on the web or desktop/)).toBeOnTheScreen();
+        expect(queryByText('unauthenticated')).toBeNull();
     });
 });

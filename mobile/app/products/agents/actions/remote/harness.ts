@@ -26,7 +26,15 @@ import type {
 } from '@agents/types';
 
 let schedulesFetchSeqCounter = 0;
-const inFlightSchedulesByServer = new Map<string, {fetchSeq: number; promise: Promise<{data?: AgentSchedule[]; error?: string}>}>();
+
+// A server URL can be reused by a different account immediately after logout.
+// Neither a previous response nor its in-flight promise belongs to that account.
+type SchedulesRequest = {
+    fetchSeq: number;
+    isCurrent: () => boolean;
+    promise: Promise<{data?: AgentSchedule[]; error?: string}>;
+};
+const inFlightSchedulesByServer = new Map<string, SchedulesRequest>();
 
 function isSecretsUnsupportedError(error: unknown): boolean {
     if (!error || typeof error !== 'object') {
@@ -42,13 +50,17 @@ function isSecretsUnsupportedError(error: unknown): boolean {
 export async function fetchHarnessEnvironment(
     serverUrl: string,
 ): Promise<{data?: AgentEnvironment; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const env = await client.getHarnessEnvironment();
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.setEnvironment(serverUrl, env);
         return {data: env};
     } catch (error) {
-        logError('[fetchHarnessEnvironment]', error);
+        logError('[fetchHarnessEnvironment]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -57,13 +69,17 @@ export async function updateHarnessEnvironment(
     serverUrl: string,
     patch: AgentEnvironmentPatch,
 ): Promise<{data?: AgentEnvironment; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const env = await client.updateHarnessEnvironment(patch);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.setEnvironment(serverUrl, env);
         return {data: env};
     } catch (error) {
-        logError('[updateHarnessEnvironment]', error);
+        logError('[updateHarnessEnvironment]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -71,13 +87,17 @@ export async function updateHarnessEnvironment(
 export async function wakeHarnessEnvironment(
     serverUrl: string,
 ): Promise<{data?: AgentEnvironment; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const env = await client.wakeHarnessEnvironment();
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.setEnvironment(serverUrl, env);
         return {data: env};
     } catch (error) {
-        logError('[wakeHarnessEnvironment]', error);
+        logError('[wakeHarnessEnvironment]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -86,13 +106,17 @@ export async function suspendHarnessEnvironment(
     serverUrl: string,
     force = false,
 ): Promise<{data?: AgentEnvironment; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const env = await client.suspendHarnessEnvironment(force);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.setEnvironment(serverUrl, env);
         return {data: env};
     } catch (error) {
-        logError('[suspendHarnessEnvironment]', error);
+        logError('[suspendHarnessEnvironment]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -100,13 +124,17 @@ export async function suspendHarnessEnvironment(
 export async function deleteHarnessEnvironment(
     serverUrl: string,
 ): Promise<{data?: boolean; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         await client.deleteHarnessEnvironment();
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.clearEnvironment(serverUrl);
         return {data: true};
     } catch (error) {
-        logError('[deleteHarnessEnvironment]', error);
+        logError('[deleteHarnessEnvironment]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -114,15 +142,22 @@ export async function deleteHarnessEnvironment(
 export async function recreateHarnessEnvironment(
     serverUrl: string,
 ): Promise<{data?: AgentEnvironment; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         await client.deleteHarnessEnvironment();
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.clearEnvironment(serverUrl);
         const freshEnv = await client.getHarnessEnvironment();
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.setEnvironment(serverUrl, freshEnv);
         return {data: freshEnv};
     } catch (error) {
-        logError('[recreateHarnessEnvironment]', error);
+        logError('[recreateHarnessEnvironment]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -130,18 +165,25 @@ export async function recreateHarnessEnvironment(
 export async function fetchHarnessSecretKeys(
     serverUrl: string,
 ): Promise<{data?: string[]; unsupported?: boolean; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const res = await client.syncHarnessEnvironmentSecrets({}, []);
+        if (!isCurrent()) {
+            return {};
+        }
         const keys = res?.keys ?? [];
         harnessStore.setSecretKeys(serverUrl, keys);
         return {data: keys};
     } catch (error) {
+        if (!isCurrent()) {
+            return {};
+        }
         if (isSecretsUnsupportedError(error)) {
             harnessStore.setSecretsUnsupported(serverUrl);
             return {data: [], unsupported: true};
         }
-        logError('[fetchHarnessSecretKeys]', error);
+        logError('[fetchHarnessSecretKeys]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -151,18 +193,25 @@ export async function syncHarnessSecrets(
     set: Record<string, string> = {},
     del: string[] = [],
 ): Promise<{data?: string[]; unsupported?: boolean; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const res = await client.syncHarnessEnvironmentSecrets(set, del);
+        if (!isCurrent()) {
+            return {};
+        }
         const keys = res?.keys ?? [];
         harnessStore.setSecretKeys(serverUrl, keys);
         return {data: keys};
     } catch (error) {
+        if (!isCurrent()) {
+            return {};
+        }
         if (isSecretsUnsupportedError(error)) {
             harnessStore.setSecretsUnsupported(serverUrl);
             return {unsupported: true, error: getFullErrorMessage(error)};
         }
-        logError('[syncHarnessSecrets]', error);
+        logError('[syncHarnessSecrets]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -170,14 +219,18 @@ export async function syncHarnessSecrets(
 export async function fetchHarnessProviders(
     serverUrl: string,
 ): Promise<{data?: AgentProviderInstance[]; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const providers = await client.listHarnessProviders();
+        if (!isCurrent()) {
+            return {};
+        }
         const list = providers ?? [];
         harnessStore.setProviders(serverUrl, list);
         return {data: list};
     } catch (error) {
-        logError('[fetchHarnessProviders]', error);
+        logError('[fetchHarnessProviders]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -191,7 +244,7 @@ export async function probeHarnessProviders(
         await client.probeHarnessProviders(drivers);
         return {data: true};
     } catch (error) {
-        logError('[probeHarnessProviders]', error);
+        logError('[probeHarnessProviders]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -202,15 +255,19 @@ export async function fetchHarnessThreads(
     page = 0,
     perPage = 60,
 ): Promise<{data?: AgentThread[]; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const beforeRefresh = harnessStore.getState(serverUrl).threadsById;
         const threads = await client.listHarnessThreads(archived, page, perPage);
+        if (!isCurrent()) {
+            return {};
+        }
         const list = threads ?? [];
         harnessStore.setThreads(serverUrl, list, beforeRefresh);
         return {data: list};
     } catch (error) {
-        logError('[fetchHarnessThreads]', error);
+        logError('[fetchHarnessThreads]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -219,13 +276,17 @@ export async function createHarnessThread(
     serverUrl: string,
     request: AgentCreateThreadRequest = {},
 ): Promise<{data?: AgentThread; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const thread = await client.createHarnessThread(request);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.upsertThread(serverUrl, thread);
         return {data: thread};
     } catch (error) {
-        logError('[createHarnessThread]', error);
+        logError('[createHarnessThread]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -233,7 +294,9 @@ export async function createHarnessThread(
 // The routing observer verifies ownership before using a notification lookup.
 export async function lookupHarnessThread(serverUrl: string, threadId: string): Promise<AgentThreadDetail | undefined> {
     try {
-        return await NetworkManager.getClient(serverUrl).getHarnessThread(threadId);
+        const isCurrent = harnessStore.captureSession(serverUrl);
+        const detail = await NetworkManager.getClient(serverUrl).getHarnessThread(threadId);
+        return isCurrent() ? detail : undefined;
     } catch (error) {
         logError('[lookupHarnessThread]', getFullErrorMessage(error));
         return undefined;
@@ -244,10 +307,14 @@ export async function fetchHarnessThread(
     serverUrl: string,
     threadId: string,
 ): Promise<{data?: AgentThreadDetail; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const beforeRefresh = harnessStore.getState(serverUrl).threadsById;
         const detail = await client.getHarnessThread(threadId);
+        if (!isCurrent()) {
+            return {};
+        }
         if (detail?.thread) {
             harnessStore.setThreads(serverUrl, [detail.thread], beforeRefresh);
         }
@@ -256,7 +323,7 @@ export async function fetchHarnessThread(
         }
         return {data: detail};
     } catch (error) {
-        logError('[fetchHarnessThread]', error);
+        logError('[fetchHarnessThread]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -266,13 +333,17 @@ export async function updateHarnessThread(
     threadId: string,
     patch: AgentThreadPatch,
 ): Promise<{data?: AgentThread; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const updated = await client.updateHarnessThread(threadId, patch);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.upsertThread(serverUrl, updated);
         return {data: updated};
     } catch (error) {
-        logError('[updateHarnessThread]', error);
+        logError('[updateHarnessThread]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -280,8 +351,9 @@ export async function updateHarnessThread(
 // The archive flag can commit before run cleanup fails, with no thread event.
 // Read back the state without replaying the mutation or hiding the original error.
 async function reconcileThreadArchive(serverUrl: string, threadId: string, archived: boolean) {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     const {data} = await fetchHarnessThread(serverUrl, threadId);
-    if (!data?.thread) {
+    if (isCurrent() && !data?.thread) {
         // Unlike thread detail, the destination list does not require loading runs.
         await fetchHarnessThreads(serverUrl, archived);
     }
@@ -291,13 +363,20 @@ export async function archiveHarnessThread(
     serverUrl: string,
     threadId: string,
 ): Promise<{data?: AgentThread; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const updated = await client.archiveHarnessThread(threadId);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.upsertThread(serverUrl, updated);
         return {data: updated};
     } catch (error) {
-        logError('[archiveHarnessThread]', error);
+        if (!isCurrent()) {
+            return {};
+        }
+        logError('[archiveHarnessThread]', getFullErrorMessage(error));
         await reconcileThreadArchive(serverUrl, threadId, true);
         return {error: getFullErrorMessage(error)};
     }
@@ -307,13 +386,20 @@ export async function unarchiveHarnessThread(
     serverUrl: string,
     threadId: string,
 ): Promise<{data?: AgentThread; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const updated = await client.unarchiveHarnessThread(threadId);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.upsertThread(serverUrl, updated);
         return {data: updated};
     } catch (error) {
-        logError('[unarchiveHarnessThread]', error);
+        if (!isCurrent()) {
+            return {};
+        }
+        logError('[unarchiveHarnessThread]', getFullErrorMessage(error));
         await reconcileThreadArchive(serverUrl, threadId, false);
         return {error: getFullErrorMessage(error)};
     }
@@ -323,13 +409,17 @@ export async function deleteHarnessThread(
     serverUrl: string,
     threadId: string,
 ): Promise<{data?: boolean; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         await client.deleteHarnessThread(threadId);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.removeThread(serverUrl, threadId);
         return {data: true};
     } catch (error) {
-        logError('[deleteHarnessThread]', error);
+        logError('[deleteHarnessThread]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -344,7 +434,7 @@ export async function startHarnessTurn(
         const run = await client.startHarnessTurn(threadId, request);
         return {data: run};
     } catch (error) {
-        logError('[startHarnessTurn]', error);
+        logError('[startHarnessTurn]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -358,7 +448,7 @@ export async function interruptHarnessThread(
         await client.interruptHarnessThread(threadId);
         return {data: true};
     } catch (error) {
-        logError('[interruptHarnessThread]', error);
+        logError('[interruptHarnessThread]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -373,7 +463,7 @@ export async function steerHarnessThread(
         await client.steerHarnessThread(threadId, message);
         return {data: true};
     } catch (error) {
-        logError('[steerHarnessThread]', error);
+        logError('[steerHarnessThread]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -392,7 +482,7 @@ export async function fetchHarnessRunDetail(
         harnessStore.setRunDetail(serverUrl, detail);
         return {data: detail};
     } catch (error) {
-        logError('[fetchHarnessRunDetail]', error);
+        logError('[fetchHarnessRunDetail]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -403,13 +493,17 @@ export async function respondHarnessRuntimeRequest(
     status: AgentRuntimeRequestDecisionStatus,
     response?: Record<string, unknown>,
 ): Promise<{data?: AgentRuntimeRequest; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const resolved = await client.respondHarnessRuntimeRequest(requestId, status, response);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.upsertRuntimeRequest(serverUrl, resolved);
         return {data: resolved};
     } catch (error) {
-        logError('[respondHarnessRuntimeRequest]', error);
+        logError('[respondHarnessRuntimeRequest]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -419,6 +513,7 @@ export async function cancelHarnessTurn(
     postId: string,
     threadId?: string,
 ): Promise<{data?: boolean; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         if (threadId) {
@@ -428,17 +523,20 @@ export async function cancelHarnessTurn(
         }
         return {data: true};
     } catch (error) {
+        if (!isCurrent()) {
+            return {};
+        }
         if (threadId) {
             try {
                 const client = NetworkManager.getClient(serverUrl);
                 await client.stopGeneration(postId);
                 return {data: true};
             } catch (fallbackErr) {
-                logError('[cancelHarnessTurn.fallback]', fallbackErr);
+                logError('[cancelHarnessTurn.fallback]', getFullErrorMessage(fallbackErr));
                 return {error: getFullErrorMessage(fallbackErr)};
             }
         }
-        logError('[cancelHarnessTurn]', error);
+        logError('[cancelHarnessTurn]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -451,10 +549,11 @@ export async function fetchHarnessSchedules(
         return {data: []};
     }
     const existing = inFlightSchedulesByServer.get(serverUrl);
-    if (!options.force && existing) {
+    if (!options.force && existing?.isCurrent()) {
         return existing.promise;
     }
 
+    const isCurrent = harnessStore.captureSession(serverUrl);
     const fetchSeq = ++schedulesFetchSeqCounter;
     const mutationGenAtStart = harnessStore.getState(serverUrl).schedulesMutationGen;
     harnessStore.setSchedulesLoading(serverUrl, fetchSeq);
@@ -463,6 +562,9 @@ export async function fetchHarnessSchedules(
         try {
             const client = NetworkManager.getClient(serverUrl);
             const schedules = await client.listHarnessSchedules();
+            if (!isCurrent()) {
+                return {};
+            }
             const latestState = harnessStore.getState(serverUrl);
             if (fetchSeq < latestState.schedulesFetchSeq) {
                 return {data: []};
@@ -482,9 +584,12 @@ export async function fetchHarnessSchedules(
             harnessStore.setSchedules(serverUrl, schedules, fetchSeq, mutationGenAtStart);
             return {data: schedules};
         } catch (error) {
+            if (!isCurrent()) {
+                return {};
+            }
             const message = getFullErrorMessage(error);
             harnessStore.setSchedulesError(serverUrl, message, fetchSeq);
-            logError('[fetchHarnessSchedules]', error);
+            logError('[fetchHarnessSchedules]', getFullErrorMessage(error));
             return {error: message};
         } finally {
             if (inFlightSchedulesByServer.get(serverUrl)?.fetchSeq === fetchSeq) {
@@ -493,7 +598,7 @@ export async function fetchHarnessSchedules(
         }
     })();
 
-    inFlightSchedulesByServer.set(serverUrl, {fetchSeq, promise});
+    inFlightSchedulesByServer.set(serverUrl, {fetchSeq, isCurrent, promise});
     return promise;
 }
 
@@ -501,13 +606,17 @@ export async function createHarnessSchedule(
     serverUrl: string,
     input: CreateAgentScheduleInput,
 ): Promise<{data?: AgentSchedule; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const created = await client.createHarnessSchedule(input);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.upsertSchedule(serverUrl, created);
         return {data: created};
     } catch (error) {
-        logError('[createHarnessSchedule]', error);
+        logError('[createHarnessSchedule]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -517,13 +626,17 @@ export async function updateHarnessSchedule(
     scheduleId: string,
     patch: UpdateAgentScheduleInput,
 ): Promise<{data?: AgentSchedule; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const updated = await client.updateHarnessSchedule(scheduleId, patch);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.upsertSchedule(serverUrl, updated);
         return {data: updated};
     } catch (error) {
-        logError('[updateHarnessSchedule]', error);
+        logError('[updateHarnessSchedule]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -532,13 +645,17 @@ export async function deleteHarnessSchedule(
     serverUrl: string,
     scheduleId: string,
 ): Promise<{data?: boolean; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         await client.deleteHarnessSchedule(scheduleId);
+        if (!isCurrent()) {
+            return {};
+        }
         harnessStore.removeSchedule(serverUrl, scheduleId);
         return {data: true};
     } catch (error) {
-        logError('[deleteHarnessSchedule]', error);
+        logError('[deleteHarnessSchedule]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -547,13 +664,17 @@ export async function runHarnessScheduleNow(
     serverUrl: string,
     scheduleId: string,
 ): Promise<{data?: AgentRun; error?: string}> {
+    const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
         const run = await client.runHarnessScheduleNow(scheduleId);
+        if (!isCurrent()) {
+            return {};
+        }
         await fetchHarnessSchedules(serverUrl, {force: true});
         return {data: run};
     } catch (error) {
-        logError('[runHarnessScheduleNow]', error);
+        logError('[runHarnessScheduleNow]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -568,7 +689,7 @@ export async function fetchHarnessArtifactHtml(
         const html = await client.getHarnessArtifactHtml(artifactId, theme);
         return {data: html};
     } catch (error) {
-        logError('[fetchHarnessArtifactHtml]', error);
+        logError('[fetchHarnessArtifactHtml]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -596,7 +717,7 @@ export async function fetchHarnessSecretRequests(
         const list = await client.listHarnessSecretRequests(threadId);
         return {data: list};
     } catch (error) {
-        logError('[fetchHarnessSecretRequests]', error);
+        logError('[fetchHarnessSecretRequests]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -614,7 +735,7 @@ export async function submitHarnessSecretRequest(
         const res = await client.submitHarnessSecretRequest(requestId, value);
         return {data: res};
     } catch (error) {
-        logError('[submitHarnessSecretRequest]', error);
+        logError('[submitHarnessSecretRequest]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }
@@ -631,7 +752,7 @@ export async function declineHarnessSecretRequest(
         const res = await client.declineHarnessSecretRequest(requestId);
         return {data: res};
     } catch (error) {
-        logError('[declineHarnessSecretRequest]', error);
+        logError('[declineHarnessSecretRequest]', getFullErrorMessage(error));
         return {error: getFullErrorMessage(error)};
     }
 }

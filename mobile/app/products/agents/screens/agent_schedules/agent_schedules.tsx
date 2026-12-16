@@ -2,8 +2,9 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {useIntl} from 'react-intl';
+import {useIntl, type IntlShape} from 'react-intl';
 import {
+    Alert,
     Platform,
     Pressable,
     RefreshControl,
@@ -17,6 +18,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {switchToThread} from '@actions/local/thread';
 import {fetchMyChannel} from '@actions/remote/channel';
 import {fetchPostThread} from '@actions/remote/post';
+import {getAgentAccess, modeDescriptions, modeLabels} from '@agents/access_mode';
 import {
     createHarnessSchedule,
     deleteHarnessSchedule,
@@ -26,8 +28,10 @@ import {
     runHarnessScheduleNow,
     updateHarnessSchedule,
 } from '@agents/actions/remote/harness';
+import {formatDriverLabel} from '@agents/components/agent_provider_icon';
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
-import {isProviderEligible} from '@agents/provider_eligibility';
+import useAgentStatusBar from '@agents/hooks/use_agent_status_bar';
+import {filterEligibleProviders} from '@agents/provider_eligibility';
 import {
     useHarnessSchedules,
     useHarnessSchedulesSummary,
@@ -40,21 +44,26 @@ import {Screens} from '@constants';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
+import {queryChannelsById} from '@queries/servers/channel';
 import {navigateBack} from '@screens/navigation';
+import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
+import {getSupportedDeviceTimezone} from '@utils/timezone';
 
+import {messages} from './messages';
 import {
     createDefaultPreset,
+    formatIntervalHuman,
     formatScheduleHuman,
     formatScheduleTimestamp,
     formatTimeHHMM,
     INTERVAL_PRESET_OPTIONS,
+    nextPresetTime,
     parseTimeHHMM,
     presetToScheduleTiming,
     scheduleTimingToPreset,
     validateCronExpression,
-    WEEKDAY_NAMES,
+    weekdayName,
     type SchedulePresetKind,
     type SchedulePresetValue,
     type ScheduleWeekday,
@@ -67,12 +76,13 @@ import type {
     AgentSchedule,
     UpdateAgentScheduleInput,
 } from '@agents/types';
+import type {Database} from '@nozbe/watermelondb';
 
 type Props = {
     isHarnessEnabled: boolean;
+    defaultRuntimeMode?: string;
+    database?: Database;
 };
-
-type FriendlyMode = 'approval-required' | 'full-access';
 
 type FormState = {
     editingId: string | null;
@@ -84,7 +94,7 @@ type FormState = {
     driver: AgentDriverKind | '';
     providerInstanceId: string;
     model: string;
-    runtimeMode: FriendlyMode | null;
+    runtimeMode: AgentRuntimeMode | null;
     runtimeModeModified: boolean;
     timingModified: boolean;
     enabled: boolean;
@@ -96,75 +106,35 @@ type StarterTemplate = {
     subtitle: string;
     prompt: string;
     preset: SchedulePresetValue;
-    runtimeMode: FriendlyMode;
 };
 
-const STARTER_TEMPLATES: StarterTemplate[] = [
-    {
-        id: 'morning-digest',
-        title: 'Morning team digest',
-        subtitle: 'Weekdays at 09:00 UTC · Summarize updates & blockers',
-        prompt: 'Review recent updates and blockers, then post a concise morning digest with key action items.',
-        preset: {...createDefaultPreset(), kind: 'weekdays', hour: 9, minute: 0},
-        runtimeMode: 'full-access',
-    },
-    {
-        id: 'friday-wrapup',
-        title: 'Weekly Friday wrap-up',
-        subtitle: 'Every Friday at 16:00 UTC · Highlights & next week priorities',
-        prompt: 'Write a crisp weekly wrap-up highlighting wins, open questions, and top priorities for next week.',
-        preset: {...createDefaultPreset(), kind: 'weekly', weekday: 5, hour: 16, minute: 0},
-        runtimeMode: 'full-access',
-    },
-    {
-        id: 'daily-inbox-check',
-        title: 'Daily inbox check',
-        subtitle: 'Every day at 08:30 UTC · Catch unanswered items early',
-        prompt: 'Check for unanswered questions or urgent threads from the last 24 hours and list what needs attention.',
-        preset: {...createDefaultPreset(), kind: 'daily', hour: 8, minute: 30},
-        runtimeMode: 'full-access',
-    },
-];
-
-function getFriendlyModeLabel(mode?: AgentRuntimeMode): string {
-    if (!mode) {
-        return 'Workspace default';
-    }
-    if (mode === 'approval-required') {
-        return 'Ask first';
-    }
-    if (mode === 'full-access') {
-        return 'Autonomous';
-    }
-    if (mode === 'auto-accept-edits') {
-        return 'Auto-accept edits';
-    }
-    if (mode === 'auto') {
-        return 'Auto';
-    }
-    return mode;
+function getTemplates(intl: IntlShape): StarterTemplate[] {
+    return [
+        {
+            id: 'morning-digest',
+            title: intl.formatMessage(messages.morning),
+            subtitle: intl.formatMessage(messages.morning_hint),
+            prompt: intl.formatMessage(messages.morning_task),
+            preset: {...createDefaultPreset(), kind: 'weekdays', hour: 9, minute: 0},
+        },
+        {
+            id: 'friday-wrapup',
+            title: intl.formatMessage(messages.weekly_title),
+            subtitle: intl.formatMessage(messages.weekly_hint),
+            prompt: intl.formatMessage(messages.weekly_task),
+            preset: {...createDefaultPreset(), kind: 'weekly', weekday: 5, hour: 16, minute: 0},
+        },
+        {
+            id: 'daily-inbox-check',
+            title: intl.formatMessage(messages.inbox),
+            subtitle: intl.formatMessage(messages.inbox_hint),
+            prompt: intl.formatMessage(messages.inbox_task),
+            preset: {...createDefaultPreset(), kind: 'daily', hour: 8, minute: 30},
+        },
+    ];
 }
 
-function getDriverLabel(driver?: AgentDriverKind): string {
-    if (driver === 'claude') {
-        return 'Claude';
-    }
-    if (driver === 'codex') {
-        return 'Codex';
-    }
-    if (driver === 'opencode') {
-        return 'OpenCode';
-    }
-    if (driver === 'antigravity') {
-        return 'Antigravity';
-    }
-    if (driver === 'acp') {
-        return 'ACP';
-    }
-    return 'Workspace default';
-}
-
-function createEmptyForm(defaultProvider?: AgentProviderInstance): FormState {
+function createEmptyForm(defaultProvider?: AgentProviderInstance, defaultRuntimeMode?: string): FormState {
     const preset = createDefaultPreset();
     const defaultModel = defaultProvider?.models?.find((m) => m.is_default)?.id || defaultProvider?.models?.[0]?.id || '';
     return {
@@ -176,7 +146,7 @@ function createEmptyForm(defaultProvider?: AgentProviderInstance): FormState {
         driver: defaultProvider?.driver_kind || '',
         providerInstanceId: defaultProvider?.id || '',
         model: defaultProvider ? defaultModel : '',
-        runtimeMode: 'full-access',
+        runtimeMode: getAgentAccess(defaultProvider, defaultRuntimeMode || 'approval-required').mode || null,
         runtimeModeModified: false,
         timingModified: false,
         enabled: true,
@@ -185,12 +155,6 @@ function createEmptyForm(defaultProvider?: AgentProviderInstance): FormState {
 
 function createEditForm(schedule: AgentSchedule): FormState {
     const preset = scheduleTimingToPreset(schedule);
-    let runtimeMode: FriendlyMode | null = null;
-    if (schedule.runtime_mode === 'approval-required') {
-        runtimeMode = 'approval-required';
-    } else if (schedule.runtime_mode === 'full-access') {
-        runtimeMode = 'full-access';
-    }
     return {
         editingId: schedule.id,
         originalSchedule: schedule,
@@ -201,7 +165,7 @@ function createEditForm(schedule: AgentSchedule): FormState {
         driver: schedule.driver || '',
         providerInstanceId: schedule.provider_instance_id || '',
         model: schedule.model || '',
-        runtimeMode,
+        runtimeMode: schedule.runtime_mode || null,
         runtimeModeModified: false,
         timingModified: false,
         enabled: schedule.enabled,
@@ -240,11 +204,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     headerTitle: {
         color: theme.sidebarText,
-        ...typography('Heading', 300),
+        ...golosTypography('Heading', 300),
     },
     headerSubtitle: {
         color: changeOpacity(theme.sidebarText, 0.7),
-        ...typography('Body', 50),
+        ...golosTypography('Body', 50),
     },
     mainContent: {
         flex: 1,
@@ -272,7 +236,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     alertErrorText: {
         color: theme.errorTextColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     alertNotice: {
         padding: 12,
@@ -283,7 +247,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     alertNoticeText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     emptyBox: {
         alignItems: 'center',
@@ -294,12 +258,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     emptyTitle: {
         color: theme.centerChannelColor,
         textAlign: 'center',
-        ...typography('Heading', 200),
+        ...golosTypography('Heading', 200),
     },
     emptyDesc: {
         color: changeOpacity(theme.centerChannelColor, 0.68),
         textAlign: 'center',
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     templateCard: {
         width: '100%',
@@ -312,11 +276,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     templateTitle: {
         color: theme.centerChannelColor,
-        ...typography('Body', 100, 'SemiBold'),
+        ...golosTypography('Body', 100, 'SemiBold'),
     },
     templateSub: {
         color: changeOpacity(theme.centerChannelColor, 0.68),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     card: {
         padding: 14,
@@ -341,7 +305,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     cardTitle: {
         flex: 1,
         color: theme.centerChannelColor,
-        ...typography('Heading', 200),
+        ...golosTypography('Heading', 200),
     },
     statusBadge: {
         paddingHorizontal: 8,
@@ -357,19 +321,19 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     statusBadgeText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 50, 'SemiBold'),
+        ...golosTypography('Body', 50, 'SemiBold'),
     },
     metaLine: {
         color: changeOpacity(theme.centerChannelColor, 0.72),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     cadenceBold: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     promptPreview: {
         color: theme.centerChannelColor,
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     timestampsBox: {
         gap: 4,
@@ -377,7 +341,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     timestampText: {
         color: changeOpacity(theme.centerChannelColor, 0.68),
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     runLinkRow: {
         flexDirection: 'row',
@@ -392,7 +356,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     runLinkText: {
         color: theme.linkColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     errorBanner: {
         padding: 8,
@@ -401,7 +365,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     errorBannerText: {
         color: theme.errorTextColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     actionsRow: {
         flexDirection: 'row',
@@ -421,14 +385,14 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     actionBtnText: {
         color: theme.buttonBg,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     dangerBtn: {
         backgroundColor: changeOpacity(theme.errorTextColor, 0.12),
     },
     dangerBtnText: {
         color: theme.errorTextColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     confirmBox: {
         padding: 10,
@@ -438,14 +402,24 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     confirmText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     fieldGroup: {
         gap: 6,
     },
+    help: {
+        color: changeOpacity(theme.centerChannelColor, 0.76),
+        ...golosTypography('Body', 75),
+    },
+    destination: {
+        backgroundColor: changeOpacity(theme.buttonBg, 0.08),
+        padding: 12,
+        borderRadius: 8,
+        gap: 6,
+    },
     fieldLabel: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     input: {
         borderWidth: 1,
@@ -455,7 +429,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         paddingVertical: 10,
         color: theme.centerChannelColor,
         backgroundColor: theme.centerChannelBg,
-        ...typography('Body', 100),
+        ...golosTypography('Body', 100),
     },
     multilineInput: {
         minHeight: 88,
@@ -467,6 +441,9 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         gap: 8,
     },
     chip: {
+        maxWidth: '100%',
+        minHeight: 40,
+        justifyContent: 'center',
         paddingHorizontal: 10,
         paddingVertical: 7,
         borderRadius: 16,
@@ -480,11 +457,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     chipText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75),
+        ...golosTypography('Body', 75),
     },
     chipTextActive: {
         color: theme.buttonBg,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     previewPill: {
         flexDirection: 'row',
@@ -494,9 +471,10 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         borderRadius: 8,
         backgroundColor: changeOpacity(theme.buttonBg, 0.08),
     },
+    previewContent: {flexShrink: 1, gap: 4},
     previewText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 75, 'SemiBold'),
+        ...golosTypography('Body', 75, 'SemiBold'),
     },
     primaryBtn: {
         flexDirection: 'row',
@@ -511,7 +489,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     primaryBtnText: {
         color: theme.buttonColor,
-        ...typography('Body', 100, 'SemiBold'),
+        ...golosTypography('Body', 100, 'SemiBold'),
     },
     secondaryBtn: {
         flexDirection: 'row',
@@ -526,43 +504,75 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     secondaryBtnText: {
         color: theme.centerChannelColor,
-        ...typography('Body', 100, 'SemiBold'),
+        ...golosTypography('Body', 100, 'SemiBold'),
     },
     disabled: {
         opacity: 0.5,
     },
 }));
 
-const PRESET_TABS: Array<{kind: SchedulePresetKind; label: string}> = [
-    {kind: 'daily', label: 'Daily'},
-    {kind: 'weekdays', label: 'Weekdays'},
-    {kind: 'weekly', label: 'Weekly'},
-    {kind: 'interval', label: 'Interval'},
-    {kind: 'custom', label: 'Custom'},
-];
+const PRESET_TABS: SchedulePresetKind[] = ['daily', 'weekdays', 'weekly', 'interval', 'custom'];
+const LEGACY_MODES: AgentRuntimeMode[] = ['approval-required', 'full-access'];
 
-const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
+const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled, defaultRuntimeMode, database}) => {
     const intl = useIntl();
     const theme = useTheme();
     const serverUrl = useServerUrl();
     const insets = useSafeAreaInsets();
+    useAgentStatusBar(theme.sidebarBg);
     const styles = getStyleSheet(theme);
+    const timeZone = getSupportedDeviceTimezone();
 
     const harnessState = useHarnessState(serverUrl);
     const schedules = useHarnessSchedules(serverUrl);
     const summary = useHarnessSchedulesSummary(serverUrl);
 
-    const eligibleProviders = useMemo(() => {
-        const seen = new Set<AgentDriverKind>();
-        const out: AgentProviderInstance[] = [];
-        for (const p of harnessState.providers) {
-            if (isProviderEligible(p) && (p.driver_kind === 'acp' || !seen.has(p.driver_kind))) {
-                seen.add(p.driver_kind);
-                out.push(p);
-            }
+    const eligibleProviders = useMemo(() => filterEligibleProviders(harnessState.providers), [harnessState.providers]);
+    const [channelNames, setChannelNames] = useState<Record<string, string>>({});
+
+    useEffect(() => {
+        const ids = Array.from(new Set(schedules.map((schedule) => schedule.channel_id).filter((id): id is string => Boolean(id))));
+        if (!database || !ids.length) {
+            setChannelNames({});
+            return undefined;
         }
-        return out;
-    }, [harnessState.providers]);
+        const sub = queryChannelsById(database, ids).observeWithColumns(['display_name']).subscribe((channels) => {
+            const names: Record<string, string> = {};
+            for (const channel of channels) {
+                names[channel.id] = channel.displayName;
+            }
+            setChannelNames(names);
+        });
+        return () => sub.unsubscribe();
+    }, [database, schedules]);
+
+    const getDestination = (channelId?: string) => {
+        if (!channelId) {
+            return intl.formatMessage(messages.private);
+        }
+        const name = channelNames[channelId];
+        if (!name) {
+            return intl.formatMessage(messages.channel);
+        }
+        return intl.formatMessage(messages.to_channel, {name});
+    };
+
+    const confirmChannelAction = (schedule: AgentSchedule, resume: boolean, action: () => void) => {
+        if (!schedule.channel_id) {
+            action();
+            return;
+        }
+        const channel = channelNames[schedule.channel_id];
+        const title = channel ?intl.formatMessage(resume ? messages.channel_resume : messages.channel_confirm, {channel}) :intl.formatMessage(resume ? messages.channel_resume_unconfirmed : messages.channel_unconfirmed);
+        Alert.alert(
+            title,
+            intl.formatMessage(messages.channel_warning),
+            [
+                {text: intl.formatMessage(messages.cancel), style: 'cancel'},
+                {text: intl.formatMessage(resume ? messages.resume : messages.run_now), onPress: action},
+            ],
+        );
+    };
 
     const [refreshing, setRefreshing] = useState(false);
     const [formState, setFormState] = useState<FormState | null>(null);
@@ -618,26 +628,39 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         setActionError(null);
         setNotice(null);
         setConfirmDeleteId(null);
-        setFormState(createEmptyForm(eligibleProviders[0]));
-    }, [eligibleProviders]);
+        setFormState(createEmptyForm(eligibleProviders[0], defaultRuntimeMode));
+    }, [eligibleProviders, defaultRuntimeMode]);
 
     const openTemplate = useCallback((template: StarterTemplate) => {
         setActionError(null);
         setNotice(null);
         setConfirmDeleteId(null);
-        const base = createEmptyForm(eligibleProviders[0]);
+        const base = createEmptyForm(eligibleProviders[0], defaultRuntimeMode);
         setFormState({
             ...base,
             title: template.title,
             prompt: template.prompt,
             preset: {...template.preset},
             timeInput: formatTimeHHMM(template.preset.hour, template.preset.minute),
-            runtimeMode: template.runtimeMode,
         });
-    }, [eligibleProviders]);
+    }, [eligibleProviders, defaultRuntimeMode]);
+
+    const selectedProvider = eligibleProviders.find((provider) => (
+        formState?.providerInstanceId ? provider.id === formState.providerInstanceId : provider.driver_kind === formState?.driver
+    ));
+    const original = formState?.originalSchedule;
+    const originalAgent = Boolean(original && formState?.providerInstanceId === (original.provider_instance_id || '') && formState.driver === (original.driver || ''));
+    const keepExistingPermissions = originalAgent && !formState?.runtimeModeModified;
+    const access = getAgentAccess(selectedProvider, formState?.runtimeMode || defaultRuntimeMode || 'approval-required');
+    const modes = selectedProvider?.capabilities?.runtime_modes?.length ? access.modes : LEGACY_MODES;
+    const noProvider = !selectedProvider && !originalAgent;
+    const unavailable = !keepExistingPermissions && (access.unavailable || !formState?.runtimeMode);
+    const currentMode = formState?.runtimeMode || 'default';
+    const modeDescription = !unavailable && currentMode === 'approval-required' ? messages.waiting : modeDescriptions[currentMode] || modeDescriptions.default;
+    const savedOnly = keepExistingPermissions && (!formState?.runtimeMode || !modes.includes(formState.runtimeMode));
 
     const handleSaveForm = useCallback(async () => {
-        if (!formState) {
+        if (!formState || saving || noProvider || unavailable) {
             return;
         }
         const trimmedPrompt = formState.prompt.trim();
@@ -660,7 +683,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         if (shouldValidateTiming && formState.preset.kind === 'custom') {
             const check = validateCronExpression(formState.preset.customCron);
             if (!check.valid) {
-                setActionError(check.error || 'Enter a valid 5-field cron expression.');
+                setActionError(intl.formatMessage(messages.cron_invalid));
                 return;
             }
         }
@@ -675,7 +698,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
             const patch: UpdateAgentScheduleInput = {};
             const nextTitle = formState.title.trim();
             const nextDriver = formState.driver || '';
-            const nextProviderInstanceId = formState.driver ? (formState.providerInstanceId || '') : '';
+            const nextProviderInstanceId = formState.providerInstanceId;
             const nextModel = formState.model.trim();
             const nextCron = (timing.cron_expr || '').trim();
             const nextInterval = timing.interval_seconds || 0;
@@ -740,7 +763,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                 provider_instance_id: formState.driver && formState.providerInstanceId ? formState.providerInstanceId : undefined,
                 model: formState.driver ? formState.model.trim() : '',
                 cwd: '',
-                runtime_mode: formState.runtimeMode || 'full-access',
+                runtime_mode: formState.runtimeMode || 'approval-required',
                 enabled: true,
             });
             setSaving(false);
@@ -751,7 +774,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
             setNotice(intl.formatMessage({id: 'agents.schedules.created', defaultMessage: 'Schedule created.'}));
             setFormState(null);
         }
-    }, [formState, intl, serverUrl]);
+    }, [formState, intl, noProvider, saving, serverUrl, unavailable]);
 
     const handleRunNow = useCallback(async (schedule: AgentSchedule) => {
         setScheduleBusy(schedule.id, true);
@@ -837,19 +860,6 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         }
     }, [intl, serverUrl, setScheduleBusy]);
 
-    const selectedProvider = useMemo(() => {
-        if (!formState?.driver) {
-            return undefined;
-        }
-        if (formState.providerInstanceId) {
-            const byId = eligibleProviders.find((p) => p.id === formState.providerInstanceId);
-            if (byId) {
-                return byId;
-            }
-        }
-        return eligibleProviders.find((p) => p.driver_kind === formState.driver);
-    }, [eligibleProviders, formState?.driver, formState?.providerInstanceId]);
-
     const timeValidation = useMemo(() => {
         if (!formState || (formState.editingId && !formState.timingModified)) {
             return {valid: true};
@@ -861,11 +871,11 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         if (!parseTimeHHMM(formState.timeInput)) {
             return {
                 valid: false,
-                error: 'Enter a valid 24-hour time in HH:MM format (e.g. 09:00).',
+                error: intl.formatMessage(messages.time_invalid),
             };
         }
         return {valid: true};
-    }, [formState]);
+    }, [formState, intl]);
 
     const cronValidation = useMemo(() => {
         if (!formState || formState.preset.kind !== 'custom' || (formState.editingId && !formState.timingModified)) {
@@ -884,8 +894,11 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         if (formState.preset.kind === 'custom' && !cronValidation.valid) {
             return '';
         }
-        return formatScheduleHuman(presetToScheduleTiming(formState.preset));
-    }, [cronValidation.valid, formState, timeValidation.valid]);
+        return formatScheduleHuman(presetToScheduleTiming(formState.preset), intl);
+    }, [cronValidation.valid, formState, intl, timeValidation.valid]);
+
+    const localTime = timeZone && formState && timeValidation.valid ? nextPresetTime(formState.preset) : undefined;
+    const saveDisabled = saving || !formState?.prompt.trim() || !cronValidation.valid || !timeValidation.valid || noProvider || unavailable;
 
     const subtitleText = useMemo(() => {
         if (!summary.loaded) {
@@ -910,6 +923,8 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                     <View style={styles.headerContent}>
                         <View style={styles.headerSide}>
                             <Pressable
+                                accessibilityRole='button'
+                                accessibilityLabel={intl.formatMessage({id: 'generic.back', defaultMessage: 'Back'})}
                                 onPress={navigateBack}
                                 style={styles.headerIconButton}
                                 testID='agent_schedules.back_button'
@@ -951,11 +966,11 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
         headerTitleText = formState.editingId ?intl.formatMessage({id: 'agents.schedules.edit_title', defaultMessage: 'Edit schedule'}) :intl.formatMessage({id: 'agents.schedules.new_title', defaultMessage: 'New schedule'});
     }
 
-    let submitBtnLabel = 'Create schedule';
+    let submitBtnLabel = intl.formatMessage(messages.create);
     if (saving) {
-        submitBtnLabel = 'Saving…';
+        submitBtnLabel = intl.formatMessage(messages.saving);
     } else if (formState?.editingId) {
-        submitBtnLabel = 'Save changes';
+        submitBtnLabel = intl.formatMessage(messages.save);
     }
 
     return (
@@ -969,7 +984,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                         <Pressable
                             onPress={exit}
                             accessibilityRole='button'
-                            accessibilityLabel={formState ? 'Back to schedules' : 'Back'}
+                            accessibilityLabel={formState ? intl.formatMessage(messages.back) : intl.formatMessage({id: 'generic.back', defaultMessage: 'Back'})}
                             style={({pressed}) => [styles.headerIconButton, pressed && {opacity: 0.72}]}
                             testID='agent_schedules.back_button'
                         >
@@ -1021,6 +1036,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                     <ScrollView
                         contentContainerStyle={[styles.scrollContent, {paddingBottom: insets.bottom + 24}]}
                         keyboardShouldPersistTaps='handled'
+                        automaticallyAdjustKeyboardInsets={true}
                         testID='agent_schedules.form'
                     >
                         {Boolean(actionError) && (
@@ -1033,24 +1049,32 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                         )}
 
                         <View style={styles.fieldGroup}>
-                            <Text style={styles.fieldLabel}>{'Title'}</Text>
+                            <FormattedText
+                                {...messages.name}
+                                style={styles.fieldLabel}
+                            />
                             <TextInput
                                 style={styles.input}
                                 value={formState.title}
                                 onChangeText={(title) => setFormState((prev) => (prev ? {...prev, title} : prev))}
-                                placeholder='e.g. Morning team digest'
+                                accessibilityLabel={intl.formatMessage(messages.name)}
+                                placeholder={intl.formatMessage(messages.name_hint)}
                                 placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.45)}
                                 testID='agent_schedules.form.title'
                             />
                         </View>
 
                         <View style={styles.fieldGroup}>
-                            <Text style={styles.fieldLabel}>{'Instructions'}</Text>
+                            <FormattedText
+                                {...messages.instructions}
+                                style={styles.fieldLabel}
+                            />
                             <TextInput
                                 style={[styles.input, styles.multilineInput]}
                                 value={formState.prompt}
                                 onChangeText={(prompt) => setFormState((prev) => (prev ? {...prev, prompt} : prev))}
-                                placeholder='What should the agent do on each run?'
+                                accessibilityLabel={intl.formatMessage(messages.instructions)}
+                                placeholder={intl.formatMessage(messages.prompt_hint)}
                                 placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.45)}
                                 multiline={true}
                                 testID='agent_schedules.form.prompt'
@@ -1058,19 +1082,24 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                         </View>
 
                         <View style={styles.fieldGroup}>
-                            <Text style={styles.fieldLabel}>{'Schedule (UTC)'}</Text>
+                            <FormattedText
+                                {...messages.schedule}
+                                style={styles.fieldLabel}
+                            />
                             <View style={styles.chipRow}>
                                 {PRESET_TABS.map((tab) => {
-                                    const active = formState.preset.kind === tab.kind;
+                                    const active = formState.preset.kind === tab;
                                     return (
                                         <Pressable
-                                            key={tab.kind}
+                                            key={tab}
+                                            accessibilityRole='radio'
+                                            accessibilityState={{checked: active}}
                                             onPress={() => setFormState((prev) => {
                                                 if (!prev) {
                                                     return prev;
                                                 }
-                                                const nextPreset: SchedulePresetValue = {...prev.preset, kind: tab.kind};
-                                                if (tab.kind === 'custom' && prev.preset.kind !== 'custom') {
+                                                const nextPreset: SchedulePresetValue = {...prev.preset, kind: tab};
+                                                if (tab === 'custom' && prev.preset.kind !== 'custom') {
                                                     const t = presetToScheduleTiming(prev.preset);
                                                     if (t.cron_expr) {
                                                         nextPreset.customCron = t.cron_expr;
@@ -1079,10 +1108,10 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                 return {...prev, preset: nextPreset, timingModified: true};
                                             })}
                                             style={[styles.chip, active && styles.chipActive]}
-                                            testID={`agent_schedules.form.preset.${tab.kind}`}
+                                            testID={`agent_schedules.form.preset.${tab}`}
                                         >
                                             <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                                                {tab.label}
+                                                {intl.formatMessage(messages[tab])}
                                             </Text>
                                         </Pressable>
                                     );
@@ -1108,6 +1137,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                 };
                                             });
                                         }}
+                                        accessibilityLabel={intl.formatMessage(messages.time)}
                                         placeholder='09:00'
                                         placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.45)}
                                         testID='agent_schedules.form.time'
@@ -1125,11 +1155,14 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
 
                             {formState.preset.kind === 'weekly' && (
                                 <View style={styles.chipRow}>
-                                    {WEEKDAY_NAMES.map((name, idx) => {
+                                    {Array.from({length: 7}, (_, idx) => {
                                         const active = formState.preset.weekday === idx;
                                         return (
                                             <Pressable
-                                                key={name}
+                                                key={idx}
+                                                accessibilityRole='radio'
+                                                accessibilityState={{checked: active}}
+                                                accessibilityLabel={weekdayName(intl, idx)}
                                                 onPress={() => setFormState((prev) => (prev ? {
                                                     ...prev,
                                                     timingModified: true,
@@ -1138,7 +1171,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                 style={[styles.chip, active && styles.chipActive]}
                                             >
                                                 <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                                                    {name.slice(0, 3)}
+                                                    {weekdayName(intl, idx, 'short')}
                                                 </Text>
                                             </Pressable>
                                         );
@@ -1149,19 +1182,21 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                             {formState.preset.kind === 'interval' && (
                                 <View style={styles.chipRow}>
                                     {INTERVAL_PRESET_OPTIONS.map((opt) => {
-                                        const active = formState.preset.intervalSeconds === opt.seconds;
+                                        const active = formState.preset.intervalSeconds === opt;
                                         return (
                                             <Pressable
-                                                key={opt.seconds}
+                                                key={opt}
+                                                accessibilityRole='radio'
+                                                accessibilityState={{checked: active}}
                                                 onPress={() => setFormState((prev) => (prev ? {
                                                     ...prev,
                                                     timingModified: true,
-                                                    preset: {...prev.preset, intervalSeconds: opt.seconds},
+                                                    preset: {...prev.preset, intervalSeconds: opt},
                                                 } : prev))}
                                                 style={[styles.chip, active && styles.chipActive]}
                                             >
                                                 <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                                                    {opt.label}
+                                                    {formatIntervalHuman(opt, intl)}
                                                 </Text>
                                             </Pressable>
                                         );
@@ -1179,6 +1214,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                             timingModified: true,
                                             preset: {...prev.preset, customCron},
                                         } : prev))}
+                                        accessibilityLabel={intl.formatMessage(messages.cron)}
                                         placeholder='0 9 * * 1-5'
                                         autoCapitalize='none'
                                         autoCorrect={false}
@@ -1190,7 +1226,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                             style={styles.alertErrorText}
                                             testID='agent_schedules.form.cron_error'
                                         >
-                                            {cronValidation.error}
+                                            {intl.formatMessage(messages.cron_invalid)}
                                         </Text>
                                     )}
                                 </>
@@ -1206,47 +1242,66 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                         size={15}
                                         color={theme.buttonBg}
                                     />
-                                    <Text style={styles.previewText}>{previewCadence}</Text>
+                                    <View style={styles.previewContent}>
+                                        <Text style={styles.previewText}>{previewCadence}</Text>
+                                        {Boolean(localTime) && (
+                                            <Text style={styles.help}>
+                                                {intl.formatMessage(messages.local_time, {time: formatScheduleTimestamp(localTime, {locale: intl.locale, timeZone})})}
+                                            </Text>
+                                        )}
+                                    </View>
                                 </View>
                             )}
                         </View>
 
                         <View style={styles.fieldGroup}>
-                            <Text style={styles.fieldLabel}>{'Provider'}</Text>
+                            <FormattedText
+                                {...messages.provider}
+                                style={styles.fieldLabel}
+                            />
+                            {noProvider && (
+                                <FormattedText
+                                    {...messages.provider_unavailable}
+                                    style={styles.alertErrorText}
+                                />
+                            )}
+                            {originalAgent && !selectedProvider && (
+                                <Text style={styles.help}>
+                                    {formState.driver || formState.providerInstanceId ? intl.formatMessage(messages.provider_gone) : intl.formatMessage(modeLabels.default)}
+                                </Text>
+                            )}
                             <View style={styles.chipRow}>
-                                <Pressable
-                                    onPress={() => setFormState((prev) => (prev ? {...prev, driver: '', providerInstanceId: '', model: ''} : prev))}
-                                    style={[styles.chip, formState.driver === '' && styles.chipActive]}
-                                >
-                                    <Text style={[styles.chipText, formState.driver === '' && styles.chipTextActive]}>
-                                        {'Workspace default'}
-                                    </Text>
-                                </Pressable>
                                 {eligibleProviders.map((prov) => {
-                                    const active = formState.providerInstanceId ?
-                                        formState.providerInstanceId === prov.id :
-                                        formState.driver === prov.driver_kind;
+                                    const active = selectedProvider?.id === prov.id;
                                     const hasMultipleForDriver = eligibleProviders.filter((p) => p.driver_kind === prov.driver_kind).length > 1;
-                                    const chipTestID = hasMultipleForDriver ?
-                                        `agent_schedules.form.driver.${prov.driver_kind}.${prov.instance_key || prov.id}` :
-                                        `agent_schedules.form.driver.${prov.driver_kind}`;
+                                    const chipTestID = hasMultipleForDriver ?`agent_schedules.form.driver.${prov.driver_kind}.${prov.instance_key || prov.id}` :`agent_schedules.form.driver.${prov.driver_kind}`;
                                     return (
                                         <Pressable
                                             key={prov.id}
+                                            accessibilityRole='radio'
+                                            accessibilityState={{checked: active}}
                                             onPress={() => {
-                                                const defaultModel = prov.models.find((m) => m.is_default)?.id || prov.models[0]?.id || '';
-                                                setFormState((prev) => (prev ? {
-                                                    ...prev,
+                                                if (active && formState.providerInstanceId === prov.id) {
+                                                    return;
+                                                }
+                                                const defaultModel = prov.models?.find((m) => m.is_default)?.id || prov.models?.[0]?.id || '';
+
+                                                // A broader choice on one account is not consent for another.
+                                                const resetMode = formState.editingId || formState.runtimeModeModified;
+                                                setFormState({
+                                                    ...formState,
                                                     driver: prov.driver_kind,
                                                     providerInstanceId: prov.id,
                                                     model: defaultModel,
-                                                } : prev));
+                                                    runtimeMode: resetMode ? 'approval-required' : formState.runtimeMode,
+                                                    runtimeModeModified: Boolean(resetMode),
+                                                });
                                             }}
                                             style={[styles.chip, active && styles.chipActive]}
                                             testID={chipTestID}
                                         >
                                             <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                                                {prov.display_name || getDriverLabel(prov.driver_kind)}
+                                                {prov.display_name || formatDriverLabel(prov.driver_kind)}
                                             </Text>
                                         </Pressable>
                                     );
@@ -1254,15 +1309,20 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                             </View>
                         </View>
 
-                        {selectedProvider && selectedProvider.models.length > 0 && (
+                        {selectedProvider && selectedProvider.models?.length > 1 && (
                             <View style={styles.fieldGroup}>
-                                <Text style={styles.fieldLabel}>{'Model'}</Text>
+                                <FormattedText
+                                    {...messages.model}
+                                    style={styles.fieldLabel}
+                                />
                                 <View style={styles.chipRow}>
                                     {selectedProvider.models.map((m) => {
                                         const active = formState.model === m.id;
                                         return (
                                             <Pressable
                                                 key={m.id}
+                                                accessibilityRole='radio'
+                                                accessibilityState={{checked: active}}
                                                 onPress={() => setFormState((prev) => (prev ? {...prev, model: m.id} : prev))}
                                                 style={[styles.chip, active && styles.chipActive]}
                                             >
@@ -1277,52 +1337,85 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                         )}
 
                         <View style={styles.fieldGroup}>
-                            <Text style={styles.fieldLabel}>{'Execution mode'}</Text>
+                            <FormattedText
+                                {...messages.mode}
+                                style={styles.fieldLabel}
+                            />
+                            {savedOnly && (
+                                <FormattedText
+                                    {...(modeLabels[currentMode] || modeLabels.default)}
+                                    style={styles.help}
+                                />
+                            )}
                             <View
                                 style={styles.chipRow}
                                 accessibilityRole='radiogroup'
-                                accessibilityLabel='Execution mode'
+                                accessibilityLabel={intl.formatMessage(messages.mode)}
                             >
-                                <Pressable
-                                    accessibilityRole='radio'
-                                    accessibilityState={{checked: formState.runtimeMode === 'approval-required'}}
-                                    onPress={() => setFormState((prev) => (prev ? {
-                                        ...prev,
-                                        runtimeMode: 'approval-required',
-                                        runtimeModeModified: true,
-                                    } : prev))}
-                                    style={[styles.chip, formState.runtimeMode === 'approval-required' && styles.chipActive]}
-                                    testID='agent_schedules.form.mode.ask'
-                                >
-                                    <Text style={[styles.chipText, formState.runtimeMode === 'approval-required' && styles.chipTextActive]}>
-                                        {'Ask first'}
-                                    </Text>
-                                </Pressable>
-                                <Pressable
-                                    accessibilityRole='radio'
-                                    accessibilityState={{checked: formState.runtimeMode === 'full-access'}}
-                                    onPress={() => setFormState((prev) => (prev ? {
-                                        ...prev,
-                                        runtimeMode: 'full-access',
-                                        runtimeModeModified: true,
-                                    } : prev))}
-                                    style={[styles.chip, formState.runtimeMode === 'full-access' && styles.chipActive]}
-                                    testID='agent_schedules.form.mode.auto'
-                                >
-                                    <Text style={[styles.chipText, formState.runtimeMode === 'full-access' && styles.chipTextActive]}>
-                                        {'Autonomous'}
-                                    </Text>
-                                </Pressable>
+                                {modes.map((mode) => {
+                                    const active = formState.runtimeMode === mode;
+                                    const modeTestId = mode === 'full-access' ? 'auto' : 'runtime-' + mode;
+                                    return (
+                                        <Pressable
+                                            key={mode}
+                                            accessibilityRole='radio'
+                                            accessibilityState={{checked: active}}
+                                            accessibilityLabel={intl.formatMessage(modeLabels[mode])}
+                                            onPress={() => setFormState({...formState, runtimeMode: mode, runtimeModeModified: true})}
+                                            style={[styles.chip, active && styles.chipActive]}
+                                            testID={`agent_schedules.form.mode.${mode === 'approval-required' ? 'ask' : modeTestId}`}
+                                        >
+                                            <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                                                {intl.formatMessage(modeLabels[mode])}
+                                            </Text>
+                                        </Pressable>
+                                    );
+                                })}
                             </View>
+                            <FormattedText
+                                {...messages.unattended}
+                                style={styles.help}
+                            />
+                            {unavailable ? (
+                                <Text
+                                    style={styles.alertErrorText}
+                                    testID='agent_schedules.form.mode.unavailable'
+                                >
+                                    {intl.formatMessage(access.unavailable && modes.length === access.modes.length ? access.hint : modeDescriptions.unavailable)}
+                                </Text>
+                            ) : (
+                                <FormattedText
+                                    {...modeDescription}
+                                    style={styles.help}
+                                />
+                            )}
+                        </View>
+
+                        <View
+                            style={styles.destination}
+                            testID='agent_schedules.form.destination'
+                        >
+                            <FormattedText
+                                {...messages.destination}
+                                style={styles.fieldLabel}
+                            />
+                            <Text style={styles.metaLine}>{getDestination(original?.channel_id)}</Text>
+                            {Boolean(original?.channel_id) && (
+                                <FormattedText
+                                    {...messages.channel_warning}
+                                    style={styles.confirmText}
+                                />
+                            )}
                         </View>
 
                         <View style={styles.actionsRow}>
                             <Pressable
-                                disabled={saving || !formState.prompt.trim() || !cronValidation.valid || !timeValidation.valid}
+                                accessibilityRole='button'
+                                disabled={saveDisabled}
                                 onPress={handleSaveForm}
                                 style={[
                                     styles.primaryBtn,
-                                    (saving || !formState.prompt.trim() || !cronValidation.valid || !timeValidation.valid) && styles.disabled,
+                                    saveDisabled && styles.disabled,
                                 ]}
                                 testID='agent_schedules.form.submit'
                             >
@@ -1331,12 +1424,16 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                 </Text>
                             </Pressable>
                             <Pressable
+                                accessibilityRole='button'
                                 disabled={saving}
                                 onPress={() => setFormState(null)}
                                 style={styles.secondaryBtn}
                                 testID='agent_schedules.form.cancel'
                             >
-                                <Text style={styles.secondaryBtnText}>{'Cancel'}</Text>
+                                <FormattedText
+                                    {...messages.cancel}
+                                    style={styles.secondaryBtnText}
+                                />
                             </Pressable>
                         </View>
                     </ScrollView>
@@ -1387,11 +1484,12 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                 />
                                 <FormattedText
                                     id='agents.schedules.empty_desc'
-                                    defaultMessage='Start with a template below or create your own recurring agent task.'
+                                    defaultMessage='Choose an example or tap “+”. Specify the data source, set a time and review the agent’s permissions.'
                                     style={styles.emptyDesc}
                                 />
-                                {STARTER_TEMPLATES.map((tpl) => (
+                                {getTemplates(intl).map((tpl) => (
                                     <Pressable
+                                        accessibilityRole='button'
                                         key={tpl.id}
                                         onPress={() => openTemplate(tpl)}
                                         style={({pressed}) => [styles.templateCard, pressed && {opacity: 0.78}]}
@@ -1405,19 +1503,18 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                         ) : (
                             schedules.map((schedule) => {
                                 const hasError = schedule.enabled && Boolean(schedule.last_error?.trim());
-                                let statusLabel = 'Active';
+                                let statusLabel = intl.formatMessage(messages.status_active);
                                 if (!schedule.enabled) {
-                                    statusLabel = 'Paused';
+                                    statusLabel = intl.formatMessage(messages.status_paused);
                                 } else if (hasError) {
-                                    statusLabel = 'Needs attention';
+                                    statusLabel = intl.formatMessage(messages.status_attention);
                                 }
                                 const isBusy = Boolean(busyIds[schedule.id]);
-                                const nextRunLabel = schedule.enabled && schedule.next_run_at > 0 ?formatScheduleTimestamp(schedule.next_run_at, {locale: intl.locale}) :'Paused';
-                                const lastRunText = schedule.last_run_at > 0 ?formatScheduleTimestamp(schedule.last_run_at, {locale: intl.locale}) :'Open latest run';
-                                const scheduleProvider = schedule.provider_instance_id ?
-                                    harnessState.providers.find((p) => p.id === schedule.provider_instance_id) :
-                                    undefined;
-                                const providerDisplayLabel = scheduleProvider?.display_name || getDriverLabel(schedule.driver);
+                                const nextRunLabel = schedule.enabled ? formatScheduleTimestamp(schedule.next_run_at, {locale: intl.locale, timeZone}) : intl.formatMessage(messages.status_paused);
+                                const lastRunText = schedule.last_run_at > 0 ? formatScheduleTimestamp(schedule.last_run_at, {locale: intl.locale, timeZone}) : intl.formatMessage(messages.open_run);
+                                const scheduleProvider = schedule.provider_instance_id ?harnessState.providers.find((p) => p.id === schedule.provider_instance_id) :harnessState.providers.find((p) => p.driver_kind === schedule.driver);
+                                const providerDisplayLabel = scheduleProvider?.display_name || formatDriverLabel(schedule.driver);
+                                const modelName = scheduleProvider?.models?.find((model) => model.id === schedule.model)?.display_name || schedule.model;
 
                                 return (
                                     <View
@@ -1434,7 +1531,7 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                 style={styles.cardTitle}
                                                 numberOfLines={2}
                                             >
-                                                {schedule.title || 'Untitled schedule'}
+                                                {schedule.title || intl.formatMessage(messages.untitled)}
                                             </Text>
                                             <View
                                                 style={[
@@ -1449,9 +1546,9 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                         </View>
 
                                         <Text style={styles.metaLine}>
-                                            <Text style={styles.cadenceBold}>{formatScheduleHuman(schedule)}</Text>
-                                            {schedule.driver ? ` · ${providerDisplayLabel}${schedule.model ? ` / ${schedule.model}` : ''}` : ''}
-                                            {` · ${getFriendlyModeLabel(schedule.runtime_mode)}`}
+                                            <Text style={styles.cadenceBold}>{formatScheduleHuman(schedule, intl)}</Text>
+                                            {schedule.driver ? ` · ${providerDisplayLabel}${modelName ? ` / ${modelName}` : ''}` : ''}
+                                            {` · ${intl.formatMessage(modeLabels[schedule.runtime_mode || 'default'] || modeLabels.default)}`}
                                         </Text>
 
                                         <Text
@@ -1461,19 +1558,23 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                             {schedule.prompt}
                                         </Text>
 
+                                        <Text style={styles.help}>{getDestination(schedule.channel_id)}</Text>
                                         <View style={styles.timestampsBox}>
                                             <Text style={styles.timestampText}>
-                                                {`Next run: ${nextRunLabel}`}
+                                                {intl.formatMessage(messages.next_run, {time: nextRunLabel})}
                                             </Text>
                                             {schedule.last_run_at > 0 || schedule.last_run_id ? (
                                                 <View style={styles.runLinkRow}>
-                                                    <Text style={styles.timestampText}>{'Last run:'}</Text>
+                                                    <FormattedText
+                                                        {...messages.last_run}
+                                                        style={styles.timestampText}
+                                                    />
                                                     {schedule.last_run_id ? (
                                                         <Pressable
                                                             disabled={isBusy}
                                                             onPress={() => handleOpenLastRun(schedule)}
                                                             accessibilityRole='link'
-                                                            accessibilityLabel={`Open latest run thread for ${schedule.title || 'Untitled schedule'}, ${lastRunText}`}
+                                                            accessibilityLabel={intl.formatMessage(messages.open_run_label, {title: schedule.title || intl.formatMessage(messages.untitled), time: lastRunText})}
                                                             style={({pressed}) => [styles.runLinkBtn, pressed && {opacity: 0.7}]}
                                                             testID={`agent_schedules.last_run_link.${schedule.id}`}
                                                         >
@@ -1489,7 +1590,10 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                     )}
                                                 </View>
                                             ) : (
-                                                <Text style={styles.timestampText}>{'No runs yet'}</Text>
+                                                <FormattedText
+                                                    {...messages.no_runs}
+                                                    style={styles.timestampText}
+                                                />
                                             )}
                                         </View>
 
@@ -1507,31 +1611,43 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                 style={styles.confirmBox}
                                                 testID={`agent_schedules.confirm_delete.${schedule.id}`}
                                             >
-                                                <Text style={styles.confirmText}>{'Delete this schedule?'}</Text>
+                                                <FormattedText
+                                                    {...messages.confirm_delete}
+                                                    style={styles.confirmText}
+                                                />
                                                 <View style={styles.actionsRow}>
                                                     <Pressable
+                                                        accessibilityRole='button'
                                                         disabled={isBusy}
                                                         onPress={() => handleConfirmDelete(schedule.id)}
                                                         style={[styles.actionBtn, styles.dangerBtn]}
                                                         testID={`agent_schedules.confirm_delete_yes.${schedule.id}`}
                                                     >
-                                                        <Text style={styles.dangerBtnText}>{'Delete'}</Text>
+                                                        <FormattedText
+                                                            {...messages.delete}
+                                                            style={styles.dangerBtnText}
+                                                        />
                                                     </Pressable>
                                                     <Pressable
+                                                        accessibilityRole='button'
                                                         disabled={isBusy}
                                                         onPress={() => setConfirmDeleteId(null)}
                                                         style={styles.actionBtn}
                                                         testID={`agent_schedules.confirm_delete_cancel.${schedule.id}`}
                                                     >
-                                                        <Text style={styles.actionBtnText}>{'Cancel'}</Text>
+                                                        <FormattedText
+                                                            {...messages.cancel}
+                                                            style={styles.actionBtnText}
+                                                        />
                                                     </Pressable>
                                                 </View>
                                             </View>
                                         ) : (
                                             <View style={styles.actionsRow}>
                                                 <Pressable
+                                                    accessibilityRole='button'
                                                     disabled={isBusy}
-                                                    onPress={() => handleRunNow(schedule)}
+                                                    onPress={() => confirmChannelAction(schedule, false, () => handleRunNow(schedule))}
                                                     style={[styles.actionBtn, isBusy && styles.disabled]}
                                                     testID={`agent_schedules.run.${schedule.id}`}
                                                 >
@@ -1540,11 +1656,21 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                         size={14}
                                                         color={theme.buttonBg}
                                                     />
-                                                    <Text style={styles.actionBtnText}>{'Run now'}</Text>
+                                                    <FormattedText
+                                                        {...messages.run_now}
+                                                        style={styles.actionBtnText}
+                                                    />
                                                 </Pressable>
                                                 <Pressable
+                                                    accessibilityRole='button'
                                                     disabled={isBusy}
-                                                    onPress={() => handleToggleEnabled(schedule)}
+                                                    onPress={() => {
+                                                        if (schedule.enabled) {
+                                                            handleToggleEnabled(schedule);
+                                                        } else {
+                                                            confirmChannelAction(schedule, true, () => handleToggleEnabled(schedule));
+                                                        }
+                                                    }}
                                                     style={[styles.actionBtn, isBusy && styles.disabled]}
                                                     testID={`agent_schedules.toggle.${schedule.id}`}
                                                 >
@@ -1554,10 +1680,11 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                         color={theme.buttonBg}
                                                     />
                                                     <Text style={styles.actionBtnText}>
-                                                        {schedule.enabled ? 'Pause' : 'Resume'}
+                                                        {intl.formatMessage(schedule.enabled ? messages.pause : messages.resume)}
                                                     </Text>
                                                 </Pressable>
                                                 <Pressable
+                                                    accessibilityRole='button'
                                                     disabled={isBusy}
                                                     onPress={() => {
                                                         setActionError(null);
@@ -1572,9 +1699,13 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                         size={14}
                                                         color={theme.buttonBg}
                                                     />
-                                                    <Text style={styles.actionBtnText}>{'Edit'}</Text>
+                                                    <FormattedText
+                                                        {...messages.edit}
+                                                        style={styles.actionBtnText}
+                                                    />
                                                 </Pressable>
                                                 <Pressable
+                                                    accessibilityRole='button'
                                                     disabled={isBusy}
                                                     onPress={() => setConfirmDeleteId(schedule.id)}
                                                     style={[styles.actionBtn, styles.dangerBtn, isBusy && styles.disabled]}
@@ -1585,7 +1716,10 @@ const AgentSchedulesScreen: React.FC<Props> = ({isHarnessEnabled}) => {
                                                         size={14}
                                                         color={theme.errorTextColor}
                                                     />
-                                                    <Text style={styles.dangerBtnText}>{'Delete'}</Text>
+                                                    <FormattedText
+                                                        {...messages.delete}
+                                                        style={styles.dangerBtnText}
+                                                    />
                                                 </Pressable>
                                             </View>
                                         )}

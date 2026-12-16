@@ -1,8 +1,10 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {fireEvent, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, waitFor} from '@testing-library/react-native';
 import React from 'react';
+import {createIntl} from 'react-intl';
+import {Alert} from 'react-native';
 
 import * as localThreadActions from '@actions/local/thread';
 import * as channelActions from '@actions/remote/channel';
@@ -12,7 +14,7 @@ import harnessStore from '@agents/store/harness_store';
 import {renderWithIntlAndTheme} from '@test/intl-test-helper';
 
 import AgentSchedulesScreen from './agent_schedules';
-import {formatScheduleHuman, validateCronExpression} from './schedule_presets';
+import {createDefaultPreset, formatScheduleHuman, nextPresetTime, validateCronExpression} from './schedule_presets';
 
 import type {AgentProviderInstance, AgentSchedule} from '@agents/types';
 
@@ -125,9 +127,9 @@ describe('agents/screens/agent_schedules/AgentSchedulesScreen', () => {
         const askModeBtn = getByTestId('agent_schedules.form.mode.ask');
         const autoModeBtn = getByTestId('agent_schedules.form.mode.auto');
         expect(askModeBtn.props.accessibilityRole).toBe('radio');
-        expect(askModeBtn.props.accessibilityState).toEqual({checked: false});
+        expect(askModeBtn.props.accessibilityState).toEqual({checked: true});
         expect(autoModeBtn.props.accessibilityRole).toBe('radio');
-        expect(autoModeBtn.props.accessibilityState).toEqual({checked: true});
+        expect(autoModeBtn.props.accessibilityState).toEqual({checked: false});
 
         fireEvent.press(getByTestId('agent_schedules.form.submit'));
 
@@ -137,6 +139,7 @@ describe('agents/screens/agent_schedules/AgentSchedulesScreen', () => {
                 cron_expr: '0 9 * * 1-5',
                 cwd: '',
                 enabled: true,
+                runtime_mode: 'approval-required',
             }));
         });
     });
@@ -168,7 +171,7 @@ describe('agents/screens/agent_schedules/AgentSchedulesScreen', () => {
         });
 
         // List distinguishes inherited mode instead of labeling it Autonomous
-        expect(getByText(/Workspace default/)).toBeTruthy();
+        expect(getByText(/Organization default/)).toBeTruthy();
 
         fireEvent.press(getByTestId('agent_schedules.edit.sched_edit'));
         expect(getByTestId('agent_schedules.form.mode.ask').props.accessibilityState).toEqual({checked: false});
@@ -264,7 +267,7 @@ describe('agents/screens/agent_schedules/AgentSchedulesScreen', () => {
         expect(validateCronExpression('0,59 0,23 * * MON').valid).toBe(true);
         expect(validateCronExpression('0,59 0,23 9 * MON').valid).toBe(true);
         expect(validateCronExpression('*/90 * * * *').valid).toBe(true);
-        expect(formatScheduleHuman({cron_expr: '*/90 * * * *', interval_seconds: 0})).toBe('Every hour');
+        expect(formatScheduleHuman({cron_expr: '*/90 * * * *', interval_seconds: 0}, createIntl({locale: 'en'}))).toBe('Every hour');
         expect(validateCronExpression('0 9 * * FRI-SUN').valid).toBe(true);
         expect(validateCronExpression('@every 15m').valid).toBe(true);
         expect(validateCronExpression('@every +5m').valid).toBe(true);
@@ -442,5 +445,83 @@ describe('agents/screens/agent_schedules/AgentSchedulesScreen', () => {
                 model: 'kimi-k2',
             }));
         });
+    });
+
+    test.each(['morning-digest', 'friday-wrapup', 'daily-inbox-check'])('uses the configured mode when supported in %s', async (id) => {
+        const provider: AgentProviderInstance = {...eligibleClaude, capabilities: {...eligibleClaude.capabilities, runtime_modes: ['auto', 'full-access']}};
+        jest.spyOn(harnessActions, 'fetchHarnessProviders').mockImplementation(async () => {
+            harnessStore.setProviders(SERVER_URL, [provider]);
+            return {data: [provider]};
+        });
+        jest.spyOn(harnessActions, 'fetchHarnessSchedules').mockResolvedValue({data: []});
+        const create = jest.spyOn(harnessActions, 'createHarnessSchedule').mockResolvedValue({});
+        const {getByTestId} = renderWithIntlAndTheme(
+            <AgentSchedulesScreen
+                isHarnessEnabled={true}
+                defaultRuntimeMode='auto'
+            />,
+        );
+        fireEvent.press(getByTestId(`agent_schedules.template.${id}`));
+        expect(getByTestId('agent_schedules.form.mode.runtime-auto')).toBeChecked();
+        fireEvent.press(getByTestId('agent_schedules.form.submit'));
+        await waitFor(() => expect(create).toHaveBeenCalledWith(SERVER_URL, expect.objectContaining({runtime_mode: 'auto'})));
+    });
+
+    test('requires an explicit selection instead of upgrading a restricted template', async () => {
+        const provider: AgentProviderInstance = {...eligibleClaude, capabilities: {...eligibleClaude.capabilities, runtime_modes: ['full-access']}};
+        jest.spyOn(harnessActions, 'fetchHarnessProviders').mockImplementation(async () => {
+            harnessStore.setProviders(SERVER_URL, [provider]);
+            return {data: [provider]};
+        });
+        jest.spyOn(harnessActions, 'fetchHarnessSchedules').mockResolvedValue({data: []});
+        const create = jest.spyOn(harnessActions, 'createHarnessSchedule').mockResolvedValue({});
+        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
+            <AgentSchedulesScreen
+                isHarnessEnabled={true}
+                defaultRuntimeMode='approval-required'
+            />,
+        );
+        fireEvent.press(getByTestId('agent_schedules.template.morning-digest'));
+        expect(getByTestId('agent_schedules.form.mode.unavailable')).toBeVisible();
+        expect(queryByTestId('agent_schedules.form.mode.ask')).toBeNull();
+        expect(getByTestId('agent_schedules.form.submit')).toBeDisabled();
+        fireEvent.press(getByTestId('agent_schedules.form.submit'));
+        expect(create).not.toHaveBeenCalled();
+        fireEvent.press(getByTestId('agent_schedules.form.mode.auto'));
+        fireEvent.press(getByTestId('agent_schedules.form.submit'));
+        await waitFor(() => expect(create).toHaveBeenCalledWith(SERVER_URL, expect.objectContaining({runtime_mode: 'full-access'})));
+    });
+
+    test.each(['auto', 'auto-accept-edits'] as const)('keeps existing %s and channel destination on a title-only edit', async (mode) => {
+        const schedule = makeSchedule({channel_id: 'finance', runtime_mode: mode, enabled: false});
+        harnessStore.setSchedules(SERVER_URL, [schedule], 1, 0);
+        jest.spyOn(harnessActions, 'fetchHarnessSchedules').mockResolvedValue({data: [schedule]});
+        const update = jest.spyOn(harnessActions, 'updateHarnessSchedule').mockResolvedValue({});
+        const run = jest.spyOn(harnessActions, 'runHarnessScheduleNow').mockResolvedValue({});
+        const alert = jest.spyOn(Alert, 'alert');
+        const {getByTestId, getByText} = renderWithIntlAndTheme(<AgentSchedulesScreen isHarnessEnabled={true}/>);
+        fireEvent.press(getByTestId('agent_schedules.run.sched_1'));
+        expect(alert.mock.calls[0][1]).toContain('under your name');
+        expect(run).not.toHaveBeenCalled();
+        fireEvent.press(getByTestId('agent_schedules.toggle.sched_1'));
+        expect(alert.mock.calls[1][1]).toContain('under your name');
+        expect(update).not.toHaveBeenCalled();
+        await act(async () => {
+            alert.mock.calls[0][2]?.[1]?.onPress?.();
+        });
+        expect(run).toHaveBeenCalledWith(SERVER_URL, 'sched_1');
+        alert.mockRestore();
+        fireEvent.press(getByTestId('agent_schedules.edit.sched_1'));
+        expect(getByText(/under your name/)).toBeVisible();
+        fireEvent.changeText(getByTestId('agent_schedules.form.title'), 'Finance summary');
+        fireEvent.press(getByTestId('agent_schedules.form.submit'));
+        await waitFor(() => expect(update).toHaveBeenCalledWith(SERVER_URL, 'sched_1', {title: 'Finance summary'}));
+    });
+
+    test('previews the next UTC wall clock occurrence across weekends and week boundaries', () => {
+        const friday = Date.UTC(2026, 11, 18, 11);
+        expect(nextPresetTime(createDefaultPreset(), friday)).toBe(Date.UTC(2026, 11, 21, 9));
+        expect(nextPresetTime({...createDefaultPreset(), kind: 'weekly', weekday: 5}, friday)).toBe(Date.UTC(2026, 11, 25, 9));
+        expect(nextPresetTime({...createDefaultPreset(), kind: 'interval'}, friday)).toBeUndefined();
     });
 });

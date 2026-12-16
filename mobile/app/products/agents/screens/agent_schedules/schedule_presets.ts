@@ -1,7 +1,10 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {messages} from './messages';
+
 import type {AgentSchedule} from '@agents/types';
+import type {IntlShape} from 'react-intl';
 
 export type SchedulePresetKind = 'daily' | 'weekdays' | 'weekly' | 'interval' | 'custom';
 export type ScheduleWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -20,25 +23,12 @@ export type ScheduleTimingInput = {
     interval_seconds?: number;
 };
 
-export const WEEKDAY_NAMES = [
-    'Sunday',
-    'Monday',
-    'Tuesday',
-    'Wednesday',
-    'Thursday',
-    'Friday',
-    'Saturday',
-] as const;
+export const INTERVAL_PRESET_OPTIONS = [900, 1800, 3600, 7200, 14400, 21600, 43200];
 
-export const INTERVAL_PRESET_OPTIONS: Array<{seconds: number; label: string}> = [
-    {seconds: 900, label: 'Every 15 minutes'},
-    {seconds: 1800, label: 'Every 30 minutes'},
-    {seconds: 3600, label: 'Every hour'},
-    {seconds: 7200, label: 'Every 2 hours'},
-    {seconds: 14400, label: 'Every 4 hours'},
-    {seconds: 21600, label: 'Every 6 hours'},
-    {seconds: 43200, label: 'Every 12 hours'},
-];
+export function weekdayName(intl: IntlShape, weekday: number, format: 'short' | 'long' = 'long') {
+    // Use a fixed Sunday in UTC so the labels always match cron weekday numbers.
+    return intl.formatDate(Date.UTC(2025, 0, 5 + weekday), {weekday: format, timeZone: 'UTC'});
+}
 
 const CRON_DOW_NAMES: Record<string, number> = {
     SUN: 0,
@@ -102,23 +92,41 @@ function parseSingleWeekday(raw: string): ScheduleWeekday | null {
     return (num === 7 ? 0 : num) as ScheduleWeekday;
 }
 
-export function formatIntervalHuman(seconds: number): string {
+export function formatIntervalHuman(seconds: number, intl: IntlShape): string {
     if (!seconds || seconds <= 0) {
-        return 'Custom interval';
+        return intl.formatMessage(messages.unscheduled);
     }
     if (seconds % 86400 === 0) {
-        const days = seconds / 86400;
-        return days === 1 ? 'Every day' : `Every ${days} days`;
+        return intl.formatMessage(messages.days, {n: seconds / 86400});
     }
     if (seconds % 3600 === 0) {
-        const hours = seconds / 3600;
-        return hours === 1 ? 'Every hour' : `Every ${hours} hours`;
+        return intl.formatMessage(messages.hours, {n: seconds / 3600});
     }
     if (seconds % 60 === 0) {
-        const mins = seconds / 60;
-        return mins === 1 ? 'Every minute' : `Every ${mins} minutes`;
+        return intl.formatMessage(messages.minutes, {n: seconds / 60});
     }
-    return `Every ${seconds} seconds`;
+    return intl.formatMessage(messages.seconds, {n: seconds});
+}
+
+// The scheduler interprets wall-clock times in UTC. Display the actual next local
+// date as well, including the date change at midnight and daylight saving shifts.
+export function nextPresetTime(preset: SchedulePresetValue, now = Date.now()): number | undefined {
+    if (preset.kind !== 'daily' && preset.kind !== 'weekdays' && preset.kind !== 'weekly') {
+        return undefined;
+    }
+    const date = new Date(now);
+    date.setUTCHours(preset.hour, preset.minute, 0, 0);
+    for (let day = 0; day <= 7; day++) {
+        const weekday = date.getUTCDay();
+        const matches = preset.kind === 'daily' ||
+            (preset.kind === 'weekdays' && weekday >= 1 && weekday <= 5) ||
+            (preset.kind === 'weekly' && weekday === preset.weekday);
+        if (matches && date.getTime() > now) {
+            return date.getTime();
+        }
+        date.setUTCDate(date.getUTCDate() + 1);
+    }
+    return undefined;
 }
 
 export function presetToScheduleTiming(preset: SchedulePresetValue): {cron_expr: string; interval_seconds: number} {
@@ -487,79 +495,74 @@ export function validateCronExpression(raw: string): {valid: boolean; error?: st
     return {valid: true};
 }
 
-export function formatScheduleHuman(schedule: Pick<AgentSchedule, 'cron_expr' | 'interval_seconds'>): string {
+export function formatScheduleHuman(schedule: Pick<AgentSchedule, 'cron_expr' | 'interval_seconds'>, intl: IntlShape): string {
     const rawCron = (schedule.cron_expr ?? '').trim();
     const intervalSeconds = schedule.interval_seconds ?? 0;
 
     if (intervalSeconds > 0 && !rawCron) {
-        return formatIntervalHuman(intervalSeconds);
+        return formatIntervalHuman(intervalSeconds, intl);
     }
     const lower = rawCron.toLowerCase();
     if (lower === '@hourly') {
-        return 'Every hour';
-    }
-    if (lower === '@daily' || lower === '@midnight') {
-        return 'Every day at 00:00 UTC';
-    }
-    if (lower === '@weekly') {
-        return 'Every Sunday at 00:00 UTC';
+        return formatIntervalHuman(3600, intl);
     }
     if (lower === '@monthly') {
-        return 'Monthly on day 1 at 00:00 UTC';
+        return intl.formatMessage(messages.at_monthly);
     }
     if (lower.startsWith('@every')) {
         const everyNs = parseEveryDurationNs(rawCron);
         if (everyNs !== null) {
             const everySecs = Number(everyNs / BigInt(1000000000));
             if (everySecs > 0 && Number.isSafeInteger(everySecs)) {
-                return formatIntervalHuman(everySecs);
+                return formatIntervalHuman(everySecs, intl);
             }
         }
     }
 
     const preset = scheduleTimingToPreset(schedule);
     if (preset.kind === 'interval') {
-        return formatIntervalHuman(preset.intervalSeconds);
+        return formatIntervalHuman(preset.intervalSeconds, intl);
     }
+    const time = formatTimeHHMM(preset.hour, preset.minute);
     if (preset.kind === 'daily') {
-        return `Every day at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
+        return intl.formatMessage(messages.at_daily, {time});
     }
     if (preset.kind === 'weekdays') {
-        return `Weekdays at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
+        return intl.formatMessage(messages.at_weekdays, {time});
     }
     if (preset.kind === 'weekly') {
-        return `Every ${WEEKDAY_NAMES[preset.weekday]} at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
+        return intl.formatMessage(messages.at_weekly, {time, day: weekdayName(intl, preset.weekday)});
     }
 
     const fields = rawCron.split(/\s+/);
     if (fields.length === 5) {
         const [minField, hourField, domField, monthField, dowField] = fields;
         if (minField === '0' && hourField === '*' && domField === '*' && monthField === '*' && dowField === '*') {
-            return 'Every hour';
+            return formatIntervalHuman(3600, intl);
         }
         const stepMinMatch = (/^\*\/(\d+)$/).exec(minField);
         if (stepMinMatch && hourField === '*' && domField === '*' && monthField === '*' && dowField === '*') {
             const mins = Number.parseInt(stepMinMatch[1], 10);
             if (mins >= 60) {
-                return 'Every hour';
+                return formatIntervalHuman(3600, intl);
             }
             if (mins > 0 && 60 % mins === 0) {
-                return mins === 1 ? 'Every minute' : `Every ${mins} minutes`;
+                return formatIntervalHuman(mins * 60, intl);
             }
         }
         const stepHourMatch = (/^\*\/(\d+)$/).exec(hourField);
         if (minField === '0' && stepHourMatch && domField === '*' && monthField === '*' && dowField === '*') {
             const hrs = Number.parseInt(stepHourMatch[1], 10);
             if (hrs >= 24) {
-                return 'Every day at 00:00 UTC';
+                return intl.formatMessage(messages.at_daily, {time: '00:00'});
             }
             if (hrs > 0 && 24 % hrs === 0) {
-                return hrs === 1 ? 'Every hour' : `Every ${hrs} hours`;
+                return formatIntervalHuman(hrs * 3600, intl);
             }
         }
     }
 
-    return rawCron ? `Custom (${rawCron} UTC)` : 'Not scheduled';
+    return rawCron ? intl.formatMessage(messages.at_custom, {cron: rawCron}) : intl.formatMessage(messages.unscheduled);
 }
 
 export function formatScheduleTimestamp(

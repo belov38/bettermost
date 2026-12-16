@@ -273,6 +273,7 @@ export type AgentCreateThreadRequest = {
     interaction_mode?: AgentInteractionMode;
     cwd?: string;
     initial_prompt?: string;
+    file_ids?: string[];
 };
 
 export type AgentStartTurnRequest = {

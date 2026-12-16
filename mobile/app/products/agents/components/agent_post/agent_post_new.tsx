@@ -284,8 +284,11 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
     const isReasoningLoading = streamingState?.isReasoningLoading ?? false;
     const isGenerationInProgress = isGenerating || isReasoningLoading;
 
-    const harnessRunDetail = useHarnessRunDetail(serverUrl, harnessRunId || undefined);
-    const harnessRuntimeRequests = useHarnessRuntimeRequests(serverUrl, harnessRunId || undefined);
+    // Shared posts may reuse an existing local run ID. Never expose the
+    // requester's private action details in the read-only representation.
+    const readableRunId = isHarnessReadOnly ? undefined : harnessRunId || undefined;
+    const harnessRunDetail = useHarnessRunDetail(serverUrl, readableRunId);
+    const harnessRuntimeRequests = useHarnessRuntimeRequests(serverUrl, readableRunId);
 
     const fetchedRunIdRef = useRef<string | null>(null);
     useEffect(() => {

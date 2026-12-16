@@ -38,6 +38,7 @@ jest.mock('@gorhom/bottom-sheet', () => ({
 }));
 
 jest.mock('expo-router', () => ({
+    useNavigation: () => ({setOptions: jest.fn()}),
     useLocalSearchParams: () => ({}),
     useFocusEffect: (effect: () => () => void) => require('react').useEffect(effect, [effect]),
 }));
@@ -187,7 +188,7 @@ describe('HarnessThreadsListView', () => {
             fireEvent.press(getByLabelText('Новый чат'));
         });
         expect(getByText('Чем могу помочь?')).toBeOnTheScreen();
-        expect(getByPlaceholderText('Напишите сообщение…')).toBeOnTheScreen();
+        expect(getByPlaceholderText('Опишите задачу…')).toBeOnTheScreen();
         expect(getByLabelText('Отправить')).toBeDisabled();
     });
 

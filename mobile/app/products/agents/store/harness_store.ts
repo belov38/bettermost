@@ -16,6 +16,17 @@ import type {
     AgentThreadUpdatedEventData,
 } from '@agents/types';
 
+export type AgentChatDraft = {
+    prompt: string;
+    files?: ExtractedFileInfo[];
+    providerId?: string;
+    runtimeMode?: string;
+    title?: string;
+    cwd?: string;
+    sending?: boolean;
+    error?: string;
+};
+
 export type AgentSchedulesSummary = {
     loaded: boolean;
     total: number;
@@ -72,6 +83,16 @@ function isStaleRequest(existing: AgentRuntimeRequest | undefined, incoming: Age
 
 class HarnessStoreSingleton {
     private subjects: Record<string, BehaviorSubject<AgentHarnessServerState>> = {};
+
+    // Keep prompts in memory only. Typing must not redraw every subscriber to agent state.
+    private chatDrafts: Record<string, BehaviorSubject<AgentChatDraft>> = {};
+
+    getChatDraft = (serverUrl: string) => {
+        if (!this.chatDrafts[serverUrl]) {
+            this.chatDrafts[serverUrl] = new BehaviorSubject<AgentChatDraft>({prompt: ''});
+        }
+        return this.chatDrafts[serverUrl];
+    };
 
     private getSubject = (serverUrl: string): BehaviorSubject<AgentHarnessServerState> => {
         let subject = this.subjects[serverUrl];
@@ -405,6 +426,12 @@ class HarnessStoreSingleton {
     };
 
     removeServer = (serverUrl: string): void => {
+        const draft = this.chatDrafts[serverUrl];
+        if (draft) {
+            draft.next({prompt: ''});
+            draft.complete();
+            delete this.chatDrafts[serverUrl];
+        }
         const subject = this.subjects[serverUrl];
         if (!subject) {
             return;
@@ -451,7 +478,12 @@ export function useHarnessRuntimeRequests(serverUrl: string, runId?: string): Ag
                 byId.set(req.id, req);
             }
         }
-        return Array.from(byId.values()).sort((a, b) => a.create_at - b.create_at);
+
+        // A completion can arrive before the final request decision. A late
+        // action button is misleading and could apply to an obsolete turn.
+        const finished = runDetail && isTerminalRun(runDetail.run.status);
+        return Array.from(byId.values()).filter((request) => !finished || request.status !== 'pending').
+            sort((a, b) => a.create_at - b.create_at);
     }, [state.runDetailsByRunId, state.runtimeRequestsById, runId]);
 }
 

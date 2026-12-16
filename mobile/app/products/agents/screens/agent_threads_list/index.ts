@@ -6,6 +6,7 @@ import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 import {observeAIBots} from '@agents/database/queries/bot';
 import {observeAIThreads} from '@agents/database/queries/thread';
 import {observeIsAgentHarnessEnabled} from '@agents/queries/harness';
+import {observeConfigValue} from '@queries/servers/system';
 
 import AgentThreadsList from './agent_threads_list';
 
@@ -16,6 +17,7 @@ const enhanced = withObservables([], ({database}: WithDatabaseArgs) => {
         threads: observeAIThreads(database),
         bots: observeAIBots(database),
         isHarnessEnabled: observeIsAgentHarnessEnabled(database),
+        defaultRuntimeMode: observeConfigValue(database, 'AgentHarnessDefaultRuntimeMode'),
     };
 });
 

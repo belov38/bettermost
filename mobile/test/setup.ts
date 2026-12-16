@@ -173,6 +173,7 @@ jest.mock('expo-router', () => ({
         getState: jest.fn(() => ({})),
         addListener: jest.fn(() => jest.fn()),
     }),
+    useFocusEffect: (effect: () => (() => void) | void) => require('react').useEffect(effect, [effect]),
     useSegments: () => [],
     usePathname: () => '/',
     useLocalSearchParams: () => ({}),

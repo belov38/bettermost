@@ -35,6 +35,10 @@ export function goToAgentThreadsList(options?: {openComposer?: boolean}) {
 
 export function goToAgentEnvironment(options?: {tab?: AgentEnvironmentTab}) {
     const tab = options && typeof options.tab === 'string' ? options.tab : undefined;
+    if (tab === 'threads') {
+        goToAgentThreadsList();
+        return;
+    }
     pendingAgentEnvironmentTab = tab ?? null;
     navigateToScreen(
         AgentScreens.AGENT_ENVIRONMENT,
