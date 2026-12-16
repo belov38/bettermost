@@ -134,9 +134,7 @@ describe('components/agent_harness/composer/image_compression', () => {
         expect(batch.files).toHaveLength(1);
         expect(batch.files[0].name).toBe('notes.txt');
         expect(batch.compressedCount).toBe(0);
-        expect(batch.warnings).toHaveLength(1);
-        expect(batch.warnings[0]).toMatch(/HEIC\/HEIF/i);
-        expect(batch.warnings[0]).toMatch(/JPG or PNG/i);
+        expect(batch.warnings).toEqual([{name: 'IMG_1234.heic', reason: 'unsupported-heic'}]);
     });
 
     test('converts HEIC to JPEG when browser supports native decoding', async () => {

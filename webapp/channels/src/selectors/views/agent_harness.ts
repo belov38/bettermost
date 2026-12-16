@@ -779,7 +779,7 @@ export function getAgentThreadActiveStreamPostId(state: GlobalState, threadId: s
 }
 
 export function getAgentHarnessDefaultRuntimeMode(state: GlobalState): AgentRuntimeMode {
-    const raw = (getConfig(state) as Record<string, string | undefined>)?.AgentHarnessDefaultRuntimeMode;
+    const raw = getConfig(state)?.AgentHarnessDefaultRuntimeMode;
     if (raw === 'approval-required' || raw === 'auto-accept-edits' || raw === 'auto' || raw === 'full-access') {
         return raw;
     }

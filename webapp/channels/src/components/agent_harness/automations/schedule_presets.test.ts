@@ -1,8 +1,11 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {createIntl} from 'react-intl';
+
 import {
     createDefaultPreset,
+    nextScheduleTime,
     formatScheduleHuman,
     INTERVAL_PRESET_OPTIONS,
     parseTimeHHMM,
@@ -12,6 +15,27 @@ import {
 } from './schedule_presets';
 
 describe('components/agent_harness/automations/schedule_presets', () => {
+    test('previews the next UTC run across midnight and weekends without modifying the schedule', () => {
+        const at = new Date('2026-12-18T12:00:00Z');
+        const preset = {...createDefaultPreset(), hour: 10, minute: 30};
+        expect(nextScheduleTime({...preset, kind: 'daily'}, at)?.toISOString()).toBe('2026-12-19T10:30:00.000Z');
+        expect(nextScheduleTime({...preset, kind: 'weekdays'}, at)?.toISOString()).toBe('2026-12-21T10:30:00.000Z');
+        expect(nextScheduleTime({...preset, kind: 'weekly', weekday: 5}, at)?.toISOString()).toBe('2026-12-25T10:30:00.000Z');
+        expect(nextScheduleTime({...preset, kind: 'custom'}, at)).toBeUndefined();
+        expect(nextScheduleTime({...preset, kind: 'interval'}, at)).toBeUndefined();
+        expect(at.toISOString()).toBe('2026-12-18T12:00:00.000Z');
+    });
+
+    test('shows localized weekly times and intervals without changing the cron expression', () => {
+        const intl = createIntl({locale: 'ru',
+            messages: {
+                'agent_harness.schedules.every_week': '{weekday} в {time} UTC',
+                'agent_harness.schedules.every_hour': '{count} ч',
+            }});
+        expect(formatScheduleHuman({cron_expr: '30 11 * * 5'}, intl)).toMatch(/пятница в 11:30 UTC/i);
+        expect(formatScheduleHuman({interval_seconds: 7200}, intl)).toBe('2 ч');
+    });
+
     describe('presetToScheduleTiming & scheduleTimingToPreset roundtrip', () => {
         test('daily preset converts cleanly to cron and back', () => {
             const preset = {
@@ -149,6 +173,7 @@ describe('components/agent_harness/automations/schedule_presets', () => {
                 const res = validateCronExpression(expr);
                 expect(res.valid).toBe(false);
                 expect(res.error).toMatch(/5 minutes/i);
+                expect(res.code).toBe('min_interval');
             }
         });
 

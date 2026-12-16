@@ -4,7 +4,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
-import {useParams} from 'react-router-dom';
+import {useLocation, useParams} from 'react-router-dom';
 
 import {
     AlertOutlineIcon,
@@ -12,11 +12,12 @@ import {
     ArchiveOutlineIcon,
     CogOutlineIcon,
     DotsHorizontalIcon,
-    FolderOutlineIcon,
+    InformationOutlineIcon,
     LinkVariantIcon,
     PencilOutlineIcon,
     RobotHappyIcon,
 } from '@mattermost/compass-icons/components';
+import {GenericModal} from '@mattermost/components';
 import type {
     AgentDriverKind,
     AgentReasoningEffort,
@@ -28,7 +29,6 @@ import type {
 
 import {getChannel} from 'mattermost-redux/actions/channels';
 import {getPostThread} from 'mattermost-redux/actions/posts';
-import {Client4} from 'mattermost-redux/client';
 import {getChannel as getChannelSelector} from 'mattermost-redux/selectors/entities/channels';
 import {getPost} from 'mattermost-redux/selectors/entities/posts';
 import {getBool} from 'mattermost-redux/selectors/entities/preferences';
@@ -72,7 +72,6 @@ import {
 import AgentComposer, {
     getSupportedReasoningEfforts,
     resolveConcreteModel,
-    type AgentComposerAttachment,
 } from 'components/agent_harness/composer/agent_composer';
 import AgentPendingRequestDrawer from 'components/agent_harness/composer/agent_pending_request_drawer';
 import {
@@ -82,48 +81,32 @@ import {
     setMemoryComposerDraft,
 } from 'components/agent_harness/composer/composer_drafts';
 import {
+    updateDraftAttachments,
+    uploadAttachments,
+    useDraftAttachments,
+} from 'components/agent_harness/composer/upload_attachments';
+import {
     getThreadRecoveryState,
 } from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 import {SecretRequestCardList} from 'components/agent_harness/secrets/secret_request_card';
 import LoadingScreen from 'components/loading_screen';
+import * as Menu from 'components/menu';
 import ThreadViewer from 'components/threading/thread_viewer';
 
 import {getHistory} from 'utils/browser_history';
 import {Preferences} from 'utils/constants';
+import {getSiteURL} from 'utils/url';
+import {writeTextToClipboard} from 'utils/write_text_to_clipboard';
 
 import type {GlobalState} from 'types/store';
 import {LhsItemType} from 'types/store/lhs';
 
+import {AgentChatActionsProvider} from './agent_chat_actions';
+
 import './agent_center_view.scss';
 
 const MAX_THREAD_TITLE_RUNES = 256;
-
-// Persist unsent attachments per scoped draft key (userId + basePath + threadId) across navigation within the session.
-const threadAttachmentsStore = new Map<string, AgentComposerAttachment[]>();
-
-function basenameOf(rawPath: string): string {
-    const trimmed = rawPath.replace(/\/+$/, '');
-    if (!trimmed) {
-        return rawPath;
-    }
-    const parts = trimmed.split('/').filter(Boolean);
-    if (parts.length <= 2) {
-        return trimmed;
-    }
-    return parts.slice(-2).join('/');
-}
-
-function formatTokenTotal(input: number, output: number): string {
-    const total = (input || 0) + (output || 0);
-    if (total <= 0) {
-        return '';
-    }
-    if (total < 1000) {
-        return `${total}`;
-    }
-    return `${(total / 1000).toFixed(1)}k`;
-}
 
 const AgentThreadView: React.FC = () => {
     const dispatch = useDispatch();
@@ -149,6 +132,9 @@ const AgentThreadView: React.FC = () => {
     const channel = useSelector((state: GlobalState) => (thread?.channel_id ? getChannelSelector(state, thread.channel_id) : undefined));
     const rootPost = useSelector((state: GlobalState) => (thread?.root_post_id ? getPost(state, thread.root_post_id) : undefined));
     const selectedRhsPostId = useSelector(getSelectedPostId);
+    const {search} = useLocation();
+    const linkedPostId = useMemo(() => new URLSearchParams(search).get('post'), [search]);
+    const linkedPost = useSelector((state: GlobalState) => (linkedPostId ? getPost(state, linkedPostId) : undefined));
 
     const scopedDraftKey = useMemo(
         () => buildComposerDraftKey(currentUserId, threadId),
@@ -161,19 +147,18 @@ const AgentThreadView: React.FC = () => {
     const [loadError, setLoadError] = useState<'not_found' | 'transient' | null>(null);
     const [activeDraftKey, setActiveDraftKey] = useState(scopedDraftKey);
     const [draft, setDraft] = useState(() => loadComposerDraft(scopedDraftKey));
-    const [attachments, setAttachments] = useState<AgentComposerAttachment[]>(() => (
-        scopedDraftKey ? (threadAttachmentsStore.get(scopedDraftKey) || []) : []
-    ));
+    const attachments = useDraftAttachments(scopedDraftKey);
 
     if (activeDraftKey !== scopedDraftKey) {
         setActiveDraftKey(scopedDraftKey);
         setDraft(loadComposerDraft(scopedDraftKey));
-        setAttachments(scopedDraftKey ? (threadAttachmentsStore.get(scopedDraftKey) || []) : []);
     }
     const [savingSettings, setSavingSettings] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [steering, setSteering] = useState(false);
-    const [stopping, setStopping] = useState(false);
+    const [stopRequest, setStopRequest] = useState<{runId?: string; accepted: boolean} | null>(null);
+    const stopRevision = useRef(0);
+    const stopping = Boolean(stopRequest);
     const [errorText, setErrorText] = useState<string | null>(null);
     const [feedbackText, setFeedbackText] = useState<string | null>(null);
     const [pinnedPendingRequestId, setPinnedPendingRequestId] = useState<string>('');
@@ -203,13 +188,20 @@ const AgentThreadView: React.FC = () => {
     const [savingTitle, setSavingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState('');
     const [titleError, setTitleError] = useState<string | null>(null);
-    const [menuOpen, setMenuOpen] = useState(false);
+    const [showDetails, setShowDetails] = useState(false);
+    const [providerSwitch, setProviderSwitch] = useState<{threadId: string; name: string; patch: AgentThreadPatch} | null>(null);
     const [confirmArchiveRunning, setConfirmArchiveRunning] = useState(false);
     const [archiveBusy, setArchiveBusy] = useState(false);
-    const [copiedLink, setCopiedLink] = useState(false);
+    const [copyNotice, setCopyNotice] = useState('');
+    useEffect(() => {
+        if (!copyNotice) {
+            return undefined;
+        }
+        const timeout = window.setTimeout(() => setCopyNotice(''), 3000);
+        return () => window.clearTimeout(timeout);
+    }, [copyNotice]);
 
     const pendingPatchPromiseRef = useRef<Promise<{ok: boolean; patchedModel: boolean}> | null>(null);
-    const menuRef = useRef<HTMLDivElement | null>(null);
     const titleInputRef = useRef<HTMLInputElement | null>(null);
     const titleBtnRef = useRef<HTMLButtonElement | null>(null);
     const cancelTitleEditRef = useRef(false);
@@ -229,9 +221,12 @@ const AgentThreadView: React.FC = () => {
         cancelTitleEditRef.current = false;
         savingTitleRef.current = false;
         pendingPatchPromiseRef.current = null;
-        setMenuOpen(false);
+        setShowDetails(false);
+        setProviderSwitch(null);
+        setCopyNotice('');
         setConfirmArchiveRunning(false);
-        setStopping(false);
+        stopRevision.current += 1;
+        setStopRequest(null);
     }, [threadId]);
 
     const handleDraftChange = useCallback((next: string) => {
@@ -239,26 +234,6 @@ const AgentThreadView: React.FC = () => {
         setDraft(next);
         setMemoryComposerDraft(scopedDraftKey, next);
     }, [scopedDraftKey]);
-
-    const updateAttachmentsForKey = useCallback((
-        targetKey: string,
-        updater: (prev: AgentComposerAttachment[]) => AgentComposerAttachment[],
-    ) => {
-        if (!targetKey) {
-            setAttachments((prev) => updater(prev));
-            return;
-        }
-        const prevForKey = threadAttachmentsStore.get(targetKey) ?? [];
-        const nextForKey = updater(prevForKey);
-        if (nextForKey.length > 0) {
-            threadAttachmentsStore.set(targetKey, nextForKey);
-        } else {
-            threadAttachmentsStore.delete(targetKey);
-        }
-        if (scopedDraftKeyRef.current === targetKey) {
-            setAttachments(nextForKey);
-        }
-    }, []);
 
     // Clear channel active highlight in LHS while viewing an agent thread
     useEffect(() => {
@@ -320,35 +295,44 @@ const AgentThreadView: React.FC = () => {
         };
     }, [dispatch, harnessEnabled, threadId]);
 
-    // Reset stopping indicator once run settles
+    // A successful stop request is not proof the task stopped. WebSocket updates
+    // normally settle it. Recover a missed update with bounded reads, never a
+    // second cancellation (another task may already be running).
     useEffect(() => {
-        if (!isRunning && stopping) {
-            setStopping(false);
-        }
-    }, [isRunning, stopping]);
-
-    // Dismiss overflow menu on outside click or Escape
-    useEffect(() => {
-        if (!menuOpen) {
+        if (!stopRequest) {
             return undefined;
         }
-        const onMouseDown = (e: MouseEvent) => {
-            if (!menuRef.current?.contains(e.target as Node)) {
-                setMenuOpen(false);
+        if (!isRunning || (stopRequest.runId && activeRun?.id && stopRequest.runId !== activeRun.id)) {
+            stopRevision.current += 1;
+            setStopRequest(null);
+            return undefined;
+        }
+        if (!stopRequest.accepted) {
+            return undefined;
+        }
+
+        let checking = false;
+        const checkStatus = async () => {
+            if (checking) {
+                return;
+            }
+            checking = true;
+            try {
+                await dispatch(fetchHarnessThreadDetail(threadId));
+            } finally {
+                checking = false;
             }
         };
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                setMenuOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', onMouseDown);
-        document.addEventListener('keydown', onKeyDown);
-        return () => {
-            document.removeEventListener('mousedown', onMouseDown);
-            document.removeEventListener('keydown', onKeyDown);
-        };
-    }, [menuOpen]);
+        const timers = [750, 2500, 6000].map((delay) => window.setTimeout(checkStatus, delay));
+        timers.push(window.setTimeout(() => {
+            setStopRequest(null);
+            setErrorText(formatMessage({
+                id: 'agent_harness.thread_controls.stop_unconfirmed',
+                defaultMessage: 'Could not confirm that the task stopped. Check the task status before trying again.',
+            }));
+        }, 10000));
+        return () => timers.forEach((timer) => window.clearTimeout(timer));
+    }, [activeRun?.id, dispatch, formatMessage, isRunning, stopRequest, threadId]);
 
     const patchThread = useCallback(async (patch: AgentThreadPatch): Promise<boolean> => {
         if (!thread) {
@@ -398,10 +382,18 @@ const AgentThreadView: React.FC = () => {
         };
         const modes = matched?.capabilities?.runtime_modes;
         if (modes && modes.length > 0 && thread.runtime_mode && !modes.includes(thread.runtime_mode)) {
-            patch.runtime_mode = modes.includes('full-access') ? 'full-access' : modes[0];
+            patch.runtime_mode = modes.includes('approval-required') ? 'approval-required' : modes[0];
         }
         if (thread.interaction_mode === 'plan') {
             patch.interaction_mode = 'default';
+        }
+        if (patch.runtime_mode && patch.runtime_mode !== 'approval-required') {
+            setProviderSwitch({
+                threadId: thread.id,
+                name: matched?.display_name || getAgentDriverDisplayName(next.driverKind),
+                patch,
+            });
+            return;
         }
         patchThread(patch);
     }, [providers, matchedProvider, thread, patchThread]);
@@ -454,45 +446,16 @@ const AgentThreadView: React.FC = () => {
         return null;
     }, [dispatch, formatMessage, threadId]);
 
-    const handleAddFiles = useCallback(async (files: File[]) => {
-        if (!thread?.channel_id) {
-            return;
-        }
-        const channelId = thread.channel_id;
-        const uploadDraftKey = scopedDraftKey;
-        await Promise.all(files.map(async (file) => {
-            const localId = `upload_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-            updateAttachmentsForKey(uploadDraftKey, (prev) => [
-                ...prev,
-                {id: localId, name: file.name, size: file.size, uploading: true},
-            ]);
-            try {
-                const formData = new FormData();
-                formData.append('channel_id', channelId);
-                formData.append('files', file);
-                const resp = await Client4.uploadFile(formData);
-                const info = resp?.file_infos?.[0];
-                if (!info?.id) {
-                    throw new Error('Upload failed');
-                }
-                updateAttachmentsForKey(uploadDraftKey, (prev) => prev.map((item) => (
-                    item.id === localId ? {...item, fileId: info.id, uploading: false} : item
-                )));
-            } catch (err) {
-                const msg = (err as {message?: string})?.message || formatMessage({
-                    id: 'agent_harness.composer.upload_failed',
-                    defaultMessage: 'Upload failed',
-                });
-                updateAttachmentsForKey(uploadDraftKey, (prev) => prev.map((item) => (
-                    item.id === localId ? {...item, uploading: false, error: msg} : item
-                )));
-            }
+    const handleAddFiles = useCallback((files: File[]) => {
+        return uploadAttachments(scopedDraftKey, files, async () => thread?.channel_id || '', formatMessage({
+            id: 'agent_harness.composer.upload_failed',
+            defaultMessage: 'Upload failed',
         }));
-    }, [thread?.channel_id, scopedDraftKey, updateAttachmentsForKey, formatMessage]);
+    }, [scopedDraftKey, thread?.channel_id, formatMessage]);
 
     const handleRemoveAttachment = useCallback((id: string) => {
-        updateAttachmentsForKey(scopedDraftKey, (prev) => prev.filter((item) => item.id !== id));
-    }, [scopedDraftKey, updateAttachmentsForKey]);
+        updateDraftAttachments(scopedDraftKey, (prev) => prev.filter((item) => item.id !== id));
+    }, [scopedDraftKey]);
 
     const recovery = useMemo(
         () => getThreadRecoveryState(environment, providers, thread, providersLoaded, providersError),
@@ -508,7 +471,10 @@ const AgentThreadView: React.FC = () => {
             return;
         }
         const message = draft.trim();
-        const readyFileIds = attachments.filter((a) => Boolean(a.fileId) && !a.error).map((a) => a.fileId as string);
+        const readyFileIds = attachments.flatMap((file) => (file.fileId && !file.error && !file.uploading ? [file.fileId] : []));
+        if (readyFileIds.length !== attachments.length) {
+            return;
+        }
         if (!message && readyFileIds.length === 0) {
             return;
         }
@@ -586,10 +552,10 @@ const AgentThreadView: React.FC = () => {
             setDraft('');
         }
         if (submittedFileIds.size > 0) {
-            updateAttachmentsForKey(submitDraftKey, (prev) => prev.filter((item) => !item.fileId || !submittedFileIds.has(item.fileId)));
+            updateDraftAttachments(submitDraftKey, (prev) => prev.filter((item) => !item.fileId || !submittedFileIds.has(item.fileId)));
         }
         dispatch(getPostThread(thread.root_post_id));
-    }, [thread, matchedProvider, sendRecoveryBlocked, draft, attachments, scopedDraftKey, updateAttachmentsForKey, dispatch, formatMessage]);
+    }, [thread, matchedProvider, sendRecoveryBlocked, draft, attachments, scopedDraftKey, dispatch, formatMessage]);
 
     const handleSteer = useCallback(async () => {
         if (!thread) {
@@ -627,24 +593,28 @@ const AgentThreadView: React.FC = () => {
     }, [thread, draft, scopedDraftKey, dispatch, formatMessage]);
 
     const handleStop = useCallback(async () => {
-        if (!thread) {
+        if (!thread || stopping || !isRunning) {
             return;
         }
-        setStopping(true);
+        const revision = ++stopRevision.current;
+        const runId = activeRun?.id;
+        setStopRequest({runId, accepted: false});
         setErrorText(null);
         const targetPostId = activeStreamPostId || activeRun?.response_post_id || '';
         const res = await dispatch(cancelAgentTurn(targetPostId, thread.id));
-        if (res.error) {
-            setStopping(false);
-            setErrorText(
-                (res.error as {message?: string})?.message ||
-                formatMessage({
-                    id: 'agent_harness.thread_controls.stop_error',
-                    defaultMessage: 'Failed to stop active run.',
-                }),
-            );
+        if (revision !== stopRevision.current) {
+            return;
         }
-    }, [thread, activeStreamPostId, activeRun?.response_post_id, dispatch, formatMessage]);
+        if (res.error || !res.data) {
+            setStopRequest(null);
+            setErrorText(formatMessage({
+                id: 'agent_harness.thread_controls.stop_error',
+                defaultMessage: 'Failed to stop active run.',
+            }));
+            return;
+        }
+        setStopRequest({runId, accepted: true});
+    }, [thread, stopping, isRunning, activeStreamPostId, activeRun?.id, activeRun?.response_post_id, dispatch, formatMessage]);
 
     const handleArchive = useCallback(async () => {
         if (!thread) {
@@ -652,12 +622,10 @@ const AgentThreadView: React.FC = () => {
         }
         if (isRunning && !confirmArchiveRunning) {
             setConfirmArchiveRunning(true);
-            setMenuOpen(false);
             return;
         }
         setArchiveBusy(true);
         setConfirmArchiveRunning(false);
-        setMenuOpen(false);
         setErrorText(null);
         const res = await dispatch(archiveHarnessThread(thread.id));
         setArchiveBusy(false);
@@ -677,7 +645,6 @@ const AgentThreadView: React.FC = () => {
             return;
         }
         setArchiveBusy(true);
-        setMenuOpen(false);
         setErrorText(null);
         const res = await dispatch(unarchiveHarnessThread(thread.id));
         setArchiveBusy(false);
@@ -697,7 +664,6 @@ const AgentThreadView: React.FC = () => {
         providerInstanceId?: string;
         intent?: AgentSettingsModalIntent;
     }) => {
-        setMenuOpen(false);
         dispatch(openAgentSettings({
             section: options?.tab ?? 'providers',
             focusProviderId: options?.providerInstanceId,
@@ -705,16 +671,24 @@ const AgentThreadView: React.FC = () => {
         }));
     }, [dispatch]);
 
-    const handleCopyLink = useCallback(() => {
+    const handleCopyLink = useCallback(async () => {
         if (!thread || !team) {
             return;
         }
-        const url = `${window.location.origin}${getAgentThreadRoute(team, thread.id)}`;
-        navigator.clipboard?.writeText(url).catch(() => {});
-        setCopiedLink(true);
-        setTimeout(() => setCopiedLink(false), 2000);
-        setMenuOpen(false);
-    }, [thread, team]);
+        const url = `${getSiteURL()}${getAgentThreadRoute(team, thread.id)}`;
+        const target = scopedDraftKeyRef.current;
+        const copied = await writeTextToClipboard(url);
+        if (scopedDraftKeyRef.current === target) {
+            setCopyNotice(copied ? formatMessage({
+                id: 'agent_harness.center_view.copied_link',
+                defaultMessage: 'Link copied',
+            }) : formatMessage({
+                id: 'agent_harness.center_view.copy_failed',
+                defaultMessage: 'Could not copy the chat link',
+                description: 'Shown when the clipboard is unavailable for copying a private agent chat link',
+            }));
+        }
+    }, [thread, team, formatMessage]);
 
     const handleStartTitleEdit = () => {
         if (!thread || editingTitle) {
@@ -866,8 +840,6 @@ const AgentThreadView: React.FC = () => {
         return null;
     }, [thread, isArchived, status, activeRun?.status, formatMessage]);
 
-    const tokenSummary = thread ? formatTokenTotal(thread.token_usage?.input_tokens || 0, thread.token_usage?.output_tokens || 0) : '';
-
     if (!harnessEnabled) {
         return (
             <div
@@ -878,7 +850,7 @@ const AgentThreadView: React.FC = () => {
                     <h2>
                         <FormattedMessage
                             id='agent_harness.center_view.disabled_title'
-                            defaultMessage='Agent Harness is not enabled'
+                            defaultMessage='Agents are disabled for this workspace'
                         />
                     </h2>
                     <p>
@@ -1217,8 +1189,10 @@ const AgentThreadView: React.FC = () => {
 
     const pendingRequestDrawer = pendingRequest ? (
         <AgentPendingRequestDrawer
+            key={pendingRequest.id}
             request={pendingRequest}
             pendingCount={pendingRequests.length}
+            disabled={stopping || isArchived || channelIsArchived}
             onRespond={handleRespondPendingRequest}
         />
     ) : null;
@@ -1355,6 +1329,17 @@ const AgentThreadView: React.FC = () => {
         defaultMessage: 'Untitled thread',
     });
 
+    const agentName = matchedProvider?.display_name || getAgentDriverDisplayName(thread.driver_kind);
+    const chatModel = resolveConcreteModel(matchedProvider, thread.model || '').displayName;
+    const identity = chatModel && chatModel !== agentName ? [agentName, chatModel].join(' · ') : agentName;
+    const detailsLabel = formatMessage({
+        id: 'agent_harness.center_view.details',
+        defaultMessage: 'Chat details',
+        description: 'Opens the agent, model, working folder and usage for this conversation',
+    });
+    const closeDetails = () => setShowDetails(false);
+    const cancelSwitch = () => setProviderSwitch(null);
+
     return (
         <div
             className='AgentCenterView'
@@ -1368,115 +1353,120 @@ const AgentThreadView: React.FC = () => {
                             size={17}
                         />
                     </span>
-                    {editingTitle ? (
-                        <div className='AgentCenterView__titleEditWrap'>
-                            <form
-                                className='AgentCenterView__titleForm'
-                                onSubmit={handleSaveTitle}
-                            >
-                                <input
-                                    ref={titleInputRef}
-                                    type='text'
-                                    className={`AgentCenterView__titleInput${titleError ? ' AgentCenterView__titleInput--error' : ''}`}
-                                    value={titleDraft}
-                                    readOnly={savingTitle}
-                                    placeholder={formatMessage({
-                                        id: 'agent_harness.sidebar.untitled',
-                                        defaultMessage: 'Untitled thread',
-                                    })}
-                                    onChange={(e) => {
-                                        if (savingTitleRef.current) {
-                                            return;
-                                        }
-                                        setTitleDraft(e.target.value);
-                                        if (titleError) {
-                                            setTitleError(null);
-                                        }
-                                    }}
-                                    onKeyDown={(e) => {
-                                        if (e.nativeEvent.isComposing || e.keyCode === 229) {
-                                            return;
-                                        }
-                                        if (e.key === 'Escape') {
-                                            e.preventDefault();
-                                            const cancelSessionId = titleEditSessionRef.current + 1;
-                                            titleEditSessionRef.current = cancelSessionId;
-                                            cancelTitleEditRef.current = true;
-                                            savingTitleRef.current = false;
-                                            setSavingTitle(false);
-                                            setTitleError(null);
-                                            setEditingTitle(false);
-                                            setTimeout(() => {
-                                                if (titleEditSessionRef.current === cancelSessionId) {
-                                                    titleBtnRef.current?.focus();
-                                                }
-                                            }, 0);
-                                        } else if (e.key === 'Enter') {
-                                            e.preventDefault();
-                                            commitTitleEdit('enter');
-                                        }
-                                    }}
-                                    onBlur={() => {
-                                        if (cancelTitleEditRef.current || savingTitleRef.current) {
-                                            cancelTitleEditRef.current = false;
-                                            return;
-                                        }
-                                        commitTitleEdit('blur');
-                                    }}
-                                    aria-label={formatMessage({
-                                        id: 'agent_harness.center_view.rename_input',
-                                        defaultMessage: 'Thread title',
-                                    })}
-                                    aria-invalid={Boolean(titleError)}
-                                    data-testid='agent-center-title-input'
-                                />
-                            </form>
-                            {titleError && (
-                                <span
-                                    className='AgentCenterView__titleError'
-                                    role='alert'
-                                    data-testid='agent-center-title-error'
+                    <div className='AgentCenterView__heading'>
+                        {editingTitle ? (
+                            <div className='AgentCenterView__titleEditWrap'>
+                                <form
+                                    className='AgentCenterView__titleForm'
+                                    onSubmit={handleSaveTitle}
                                 >
-                                    {titleError}
-                                </span>
-                            )}
-                        </div>
-                    ) : (
-                        <button
-                            ref={titleBtnRef}
-                            type='button'
-                            className='AgentCenterView__titleBtn'
-                            onClick={handleStartTitleEdit}
-                            title={formatMessage({
-                                id: 'agent_harness.center_view.rename_tooltip',
-                                defaultMessage: 'Click to rename thread',
-                            })}
-                            data-testid='agent-center-title-btn'
-                        >
-                            <span className='AgentCenterView__titleText'>{displayTitle}</span>
-                            <PencilOutlineIcon
-                                size={14}
-                                className='AgentCenterView__titleEditIcon'
-                            />
-                        </button>
-                    )}
+                                    <input
+                                        ref={titleInputRef}
+                                        type='text'
+                                        className={`AgentCenterView__titleInput${titleError ? ' AgentCenterView__titleInput--error' : ''}`}
+                                        value={titleDraft}
+                                        readOnly={savingTitle}
+                                        placeholder={formatMessage({
+                                            id: 'agent_harness.sidebar.untitled',
+                                            defaultMessage: 'Untitled thread',
+                                        })}
+                                        onChange={(e) => {
+                                            if (savingTitleRef.current) {
+                                                return;
+                                            }
+                                            setTitleDraft(e.target.value);
+                                            if (titleError) {
+                                                setTitleError(null);
+                                            }
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                                                return;
+                                            }
+                                            if (e.key === 'Escape') {
+                                                e.preventDefault();
+                                                const cancelSessionId = titleEditSessionRef.current + 1;
+                                                titleEditSessionRef.current = cancelSessionId;
+                                                cancelTitleEditRef.current = true;
+                                                savingTitleRef.current = false;
+                                                setSavingTitle(false);
+                                                setTitleError(null);
+                                                setEditingTitle(false);
+                                                setTimeout(() => {
+                                                    if (titleEditSessionRef.current === cancelSessionId) {
+                                                        titleBtnRef.current?.focus();
+                                                    }
+                                                }, 0);
+                                            } else if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                commitTitleEdit('enter');
+                                            }
+                                        }}
+                                        onBlur={() => {
+                                            if (cancelTitleEditRef.current || savingTitleRef.current) {
+                                                cancelTitleEditRef.current = false;
+                                                return;
+                                            }
+                                            commitTitleEdit('blur');
+                                        }}
+                                        aria-label={formatMessage({
+                                            id: 'agent_harness.center_view.rename_input',
+                                            defaultMessage: 'Thread title',
+                                        })}
+                                        aria-invalid={Boolean(titleError)}
+                                        data-testid='agent-center-title-input'
+                                    />
+                                </form>
+                                {titleError && (
+                                    <span
+                                        className='AgentCenterView__titleError'
+                                        role='alert'
+                                        data-testid='agent-center-title-error'
+                                    >
+                                        {titleError}
+                                    </span>
+                                )}
+                            </div>
+                        ) : (
+                            <button
+                                ref={titleBtnRef}
+                                type='button'
+                                className='AgentCenterView__titleBtn'
+                                onClick={handleStartTitleEdit}
+                                title={formatMessage({
+                                    id: 'agent_harness.center_view.rename_tooltip',
+                                    defaultMessage: 'Click to rename thread',
+                                })}
+                                data-testid='agent-center-title-btn'
+                            >
+                                <span className='AgentCenterView__titleText'>{displayTitle}</span>
+                                <PencilOutlineIcon
+                                    size={14}
+                                    className='AgentCenterView__titleEditIcon'
+                                />
+                            </button>
+                        )}
+                        {!editingTitle && (
+                            <span
+                                className='AgentCenterView__identity'
+                                title={identity}
+                                data-testid='agent-center-identity'
+                            >
+                                {identity}
+                            </span>
+                        )}
+                    </div>
                 </div>
 
-                <div
-                    className='AgentCenterView__headerRight'
-                    ref={menuRef}
-                >
-                    {thread.cwd && (
+                <div className='AgentCenterView__headerRight'>
+                    {copyNotice && (
                         <span
-                            className='AgentCenterView__cwdChip'
-                            title={thread.cwd}
-                            data-testid='agent-center-cwd-chip'
+                            className='AgentCenterView__copyNotice'
+                            role='status'
                         >
-                            <FolderOutlineIcon size={13}/>
-                            <span className='AgentCenterView__cwdText'>{basenameOf(thread.cwd)}</span>
+                            {copyNotice}
                         </span>
                     )}
-
                     {statusBadge && (
                         <span
                             className={`AgentCenterView__statusPill AgentCenterView__statusPill--${statusBadge.kind}`}
@@ -1488,126 +1478,158 @@ const AgentThreadView: React.FC = () => {
                         </span>
                     )}
 
-                    {tokenSummary && statusBadge?.kind !== 'approval' && (
-                        <span
-                            className='AgentCenterView__tokens'
-                            title={formatMessage({
-                                id: 'agent_harness.center_view.tokens_tooltip',
-                                defaultMessage: 'Input: {input} · Output: {output}',
-                            }, {
-                                input: thread.token_usage?.input_tokens || 0,
-                                output: thread.token_usage?.output_tokens || 0,
-                            })}
-                        >
-                            {`${tokenSummary} tokens`}
-                        </span>
-                    )}
-
-                    <button
-                        type='button'
-                        className='AgentCenterView__iconBtn'
-                        disabled={archiveBusy}
-                        onClick={isArchived ? handleUnarchive : handleArchive}
-                        title={isArchived ?
-                            formatMessage({id: 'agent_harness.sidebar.unarchive', defaultMessage: 'Unarchive thread'}) :
-                            formatMessage({id: 'agent_harness.sidebar.archive', defaultMessage: 'Archive thread'})}
-                        aria-label={isArchived ?
-                            formatMessage({id: 'agent_harness.sidebar.unarchive', defaultMessage: 'Unarchive thread'}) :
-                            formatMessage({id: 'agent_harness.sidebar.archive', defaultMessage: 'Archive thread'})}
-                        data-testid='agent-center-archive-btn'
+                    <Menu.Container
+                        menuButton={{
+                            id: 'agentCenterMore',
+                            dataTestId: 'agent-center-more-btn',
+                            class: 'AgentCenterView__iconBtn',
+                            'aria-label': formatMessage({
+                                id: 'agent_harness.center_view.more_actions',
+                                defaultMessage: 'More thread actions',
+                            }),
+                            children: <DotsHorizontalIcon size={18}/>,
+                        }}
+                        menu={{id: 'agentCenterMenu'}}
                     >
-                        {isArchived ? <ArchiveArrowUpOutlineIcon size={16}/> : <ArchiveOutlineIcon size={16}/>}
-                    </button>
-
-                    <button
-                        type='button'
-                        className='AgentCenterView__iconBtn'
-                        aria-expanded={menuOpen}
-                        aria-label={formatMessage({
-                            id: 'agent_harness.center_view.more_actions',
-                            defaultMessage: 'More thread actions',
-                        })}
-                        onClick={() => setMenuOpen((prev) => !prev)}
-                        data-testid='agent-center-more-btn'
-                    >
-                        <DotsHorizontalIcon size={16}/>
-                    </button>
-
-                    {menuOpen && (
-                        <div
-                            className='AgentCenterView__menu'
-                            role='menu'
-                            data-testid='agent-center-menu'
-                        >
-                            {thread.cwd && (
-                                <>
-                                    <div className='AgentCenterView__menuMeta'>
-                                        <div className='AgentCenterView__menuMetaLabel'>
-                                            <FormattedMessage
-                                                id='agent_harness.center_view.workspace_readonly'
-                                                defaultMessage='Workspace (read-only)'
-                                            />
-                                        </div>
-                                        <div className='AgentCenterView__menuMetaPath'>{thread.cwd}</div>
-                                    </div>
-                                    <div className='AgentCenterView__menuSep'/>
-                                </>
-                            )}
-                            <button
-                                type='button'
-                                role='menuitem'
-                                className='AgentCenterView__menuItem'
-                                onClick={handleCopyLink}
-                            >
-                                <LinkVariantIcon size={15}/>
-                                {copiedLink ? (
-                                    <FormattedMessage
-                                        id='agent_harness.center_view.copied_link'
-                                        defaultMessage='Link copied'
-                                    />
-                                ) : (
-                                    <FormattedMessage
-                                        id='agent_harness.center_view.copy_link'
-                                        defaultMessage='Copy thread link'
-                                    />
-                                )}
-                            </button>
-                            <button
-                                type='button'
-                                role='menuitem'
-                                className='AgentCenterView__menuItem'
-                                onClick={() => handleOpenSettingsModal({tab: 'providers'})}
-                            >
-                                <CogOutlineIcon size={15}/>
+                        <Menu.Item
+                            leadingElement={<PencilOutlineIcon size={17}/>}
+                            labels={
+                                <FormattedMessage
+                                    id='agent_harness.center_view.rename'
+                                    defaultMessage='Rename chat'
+                                    description='Start inline editing of the current private agent conversation title'
+                                />
+                            }
+                            onClick={handleStartTitleEdit}
+                        />
+                        <Menu.Item
+                            leadingElement={<LinkVariantIcon size={17}/>}
+                            labels={
+                                <FormattedMessage
+                                    id='agent_harness.center_view.copy_link'
+                                    defaultMessage='Copy thread link'
+                                />
+                            }
+                            onClick={handleCopyLink}
+                        />
+                        <Menu.Item
+                            leadingElement={<InformationOutlineIcon size={17}/>}
+                            labels={<span>{detailsLabel}</span>}
+                            onClick={() => setShowDetails(true)}
+                        />
+                        <Menu.Item
+                            leadingElement={<CogOutlineIcon size={17}/>}
+                            labels={
                                 <FormattedMessage
                                     id='agent_harness.center_view.agent_settings'
                                     defaultMessage='Agent settings'
                                 />
-                            </button>
-                            <div className='AgentCenterView__menuSep'/>
-                            <button
-                                type='button'
-                                role='menuitem'
-                                className='AgentCenterView__menuItem AgentCenterView__menuItem--danger'
-                                onClick={isArchived ? handleUnarchive : handleArchive}
-                            >
-                                {isArchived ? <ArchiveArrowUpOutlineIcon size={15}/> : <ArchiveOutlineIcon size={15}/>}
-                                {isArchived ? (
-                                    <FormattedMessage
-                                        id='agent_harness.sidebar.unarchive'
-                                        defaultMessage='Unarchive thread'
-                                    />
-                                ) : (
-                                    <FormattedMessage
-                                        id='agent_harness.sidebar.archive'
-                                        defaultMessage='Archive thread'
-                                    />
-                                )}
-                            </button>
-                        </div>
-                    )}
+                            }
+                            onClick={() => handleOpenSettingsModal({tab: 'providers'})}
+                        />
+                        <Menu.Separator/>
+                        <Menu.Item
+                            leadingElement={isArchived ? <ArchiveArrowUpOutlineIcon size={17}/> : <ArchiveOutlineIcon size={17}/>}
+                            disabled={archiveBusy}
+                            labels={isArchived ? (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.unarchive'
+                                    defaultMessage='Unarchive thread'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.archive'
+                                    defaultMessage='Archive thread'
+                                />
+                            )}
+                            onClick={isArchived ? handleUnarchive : handleArchive}
+                        />
+                    </Menu.Container>
                 </div>
             </header>
+
+            {showDetails && (
+                <GenericModal
+                    compassDesign={true}
+                    modalHeaderText={detailsLabel}
+                    handleConfirm={closeDetails}
+                    onHide={closeDetails}
+                    confirmButtonText={formatMessage({
+                        id: 'agent_harness.composer.done',
+                        defaultMessage: 'Done',
+                        description: 'Close the settings for one agent conversation',
+                    })}
+                >
+                    <div className='AgentCenterView__details'>
+                        <strong>{displayTitle}</strong>
+                        <p>{identity}</p>
+                        {thread.cwd && (
+                            <>
+                                <strong>
+                                    <FormattedMessage
+                                        id='agent_harness.center_view.workspace_readonly'
+                                        defaultMessage='Workspace (read-only)'
+                                    />
+                                </strong>
+                                <p><code>{thread.cwd}</code></p>
+                            </>
+                        )}
+                        {thread.token_usage && (
+                            <>
+                                <strong>
+                                    <FormattedMessage
+                                        id='agent_harness.center_view.usage'
+                                        defaultMessage='Tokens used'
+                                        description='Token usage in conversation details'
+                                    />
+                                </strong>
+                                <p>
+                                    <FormattedMessage
+                                        id='agent_harness.center_view.usage_totals'
+                                        defaultMessage='Input {input, number} · Output {output, number}'
+                                        description='Input and output token counts for this chat, shown in details'
+                                        values={{
+                                            input: thread.token_usage.input_tokens || 0,
+                                            output: thread.token_usage.output_tokens || 0,
+                                        }}
+                                    />
+                                </p>
+                            </>
+                        )}
+                    </div>
+                </GenericModal>
+            )}
+
+            {providerSwitch?.threadId === thread.id && !isRunning && !isArchived && (
+                <GenericModal
+                    compassDesign={true}
+                    onHide={cancelSwitch}
+                    handleCancel={cancelSwitch}
+                    autoFocusConfirmButton={false}
+                    autoCloseOnConfirmButton={false}
+                    modalHeaderText={formatMessage({
+                        id: 'agent_harness.center_view.switch_title',
+                        defaultMessage: 'Switch agents and change access?',
+                        description: 'Confirmation before switching to an agent that cannot use the current access level',
+                    })}
+                    confirmButtonText={formatMessage({
+                        id: 'agent_harness.center_view.switch_confirm',
+                        defaultMessage: 'Switch and allow',
+                        description: 'Switch agent and authorize autonomous actions in the current chat',
+                    })}
+                    handleConfirm={() => {
+                        cancelSwitch();
+                        patchThread(providerSwitch.patch);
+                    }}
+                >
+                    <FormattedMessage
+                        id='agent_harness.center_view.switch_warning'
+                        defaultMessage='{agent} does not support the current access level. It may change data in connected services without your confirmation.'
+                        description='Explain why changing the agent account may also give it autonomous access'
+                        values={{agent: providerSwitch.name}}
+                    />
+                </GenericModal>
+            )}
 
             {confirmArchiveRunning && (
                 <div
@@ -1649,13 +1671,28 @@ const AgentThreadView: React.FC = () => {
 
             <div className='AgentCenterView__body'>
                 {thread.root_post_id && rootPost && channel ? (
-                    <ThreadViewer
-                        rootPostId={thread.root_post_id}
-                        isThreadView={true}
-                        surface='agent_center'
-                        hideRoot={isSyntheticRoot}
-                        footer={composerFooter}
-                    />
+                    <AgentChatActionsProvider
+                        key={thread.id}
+                        threadId={thread.id}
+                        ownerId={thread.owner_user_id}
+                        botId={thread.bot_user_id}
+                        channelId={thread.channel_id}
+                        rootId={thread.root_post_id}
+                        canReply={thread.owner_user_id === currentUserId && !isArchived && !channelIsArchived}
+                        canRun={thread.owner_user_id === currentUserId && !isArchived && !channelIsArchived && !isRunning && !savingSettings && !submitting && !sendRecoveryBlocked}
+                        team={team}
+                    >
+                        <ThreadViewer
+                            rootPostId={thread.root_post_id}
+                            isThreadView={true}
+                            surface='agent_center'
+                            hideRoot={isSyntheticRoot}
+                            highlightedPostId={linkedPost && !linkedPost.delete_at && linkedPost.channel_id === channel.id &&
+                            (linkedPost.root_id === rootPost.id || (linkedPost.id === rootPost.id && !isSyntheticRoot)) ? linkedPost.id : ''}
+                            selectedPostFocusedAt={0}
+                            footer={composerFooter}
+                        />
+                    </AgentChatActionsProvider>
                 ) : (
                     <>
                         <div className='AgentCenterView__emptyState'>

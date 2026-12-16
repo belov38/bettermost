@@ -18243,33 +18243,877 @@
     "defaultMessage": "Text must be at least {minLength} characters.",
     "description": "Validation error under a text editor when input is too short; {minLength} is the required minimum characters."
   },
-  "agent.buttonAriaLabel": {
-    "defaultMessage": "Agent selector",
-    "description": "Accessible label (aria-label) of the dropdown button for choosing an AI agent/bot."
+  "agent_harness.answer.copied": {
+    "defaultMessage": "Copied",
+    "description": "Feedback after successfully copying a prompt, reply or link"
   },
-  "agent.chooseBot": {
-    "defaultMessage": "CHOOSE A BOT",
-    "description": "All-caps header at the top of the AI agent dropdown menu listing available bots."
+  "agent_harness.answer.copy": {
+    "defaultMessage": "Copy answer",
+    "description": "Copy the agent answer to the clipboard"
   },
-  "agent.default": {
-    "defaultMessage": "default",
-    "description": "Suffix appended in parentheses after a bot's name in the AI agent dropdown to mark the default bot, e.g. 'Copilot (default)'."
+  "agent_harness.answer.copy_failed": {
+    "defaultMessage": "Could not copy",
+    "description": "Feedback when the system clipboard rejected a copy operation"
   },
-  "agent.generateWith": {
-    "defaultMessage": "GENERATE WITH:",
-    "description": "All-caps label (ends with a colon) shown before the AI agent dropdown, indicating which bot will generate the content."
+  "agent_harness.answer.copy_link": {
+    "defaultMessage": "Copy link to answer",
+    "description": "Copy a private link to this exact agent response"
   },
-  "agent.menuAriaLabel": {
-    "defaultMessage": "Select agent",
-    "description": "Accessible label (aria-label) of the AI agent dropdown menu itself."
+  "agent_harness.answer.copy_prompt": {
+    "defaultMessage": "Copy request",
+    "description": "Copy the user’s task from a personal agent chat"
   },
-  "agent.selectBot": {
-    "defaultMessage": "Select a bot",
-    "description": "Fallback text on the AI agent dropdown button when no bot is selected yet."
+  "agent_harness.answer.copy_table": {
+    "defaultMessage": "{count, plural, one {Copy table} other {Copy tables}}",
+    "description": "Copy only the rendered tables of a private agent reply as tab-separated cells for a spreadsheet"
+  },
+  "agent_harness.answer.more": {
+    "defaultMessage": "More answer actions",
+    "description": "Show the menu for this specific agent response"
+  },
+  "agent_harness.answer.quote": {
+    "defaultMessage": "Quote answer",
+    "description": "Insert the agent answer into the draft as quoted text"
+  },
+  "agent_harness.answer.repeat": {
+    "defaultMessage": "Regenerate",
+    "description": "Repeat an original task after confirming, from the answer menu"
+  },
+  "agent_harness.answer.repeat_title": {
+    "defaultMessage": "Regenerate this answer?",
+    "description": "Confirmation before rerunning the task associated with this answer"
+  },
+  "agent_harness.answer.repeat_warning": {
+    "defaultMessage": "The agent will receive the original request and files again. This can repeat actions in connected services, including sending messages or changing data.",
+    "description": "Regenerating reruns a task and can repeat external actions"
+  },
+  "agent_harness.center_view.agent_settings": {
+    "defaultMessage": "Agent settings",
+    "description": "Main view of a private conversation with an agent. Agent settings."
+  },
+  "agent_harness.center_view.archive_and_stop": {
+    "defaultMessage": "Archive & stop",
+    "description": "Main view of a private conversation with an agent. Archive and stop."
+  },
+  "agent_harness.center_view.archive_running_warning": {
+    "defaultMessage": "Archiving this thread will stop the active run. Continue?",
+    "description": "Main view of a private conversation with an agent. Archive running warning."
+  },
+  "agent_harness.center_view.archived_desc": {
+    "defaultMessage": "History stays readable. Unarchive to continue working in this folder.",
+    "description": "Main view of a private conversation with an agent. Archived desc."
+  },
+  "agent_harness.center_view.archived_title": {
+    "defaultMessage": "This agent thread is archived",
+    "description": "Main view of a private conversation with an agent. Archived title."
+  },
+  "agent_harness.center_view.channel_archived": {
+    "defaultMessage": "The underlying channel is archived. New messages cannot be posted.",
+    "description": "Main view of a private conversation with an agent. Channel archived."
+  },
+  "agent_harness.center_view.chat_tab": {
+    "defaultMessage": "Agent chat",
+    "description": "Browser tab title for a private agent conversation"
+  },
+  "agent_harness.center_view.check_connection": {
+    "defaultMessage": "Check connection",
+    "description": "Main view of a private conversation with an agent. Check connection."
+  },
+  "agent_harness.center_view.configure_connection": {
+    "defaultMessage": "Configure connection",
+    "description": "Main view of a private conversation with an agent. Configure connection."
+  },
+  "agent_harness.center_view.connect_api_key_to_continue": {
+    "defaultMessage": "Connect {provider} to continue this thread.",
+    "description": "Main view of a private conversation with an agent. Connect api key to continue."
+  },
+  "agent_harness.center_view.copied_link": {
+    "defaultMessage": "Link copied",
+    "description": "Main view of a private conversation with an agent. Copied link."
+  },
+  "agent_harness.center_view.copy_failed": {
+    "defaultMessage": "Could not copy the chat link",
+    "description": "Shown when the clipboard is unavailable for copying a private agent chat link"
+  },
+  "agent_harness.center_view.copy_link": {
+    "defaultMessage": "Copy thread link",
+    "description": "Main view of a private conversation with an agent. Copy link."
+  },
+  "agent_harness.center_view.ctrl_enter_hint": {
+    "defaultMessage": "Cmd/Ctrl+Enter to send",
+    "description": "Main view of a private conversation with an agent. Ctrl enter hint."
+  },
+  "agent_harness.center_view.details": {
+    "defaultMessage": "Chat details",
+    "description": "Opens the agent, model, working folder and usage for this conversation"
+  },
+  "agent_harness.center_view.disabled_desc": {
+    "defaultMessage": "Enable Agent Harness in System Console to use private AI agent threads.",
+    "description": "Main view of a private conversation with an agent. Disabled desc."
+  },
+  "agent_harness.center_view.disabled_title": {
+    "defaultMessage": "Agents are disabled for this workspace",
+    "description": "Main view of a private conversation with an agent. Disabled title."
+  },
+  "agent_harness.center_view.enter_hint": {
+    "defaultMessage": "Enter to send · Shift+Enter for new line",
+    "description": "Main view of a private conversation with an agent. Enter hint."
+  },
+  "agent_harness.center_view.more_actions": {
+    "defaultMessage": "More thread actions",
+    "description": "Main view of a private conversation with an agent. More actions."
+  },
+  "agent_harness.center_view.opencode_no_models": {
+    "defaultMessage": "{provider} has no connected models for this thread.",
+    "description": "Main view of a private conversation with an agent. Opencode no models."
+  },
+  "agent_harness.center_view.private_footnote": {
+    "defaultMessage": "Private thread · Only you and the agent",
+    "description": "Main view of a private conversation with an agent. Private footnote."
   },
   "agent_harness.center_view.provider_installing": {
     "defaultMessage": "{provider} is installing in this workspace…",
     "description": "Status banner shown above the agent thread composer while the selected provider CLI is being installed in the user's workspace. {provider} is the provider display name (e.g., Antigravity)."
+  },
+  "agent_harness.center_view.provider_unavailable": {
+    "defaultMessage": "{provider} is unavailable in this workspace.",
+    "description": "Main view of a private conversation with an agent. Provider unavailable."
+  },
+  "agent_harness.center_view.rename": {
+    "defaultMessage": "Rename chat",
+    "description": "Start inline editing of the current private agent conversation title"
+  },
+  "agent_harness.center_view.rename_input": {
+    "defaultMessage": "Thread title",
+    "description": "Main view of a private conversation with an agent. Rename input."
+  },
+  "agent_harness.center_view.rename_tooltip": {
+    "defaultMessage": "Click to rename thread",
+    "description": "Main view of a private conversation with an agent. Rename tooltip."
+  },
+  "agent_harness.center_view.retry": {
+    "defaultMessage": "Retry",
+    "description": "Main view of a private conversation with an agent. Retry."
+  },
+  "agent_harness.center_view.running_footnote": {
+    "defaultMessage": "Stop targets current run only",
+    "description": "Main view of a private conversation with an agent. Running footnote."
+  },
+  "agent_harness.center_view.sign_in_to_continue": {
+    "defaultMessage": "Sign in to {provider} to continue this thread.",
+    "description": "Main view of a private conversation with an agent. Sign in to continue."
+  },
+  "agent_harness.center_view.start_new": {
+    "defaultMessage": "Start new thread",
+    "description": "Main view of a private conversation with an agent. Start new."
+  },
+  "agent_harness.center_view.steer_sent": {
+    "defaultMessage": "Instruction sent to current run.",
+    "description": "Main view of a private conversation with an agent. Steer sent."
+  },
+  "agent_harness.center_view.switch_confirm": {
+    "defaultMessage": "Switch and allow",
+    "description": "Switch agent and authorize autonomous actions in the current chat"
+  },
+  "agent_harness.center_view.switch_title": {
+    "defaultMessage": "Switch agents and change access?",
+    "description": "Confirmation before switching to an agent that cannot use the current access level"
+  },
+  "agent_harness.center_view.switch_warning": {
+    "defaultMessage": "{agent} does not support the current access level. It may change data in connected services without your confirmation.",
+    "description": "Explain why changing the agent account may also give it autonomous access"
+  },
+  "agent_harness.center_view.transcript_region": {
+    "defaultMessage": "Agent thread conversation",
+    "description": "Main view of a private conversation with an agent. Transcript region."
+  },
+  "agent_harness.center_view.unavailable_desc": {
+    "defaultMessage": "This agent thread may have been deleted or belongs to another account.",
+    "description": "Main view of a private conversation with an agent. Unavailable desc."
+  },
+  "agent_harness.center_view.unavailable_title": {
+    "defaultMessage": "Thread unavailable",
+    "description": "Main view of a private conversation with an agent. Unavailable title."
+  },
+  "agent_harness.center_view.usage": {
+    "defaultMessage": "Tokens used",
+    "description": "Token usage in conversation details"
+  },
+  "agent_harness.center_view.usage_totals": {
+    "defaultMessage": "Input {input, number} · Output {output, number}",
+    "description": "Input and output token counts for this chat, shown in details"
+  },
+  "agent_harness.center_view.verify_failed": {
+    "defaultMessage": "We couldn’t verify {provider} for this thread.",
+    "description": "Main view of a private conversation with an agent. Verify failed."
+  },
+  "agent_harness.center_view.view_provider_settings": {
+    "defaultMessage": "View provider settings",
+    "description": "Main view of a private conversation with an agent. View provider settings."
+  },
+  "agent_harness.center_view.workspace_disconnected": {
+    "defaultMessage": "Your workspace is disconnected.",
+    "description": "Main view of a private conversation with an agent. Workspace disconnected."
+  },
+  "agent_harness.center_view.workspace_readonly": {
+    "defaultMessage": "Workspace (read-only)",
+    "description": "Main view of a private conversation with an agent. Workspace readonly."
+  },
+  "agent_harness.composer.access_autonomous": {
+    "defaultMessage": "The agent may use connected services and change data without your confirmation.",
+    "description": "Potential impact of allowing autonomous actions in the current conversation"
+  },
+  "agent_harness.composer.access_prompted": {
+    "defaultMessage": "The agent pauses to request permission. Which actions require it depends on the service.",
+    "description": "How actions requiring approval work in the agent composer"
+  },
+  "agent_harness.composer.accounts": {
+    "defaultMessage": "Manage agents",
+    "description": "Open personal agent account settings"
+  },
+  "agent_harness.composer.agent_label": {
+    "defaultMessage": "Agent",
+    "description": "Choose the agent account for a chat"
+  },
+  "agent_harness.composer.attach": {
+    "defaultMessage": "Attach files",
+    "description": "Message editor for an agent conversation. Attach."
+  },
+  "agent_harness.composer.attach_next_turn": {
+    "defaultMessage": "Attach files (sent with next turn)",
+    "description": "Message editor for an agent conversation. Attach next turn."
+  },
+  "agent_harness.composer.cancel": {
+    "defaultMessage": "Cancel",
+    "description": "Message editor for an agent conversation. Cancel."
+  },
+  "agent_harness.composer.chat_options": {
+    "defaultMessage": "Chat options",
+    "description": "Per-conversation model and effort settings, separate from account settings"
+  },
+  "agent_harness.composer.continue_without": {
+    "defaultMessage": "{count, plural, one {Continue without this file} other {Continue without these files}}",
+    "description": "Message editor for an agent conversation. Continue without."
+  },
+  "agent_harness.composer.default_model": {
+    "defaultMessage": "Default model",
+    "description": "Message editor for an agent conversation. Default model."
+  },
+  "agent_harness.composer.dismiss_notice": {
+    "defaultMessage": "Dismiss notice",
+    "description": "Message editor for an agent conversation. Dismiss notice."
+  },
+  "agent_harness.composer.done": {
+    "defaultMessage": "Done",
+    "description": "Close the settings for one agent conversation"
+  },
+  "agent_harness.composer.effort_label": {
+    "defaultMessage": "Reasoning effort",
+    "description": "Message editor for an agent conversation. Effort label."
+  },
+  "agent_harness.composer.image_compressed": {
+    "defaultMessage": "{count, plural, one {Compressed oversized image for upload.} other {Compressed {count} oversized images for upload.}}",
+    "description": "Message editor for an agent conversation. Image compressed."
+  },
+  "agent_harness.composer.manage_providers": {
+    "defaultMessage": "Manage providers…",
+    "description": "Message editor for an agent conversation. Manage providers."
+  },
+  "agent_harness.composer.model_label": {
+    "defaultMessage": "AI model",
+    "description": "Message editor for an agent conversation. Model label."
+  },
+  "agent_harness.composer.next_files": {
+    "defaultMessage": "You can send these files with your next message once the current task finishes.",
+    "description": "Attachments cannot be sent as a mid-task instruction"
+  },
+  "agent_harness.composer.no_provider": {
+    "defaultMessage": "Choose an agent",
+    "description": "Message editor for an agent conversation. No provider."
+  },
+  "agent_harness.composer.options_help": {
+    "defaultMessage": "These settings apply to this chat. You can leave the defaults for everyday tasks.",
+    "description": "Clarifies that account settings are separate from per-chat model settings"
+  },
+  "agent_harness.composer.pasted_text_attached": {
+    "defaultMessage": "Large text attached as {fileName} ({shortcut} to paste inline).",
+    "description": "Message editor for an agent conversation. Pasted text attached."
+  },
+  "agent_harness.composer.placeholder": {
+    "defaultMessage": "Message {provider}…",
+    "description": "Message editor for an agent conversation. Placeholder."
+  },
+  "agent_harness.composer.reattach": {
+    "defaultMessage": "Remove the failed attachment and try adding it again before sending.",
+    "description": "A partially uploaded set of attachments must not be sent silently"
+  },
+  "agent_harness.composer.remove_file": {
+    "defaultMessage": "Remove {name}",
+    "description": "Message editor for an agent conversation. Remove file."
+  },
+  "agent_harness.composer.runtime_mode_label": {
+    "defaultMessage": "Access mode",
+    "description": "Message editor for an agent conversation. Runtime mode label."
+  },
+  "agent_harness.composer.send": {
+    "defaultMessage": "Send message",
+    "description": "Message editor for an agent conversation. Send."
+  },
+  "agent_harness.composer.send_ctrl_enter": {
+    "defaultMessage": "Send (Cmd/Ctrl+Enter)",
+    "description": "Message editor for an agent conversation. Send ctrl enter."
+  },
+  "agent_harness.composer.send_enter": {
+    "defaultMessage": "Send (Enter)",
+    "description": "Message editor for an agent conversation. Send enter."
+  },
+  "agent_harness.composer.send_error": {
+    "defaultMessage": "Failed to send message. Your draft has been preserved.",
+    "description": "Message editor for an agent conversation. Send error."
+  },
+  "agent_harness.composer.skipped_heic": {
+    "defaultMessage": "Could not attach {name}. Save the HEIC/HEIF image as JPG or PNG and add it again.",
+    "description": "Message editor for an agent conversation. Skipped heic."
+  },
+  "agent_harness.composer.skipped_image": {
+    "defaultMessage": "Could not read {name}. Try another copy of the image.",
+    "description": "Message editor for an agent conversation. Skipped image."
+  },
+  "agent_harness.composer.skipped_size": {
+    "defaultMessage": "Could not attach {name}. Reduce the image size and add it again.",
+    "description": "Message editor for an agent conversation. Skipped size."
+  },
+  "agent_harness.composer.steer": {
+    "defaultMessage": "Guide",
+    "description": "Message editor for an agent conversation. Steer."
+  },
+  "agent_harness.composer.steer_placeholder": {
+    "defaultMessage": "Add a detail for {provider}…",
+    "description": "Message editor for an agent conversation. Steer placeholder."
+  },
+  "agent_harness.composer.steer_tooltip": {
+    "defaultMessage": "Send follow-up instruction to current run (Cmd/Ctrl+Enter)",
+    "description": "Message editor for an agent conversation. Steer tooltip."
+  },
+  "agent_harness.composer.stop": {
+    "defaultMessage": "Stop generation",
+    "description": "Message editor for an agent conversation. Stop."
+  },
+  "agent_harness.composer.stop_task": {
+    "defaultMessage": "Stop task",
+    "description": "Stop just the current task, preserving the conversation and any drafts"
+  },
+  "agent_harness.composer.stopping": {
+    "defaultMessage": "Stopping...",
+    "description": "Message editor for an agent conversation. Stopping."
+  },
+  "agent_harness.composer.upload_failed": {
+    "defaultMessage": "Upload failed",
+    "description": "Message editor for an agent conversation. Upload failed."
+  },
+  "agent_harness.composer.uploading": {
+    "defaultMessage": "Uploading...",
+    "description": "Message editor for an agent conversation. Uploading."
+  },
+  "agent_harness.composer.working_placeholder": {
+    "defaultMessage": "{provider} is working... Draft your next message",
+    "description": "Message editor for an agent conversation. Working placeholder."
+  },
+  "agent_harness.effort.auto": {
+    "defaultMessage": "Auto effort",
+    "description": "Option for how much analysis an agent model should use. Auto."
+  },
+  "agent_harness.effort.high": {
+    "defaultMessage": "High",
+    "description": "Option for how much analysis an agent model should use. High."
+  },
+  "agent_harness.effort.low": {
+    "defaultMessage": "Low",
+    "description": "Option for how much analysis an agent model should use. Low."
+  },
+  "agent_harness.effort.max": {
+    "defaultMessage": "Max",
+    "description": "Option for how much analysis an agent model should use. Max."
+  },
+  "agent_harness.effort.medium": {
+    "defaultMessage": "Medium",
+    "description": "Option for how much analysis an agent model should use. Medium."
+  },
+  "agent_harness.effort.minimal": {
+    "defaultMessage": "Minimal",
+    "description": "Option for how much analysis an agent model should use. Minimal."
+  },
+  "agent_harness.effort.none": {
+    "defaultMessage": "None",
+    "description": "Option for how much analysis an agent model should use. None."
+  },
+  "agent_harness.effort.ultra": {
+    "defaultMessage": "Ultra",
+    "description": "Option for how much analysis an agent model should use. Ultra."
+  },
+  "agent_harness.effort.xhigh": {
+    "defaultMessage": "Extra high",
+    "description": "Option for how much analysis an agent model should use. Xhigh."
+  },
+  "agent_harness.error.auth_expired.description": {
+    "defaultMessage": "Reconnect your account in settings, then return to this task.",
+    "description": "Recovery from a failed task in an agent conversation. Auth expired description."
+  },
+  "agent_harness.error.auth_expired.title": {
+    "defaultMessage": "Sign in to the AI service again",
+    "description": "Recovery from a failed task in an agent conversation. Auth expired title."
+  },
+  "agent_harness.error.available_after": {
+    "defaultMessage": "Try again after {time}.",
+    "description": "Recovery from a failed task in an agent conversation. Available after."
+  },
+  "agent_harness.error.check_provider_plan": {
+    "defaultMessage": "Check provider settings",
+    "description": "Recovery from a failed task in an agent conversation. Check provider plan."
+  },
+  "agent_harness.error.check_workspace": {
+    "defaultMessage": "Workspace status",
+    "description": "Recovery from a failed task in an agent conversation. Check workspace."
+  },
+  "agent_harness.error.provider_error.description": {
+    "defaultMessage": "Check any actions already taken. You can then try again or choose another agent.",
+    "description": "Recovery from a failed task in an agent conversation. Provider error description."
+  },
+  "agent_harness.error.provider_error.title": {
+    "defaultMessage": "The agent could not finish the task",
+    "description": "Recovery from a failed task in an agent conversation. Provider error title."
+  },
+  "agent_harness.error.quota_exceeded.description": {
+    "defaultMessage": "Check your connected account for details, or try again when the limit resets.",
+    "description": "Recovery from a failed task in an agent conversation. Quota exceeded description."
+  },
+  "agent_harness.error.quota_exceeded.title": {
+    "defaultMessage": "Usage limit reached",
+    "description": "Recovery from a failed task in an agent conversation. Quota exceeded title."
+  },
+  "agent_harness.error.rate_limited.description": {
+    "defaultMessage": "Wait a little before trying again.",
+    "description": "Recovery from a failed task in an agent conversation. Rate limited description."
+  },
+  "agent_harness.error.rate_limited.title": {
+    "defaultMessage": "Too many requests",
+    "description": "Recovery from a failed task in an agent conversation. Rate limited title."
+  },
+  "agent_harness.error.reconnect_provider": {
+    "defaultMessage": "Reconnect provider",
+    "description": "Recovery from a failed task in an agent conversation. Reconnect provider."
+  },
+  "agent_harness.error.retry": {
+    "defaultMessage": "Try again",
+    "description": "Recovery from a failed task in an agent conversation. Retry."
+  },
+  "agent_harness.error.retry_failed": {
+    "defaultMessage": "Could not restart this request. Please try again.",
+    "description": "Recovery from a failed task in an agent conversation. Retry failed."
+  },
+  "agent_harness.error.runner_offline.description": {
+    "defaultMessage": "Check the workspace status. If the problem continues, contact your administrator.",
+    "description": "Recovery from a failed task in an agent conversation. Runner offline description."
+  },
+  "agent_harness.error.runner_offline.title": {
+    "defaultMessage": "The agent is offline",
+    "description": "Recovery from a failed task in an agent conversation. Runner offline title."
+  },
+  "agent_harness.error.technical_details": {
+    "defaultMessage": "Technical details",
+    "description": "Recovery from a failed task in an agent conversation. Technical details."
+  },
+  "agent_harness.error.timeout.description": {
+    "defaultMessage": "Check whether the agent completed any actions before trying again.",
+    "description": "Recovery from a failed task in an agent conversation. Timeout description."
+  },
+  "agent_harness.error.timeout.title": {
+    "defaultMessage": "The task took too long",
+    "description": "Recovery from a failed task in an agent conversation. Timeout title."
+  },
+  "agent_harness.examples.marketing": {
+    "defaultMessage": "Plan social posts",
+    "description": "Editable example for a marketing professional"
+  },
+  "agent_harness.examples.marketing_prompt": {
+    "defaultMessage": "Draft a week of social posts. Ask me about the audience, goal and channels first. Suggest a topic and format for each post. Do not publish anything.",
+    "description": "Example of planning posts without publishing to connected channels"
+  },
+  "agent_harness.examples.meeting": {
+    "defaultMessage": "Summarize a meeting",
+    "description": "Editable example for a manager turning notes into next steps"
+  },
+  "agent_harness.examples.meeting_prompt": {
+    "defaultMessage": "Summarize the meeting notes. List decisions, next steps, owners and deadlines. Flag anything that still needs a decision.",
+    "description": "Editable request to turn provided meeting notes into next steps"
+  },
+  "agent_harness.examples.payments": {
+    "defaultMessage": "Reconcile payments",
+    "description": "Editable example for accountants comparing invoices against payments"
+  },
+  "agent_harness.examples.payments_prompt": {
+    "defaultMessage": "Compare payments with invoices using the data I provide. Show missing payments, differences in amounts and possible duplicates in a table.",
+    "description": "Example inserted into the agent composer without sending"
+  },
+  "agent_harness.html_render.default_title": {
+    "defaultMessage": "HTML Deliverable",
+    "description": "Interactive document created by an agent. Default title."
+  },
+  "agent_harness.html_render.exit_fullscreen": {
+    "defaultMessage": "Exit fullscreen",
+    "description": "Interactive document created by an agent. Exit fullscreen."
+  },
+  "agent_harness.html_render.expand_fullscreen": {
+    "defaultMessage": "Expand fullscreen",
+    "description": "Interactive document created by an agent. Expand fullscreen."
+  },
+  "agent_harness.html_render.export": {
+    "defaultMessage": "Export HTML",
+    "description": "Interactive document created by an agent. Export."
+  },
+  "agent_harness.html_render.export_html": {
+    "defaultMessage": "Export HTML",
+    "description": "Interactive document created by an agent. Export html."
+  },
+  "agent_harness.html_render.share": {
+    "defaultMessage": "Share",
+    "description": "Interactive document created by an agent. Share."
+  },
+  "agent_harness.html_render.share_to_channel": {
+    "defaultMessage": "Share to channel",
+    "description": "Interactive document created by an agent. Share to channel."
+  },
+  "agent_harness.modal.action_error": {
+    "defaultMessage": "Operation failed. Please try again.",
+    "description": "Agent account and workspace settings. Action error."
+  },
+  "agent_harness.modal.cancel": {
+    "defaultMessage": "Cancel",
+    "description": "Agent account and workspace settings. Cancel."
+  },
+  "agent_harness.modal.confirm_cancel": {
+    "defaultMessage": "Cancel",
+    "description": "Agent account and workspace settings. Confirm cancel."
+  },
+  "agent_harness.modal.confirm_delete_docker": {
+    "defaultMessage": "Deleting permanently removes your Docker container, workspace volume, and stored secrets.",
+    "description": "Agent account and workspace settings. Confirm delete docker."
+  },
+  "agent_harness.modal.confirm_delete_external": {
+    "defaultMessage": "Deleting removes this workspace record from Bettermost. Files on your external runner host are not deleted.",
+    "description": "Agent account and workspace settings. Confirm delete external."
+  },
+  "agent_harness.modal.confirm_delete_k8s": {
+    "defaultMessage": "Deleting permanently removes your Kubernetes pod, persistent volume claim (PVC), and stored workspace secrets.",
+    "description": "Agent account and workspace settings. Confirm delete k8s."
+  },
+  "agent_harness.modal.confirm_recreate_docker": {
+    "defaultMessage": "Recreating permanently removes your current Docker container, workspace volume, and stored secrets before provisioning a fresh workspace. Active runs will be interrupted.",
+    "description": "Agent account and workspace settings. Confirm recreate docker."
+  },
+  "agent_harness.modal.confirm_recreate_external": {
+    "defaultMessage": "Recreating removes this workspace record and creates a fresh workspace. Active runs will be interrupted.",
+    "description": "Agent account and workspace settings. Confirm recreate external."
+  },
+  "agent_harness.modal.confirm_recreate_k8s": {
+    "defaultMessage": "Recreating permanently deletes your current Kubernetes pod, persistent volume claim (PVC), and stored workspace secrets before provisioning a fresh workspace. Active runs will be interrupted.",
+    "description": "Agent account and workspace settings. Confirm recreate k8s."
+  },
+  "agent_harness.modal.confirm_yes": {
+    "defaultMessage": "Confirm",
+    "description": "Agent account and workspace settings. Confirm yes."
+  },
+  "agent_harness.modal.copied": {
+    "defaultMessage": "Copied to clipboard.",
+    "description": "Agent account and workspace settings. Copied."
+  },
+  "agent_harness.modal.copied_short": {
+    "defaultMessage": "Copied",
+    "description": "Agent account and workspace settings. Copied short."
+  },
+  "agent_harness.modal.copy": {
+    "defaultMessage": "Copy",
+    "description": "Agent account and workspace settings. Copy."
+  },
+  "agent_harness.modal.copy_failed": {
+    "defaultMessage": "Couldn’t copy automatically. Select and copy the text manually.",
+    "description": "Agent account and workspace settings. Copy failed."
+  },
+  "agent_harness.modal.delete": {
+    "defaultMessage": "Delete workspace",
+    "description": "Agent account and workspace settings. Delete."
+  },
+  "agent_harness.modal.deleted": {
+    "defaultMessage": "Workspace deleted.",
+    "description": "Agent account and workspace settings. Deleted."
+  },
+  "agent_harness.modal.idle_suspend": {
+    "defaultMessage": "Idle suspend",
+    "description": "Agent account and workspace settings. Idle suspend."
+  },
+  "agent_harness.modal.last_heartbeat": {
+    "defaultMessage": "Last heartbeat",
+    "description": "Agent account and workspace settings. Last heartbeat."
+  },
+  "agent_harness.modal.load_error": {
+    "defaultMessage": "Failed to load workspace details.",
+    "description": "Agent account and workspace settings. Load error."
+  },
+  "agent_harness.modal.no_environment": {
+    "defaultMessage": "No active agent workspace. Click below to provision one.",
+    "description": "Agent account and workspace settings. No environment."
+  },
+  "agent_harness.modal.provision": {
+    "defaultMessage": "Provision workspace",
+    "description": "Agent account and workspace settings. Provision."
+  },
+  "agent_harness.modal.recreate": {
+    "defaultMessage": "Recreate workspace",
+    "description": "Agent account and workspace settings. Recreate."
+  },
+  "agent_harness.modal.recreated": {
+    "defaultMessage": "Workspace recreated.",
+    "description": "Agent account and workspace settings. Recreated."
+  },
+  "agent_harness.modal.suspended": {
+    "defaultMessage": "Workspace suspended.",
+    "description": "Agent account and workspace settings. Suspended."
+  },
+  "agent_harness.modal.wake": {
+    "defaultMessage": "Wake workspace",
+    "description": "Agent account and workspace settings. Wake."
+  },
+  "agent_harness.modal.waking": {
+    "defaultMessage": "Workspace wake requested.",
+    "description": "Agent account and workspace settings. Waking."
+  },
+  "agent_harness.modal.waking_btn": {
+    "defaultMessage": "Waking workspace…",
+    "description": "Agent account and workspace settings. Waking btn."
+  },
+  "agent_harness.new_thread.advanced_options": {
+    "defaultMessage": "Advanced options",
+    "description": "Dialog for starting an agent conversation from outside a team. Advanced options."
+  },
+  "agent_harness.new_thread.cancel": {
+    "defaultMessage": "Cancel",
+    "description": "Dialog for starting an agent conversation from outside a team. Cancel."
+  },
+  "agent_harness.new_thread.create": {
+    "defaultMessage": "Start Thread",
+    "description": "Dialog for starting an agent conversation from outside a team. Create."
+  },
+  "agent_harness.new_thread.create_error": {
+    "defaultMessage": "Failed to create agent thread. Please try again.",
+    "description": "Dialog for starting an agent conversation from outside a team. Create error."
+  },
+  "agent_harness.new_thread.creating": {
+    "defaultMessage": "Creating...",
+    "description": "Dialog for starting an agent conversation from outside a team. Creating."
+  },
+  "agent_harness.new_thread.error": {
+    "defaultMessage": "Failed to create agent thread.",
+    "description": "Dialog for starting an agent conversation from outside a team. Error."
+  },
+  "agent_harness.new_thread.first_message": {
+    "defaultMessage": "First message (optional)",
+    "description": "Dialog for starting an agent conversation from outside a team. First message."
+  },
+  "agent_harness.new_thread.model": {
+    "defaultMessage": "Model",
+    "description": "Dialog for starting an agent conversation from outside a team. Model."
+  },
+  "agent_harness.new_thread.prompt_placeholder": {
+    "defaultMessage": "Describe what you want the agent to work on...",
+    "description": "Dialog for starting an agent conversation from outside a team. Prompt placeholder."
+  },
+  "agent_harness.new_thread.provider": {
+    "defaultMessage": "Provider",
+    "description": "Dialog for starting an agent conversation from outside a team. Provider."
+  },
+  "agent_harness.new_thread.provider_default_model": {
+    "defaultMessage": "Provider default",
+    "description": "Dialog for starting an agent conversation from outside a team. Provider default model."
+  },
+  "agent_harness.new_thread.runtime_mode": {
+    "defaultMessage": "Runtime Mode",
+    "description": "Dialog for starting an agent conversation from outside a team. Runtime mode."
+  },
+  "agent_harness.new_thread.select_replacement_provider": {
+    "defaultMessage": "Select a replacement provider…",
+    "description": "Dialog for starting an agent conversation from outside a team. Select replacement provider."
+  },
+  "agent_harness.new_thread.server_default_mode": {
+    "defaultMessage": "Server default",
+    "description": "Dialog for starting an agent conversation from outside a team. Server default mode."
+  },
+  "agent_harness.new_thread.thread_title": {
+    "defaultMessage": "Title (optional)",
+    "description": "Dialog for starting an agent conversation from outside a team. Thread title."
+  },
+  "agent_harness.new_thread.title": {
+    "defaultMessage": "New Agent Thread",
+    "description": "Dialog for starting an agent conversation from outside a team. Title."
+  },
+  "agent_harness.new_thread.title_placeholder": {
+    "defaultMessage": "e.g. Fix checkout tests",
+    "description": "Dialog for starting an agent conversation from outside a team. Title placeholder."
+  },
+  "agent_harness.new_view.configure_providers": {
+    "defaultMessage": "Configure providers…",
+    "description": "First task screen for a new agent conversation. Configure providers."
+  },
+  "agent_harness.new_view.confirm_autonomy": {
+    "defaultMessage": "Allow autonomous work",
+    "description": "First task screen for a new agent conversation. Confirm autonomy."
+  },
+  "agent_harness.new_view.connect_named_provider": {
+    "defaultMessage": "Connect {provider}",
+    "description": "First task screen for a new agent conversation. Connect named provider."
+  },
+  "agent_harness.new_view.connect_provider_prompt": {
+    "defaultMessage": "Connect an agent to send your first task. You can write a draft now.",
+    "description": "First task screen for a new agent conversation. Connect provider prompt."
+  },
+  "agent_harness.new_view.hero_subtitle": {
+    "defaultMessage": "Describe the result you need. Attach a file or say where to find the data.",
+    "description": "How to give the agent context without assuming which services are connected"
+  },
+  "agent_harness.new_view.hero_title": {
+    "defaultMessage": "How can I help?",
+    "description": "Welcome heading above the first agent task"
+  },
+  "agent_harness.new_view.model_unavailable": {
+    "defaultMessage": "The model saved with this draft is unavailable. Choose another model to continue.",
+    "description": "First task screen for a new agent conversation. Model unavailable."
+  },
+  "agent_harness.new_view.new_task": {
+    "defaultMessage": "New task",
+    "description": "Title of the screen for starting a private agent chat"
+  },
+  "agent_harness.new_view.policy_unavailable": {
+    "defaultMessage": "This agent does not support the previous access setting. Review the new access before sending.",
+    "description": "First task screen for a new agent conversation. Policy unavailable."
+  },
+  "agent_harness.new_view.selected_provider_unavailable": {
+    "defaultMessage": "{provider} is no longer ready. Choose another provider or update settings.",
+    "description": "First task screen for a new agent conversation. Selected provider unavailable."
+  },
+  "agent_harness.new_view.settings": {
+    "defaultMessage": "Agent settings",
+    "description": "Opens agent accounts and workspace settings"
+  },
+  "agent_harness.new_view.task_placeholder": {
+    "defaultMessage": "Describe a task…",
+    "description": "Placeholder for the first message in an agent chat"
+  },
+  "agent_harness.new_view.use_default": {
+    "defaultMessage": "Use default",
+    "description": "First task screen for a new agent conversation. Use default."
+  },
+  "agent_harness.post.badge": {
+    "defaultMessage": "AI",
+    "description": "Agent response in the private chat transcript. Badge."
+  },
+  "agent_harness.post.quote_and_reply": {
+    "defaultMessage": "Quote & reply",
+    "description": "Agent response in the private chat transcript. Quote and reply."
+  },
+  "agent_harness.post.reasoning": {
+    "defaultMessage": "Thought process",
+    "description": "Agent response in the private chat transcript. Reasoning."
+  },
+  "agent_harness.post.steer": {
+    "defaultMessage": "Steer",
+    "description": "Agent response in the private chat transcript. Steer."
+  },
+  "agent_harness.post.stop": {
+    "defaultMessage": "Stop",
+    "description": "Agent response in the private chat transcript. Stop."
+  },
+  "agent_harness.post.thinking": {
+    "defaultMessage": "Thinking...",
+    "description": "Agent response in the private chat transcript. Thinking."
+  },
+  "agent_harness.post.waking_workspace": {
+    "defaultMessage": "Waking up workspace...",
+    "description": "Agent response in the private chat transcript. Waking workspace."
+  },
+  "agent_harness.post.working": {
+    "defaultMessage": "Working...",
+    "description": "Agent response in the private chat transcript. Working."
+  },
+  "agent_harness.post.worklog_details": {
+    "defaultMessage": "Details",
+    "description": "Agent response in the private chat transcript. Worklog details."
+  },
+  "agent_harness.provider_action.add_api_key": {
+    "defaultMessage": "Add API key",
+    "description": "Actions for a specific AI service account in agent settings. Add api key."
+  },
+  "agent_harness.provider_action.add_connection": {
+    "defaultMessage": "Add connection",
+    "description": "Actions for a specific AI service account in agent settings. Add connection."
+  },
+  "agent_harness.provider_action.check_again": {
+    "defaultMessage": "Check again",
+    "description": "Actions for a specific AI service account in agent settings. Check again."
+  },
+  "agent_harness.provider_action.close": {
+    "defaultMessage": "Close",
+    "description": "Actions for a specific AI service account in agent settings. Close."
+  },
+  "agent_harness.provider_action.details": {
+    "defaultMessage": "Details",
+    "description": "Actions for a specific AI service account in agent settings. Details."
+  },
+  "agent_harness.provider_action.setup": {
+    "defaultMessage": "How to connect",
+    "description": "Connection instructions when no in-app sign-in methods are available"
+  },
+  "agent_harness.provider_action.sign_in": {
+    "defaultMessage": "Sign in",
+    "description": "Actions for a specific AI service account in agent settings. Sign in."
+  },
+  "agent_harness.provider_action.try_again": {
+    "defaultMessage": "Try again",
+    "description": "Actions for a specific AI service account in agent settings. Try again."
+  },
+  "agent_harness.provider_auth.add_another_connection": {
+    "defaultMessage": "Add another connection",
+    "description": "Sign-in and credentials for an AI service in agent settings. Add another connection."
+  },
+  "agent_harness.provider_auth.announce_callback_ready": {
+    "defaultMessage": "Sign-in link ready for {provider}.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce callback ready."
+  },
+  "agent_harness.provider_auth.announce_canceled": {
+    "defaultMessage": "Sign-in canceled.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce canceled."
+  },
+  "agent_harness.provider_auth.announce_connected": {
+    "defaultMessage": "{provider} connected.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce connected."
+  },
+  "agent_harness.provider_auth.announce_device_ready": {
+    "defaultMessage": "Device sign-in code ready for {provider}.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce device ready."
+  },
+  "agent_harness.provider_auth.announce_expired": {
+    "defaultMessage": "Sign-in session ended.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce expired."
+  },
+  "agent_harness.provider_auth.announce_saved_unverified": {
+    "defaultMessage": "API key saved for {provider}. It will be verified on your next request.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce saved unverified."
+  },
+  "agent_harness.provider_auth.announce_signed_out": {
+    "defaultMessage": "{provider} credentials removed.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce signed out."
+  },
+  "agent_harness.provider_auth.announce_verifying": {
+    "defaultMessage": "Checking {provider} connection.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Announce verifying."
   },
   "agent_harness.provider_auth.antigravity_callback_desc": {
     "defaultMessage": "Sign in with your personal Google account to use Antigravity in this workspace.",
@@ -18307,25 +19151,1645 @@
     "defaultMessage": "Verified against Antigravity and saved write-only in your workspace credentials.",
     "description": "Helper text below the Antigravity API key form explaining that the key is verified and stored write-only in the workspace."
   },
+  "agent_harness.provider_auth.callback_required": {
+    "defaultMessage": "Paste the complete return address from the sign-in tab. It should start with {prefix}.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Callback required."
+  },
+  "agent_harness.provider_auth.cancel_failed": {
+    "defaultMessage": "Couldn’t cancel sign-in.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Cancel failed."
+  },
+  "agent_harness.provider_auth.canceled_msg": {
+    "defaultMessage": "Sign-in canceled.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Canceled msg."
+  },
+  "agent_harness.provider_auth.cb_step1_body": {
+    "defaultMessage": "Sign in to {provider} in the new tab. Keep Agent Settings open.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Cb step1 body."
+  },
+  "agent_harness.provider_auth.cb_step1_title": {
+    "defaultMessage": "Open sign-in page",
+    "description": "Sign-in and credentials for an AI service in agent settings. Cb step1 title."
+  },
+  "agent_harness.provider_auth.cb_step2_body": {
+    "defaultMessage": "After signing in, your browser may say it can’t reach localhost. That’s expected when your workspace runs on another machine. Copy the entire address from the browser’s address bar.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Cb step2 body."
+  },
+  "agent_harness.provider_auth.cb_step2_title": {
+    "defaultMessage": "Copy the return address",
+    "description": "Sign-in and credentials for an AI service in agent settings. Cb step2 title."
+  },
+  "agent_harness.provider_auth.cb_step3_title": {
+    "defaultMessage": "Finish in Bettermost",
+    "description": "Sign-in and credentials for an AI service in agent settings. Cb step3 title."
+  },
+  "agent_harness.provider_auth.checking_connection": {
+    "defaultMessage": "Checking connection…",
+    "description": "Sign-in and credentials for an AI service in agent settings. Checking connection."
+  },
+  "agent_harness.provider_auth.claude_api_key_label": {
+    "defaultMessage": "Anthropic API key",
+    "description": "Sign-in and credentials for an AI service in agent settings. Claude api key label."
+  },
+  "agent_harness.provider_auth.claude_key_note": {
+    "defaultMessage": "Verified against Anthropic before saving write-only in your workspace Claude config directory.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Claude key note."
+  },
+  "agent_harness.provider_auth.codex_callback_desc": {
+    "defaultMessage": "Sign in via browser and paste the localhost return address if your workspace runs remotely.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Codex callback desc."
+  },
+  "agent_harness.provider_auth.codex_device_desc": {
+    "defaultMessage": "Use a one-time code to sign in to your ChatGPT account. Do not share the code with anyone.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Codex device desc."
+  },
+  "agent_harness.provider_auth.codex_key_note": {
+    "defaultMessage": "Passed securely via stdin to codex login. Never stored in chat history or logs.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Codex key note."
+  },
+  "agent_harness.provider_auth.connected_ok": {
+    "defaultMessage": "Connected.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Connected ok."
+  },
+  "agent_harness.provider_auth.connected_paren": {
+    "defaultMessage": "Connected",
+    "description": "Sign-in and credentials for an AI service in agent settings. Connected paren."
+  },
+  "agent_harness.provider_auth.copy_code": {
+    "defaultMessage": "Copy code",
+    "description": "Sign-in and credentials for an AI service in agent settings. Copy code."
+  },
+  "agent_harness.provider_auth.copy_signin_link": {
+    "defaultMessage": "Copy sign-in link",
+    "description": "Sign-in and credentials for an AI service in agent settings. Copy signin link."
+  },
+  "agent_harness.provider_auth.device_step1": {
+    "defaultMessage": "Open the sign-in page in a new tab and sign in with your ChatGPT account.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Device step1."
+  },
+  "agent_harness.provider_auth.device_step2": {
+    "defaultMessage": "Enter this one-time code:",
+    "description": "Sign-in and credentials for an AI service in agent settings. Device step2."
+  },
+  "agent_harness.provider_auth.disconnect": {
+    "defaultMessage": "Disconnect",
+    "description": "Confirm removing the agent connection"
+  },
+  "agent_harness.provider_auth.disconnect_title": {
+    "defaultMessage": "Disconnect {name}?",
+    "description": "Ask before removing an account used by the agent"
+  },
+  "agent_harness.provider_auth.disconnect_warning": {
+    "defaultMessage": "Chats and scheduled tasks that use this account may stop working until you reconnect it.",
+    "description": "Consequence of signing out of an account used by an agent"
+  },
+  "agent_harness.provider_auth.expired_msg": {
+    "defaultMessage": "This sign-in session has ended. Start again to get a new link.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Expired msg."
+  },
+  "agent_harness.provider_auth.expires_in": {
+    "defaultMessage": "Expires in {time}",
+    "description": "Sign-in and credentials for an AI service in agent settings. Expires in."
+  },
+  "agent_harness.provider_auth.external_opencode_note": {
+    "defaultMessage": "This workspace connects to an externally managed OpenCode server. Configure model provider credentials on that OpenCode server, then check again.",
+    "description": "Sign-in and credentials for an AI service in agent settings. External opencode note."
+  },
+  "agent_harness.provider_auth.failed_generic": {
+    "defaultMessage": "Sign-in failed. Try again.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Failed generic."
+  },
+  "agent_harness.provider_auth.finish_signin": {
+    "defaultMessage": "Finish sign-in",
+    "description": "Sign-in and credentials for an AI service in agent settings. Finish signin."
+  },
+  "agent_harness.provider_auth.hide_other_methods": {
+    "defaultMessage": "Hide other sign-in methods",
+    "description": "Sign-in and credentials for an AI service in agent settings. Hide other methods."
+  },
+  "agent_harness.provider_auth.https_required_notice": {
+    "defaultMessage": "Sign-in requires HTTPS. Ask your administrator for the secure Bettermost address.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Https required notice."
+  },
+  "agent_harness.provider_auth.key_required": {
+    "defaultMessage": "Enter an API key first.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Key required."
+  },
+  "agent_harness.provider_auth.methods_label": {
+    "defaultMessage": "Sign-in methods",
+    "description": "Sign-in and credentials for an AI service in agent settings. Methods label."
+  },
+  "agent_harness.provider_auth.open_signin_page": {
+    "defaultMessage": "Open sign-in page",
+    "description": "Sign-in and credentials for an AI service in agent settings. Open signin page."
+  },
+  "agent_harness.provider_auth.openai_api_key_label": {
+    "defaultMessage": "OpenAI API key",
+    "description": "Sign-in and credentials for an AI service in agent settings. Openai api key label."
+  },
+  "agent_harness.provider_auth.opencode_store_note": {
+    "defaultMessage": "Saved write-only in your workspace OpenCode credentials without restarting active sessions.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Opencode store note."
+  },
+  "agent_harness.provider_auth.other_methods": {
+    "defaultMessage": "Other sign-in methods",
+    "description": "Sign-in and credentials for an AI service in agent settings. Other methods."
+  },
+  "agent_harness.provider_auth.paste_api_key": {
+    "defaultMessage": "Paste API key",
+    "description": "Sign-in and credentials for an AI service in agent settings. Paste api key."
+  },
+  "agent_harness.provider_auth.remove": {
+    "defaultMessage": "Remove",
+    "description": "Sign-in and credentials for an AI service in agent settings. Remove."
+  },
+  "agent_harness.provider_auth.remove_key": {
+    "defaultMessage": "Remove key",
+    "description": "Sign-in and credentials for an AI service in agent settings. Remove key."
+  },
+  "agent_harness.provider_auth.remove_upstream_aria": {
+    "defaultMessage": "Remove {upstream}",
+    "description": "Sign-in and credentials for an AI service in agent settings. Remove upstream aria."
+  },
+  "agent_harness.provider_auth.removed_ok": {
+    "defaultMessage": "Credentials removed.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Removed ok."
+  },
+  "agent_harness.provider_auth.return_address_helper": {
+    "defaultMessage": "Paste the address here. It contains a one-time sign-in code. Keep it private.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Return address helper."
+  },
+  "agent_harness.provider_auth.return_address_label": {
+    "defaultMessage": "Return address",
+    "description": "Sign-in and credentials for an AI service in agent settings. Return address label."
+  },
+  "agent_harness.provider_auth.runner_offline_notice": {
+    "defaultMessage": "Your workspace is currently sleeping. Wake it to sign in with {provider} in your browser.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Runner offline notice."
+  },
+  "agent_harness.provider_auth.saved_unverified_ok": {
+    "defaultMessage": "API key saved. {provider} will verify it on your next request.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Saved unverified ok."
+  },
+  "agent_harness.provider_auth.sign_out": {
+    "defaultMessage": "Sign out",
+    "description": "Sign-in and credentials for an AI service in agent settings. Sign out."
+  },
+  "agent_harness.provider_auth.signin_with_chatgpt": {
+    "defaultMessage": "Sign in with ChatGPT",
+    "description": "Sign-in and credentials for an AI service in agent settings. Signin with chatgpt."
+  },
   "agent_harness.provider_auth.signin_with_google": {
     "defaultMessage": "Sign in with Google",
     "description": "Primary button label in Agent Settings that starts Google account authentication for Antigravity."
+  },
+  "agent_harness.provider_auth.signout_failed": {
+    "defaultMessage": "Couldn’t remove credentials. Try again.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Signout failed."
+  },
+  "agent_harness.provider_auth.source_external": {
+    "defaultMessage": "Managed by external OpenCode server",
+    "description": "Sign-in and credentials for an AI service in agent settings. Source external."
+  },
+  "agent_harness.provider_auth.source_managed_store": {
+    "defaultMessage": "Configured in workspace",
+    "description": "Sign-in and credentials for an AI service in agent settings. Source managed store."
+  },
+  "agent_harness.provider_auth.start_browser_signin": {
+    "defaultMessage": "Start browser sign-in",
+    "description": "Sign-in and credentials for an AI service in agent settings. Start browser signin."
+  },
+  "agent_harness.provider_auth.start_failed": {
+    "defaultMessage": "Couldn’t start sign-in. Try again.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Start failed."
+  },
+  "agent_harness.provider_auth.starting": {
+    "defaultMessage": "Starting sign-in…",
+    "description": "Sign-in and credentials for an AI service in agent settings. Starting."
+  },
+  "agent_harness.provider_auth.submit_failed": {
+    "defaultMessage": "Couldn’t submit return address. Try again.",
+    "description": "Sign-in and credentials for an AI service in agent settings. Submit failed."
+  },
+  "agent_harness.provider_auth.tab_apikey": {
+    "defaultMessage": "API key",
+    "description": "Sign-in and credentials for an AI service in agent settings. Tab apikey."
+  },
+  "agent_harness.provider_auth.tab_callback": {
+    "defaultMessage": "Browser callback",
+    "description": "Sign-in and credentials for an AI service in agent settings. Tab callback."
+  },
+  "agent_harness.provider_auth.tab_device": {
+    "defaultMessage": "Device sign-in",
+    "description": "Sign-in and credentials for an AI service in agent settings. Tab device."
   },
   "agent_harness.provider_auth.tab_google": {
     "defaultMessage": "Google sign-in",
     "description": "Tab label in Agent Settings for switching to the Google account sign-in method for Antigravity."
   },
+  "agent_harness.provider_auth.tab_terminal": {
+    "defaultMessage": "Terminal",
+    "description": "Sign-in and credentials for an AI service in agent settings. Tab terminal."
+  },
+  "agent_harness.provider_auth.upstream_api_key_label": {
+    "defaultMessage": "{upstream} API key",
+    "description": "Sign-in and credentials for an AI service in agent settings. Upstream api key label."
+  },
+  "agent_harness.provider_auth.upstream_provider": {
+    "defaultMessage": "Upstream provider",
+    "description": "Sign-in and credentials for an AI service in agent settings. Upstream provider."
+  },
+  "agent_harness.provider_auth.use_terminal_instead": {
+    "defaultMessage": "Or sign in from terminal",
+    "description": "Sign-in and credentials for an AI service in agent settings. Use terminal instead."
+  },
+  "agent_harness.provider_auth.waiting_for_signin": {
+    "defaultMessage": "Waiting for sign-in…",
+    "description": "Sign-in and credentials for an AI service in agent settings. Waiting for signin."
+  },
+  "agent_harness.provider_detail.auth_check_failed": {
+    "defaultMessage": "Couldn’t check the {provider} account on this workspace.",
+    "description": "Details for a specific AI service account in agent settings. Auth check failed."
+  },
   "agent_harness.provider_detail.installing": {
     "defaultMessage": "{provider} is being installed in your workspace. This takes a moment on first start.",
     "description": "Detail message shown inside a provider card in Agent Settings while its CLI is installing. {provider} is the provider display name."
+  },
+  "agent_harness.provider_detail.not_installed": {
+    "defaultMessage": "{provider} isn’t installed on this runner.",
+    "description": "Details for a specific AI service account in agent settings. Not installed."
+  },
+  "agent_harness.provider_setup.admin_instructions": {
+    "defaultMessage": "Instructions for administrators",
+    "description": "Optional terminal setup for an agent account"
+  },
+  "agent_harness.provider_setup.api_key_heading": {
+    "defaultMessage": "Connect with an API key",
+    "description": "Guidance for connecting a new AI service account. Api key heading."
+  },
+  "agent_harness.provider_setup.api_key_input": {
+    "defaultMessage": "{provider} API key",
+    "description": "Guidance for connecting a new AI service account. Api key input."
+  },
+  "agent_harness.provider_setup.api_key_placeholder": {
+    "defaultMessage": "Paste {key}",
+    "description": "Guidance for connecting a new AI service account. Api key placeholder."
+  },
+  "agent_harness.provider_setup.ask_admin": {
+    "defaultMessage": "Ask your administrator to connect {provider}. Once they finish, check the connection here.",
+    "description": "Guidance for an account on an external workspace with no browser sign-in"
+  },
+  "agent_harness.provider_setup.finished_check": {
+    "defaultMessage": "I’ve finished — check connection",
+    "description": "Guidance for connecting a new AI service account. Finished check."
   },
   "agent_harness.provider_setup.installing_desc": {
     "defaultMessage": "{provider} is being installed in your workspace. It will be ready to sign in once installation completes.",
     "description": "Setup panel description shown in Agent Settings when a provider is currently installing and cannot be signed into yet. {provider} is the provider display name."
   },
+  "agent_harness.provider_setup.opencode_key_heading": {
+    "defaultMessage": "Connect an upstream provider",
+    "description": "Guidance for connecting a new AI service account. Opencode key heading."
+  },
+  "agent_harness.provider_setup.runner_home_hint": {
+    "defaultMessage": "Run this as the workspace runner user ({workspace}).",
+    "description": "Guidance for connecting a new AI service account. Runner home hint."
+  },
+  "agent_harness.provider_setup.save_and_check": {
+    "defaultMessage": "Save and check",
+    "description": "Guidance for connecting a new AI service account. Save and check."
+  },
+  "agent_harness.provider_setup.secret_restart_note": {
+    "defaultMessage": "Stored write-only in workspace secrets. Updating secrets may briefly restart your workspace.",
+    "description": "Guidance for connecting a new AI service account. Secret restart note."
+  },
+  "agent_harness.provider_setup.terminal_heading": {
+    "defaultMessage": "On the machine or container running this workspace, run:",
+    "description": "Guidance for connecting a new AI service account. Terminal heading."
+  },
+  "agent_harness.provider_setup.unavailable_desc": {
+    "defaultMessage": "{provider} wasn’t found on this workspace runner. Install the CLI in the runner environment, then check again.",
+    "description": "Guidance for connecting a new AI service account. Unavailable desc."
+  },
+  "agent_harness.provider_setup.upstream_label": {
+    "defaultMessage": "Upstream provider",
+    "description": "Guidance for connecting a new AI service account. Upstream label."
+  },
+  "agent_harness.provider_state.connected": {
+    "defaultMessage": "Connected",
+    "description": "Connection state of the AI service selected in agent settings. Connected."
+  },
+  "agent_harness.provider_state.disabled": {
+    "defaultMessage": "Disabled by administrator",
+    "description": "Connection state of the AI service selected in agent settings. Disabled."
+  },
+  "agent_harness.provider_state.error": {
+    "defaultMessage": "Error",
+    "description": "Connection state of the AI service selected in agent settings. Error."
+  },
   "agent_harness.provider_state.installing": {
     "defaultMessage": "Installing…",
     "description": "Status badge label shown in Agent Settings when a provider CLI is currently being downloaded and installed into the workspace."
+  },
+  "agent_harness.provider_state.no_models": {
+    "defaultMessage": "No models available",
+    "description": "Connection state of the AI service selected in agent settings. No models."
+  },
+  "agent_harness.provider_state.not_signed_in": {
+    "defaultMessage": "Not signed in",
+    "description": "Connection state of the AI service selected in agent settings. Not signed in."
+  },
+  "agent_harness.provider_state.ready": {
+    "defaultMessage": "Ready",
+    "description": "Connection state of the AI service selected in agent settings. Ready."
+  },
+  "agent_harness.provider_state.signing_in": {
+    "defaultMessage": "Signing in…",
+    "description": "Connection state of the AI service selected in agent settings. Signing in."
+  },
+  "agent_harness.provider_state.unavailable": {
+    "defaultMessage": "Unavailable",
+    "description": "Connection state of the AI service selected in agent settings. Unavailable."
+  },
+  "agent_harness.provider_state.unknown": {
+    "defaultMessage": "Status unknown",
+    "description": "Connection state of the AI service selected in agent settings. Unknown."
+  },
+  "agent_harness.provider.available_models": {
+    "defaultMessage": "Available models",
+    "description": "AI service available in agent settings. Available models."
+  },
+  "agent_harness.provider.cli_version": {
+    "defaultMessage": "Version",
+    "description": "AI service available in agent settings. Cli version."
+  },
+  "agent_harness.provider.credential_source": {
+    "defaultMessage": "Credentials",
+    "description": "AI service available in agent settings. Credential source."
+  },
+  "agent_harness.provider.default_tag": {
+    "defaultMessage": "Default",
+    "description": "AI service available in agent settings. Default tag."
+  },
+  "agent_harness.provider.managed_by_workspace": {
+    "defaultMessage": "Managed by your workspace",
+    "description": "AI service available in agent settings. Managed by workspace."
+  },
+  "agent_harness.provider.managed_secret": {
+    "defaultMessage": "Workspace secret ({key})",
+    "description": "AI service available in agent settings. Managed secret."
+  },
+  "agent_harness.provider.uses_default": {
+    "defaultMessage": "Uses provider default",
+    "description": "AI service available in agent settings. Uses default."
+  },
+  "agent_harness.providers.check_btn": {
+    "defaultMessage": "Check providers",
+    "description": "Available AI services in a private agent conversation. Check btn."
+  },
+  "agent_harness.providers.checking": {
+    "defaultMessage": "Checking…",
+    "description": "Available AI services in a private agent conversation. Checking."
+  },
+  "agent_harness.providers.checking_announcement": {
+    "defaultMessage": "Checking providers…",
+    "description": "Available AI services in a private agent conversation. Checking announcement."
+  },
+  "agent_harness.providers.empty": {
+    "defaultMessage": "No providers reported yet. Make sure your workspace runner is connected and check providers.",
+    "description": "Available AI services in a private agent conversation. Empty."
+  },
+  "agent_harness.providers.empty_api_key": {
+    "defaultMessage": "API key cannot be empty.",
+    "description": "Available AI services in a private agent conversation. Empty api key."
+  },
+  "agent_harness.providers.intro": {
+    "defaultMessage": "Choose a connected agent and its access level in each chat.",
+    "description": "Where to change settings for just one task"
+  },
+  "agent_harness.providers.key_saved": {
+    "defaultMessage": "API key saved. Checking connection…",
+    "description": "Available AI services in a private agent conversation. Key saved."
+  },
+  "agent_harness.providers.load_failed": {
+    "defaultMessage": "Couldn’t load workspace providers.",
+    "description": "Available AI services in a private agent conversation. Load failed."
+  },
+  "agent_harness.providers.loading": {
+    "defaultMessage": "Checking providers…",
+    "description": "Available AI services in a private agent conversation. Loading."
+  },
+  "agent_harness.providers.missing_notice": {
+    "defaultMessage": "This provider is no longer in your workspace.",
+    "description": "Available AI services in a private agent conversation. Missing notice."
+  },
+  "agent_harness.providers.refresh_failed": {
+    "defaultMessage": "Couldn’t refresh status.",
+    "description": "Available AI services in a private agent conversation. Refresh failed."
+  },
+  "agent_harness.providers.services": {
+    "defaultMessage": "Business services",
+    "description": "Connections to corporate services are distinct from model accounts"
+  },
+  "agent_harness.providers.services_hint": {
+    "defaultMessage": "Your organization controls access to services such as mail, accounting or CRM. Ask your administrator which ones are available to this agent.",
+    "description": "This screen does not receive a list of the tools available in a workspace"
+  },
+  "agent_harness.providers.start": {
+    "defaultMessage": "Connect one AI account to start. You can add others later.",
+    "description": "One connection is sufficient for a first agent task"
+  },
+  "agent_harness.providers.status_refreshed": {
+    "defaultMessage": "Provider status refreshed.",
+    "description": "Available AI services in a private agent conversation. Status refreshed."
+  },
+  "agent_harness.providers.workspace_offline": {
+    "defaultMessage": "Your workspace is disconnected. Showing last known providers.",
+    "description": "Available AI services in a private agent conversation. Workspace offline."
+  },
+  "agent_harness.rename.error": {
+    "defaultMessage": "Failed to rename thread.",
+    "description": "Error when renaming a private agent conversation. Error."
+  },
+  "agent_harness.rename.too_long": {
+    "defaultMessage": "Thread title must be 256 characters or fewer.",
+    "description": "Error when renaming a private agent conversation. Too long."
+  },
+  "agent_harness.request.action": {
+    "defaultMessage": "Action",
+    "description": "Action requested by an agent"
+  },
+  "agent_harness.request.allow_for_thread": {
+    "defaultMessage": "Allow in this chat…",
+    "description": "Opens a confirmation before switching this agent conversation to autonomous access"
+  },
+  "agent_harness.request.amount": {
+    "defaultMessage": "Amount",
+    "description": "Amount and currency supplied by the connected service"
+  },
+  "agent_harness.request.approval": {
+    "defaultMessage": "Approval required",
+    "description": "Prompt for an agent action that needs permission or an answer. Approval."
+  },
+  "agent_harness.request.approve": {
+    "defaultMessage": "Allow once",
+    "description": "Only allow the current action, without changing access for this chat"
+  },
+  "agent_harness.request.assignee": {
+    "defaultMessage": "Assigned to",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.attachments": {
+    "defaultMessage": "Attachments",
+    "description": "File names attached to a proposed message"
+  },
+  "agent_harness.request.attendees": {
+    "defaultMessage": "Attendees",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.autonomy_body": {
+    "defaultMessage": "This approves the current action and other pending actions for this task. The agent can also act on future requests in this chat without asking you first. To approve just this step, cancel and choose “Allow once”.",
+    "description": "Consequences of allowing an agent to run autonomously for a whole conversation"
+  },
+  "agent_harness.request.autonomy_confirm": {
+    "defaultMessage": "Allow and change access",
+    "description": "Confirm approving pending steps and enabling autonomous access in this conversation"
+  },
+  "agent_harness.request.autonomy_title": {
+    "defaultMessage": "Allow actions without asking again?",
+    "description": "Confirmation title when expanding agent permissions for this conversation"
+  },
+  "agent_harness.request.bcc": {
+    "defaultMessage": "Bcc",
+    "description": "Hidden recipients of the proposed message"
+  },
+  "agent_harness.request.body": {
+    "defaultMessage": "Message",
+    "description": "Text that would be sent to the indicated recipient"
+  },
+  "agent_harness.request.cc": {
+    "defaultMessage": "Cc",
+    "description": "Additional recipients of the proposed message"
+  },
+  "agent_harness.request.channel": {
+    "defaultMessage": "Channel",
+    "description": "Destination channel of an agent action"
+  },
+  "agent_harness.request.create_draft": {
+    "defaultMessage": "Create draft",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.request.create_event": {
+    "defaultMessage": "Create event",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.request.custom_answer_placeholder": {
+    "defaultMessage": "Or enter a custom response...",
+    "description": "Prompt for an agent action that needs permission or an answer. Custom answer placeholder."
+  },
+  "agent_harness.request.deny": {
+    "defaultMessage": "Deny",
+    "description": "Prompt for an agent action that needs permission or an answer. Deny."
+  },
+  "agent_harness.request.dismiss": {
+    "defaultMessage": "Cancel",
+    "description": "Prompt for an agent action that needs permission or an answer. Dismiss."
+  },
+  "agent_harness.request.due": {
+    "defaultMessage": "Due date",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.ends": {
+    "defaultMessage": "Ends",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.error": {
+    "defaultMessage": "Failed to send response.",
+    "description": "Prompt for an agent action that needs permission or an answer. Error."
+  },
+  "agent_harness.request.event": {
+    "defaultMessage": "Event",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.file": {
+    "defaultMessage": "File",
+    "description": "File named by a connected service"
+  },
+  "agent_harness.request.hide_technical_details": {
+    "defaultMessage": "Hide technical details",
+    "description": "Prompt for an agent action that needs permission or an answer. Hide technical details."
+  },
+  "agent_harness.request.input_placeholder": {
+    "defaultMessage": "Enter your response...",
+    "description": "Prompt for an agent action that needs permission or an answer. Input placeholder."
+  },
+  "agent_harness.request.multi_select_hint": {
+    "defaultMessage": "Select one or more options.",
+    "description": "Prompt for an agent action that needs permission or an answer. Multi select hint."
+  },
+  "agent_harness.request.next": {
+    "defaultMessage": "Next",
+    "description": "Prompt for an agent action that needs permission or an answer. Next."
+  },
+  "agent_harness.request.pending_count": {
+    "defaultMessage": "1 of {count}",
+    "description": "Prompt for an agent action that needs permission or an answer. Pending count."
+  },
+  "agent_harness.request.previous": {
+    "defaultMessage": "Previous",
+    "description": "Prompt for an agent action that needs permission or an answer. Previous."
+  },
+  "agent_harness.request.project": {
+    "defaultMessage": "Project",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.recipient": {
+    "defaultMessage": "To",
+    "description": "Recipient of a message the agent wants to send"
+  },
+  "agent_harness.request.record": {
+    "defaultMessage": "Record",
+    "description": "Record affected by an agent action"
+  },
+  "agent_harness.request.review_action": {
+    "defaultMessage": "The agent needs your permission to continue.",
+    "description": "Fallback when an agent requests permission without specifying a reason"
+  },
+  "agent_harness.request.review_command": {
+    "defaultMessage": "The agent wants to run a command. Review it before continuing.",
+    "description": "Request to run a command in the agent workspace"
+  },
+  "agent_harness.request.review_files": {
+    "defaultMessage": "The agent wants to change files. Review the details before allowing changes.",
+    "description": "Request to change files in the agent workspace"
+  },
+  "agent_harness.request.review_permissions": {
+    "defaultMessage": "The agent needs additional access to continue.",
+    "description": "Agent requests more permissions for the current task"
+  },
+  "agent_harness.request.review_service": {
+    "defaultMessage": "Check the details before allowing this action.",
+    "description": "Reminder before authorizing an action in a connected service"
+  },
+  "agent_harness.request.send_email": {
+    "defaultMessage": "Send email",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.request.send_message": {
+    "defaultMessage": "Send message",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.request.service": {
+    "defaultMessage": "Service",
+    "description": "Service identified by the agent when requesting permission"
+  },
+  "agent_harness.request.show_all_details": {
+    "defaultMessage": "Show all {count} items",
+    "description": "Prompt for an agent action that needs permission or an answer. Show all details."
+  },
+  "agent_harness.request.show_fewer_details": {
+    "defaultMessage": "Show fewer",
+    "description": "Prompt for an agent action that needs permission or an answer. Show fewer details."
+  },
+  "agent_harness.request.show_technical_details": {
+    "defaultMessage": "Show technical details",
+    "description": "Prompt for an agent action that needs permission or an answer. Show technical details."
+  },
+  "agent_harness.request.starts": {
+    "defaultMessage": "Starts",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.subject": {
+    "defaultMessage": "Subject",
+    "description": "Subject of an email the agent wants to send"
+  },
+  "agent_harness.request.submit": {
+    "defaultMessage": "Submit",
+    "description": "Prompt for an agent action that needs permission or an answer. Submit."
+  },
+  "agent_harness.request.task": {
+    "defaultMessage": "Task",
+    "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.user_input": {
+    "defaultMessage": "Question from agent",
+    "description": "Prompt for an agent action that needs permission or an answer. User input."
+  },
+  "agent_harness.runtime_mode.approval_required": {
+    "defaultMessage": "Approval required",
+    "description": "Level of access an agent can use for this conversation. Approval required."
+  },
+  "agent_harness.runtime_mode.ask_first": {
+    "defaultMessage": "Ask first",
+    "description": "Level of access an agent can use for this conversation. Ask first."
+  },
+  "agent_harness.runtime_mode.auto": {
+    "defaultMessage": "Auto",
+    "description": "Level of access an agent can use for this conversation. Auto."
+  },
+  "agent_harness.runtime_mode.auto_accept_edits": {
+    "defaultMessage": "Auto-accept edits",
+    "description": "Level of access an agent can use for this conversation. Auto accept edits."
+  },
+  "agent_harness.runtime_mode.autonomous": {
+    "defaultMessage": "Autonomous",
+    "description": "Level of access an agent can use for this conversation. Autonomous."
+  },
+  "agent_harness.runtime_mode.full_access": {
+    "defaultMessage": "Full access",
+    "description": "Level of access an agent can use for this conversation. Full access."
+  },
+  "agent_harness.schedules.agent_unavailable": {
+    "defaultMessage": "Agent unavailable. Select another agent.",
+    "description": "The account saved with a recurring task is no longer available"
+  },
+  "agent_harness.schedules.back": {
+    "defaultMessage": "Back",
+    "description": "Recurring agent tasks and their run history. Back."
+  },
+  "agent_harness.schedules.back_to_schedules": {
+    "defaultMessage": "Back to Schedules",
+    "description": "Recurring agent tasks and their run history. Back to schedules."
+  },
+  "agent_harness.schedules.cancel": {
+    "defaultMessage": "Cancel",
+    "description": "Recurring agent tasks and their run history. Cancel."
+  },
+  "agent_harness.schedules.channel_notice": {
+    "defaultMessage": "Channel members will see the title, request and answer. Each request is posted under your name.",
+    "description": "The entire scheduled prompt is shared when a destination channel is selected"
+  },
+  "agent_harness.schedules.check_access": {
+    "defaultMessage": "This agent does not support the selected access. Choose an available option before saving.",
+    "description": "Prevent a changed agent from silently expanding access for scheduled tasks"
+  },
+  "agent_harness.schedules.confirm_enable": {
+    "defaultMessage": "Enable posting",
+    "description": "Confirm that future agent tasks will post into this channel"
+  },
+  "agent_harness.schedules.confirm_run": {
+    "defaultMessage": "Run and post",
+    "description": "Start an agent task immediately and share its prompt and result in a channel"
+  },
+  "agent_harness.schedules.confirm_target": {
+    "defaultMessage": "Post to {channel}?",
+    "description": "Check who will see the full prompt and output of an agent task"
+  },
+  "agent_harness.schedules.create_btn": {
+    "defaultMessage": "Create schedule",
+    "description": "Recurring agent tasks and their run history. Create btn."
+  },
+  "agent_harness.schedules.create_title": {
+    "defaultMessage": "New schedule",
+    "description": "Recurring agent tasks and their run history. Create title."
+  },
+  "agent_harness.schedules.created_notice": {
+    "defaultMessage": "Schedule created.",
+    "description": "Recurring agent tasks and their run history. Created notice."
+  },
+  "agent_harness.schedules.custom_cron": {
+    "defaultMessage": "Custom ({rawCron} UTC)",
+    "description": "Advanced schedule with the unchanged expression and timezone"
+  },
+  "agent_harness.schedules.custom_interval": {
+    "defaultMessage": "Custom interval",
+    "description": "Unspecified recurring agent schedule interval"
+  },
+  "agent_harness.schedules.daily_at": {
+    "defaultMessage": "Every day at {time} UTC",
+    "description": "Daily agent task timing"
+  },
+  "agent_harness.schedules.delete": {
+    "defaultMessage": "Delete",
+    "description": "Recurring agent tasks and their run history. Delete."
+  },
+  "agent_harness.schedules.delete_confirm_btn": {
+    "defaultMessage": "Delete schedule",
+    "description": "Recurring agent tasks and their run history. Delete confirm btn."
+  },
+  "agent_harness.schedules.delete_confirm_text": {
+    "defaultMessage": "Delete \"{title}\"? Future scheduled runs will stop.",
+    "description": "Recurring agent tasks and their run history. Delete confirm text."
+  },
+  "agent_harness.schedules.delete_error": {
+    "defaultMessage": "Failed to delete schedule.",
+    "description": "Recurring agent tasks and their run history. Delete error."
+  },
+  "agent_harness.schedules.deleted_notice": {
+    "defaultMessage": "Schedule deleted.",
+    "description": "Recurring agent tasks and their run history. Deleted notice."
+  },
+  "agent_harness.schedules.edit": {
+    "defaultMessage": "Edit",
+    "description": "Recurring agent tasks and their run history. Edit."
+  },
+  "agent_harness.schedules.edit_title": {
+    "defaultMessage": "Edit schedule",
+    "description": "Recurring agent tasks and their run history. Edit title."
+  },
+  "agent_harness.schedules.empty_subtitle": {
+    "defaultMessage": "Start with a template below or create your own recurring task.",
+    "description": "Recurring agent tasks and their run history. Empty subtitle."
+  },
+  "agent_harness.schedules.empty_title": {
+    "defaultMessage": "No schedules yet",
+    "description": "Recurring agent tasks and their run history. Empty title."
+  },
+  "agent_harness.schedules.every_day": {
+    "defaultMessage": "{count, plural, one {Every day} other {Every # days}}",
+    "description": "Agent schedule repeating after a number of days"
+  },
+  "agent_harness.schedules.every_hour": {
+    "defaultMessage": "{count, plural, one {Every hour} other {Every # hours}}",
+    "description": "Agent schedule repeating after a number of hours"
+  },
+  "agent_harness.schedules.every_minute": {
+    "defaultMessage": "{count, plural, one {Every minute} other {Every # minutes}}",
+    "description": "Agent schedule repeating after a number of minutes"
+  },
+  "agent_harness.schedules.every_second": {
+    "defaultMessage": "{count, plural, one {Every second} other {Every # seconds}}",
+    "description": "Agent schedule repeating after a number of seconds"
+  },
+  "agent_harness.schedules.every_week": {
+    "defaultMessage": "Every {weekday} at {time} UTC",
+    "description": "Weekly schedule with the full localized weekday name"
+  },
+  "agent_harness.schedules.field.cadence": {
+    "defaultMessage": "Schedule",
+    "description": "Recurring agent tasks and their run history. Field cadence."
+  },
+  "agent_harness.schedules.field.cadence_group": {
+    "defaultMessage": "Schedule frequency",
+    "description": "Recurring agent tasks and their run history. Field cadence group."
+  },
+  "agent_harness.schedules.field.channel": {
+    "defaultMessage": "Where the task and answer will appear",
+    "description": "Recurring agent tasks and their run history. Field channel."
+  },
+  "agent_harness.schedules.field.channel_dm": {
+    "defaultMessage": "Direct message (private)",
+    "description": "Recurring agent tasks and their run history. Field channel dm."
+  },
+  "agent_harness.schedules.field.custom_cron": {
+    "defaultMessage": "5-field cron expression (UTC)",
+    "description": "Recurring agent tasks and their run history. Field custom cron."
+  },
+  "agent_harness.schedules.field.day": {
+    "defaultMessage": "Day of week",
+    "description": "Recurring agent tasks and their run history. Field day."
+  },
+  "agent_harness.schedules.field.execution_mode": {
+    "defaultMessage": "Execution mode",
+    "description": "Recurring agent tasks and their run history. Field execution mode."
+  },
+  "agent_harness.schedules.field.model": {
+    "defaultMessage": "Model",
+    "description": "Recurring agent tasks and their run history. Field model."
+  },
+  "agent_harness.schedules.field.model_default": {
+    "defaultMessage": "Provider default",
+    "description": "Recurring agent tasks and their run history. Field model default."
+  },
+  "agent_harness.schedules.field.prompt": {
+    "defaultMessage": "Instructions",
+    "description": "Recurring agent tasks and their run history. Field prompt."
+  },
+  "agent_harness.schedules.field.prompt_placeholder": {
+    "defaultMessage": "Summarize key updates from this week and highlight blockers",
+    "description": "Recurring agent tasks and their run history. Field prompt placeholder."
+  },
+  "agent_harness.schedules.field.provider": {
+    "defaultMessage": "Agent",
+    "description": "Recurring agent tasks and their run history. Field provider."
+  },
+  "agent_harness.schedules.field.provider_default": {
+    "defaultMessage": "Workspace default",
+    "description": "Recurring agent tasks and their run history. Field provider default."
+  },
+  "agent_harness.schedules.field.repeat_every": {
+    "defaultMessage": "Repeat every",
+    "description": "Recurring agent tasks and their run history. Field repeat every."
+  },
+  "agent_harness.schedules.field.time_utc": {
+    "defaultMessage": "Time (UTC)",
+    "description": "Recurring agent tasks and their run history. Field time utc."
+  },
+  "agent_harness.schedules.field.title": {
+    "defaultMessage": "Title",
+    "description": "Recurring agent tasks and their run history. Field title."
+  },
+  "agent_harness.schedules.field.title_placeholder": {
+    "defaultMessage": "e.g., Morning team digest",
+    "description": "Recurring agent tasks and their run history. Field title placeholder."
+  },
+  "agent_harness.schedules.intro": {
+    "defaultMessage": "Run recurring tasks automatically on a schedule in your workspace.",
+    "description": "Recurring agent tasks and their run history. Intro."
+  },
+  "agent_harness.schedules.invalid_cron": {
+    "defaultMessage": "Enter a valid 5-field cron expression.",
+    "description": "Recurring agent tasks and their run history. Invalid cron."
+  },
+  "agent_harness.schedules.last_run_label": {
+    "defaultMessage": "Last run: ",
+    "description": "Recurring agent tasks and their run history. Last run label."
+  },
+  "agent_harness.schedules.latest_run": {
+    "defaultMessage": "latest run",
+    "description": "Recurring agent tasks and their run history. Latest run."
+  },
+  "agent_harness.schedules.loading": {
+    "defaultMessage": "Loading schedules…",
+    "description": "Recurring agent tasks and their run history. Loading."
+  },
+  "agent_harness.schedules.local_time": {
+    "defaultMessage": "Next in your time zone · {time}",
+    "description": "Next scheduled UTC wall time expressed as the user’s local date and time"
+  },
+  "agent_harness.schedules.min_interval": {
+    "defaultMessage": "Leave at least 5 minutes between runs.",
+    "description": "Validation when a recurring task would repeat too frequently"
+  },
+  "agent_harness.schedules.mode.ask_first": {
+    "defaultMessage": "Ask first",
+    "description": "Recurring agent tasks and their run history. Mode ask first."
+  },
+  "agent_harness.schedules.mode.ask_first_desc": {
+    "defaultMessage": "Waits for you when a service requires approval",
+    "description": "Recurring agent tasks and their run history. Mode ask first desc."
+  },
+  "agent_harness.schedules.mode.autonomous": {
+    "defaultMessage": "Autonomous",
+    "description": "Recurring agent tasks and their run history. Mode autonomous."
+  },
+  "agent_harness.schedules.mode.autonomous_desc": {
+    "defaultMessage": "Can change data in connected services without asking you",
+    "description": "Recurring agent tasks and their run history. Mode autonomous desc."
+  },
+  "agent_harness.schedules.monthly": {
+    "defaultMessage": "Monthly on day {day} at {time} UTC",
+    "description": "Day of the month and fixed UTC time of an agent task"
+  },
+  "agent_harness.schedules.new_btn": {
+    "defaultMessage": "New schedule",
+    "description": "Recurring agent tasks and their run history. New btn."
+  },
+  "agent_harness.schedules.new_schedule": {
+    "defaultMessage": "New schedule",
+    "description": "Recurring agent tasks and their run history. New schedule."
+  },
+  "agent_harness.schedules.next_run": {
+    "defaultMessage": "Next run: {time}",
+    "description": "Recurring agent tasks and their run history. Next run."
+  },
+  "agent_harness.schedules.no_runs_yet": {
+    "defaultMessage": "No runs yet",
+    "description": "Recurring agent tasks and their run history. No runs yet."
+  },
+  "agent_harness.schedules.not_scheduled": {
+    "defaultMessage": "Not scheduled",
+    "description": "Agent task without a set time"
+  },
+  "agent_harness.schedules.open_last_run_aria": {
+    "defaultMessage": "Open latest run thread for {title}, {time}",
+    "description": "Recurring agent tasks and their run history. Open last run aria."
+  },
+  "agent_harness.schedules.open_latest_run": {
+    "defaultMessage": "Open latest run",
+    "description": "Recurring agent tasks and their run history. Open latest run."
+  },
+  "agent_harness.schedules.opening_run_thread": {
+    "defaultMessage": "Opening run thread…",
+    "description": "Recurring agent tasks and their run history. Opening run thread."
+  },
+  "agent_harness.schedules.page_summary": {
+    "defaultMessage": "{total, plural, =1 {1 schedule} other {{total} schedules}} · {active} active",
+    "description": "Recurring agent tasks and their run history. Page summary."
+  },
+  "agent_harness.schedules.page_title": {
+    "defaultMessage": "Schedules",
+    "description": "Recurring agent tasks and their run history. Page title."
+  },
+  "agent_harness.schedules.pause": {
+    "defaultMessage": "Pause",
+    "description": "Recurring agent tasks and their run history. Pause."
+  },
+  "agent_harness.schedules.paused_notice": {
+    "defaultMessage": "Schedule paused.",
+    "description": "Recurring agent tasks and their run history. Paused notice."
+  },
+  "agent_harness.schedules.private_channel": {
+    "defaultMessage": "Private channel · {name}",
+    "description": "Private channel for publishing the scheduled request and answer"
+  },
+  "agent_harness.schedules.prompt_required": {
+    "defaultMessage": "Enter instructions for what the agent should do.",
+    "description": "Recurring agent tasks and their run history. Prompt required."
+  },
+  "agent_harness.schedules.refresh": {
+    "defaultMessage": "Refresh schedules",
+    "description": "Recurring agent tasks and their run history. Refresh."
+  },
+  "agent_harness.schedules.resume": {
+    "defaultMessage": "Resume",
+    "description": "Recurring agent tasks and their run history. Resume."
+  },
+  "agent_harness.schedules.resumed_notice": {
+    "defaultMessage": "Schedule resumed.",
+    "description": "Recurring agent tasks and their run history. Resumed notice."
+  },
+  "agent_harness.schedules.retry": {
+    "defaultMessage": "Retry",
+    "description": "Recurring agent tasks and their run history. Retry."
+  },
+  "agent_harness.schedules.review_changed": {
+    "defaultMessage": "The channel is unavailable or the task has changed. Close this window and check the schedule before continuing.",
+    "description": "The audience of the scheduled task is unknown or its contents were updated"
+  },
+  "agent_harness.schedules.run_error": {
+    "defaultMessage": "Failed to run schedule.",
+    "description": "Recurring agent tasks and their run history. Run error."
+  },
+  "agent_harness.schedules.run_now": {
+    "defaultMessage": "Run now",
+    "description": "Recurring agent tasks and their run history. Run now."
+  },
+  "agent_harness.schedules.run_started_notice": {
+    "defaultMessage": "Started \"{title}\".",
+    "description": "Recurring agent tasks and their run history. Run started notice."
+  },
+  "agent_harness.schedules.run_unavailable_desc": {
+    "defaultMessage": "The thread for this scheduled run could not be found or is no longer accessible.",
+    "description": "Recurring agent tasks and their run history. Run unavailable desc."
+  },
+  "agent_harness.schedules.run_unavailable_title": {
+    "defaultMessage": "Run thread unavailable",
+    "description": "Recurring agent tasks and their run history. Run unavailable title."
+  },
+  "agent_harness.schedules.save_changes": {
+    "defaultMessage": "Save changes",
+    "description": "Recurring agent tasks and their run history. Save changes."
+  },
+  "agent_harness.schedules.save_error": {
+    "defaultMessage": "Failed to save schedule.",
+    "description": "Recurring agent tasks and their run history. Save error."
+  },
+  "agent_harness.schedules.saving": {
+    "defaultMessage": "Saving…",
+    "description": "Recurring agent tasks and their run history. Saving."
+  },
+  "agent_harness.schedules.status_active": {
+    "defaultMessage": "Active",
+    "description": "Recurring agent tasks and their run history. Status active."
+  },
+  "agent_harness.schedules.status_error": {
+    "defaultMessage": "Needs attention",
+    "description": "Recurring agent tasks and their run history. Status error."
+  },
+  "agent_harness.schedules.status_paused": {
+    "defaultMessage": "Paused",
+    "description": "Recurring agent tasks and their run history. Status paused."
+  },
+  "agent_harness.schedules.tab_custom": {
+    "defaultMessage": "Custom",
+    "description": "Recurring task frequency option"
+  },
+  "agent_harness.schedules.tab_daily": {
+    "defaultMessage": "Daily",
+    "description": "Recurring task frequency option"
+  },
+  "agent_harness.schedules.tab_interval": {
+    "defaultMessage": "Interval",
+    "description": "Recurring task frequency option"
+  },
+  "agent_harness.schedules.tab_weekdays": {
+    "defaultMessage": "Weekdays",
+    "description": "Recurring task frequency option"
+  },
+  "agent_harness.schedules.tab_weekly": {
+    "defaultMessage": "Weekly",
+    "description": "Recurring task frequency option"
+  },
+  "agent_harness.schedules.target_channel_fallback": {
+    "defaultMessage": "Channel",
+    "description": "Recurring agent tasks and their run history. Target channel fallback."
+  },
+  "agent_harness.schedules.target_dm": {
+    "defaultMessage": "Direct message",
+    "description": "Recurring agent tasks and their run history. Target dm."
+  },
+  "agent_harness.schedules.template.friday.description": {
+    "defaultMessage": "Every Friday at 16:00 UTC · Highlights & next week priorities",
+    "description": "Weekly Friday wrap-up schedule template description"
+  },
+  "agent_harness.schedules.template.friday.prompt": {
+    "defaultMessage": "Compile a concise weekly wrap-up of completed work, key highlights, and top priorities for next week.",
+    "description": "Weekly Friday wrap-up schedule template prompt"
+  },
+  "agent_harness.schedules.template.friday.title": {
+    "defaultMessage": "Weekly Friday wrap-up",
+    "description": "Weekly Friday wrap-up schedule template title"
+  },
+  "agent_harness.schedules.template.inbox.description": {
+    "defaultMessage": "Every day at 08:30 UTC · Catch unanswered items early",
+    "description": "Daily inbox review schedule template description"
+  },
+  "agent_harness.schedules.template.inbox.prompt": {
+    "defaultMessage": "Check recent messages for unanswered questions, action items, and anything needing my attention today.",
+    "description": "Daily inbox review schedule template prompt"
+  },
+  "agent_harness.schedules.template.inbox.title": {
+    "defaultMessage": "Daily inbox/channel check",
+    "description": "Daily inbox review schedule template title"
+  },
+  "agent_harness.schedules.template.morning.description": {
+    "defaultMessage": "Weekdays at 09:00 UTC · Summarize updates & blockers",
+    "description": "Morning team digest schedule template description"
+  },
+  "agent_harness.schedules.template.morning.prompt": {
+    "defaultMessage": "Review recent messages and open threads, then summarize key updates, decisions, and blockers for the morning.",
+    "description": "Morning team digest schedule template prompt"
+  },
+  "agent_harness.schedules.template.morning.title": {
+    "defaultMessage": "Morning team digest",
+    "description": "Morning team digest schedule template title"
+  },
+  "agent_harness.schedules.toggle_error": {
+    "defaultMessage": "Failed to update schedule status.",
+    "description": "Recurring agent tasks and their run history. Toggle error."
+  },
+  "agent_harness.schedules.untitled": {
+    "defaultMessage": "Untitled schedule",
+    "description": "Recurring agent tasks and their run history. Untitled."
+  },
+  "agent_harness.schedules.updated_notice": {
+    "defaultMessage": "Schedule updated.",
+    "description": "Recurring agent tasks and their run history. Updated notice."
+  },
+  "agent_harness.schedules.weekdays_at": {
+    "defaultMessage": "Weekdays at {time} UTC",
+    "description": "Agent task on Monday through Friday at this UTC time"
+  },
+  "agent_harness.secret_request.decline": {
+    "defaultMessage": "Decline",
+    "description": "Secure input for credentials requested during an agent task. Decline."
+  },
+  "agent_harness.secret_request.decline_failed": {
+    "defaultMessage": "Could not decline this request. Please try again.",
+    "description": "Secure input for credentials requested during an agent task. Decline failed."
+  },
+  "agent_harness.secret_request.default_placeholder": {
+    "defaultMessage": "Paste or type secret value",
+    "description": "Secure input for credentials requested during an agent task. Default placeholder."
+  },
+  "agent_harness.secret_request.empty_error": {
+    "defaultMessage": "Please enter a value before sending.",
+    "description": "Secure input for credentials requested during an agent task. Empty error."
+  },
+  "agent_harness.secret_request.hide_secret": {
+    "defaultMessage": "Hide secret",
+    "description": "Secure input for credentials requested during an agent task. Hide secret."
+  },
+  "agent_harness.secret_request.https_required": {
+    "defaultMessage": "Secure connection required. For your safety, secrets can only be sent over HTTPS.",
+    "description": "Secure input for credentials requested during an agent task. Https required."
+  },
+  "agent_harness.secret_request.privacy_note": {
+    "defaultMessage": "Encrypted in memory for one-time use. Never posted to chat or shown to teammates.",
+    "description": "Secure input for credentials requested during an agent task. Privacy note."
+  },
+  "agent_harness.secret_request.private_badge": {
+    "defaultMessage": "Private · Only visible to you",
+    "description": "Secure input for credentials requested during an agent task. Private badge."
+  },
+  "agent_harness.secret_request.send_securely": {
+    "defaultMessage": "Send securely",
+    "description": "Secure input for credentials requested during an agent task. Send securely."
+  },
+  "agent_harness.secret_request.show_secret": {
+    "defaultMessage": "Show secret",
+    "description": "Secure input for credentials requested during an agent task. Show secret."
+  },
+  "agent_harness.secret_request.state_declined": {
+    "defaultMessage": "Declined",
+    "description": "Secure input for credentials requested during an agent task. State declined."
+  },
+  "agent_harness.secret_request.state_expired": {
+    "defaultMessage": "Expired",
+    "description": "Secure input for credentials requested during an agent task. State expired."
+  },
+  "agent_harness.secret_request.state_submitted": {
+    "defaultMessage": "Sent securely (not saved in chat)",
+    "description": "Secure input for credentials requested during an agent task. State submitted."
+  },
+  "agent_harness.secret_request.submit_failed": {
+    "defaultMessage": "Could not send secret securely. Please try again.",
+    "description": "Secure input for credentials requested during an agent task. Submit failed."
+  },
+  "agent_harness.secrets.delete": {
+    "defaultMessage": "Remove",
+    "description": "Private credentials stored for agent tasks. Delete."
+  },
+  "agent_harness.secrets.deleted": {
+    "defaultMessage": "Workspace secret removed.",
+    "description": "Private credentials stored for agent tasks. Deleted."
+  },
+  "agent_harness.secrets.empty": {
+    "defaultMessage": "No workspace secrets configured yet.",
+    "description": "Private credentials stored for agent tasks. Empty."
+  },
+  "agent_harness.secrets.empty_value": {
+    "defaultMessage": "Secret value cannot be empty.",
+    "description": "Private credentials stored for agent tasks. Empty value."
+  },
+  "agent_harness.secrets.external_info": {
+    "defaultMessage": "Credentials for this external runner are managed directly on the host machine running the workspace.",
+    "description": "Private credentials stored for agent tasks. External info."
+  },
+  "agent_harness.secrets.hint": {
+    "defaultMessage": "Secrets are write-only and injected into your isolated workspace. Saving or removing a secret may restart your workspace container.",
+    "description": "Private credentials stored for agent tasks. Hint."
+  },
+  "agent_harness.secrets.invalid_key": {
+    "defaultMessage": "Secret key must use uppercase letters, numbers, and underscores (e.g. OPENAI_API_KEY).",
+    "description": "Private credentials stored for agent tasks. Invalid key."
+  },
+  "agent_harness.secrets.key_label": {
+    "defaultMessage": "Secret key name",
+    "description": "Private credentials stored for agent tasks. Key label."
+  },
+  "agent_harness.secrets.load_error": {
+    "defaultMessage": "Couldn’t load workspace secrets.",
+    "description": "Private credentials stored for agent tasks. Load error."
+  },
+  "agent_harness.secrets.loading": {
+    "defaultMessage": "Loading workspace secrets…",
+    "description": "Private credentials stored for agent tasks. Loading."
+  },
+  "agent_harness.secrets.remove_title": {
+    "defaultMessage": "Remove {name}?",
+    "description": "Ask before deleting a named credential from the agent workspace"
+  },
+  "agent_harness.secrets.remove_warning": {
+    "defaultMessage": "Tasks that rely on this key may stop working. To restore access, you will need to add the key again.",
+    "description": "Explain the consequence of removing a write-only key"
+  },
+  "agent_harness.secrets.save": {
+    "defaultMessage": "Save",
+    "description": "Private credentials stored for agent tasks. Save."
+  },
+  "agent_harness.secrets.saved": {
+    "defaultMessage": "Workspace secret saved.",
+    "description": "Private credentials stored for agent tasks. Saved."
+  },
+  "agent_harness.secrets.value_label": {
+    "defaultMessage": "Secret value",
+    "description": "Private credentials stored for agent tasks. Value label."
+  },
+  "agent_harness.secrets.value_placeholder": {
+    "defaultMessage": "Secret value",
+    "description": "Private credentials stored for agent tasks. Value placeholder."
+  },
+  "agent_harness.settings.tab.providers": {
+    "defaultMessage": "AI accounts",
+    "description": "Sign in to the AI services used for personal tasks"
+  },
+  "agent_harness.settings.tab.workspace": {
+    "defaultMessage": "Workspace",
+    "description": "Personal settings for agent connections and execution. Tab workspace."
+  },
+  "agent_harness.settings.title": {
+    "defaultMessage": "Agent Settings",
+    "description": "Personal settings for agent connections and execution. Title."
+  },
+  "agent_harness.sidebar.archive": {
+    "defaultMessage": "Archive thread",
+    "description": "Sidebar listing private agent conversations and their current status. Archive."
+  },
+  "agent_harness.sidebar.archive_error": {
+    "defaultMessage": "Failed to archive agent thread.",
+    "description": "Sidebar listing private agent conversations and their current status. Archive error."
+  },
+  "agent_harness.sidebar.archive_running_warning": {
+    "defaultMessage": "Archiving will stop the active run.",
+    "description": "Sidebar listing private agent conversations and their current status. Archive running warning."
+  },
+  "agent_harness.sidebar.archived": {
+    "defaultMessage": "Archived",
+    "description": "Sidebar listing private agent conversations and their current status. Archived."
+  },
+  "agent_harness.sidebar.archived_load_error": {
+    "defaultMessage": "Couldn’t load archived threads",
+    "description": "Sidebar listing private agent conversations and their current status. Archived load error."
+  },
+  "agent_harness.sidebar.archived_notice": {
+    "defaultMessage": "Archived",
+    "description": "Sidebar listing private agent conversations and their current status. Archived notice."
+  },
+  "agent_harness.sidebar.archived_with_count": {
+    "defaultMessage": "Archived ({count})",
+    "description": "Sidebar listing private agent conversations and their current status. Archived with count."
+  },
+  "agent_harness.sidebar.blocker_connect_provider": {
+    "defaultMessage": "Connect a provider",
+    "description": "Sidebar listing private agent conversations and their current status. Blocker connect provider."
+  },
+  "agent_harness.sidebar.blocker_offline": {
+    "defaultMessage": "Workspace offline",
+    "description": "Sidebar listing private agent conversations and their current status. Blocker offline."
+  },
+  "agent_harness.sidebar.completed_unread": {
+    "defaultMessage": "Completed, unread",
+    "description": "Sidebar listing private agent conversations and their current status. Completed unread."
+  },
+  "agent_harness.sidebar.dismiss_undo": {
+    "defaultMessage": "Dismiss",
+    "description": "Sidebar listing private agent conversations and their current status. Dismiss undo."
+  },
+  "agent_harness.sidebar.group_by_status": {
+    "defaultMessage": "Group by status",
+    "description": "Sidebar listing private agent conversations and their current status. Group by status."
+  },
+  "agent_harness.sidebar.group.active": {
+    "defaultMessage": "Active / Done",
+    "description": "Sidebar listing private agent conversations and their current status. Group active."
+  },
+  "agent_harness.sidebar.group.needs_you": {
+    "defaultMessage": "Needs you",
+    "description": "Sidebar listing private agent conversations and their current status. Group needs you."
+  },
+  "agent_harness.sidebar.group.working": {
+    "defaultMessage": "Working",
+    "description": "Sidebar listing private agent conversations and their current status. Group working."
+  },
+  "agent_harness.sidebar.header": {
+    "defaultMessage": "AGENTS",
+    "description": "Sidebar listing private agent conversations and their current status. Header."
+  },
+  "agent_harness.sidebar.hide_archived": {
+    "defaultMessage": "Hide archived threads",
+    "description": "Sidebar listing private agent conversations and their current status. Hide archived."
+  },
+  "agent_harness.sidebar.loading_archived": {
+    "defaultMessage": "Loading archived threads…",
+    "description": "Sidebar listing private agent conversations and their current status. Loading archived."
+  },
+  "agent_harness.sidebar.needs_you_count": {
+    "defaultMessage": "{count} needs you",
+    "description": "Sidebar listing private agent conversations and their current status. Needs you count."
+  },
+  "agent_harness.sidebar.no_archived": {
+    "defaultMessage": "No archived threads",
+    "description": "Sidebar listing private agent conversations and their current status. No archived."
+  },
+  "agent_harness.sidebar.no_threads": {
+    "defaultMessage": "Your chats will appear here",
+    "description": "Sidebar listing private agent conversations and their current status. No threads."
+  },
+  "agent_harness.sidebar.order_save_error": {
+    "defaultMessage": "Thread order updated for this session, but could not be saved to browser storage.",
+    "description": "Sidebar listing private agent conversations and their current status. Order save error."
+  },
+  "agent_harness.sidebar.reorder": {
+    "defaultMessage": "Reorder {title}",
+    "description": "Sidebar listing private agent conversations and their current status. Reorder."
+  },
+  "agent_harness.sidebar.schedules": {
+    "defaultMessage": "Schedules",
+    "description": "Sidebar listing private agent conversations and their current status. Schedules."
+  },
+  "agent_harness.sidebar.schedules_aria": {
+    "defaultMessage": "Schedules",
+    "description": "Sidebar listing private agent conversations and their current status. Schedules aria."
+  },
+  "agent_harness.sidebar.schedules_aria_attention": {
+    "defaultMessage": "{total, plural, =1 {1 schedule} other {{total} schedules}}, {attention} needs attention",
+    "description": "Sidebar listing private agent conversations and their current status. Schedules aria attention."
+  },
+  "agent_harness.sidebar.schedules_aria_count": {
+    "defaultMessage": "{total, plural, =1 {1 schedule} other {{total} schedules}}",
+    "description": "Sidebar listing private agent conversations and their current status. Schedules aria count."
+  },
+  "agent_harness.sidebar.section_options": {
+    "defaultMessage": "Chat list options",
+    "description": "Open the menu for grouping chats and showing archived chats"
+  },
+  "agent_harness.sidebar.show_archived": {
+    "defaultMessage": "Show archived threads",
+    "description": "Sidebar listing private agent conversations and their current status. Show archived."
+  },
+  "agent_harness.sidebar.show_less": {
+    "defaultMessage": "Show less",
+    "description": "Sidebar listing private agent conversations and their current status. Show less."
+  },
+  "agent_harness.sidebar.show_more_threads": {
+    "defaultMessage": "Show {count} more {count, plural, =1 {thread} other {threads}}",
+    "description": "Sidebar listing private agent conversations and their current status. Show more threads."
+  },
+  "agent_harness.sidebar.status.error": {
+    "defaultMessage": "Error",
+    "description": "Sidebar listing private agent conversations and their current status. Status error."
+  },
+  "agent_harness.sidebar.status.idle": {
+    "defaultMessage": "Idle",
+    "description": "Sidebar listing private agent conversations and their current status. Status idle."
+  },
+  "agent_harness.sidebar.status.running": {
+    "defaultMessage": "Running",
+    "description": "Sidebar listing private agent conversations and their current status. Status running."
+  },
+  "agent_harness.sidebar.status.waiting": {
+    "defaultMessage": "Waiting for approval",
+    "description": "Sidebar listing private agent conversations and their current status. Status waiting."
+  },
+  "agent_harness.sidebar.status.waiting_input": {
+    "defaultMessage": "Waiting for input",
+    "description": "Sidebar listing private agent conversations and their current status. Status waiting input."
+  },
+  "agent_harness.sidebar.unarchive": {
+    "defaultMessage": "Unarchive thread",
+    "description": "Sidebar listing private agent conversations and their current status. Unarchive."
+  },
+  "agent_harness.sidebar.unarchive_error": {
+    "defaultMessage": "Failed to restore agent thread.",
+    "description": "Sidebar listing private agent conversations and their current status. Unarchive error."
+  },
+  "agent_harness.sidebar.undo": {
+    "defaultMessage": "Undo",
+    "description": "Sidebar listing private agent conversations and their current status. Undo."
+  },
+  "agent_harness.sidebar.ungroup_threads": {
+    "defaultMessage": "Show flat list",
+    "description": "Sidebar listing private agent conversations and their current status. Ungroup threads."
+  },
+  "agent_harness.sidebar.untitled": {
+    "defaultMessage": "Untitled thread",
+    "description": "Sidebar listing private agent conversations and their current status. Untitled."
+  },
+  "agent_harness.sidebar.untitled_thread": {
+    "defaultMessage": "Untitled agent thread",
+    "description": "Sidebar listing private agent conversations and their current status. Untitled thread."
+  },
+  "agent_harness.status.error": {
+    "defaultMessage": "Error",
+    "description": "Execution status of the current agent task. Error."
+  },
+  "agent_harness.status.needs_approval": {
+    "defaultMessage": "Needs approval",
+    "description": "Execution status of the current agent task. Needs approval."
+  },
+  "agent_harness.status.needs_input": {
+    "defaultMessage": "Needs input",
+    "description": "Execution status of the current agent task. Needs input."
+  },
+  "agent_harness.status.provisioning": {
+    "defaultMessage": "Waking runner...",
+    "description": "Execution status of the current agent task. Provisioning."
+  },
+  "agent_harness.status.queued": {
+    "defaultMessage": "Queued",
+    "description": "Execution status of the current agent task. Queued."
+  },
+  "agent_harness.status.running": {
+    "defaultMessage": "Working",
+    "description": "Execution status of the current agent task. Running."
+  },
+  "agent_harness.steer.error": {
+    "defaultMessage": "Failed to send steer instruction.",
+    "description": "Follow-up instruction sent to an agent during a running task. Error."
+  },
+  "agent_harness.steer.input_label": {
+    "defaultMessage": "Mid-turn steer instruction",
+    "description": "Follow-up instruction sent to an agent during a running task. Input label."
+  },
+  "agent_harness.steer.placeholder": {
+    "defaultMessage": "Steer the running agent mid-turn...",
+    "description": "Follow-up instruction sent to an agent during a running task. Placeholder."
+  },
+  "agent_harness.steer.send": {
+    "defaultMessage": "Steer",
+    "description": "Follow-up instruction sent to an agent during a running task. Send."
+  },
+  "agent_harness.steer.sent": {
+    "defaultMessage": "Steer sent to active run.",
+    "description": "Follow-up instruction sent to an agent during a running task. Sent."
+  },
+  "agent_harness.steps.action.approval": {
+    "defaultMessage": "Permission",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.command": {
+    "defaultMessage": "Run a command",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.create_invoice": {
+    "defaultMessage": "Create invoice",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.create_task": {
+    "defaultMessage": "Create task",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.delete_file": {
+    "defaultMessage": "Delete file",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.file_change": {
+    "defaultMessage": "Change files",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.permissions": {
+    "defaultMessage": "Request access",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.post_message": {
+    "defaultMessage": "Post message",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.read_file": {
+    "defaultMessage": "Read file",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.read_payments": {
+    "defaultMessage": "Review payments",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.search": {
+    "defaultMessage": "Search",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.tool": {
+    "defaultMessage": "Action",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.update_invoice": {
+    "defaultMessage": "Update invoice",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.update_task": {
+    "defaultMessage": "Update task",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.user_input": {
+    "defaultMessage": "Question",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.web": {
+    "defaultMessage": "Search the web",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.action.write_file": {
+    "defaultMessage": "Write file",
+    "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.incomplete": {
+    "defaultMessage": "Some steps did not finish",
+    "description": "The agent encountered an error or a user declined a step"
+  },
+  "agent_harness.steps.status.answered": {
+    "defaultMessage": "Answered",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.approved": {
+    "defaultMessage": "Allowed",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.cancelled": {
+    "defaultMessage": "Cancelled",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.completed": {
+    "defaultMessage": "Done",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.expired": {
+    "defaultMessage": "Expired",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.failed": {
+    "defaultMessage": "Failed",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.interrupted": {
+    "defaultMessage": "Stopped",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.pending": {
+    "defaultMessage": "Pending",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.provisioning_environment": {
+    "defaultMessage": "Preparing",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.queued": {
+    "defaultMessage": "Queued",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.rejected": {
+    "defaultMessage": "Declined",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.running": {
+    "defaultMessage": "In progress",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.waiting_approval": {
+    "defaultMessage": "Needs approval",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.status.waiting_input": {
+    "defaultMessage": "Needs your answer",
+    "description": "State of an action in the personal agent chat"
+  },
+  "agent_harness.steps.summary": {
+    "defaultMessage": "{count, plural, one {# step} other {# steps}}",
+    "description": "Expand or collapse the activity list of this agent response"
+  },
+  "agent_harness.thread_controls.archived": {
+    "defaultMessage": "Archived",
+    "description": "Settings and actions for the current agent conversation. Archived."
+  },
+  "agent_harness.thread_controls.model": {
+    "defaultMessage": "Agent model",
+    "description": "Settings and actions for the current agent conversation. Model."
+  },
+  "agent_harness.thread_controls.provider": {
+    "defaultMessage": "Agent provider",
+    "description": "Settings and actions for the current agent conversation. Provider."
+  },
+  "agent_harness.thread_controls.provider_default_model": {
+    "defaultMessage": "Provider default",
+    "description": "Settings and actions for the current agent conversation. Provider default model."
+  },
+  "agent_harness.thread_controls.runtime_mode": {
+    "defaultMessage": "Access mode",
+    "description": "Settings and actions for the current agent conversation. Runtime mode."
+  },
+  "agent_harness.thread_controls.stop_error": {
+    "defaultMessage": "Failed to stop active run.",
+    "description": "Settings and actions for the current agent conversation. Stop error."
+  },
+  "agent_harness.thread_controls.stop_unconfirmed": {
+    "defaultMessage": "Could not confirm that the task stopped. Check the task status before trying again.",
+    "description": "Settings and actions for the current agent conversation. Stop unconfirmed."
+  },
+  "agent_harness.thread_controls.thread_workspace": {
+    "defaultMessage": "Thread workspace",
+    "description": "Settings and actions for the current agent conversation. Thread workspace."
+  },
+  "agent_harness.thread_controls.unarchive": {
+    "defaultMessage": "Unarchive",
+    "description": "Settings and actions for the current agent conversation. Unarchive."
+  },
+  "agent_harness.thread_controls.unarchive_error": {
+    "defaultMessage": "Failed to unarchive thread.",
+    "description": "Settings and actions for the current agent conversation. Unarchive error."
+  },
+  "agent_harness.thread_controls.update_error": {
+    "defaultMessage": "Failed to update thread settings.",
+    "description": "Settings and actions for the current agent conversation. Update error."
   },
   "agent_harness.usage_limits.access_denied": {
     "defaultMessage": "Sign in to view usage limits.",
@@ -18370,6 +20834,114 @@
   "agent_harness.usage_limits.unsupported": {
     "defaultMessage": "This account has no subscription usage limits.",
     "description": "Fallback message in an AI provider card when the account does not report subscription usage limits."
+  },
+  "agent_harness.workspace.connected": {
+    "defaultMessage": "Connected",
+    "description": "The workspace is ready for tasks"
+  },
+  "agent_harness.workspace.connection": {
+    "defaultMessage": "Agent connection",
+    "description": "Technical connection shared by the user’s AI accounts"
+  },
+  "agent_harness.workspace.copy_id": {
+    "defaultMessage": "Copy workspace ID",
+    "description": "Agent workspace setup and connection status. Copy id."
+  },
+  "agent_harness.workspace.danger_zone": {
+    "defaultMessage": "Reset or remove workspace",
+    "description": "Agent workspace setup and connection status. Danger zone."
+  },
+  "agent_harness.workspace.duration_minutes": {
+    "defaultMessage": "{minutes} min",
+    "description": "Inactivity duration before the workspace is paused"
+  },
+  "agent_harness.workspace.env_id": {
+    "defaultMessage": "Workspace ID",
+    "description": "Agent workspace setup and connection status. Env id."
+  },
+  "agent_harness.workspace.environment": {
+    "defaultMessage": "Environment",
+    "description": "Name and type of the workspace running agents"
+  },
+  "agent_harness.workspace.external": {
+    "defaultMessage": "Your organization manages this connection. If an agent cannot start, contact your administrator.",
+    "description": "An external machine hosts the agents"
+  },
+  "agent_harness.workspace.last_seen": {
+    "defaultMessage": "Last seen {relativeTime}",
+    "description": "Agent workspace setup and connection status. Last seen."
+  },
+  "agent_harness.workspace.loading": {
+    "defaultMessage": "Loading workspace details…",
+    "description": "Agent workspace setup and connection status. Loading."
+  },
+  "agent_harness.workspace.managed": {
+    "defaultMessage": "This is where your agents run tasks. A paused workspace starts automatically with your next request.",
+    "description": "The server manages the lifecycle of this workspace"
+  },
+  "agent_harness.workspace.offline": {
+    "defaultMessage": "Disconnected",
+    "description": "The workspace lost its connection"
+  },
+  "agent_harness.workspace.open": {
+    "defaultMessage": "Open workspace",
+    "description": "Agent workspace setup and connection status. Open."
+  },
+  "agent_harness.workspace.path": {
+    "defaultMessage": "Workspace folder",
+    "description": "Path on the machine where the selected agent runs"
+  },
+  "agent_harness.workspace.preparing": {
+    "defaultMessage": "Preparing…",
+    "description": "The workspace is being created"
+  },
+  "agent_harness.workspace.secrets_heading": {
+    "defaultMessage": "Workspace secrets",
+    "description": "Agent workspace setup and connection status. Secrets heading."
+  },
+  "agent_harness.workspace.suspend": {
+    "defaultMessage": "Suspend workspace",
+    "description": "Agent workspace setup and connection status. Suspend."
+  },
+  "agent_harness.workspace.suspended": {
+    "defaultMessage": "Suspended",
+    "description": "The workspace is paused"
+  },
+  "agent_harness.workspace.technical_details": {
+    "defaultMessage": "Technical details",
+    "description": "Agent workspace setup and connection status. Technical details."
+  },
+  "agent_harness.workspace.wake": {
+    "defaultMessage": "Wake workspace",
+    "description": "Agent workspace setup and connection status. Wake."
+  },
+  "agent_harness.workspace.waking": {
+    "defaultMessage": "Waking…",
+    "description": "A paused agent workspace is resuming"
+  },
+  "agent.buttonAriaLabel": {
+    "defaultMessage": "Agent selector",
+    "description": "Accessible label (aria-label) of the dropdown button for choosing an AI agent/bot."
+  },
+  "agent.chooseBot": {
+    "defaultMessage": "CHOOSE A BOT",
+    "description": "All-caps header at the top of the AI agent dropdown menu listing available bots."
+  },
+  "agent.default": {
+    "defaultMessage": "default",
+    "description": "Suffix appended in parentheses after a bot's name in the AI agent dropdown to mark the default bot, e.g. 'Copilot (default)'."
+  },
+  "agent.generateWith": {
+    "defaultMessage": "GENERATE WITH:",
+    "description": "All-caps label (ends with a colon) shown before the AI agent dropdown, indicating which bot will generate the content."
+  },
+  "agent.menuAriaLabel": {
+    "defaultMessage": "Select agent",
+    "description": "Accessible label (aria-label) of the AI agent dropdown menu itself."
+  },
+  "agent.selectBot": {
+    "defaultMessage": "Select a bot",
+    "description": "Fallback text on the AI agent dropdown button when no bot is selected yet."
   },
   "air_gapped_modal.close": {
     "defaultMessage": "Close",
@@ -25258,6 +27830,10 @@
   "gif_picker.input.placeholder": {
     "defaultMessage": "Search GIPHY",
     "description": "Placeholder of the search input in the GIF picker; 'GIPHY' is a brand name."
+  },
+  "global_header.agentEnvironment": {
+    "defaultMessage": "AI Agent Environment",
+    "description": "Agent settings entry point in the app header. Agentenvironment."
   },
   "global_header.productSettings": {
     "defaultMessage": "Settings",
@@ -34755,6 +37331,10 @@
     "defaultMessage": "Scroll position when viewing an unread channel",
     "description": "Setting title in Settings > Advanced controlling where the view scrolls when opening an unread channel."
   },
+  "user.settings.aiAgents.icon": {
+    "defaultMessage": "AI Agents Settings Icon",
+    "description": "Personal preferences for AI agents. Settings aiagents icon."
+  },
   "user.settings.custom_theme.awayIndicator": {
     "defaultMessage": "Away Indicator",
     "description": "Color swatch label in the custom theme editor for the away status indicator color; compact space."
@@ -35435,6 +38015,10 @@
     "defaultMessage": "Advanced",
     "description": "Tab label in the user Settings modal for advanced options; compact space."
   },
+  "user.settings.modal.aiAgents": {
+    "defaultMessage": "AI Agents",
+    "description": "Personal preferences for AI agents. Settings modal aiagents."
+  },
   "user.settings.modal.confirmBtns": {
     "defaultMessage": "Yes, Discard",
     "description": "Confirm button of the unsaved-changes dialog in the Settings modal; discards the pending edits."
@@ -35470,6 +38054,14 @@
   "user.settings.modal.title": {
     "defaultMessage": "Profile",
     "description": "Title of the Profile settings modal; noun referring to the user's profile."
+  },
+  "user.settings.notifications.agentChimes.description": {
+    "defaultMessage": "Play a subtle chime when an AI agent finishes a background run or waits for your approval.",
+    "description": "Personal preferences for AI agents. Settings notifications agentchimes description."
+  },
+  "user.settings.notifications.agentChimes.title": {
+    "defaultMessage": "Agent status chimes",
+    "description": "Personal preferences for AI agents. Settings notifications agentchimes title."
   },
   "user.settings.notifications.autoResponder": {
     "defaultMessage": "Automatic direct message replies",

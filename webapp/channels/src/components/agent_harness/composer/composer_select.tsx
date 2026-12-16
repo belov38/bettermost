@@ -11,6 +11,7 @@ export type ComposerSelectOption = {
     value: string;
     label: string;
     icon?: React.ReactNode;
+    description?: string;
 };
 
 type Props = {
@@ -385,7 +386,12 @@ const ComposerSelect: React.FC<Props> = ({
                                 {opt.icon}
                             </span>
                         )}
-                        <span className='AgentComposer__menuOptionLabel'>{opt.label}</span>
+                        <span className='AgentComposer__menuOptionLabel'>
+                            {opt.label}
+                            {opt.description && (
+                                <span className='AgentComposer__optionDescription'>{opt.description}</span>
+                            )}
+                        </span>
                         <span
                             className='AgentComposer__menuOptionCheck'
                             aria-hidden='true'

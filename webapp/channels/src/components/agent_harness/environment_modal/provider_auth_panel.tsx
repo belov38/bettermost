@@ -22,6 +22,8 @@ import type {
 
 import {Client4} from 'mattermost-redux/client';
 
+import {AdminInstructions, RemoveAccessButton} from './connection_controls';
+
 const POLL_INTERVAL_MS = 1200;
 const MAX_TRANSIENT_POLL_ERRORS = 5;
 
@@ -159,6 +161,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
     const hasInteractiveAuth = advertisedMethods.some((m) => m !== 'sign_out');
     const canSignOut = advertisedMethods.includes('sign_out') && authSource === 'managed_store';
 
+    const [showOtherMethods, setShowOtherMethods] = useState(false);
     const [activeTab, setActiveTab] = useState<AuthModeTab>(() => defaultTabForProvider(provider, advertisedMethods));
     const [attempt, setAttempt] = useState<AgentProviderAuthAttempt | null>(null);
     const [busy, setBusy] = useState(false);
@@ -894,11 +897,11 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                     {u.display_name}
                                 </span>
                                 {u.managed && canSignOut && runnerOnline && secureTransport ? (
-                                    <button
-                                        type='button'
+                                    <RemoveAccessButton
+                                        target={u.display_name}
                                         className='btn btn-tertiary btn-xs'
                                         disabled={signingOutKey !== null || isSigningIn}
-                                        onClick={() => handleSignOut(u.id)}
+                                        onConfirm={() => handleSignOut(u.id)}
                                         aria-label={formatMessage({
                                             id: 'agent_harness.provider_auth.remove_upstream_aria',
                                             defaultMessage: 'Remove {upstream}',
@@ -909,7 +912,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                             id='agent_harness.provider_auth.remove'
                                             defaultMessage='Remove'
                                         />
-                                    </button>
+                                    </RemoveAccessButton>
                                 ) : (
                                     <span className='AgentSettings__mutedText'>
                                         <FormattedMessage
@@ -961,11 +964,11 @@ const ProviderAuthPanel: React.FC<Props> = ({
 
                 {provider.driver_kind !== 'opencode' && canSignOut && runnerOnline && secureTransport && (
                     <div className='AgentSettings__connectedActions'>
-                        <button
-                            type='button'
+                        <RemoveAccessButton
+                            target={displayName}
                             className='btn btn-tertiary btn-sm'
                             disabled={signingOutKey !== null || isSigningIn}
-                            onClick={() => handleSignOut()}
+                            onConfirm={() => handleSignOut()}
                             data-testid={`agent-provider-signout-${provider.driver_kind}`}
                         >
                             <LogoutVariantIcon size={14}/>
@@ -980,7 +983,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                     defaultMessage='Sign out'
                                 />
                             )}
-                        </button>
+                        </RemoveAccessButton>
                     </div>
                 )}
 
@@ -1081,10 +1084,10 @@ const ProviderAuthPanel: React.FC<Props> = ({
                 >
                     <FormattedMessage
                         id='agent_harness.provider_auth.https_required_notice'
-                        defaultMessage='Interactive provider sign-in requires an HTTPS connection. Configure HTTPS for Bettermost or sign in from the workspace terminal below.'
+                        defaultMessage='Sign-in requires HTTPS. Ask your administrator for the secure Bettermost address.'
                     />
                 </p>
-                {renderTerminalFallback()}
+                {setupCommand && <AdminInstructions>{renderTerminalFallback()}</AdminInstructions>}
             </div>
         );
     }
@@ -1093,7 +1096,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
     if (!hasInteractiveAuth) {
         return (
             <div className='AgentSettings__setupPanel'>
-                {renderTerminalFallback()}
+                {setupCommand && <AdminInstructions>{renderTerminalFallback()}</AdminInstructions>}
             </div>
         );
     }
@@ -1156,44 +1159,52 @@ const ProviderAuthPanel: React.FC<Props> = ({
     }
 
     // Build method tabs for multi-method providers (Codex, Antigravity) with full WAI-ARIA tablist keyboard navigation (P2-7)
-    const methodTabs: Array<{id: AuthModeTab; label: string}> = [];
+    const allMethods: Array<{id: AuthModeTab; label: string}> = [];
     if (provider.driver_kind === 'codex') {
         if (advertisedMethods.includes('device_code')) {
-            methodTabs.push({
+            allMethods.push({
                 id: 'device_code',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_device', defaultMessage: 'Device sign-in'}),
             });
         }
         if (advertisedMethods.includes('browser_callback')) {
-            methodTabs.push({
+            allMethods.push({
                 id: 'browser_callback',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_callback', defaultMessage: 'Browser callback'}),
             });
         }
         if (advertisedMethods.includes('api_key')) {
-            methodTabs.push({
+            allMethods.push({
                 id: 'api_key',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_apikey', defaultMessage: 'API key'}),
             });
         }
-        methodTabs.push({
+        allMethods.push({
             id: 'terminal',
             label: formatMessage({id: 'agent_harness.provider_auth.tab_terminal', defaultMessage: 'Terminal'}),
         });
     } else if (provider.driver_kind === 'antigravity') {
         if (advertisedMethods.includes('browser_callback')) {
-            methodTabs.push({
+            allMethods.push({
                 id: 'browser_callback',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_google', defaultMessage: 'Google sign-in'}),
             });
         }
         if (advertisedMethods.includes('upstream_api_key')) {
-            methodTabs.push({
+            allMethods.push({
                 id: 'upstream_api_key',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_apikey', defaultMessage: 'API key'}),
             });
         }
     }
+
+    // Keep advanced methods directly accessible when they are the only option
+    // or when a sign-in attempt that used one of them has been resumed.
+    const primaryMethods = allMethods.filter(({id}) => id === 'device_code' || id === 'browser_callback');
+    const hasOtherMethods = primaryMethods.length > 0 && primaryMethods.length < allMethods.length;
+    const usingOtherMethod = !primaryMethods.some(({id}) => id === activeTab);
+    const expanded = showOtherMethods || usingOtherMethod;
+    const methodTabs = hasOtherMethods && !expanded ? primaryMethods : allMethods;
 
     const selectAuthTab = (nextTab: AuthModeTab) => {
         if (isSigningIn && attempt?.method !== nextTab) {
@@ -1244,7 +1255,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
             className='AgentSettings__authPanel'
             data-testid={`agent-provider-auth-panel-${provider.driver_kind}`}
         >
-            {methodTabs.length > 1 && (
+            {allMethods.length > 0 && (
                 <div
                     className='AgentSettings__authMethodTabs'
                     role='tablist'
@@ -1280,6 +1291,33 @@ const ProviderAuthPanel: React.FC<Props> = ({
                         );
                     })}
                 </div>
+            )}
+
+            {hasOtherMethods && (
+                <button
+                    type='button'
+                    className='AgentSettings__otherMethods'
+                    aria-expanded={expanded}
+                    disabled={busy || isSigningIn}
+                    onClick={() => {
+                        if (usingOtherMethod) {
+                            selectAuthTab(primaryMethods[0].id);
+                        }
+                        setShowOtherMethods(!expanded);
+                    }}
+                >
+                    {expanded ? (
+                        <FormattedMessage
+                            id='agent_harness.provider_auth.hide_other_methods'
+                            defaultMessage='Hide other sign-in methods'
+                        />
+                    ) : (
+                        <FormattedMessage
+                            id='agent_harness.provider_auth.other_methods'
+                            defaultMessage='Other sign-in methods'
+                        />
+                    )}
+                </button>
             )}
 
             {/* CODEX DEVICE CODE */}
@@ -1405,7 +1443,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                             <p className='AgentSettings__setupText'>
                                 <FormattedMessage
                                     id='agent_harness.provider_auth.codex_device_desc'
-                                    defaultMessage='Sign in with your ChatGPT account using a one-time code. Works even when your workspace runs on a remote server.'
+                                    defaultMessage='Use a one-time code to sign in to your ChatGPT account. Do not share the code with anyone.'
                                 />
                             </p>
                             <button
@@ -1789,11 +1827,11 @@ const ProviderAuthPanel: React.FC<Props> = ({
 
             {provider.driver_kind !== 'opencode' && canSignOut && runnerOnline && secureTransport && (
                 <div className='AgentSettings__connectedActions'>
-                    <button
-                        type='button'
+                    <RemoveAccessButton
+                        target={displayName}
                         className='btn btn-tertiary btn-sm'
                         disabled={signingOutKey !== null || isSigningIn}
-                        onClick={() => handleSignOut()}
+                        onConfirm={() => handleSignOut()}
                         data-testid={`agent-provider-signout-${provider.driver_kind}`}
                     >
                         <LogoutVariantIcon size={14}/>
@@ -1808,7 +1846,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                 defaultMessage='Sign out'
                             />
                         )}
-                    </button>
+                    </RemoveAccessButton>
                 </div>
             )}
 

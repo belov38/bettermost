@@ -3,6 +3,7 @@
 
 import classNames from 'classnames';
 import React, {useCallback, useContext, useEffect, useMemo, useState} from 'react';
+import type {IntlShape} from 'react-intl';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
@@ -54,7 +55,9 @@ import {
     makeGetRuntimeRequestsForRun,
 } from 'selectors/views/agent_harness';
 
-import {AgentThreadSurfaceContext} from 'components/agent_harness/agent_thread_surface_context';
+import {getActionLabel, getStatusLabel, getStepLabel} from 'components/agent_harness/action_labels';
+import {AgentChatActionsContext, AgentThreadSurfaceContext} from 'components/agent_harness/agent_thread_surface_context';
+import {AllowInChatButton, ApprovalContext} from 'components/agent_harness/approval_actions';
 import {
     buildHumanApprovalSummary,
     extractTechnicalArgumentsPreview,
@@ -72,6 +75,7 @@ import {
     buildWorkLogEntries,
     extractQuestionsFromRequest,
     getRuntimeRequestMeta,
+    getToolIdentity,
     type WorkLogDisplayCategory,
 } from 'components/agent_harness/runtime_request_utils';
 import ExternalLink from 'components/external_link';
@@ -285,6 +289,43 @@ function classifyClientError(errorCode: string, errorMessage: string): Structure
     };
 }
 
+// The server stores English fallback copy. Localize the known codes without changing
+// the server's choice of recovery action, deadline or technical details.
+function getChatErrorCopy(code: StructuredErrorCode, formatMessage: IntlShape['formatMessage']) {
+    switch (code) {
+    case 'quota_exceeded':
+        return {
+            title: formatMessage({id: 'agent_harness.error.quota_exceeded.title', defaultMessage: 'Usage limit reached'}),
+            description: formatMessage({id: 'agent_harness.error.quota_exceeded.description', defaultMessage: 'Check your connected account for details, or try again when the limit resets.'}),
+        };
+    case 'auth_expired':
+        return {
+            title: formatMessage({id: 'agent_harness.error.auth_expired.title', defaultMessage: 'Sign in to the AI service again'}),
+            description: formatMessage({id: 'agent_harness.error.auth_expired.description', defaultMessage: 'Reconnect your account in settings, then return to this task.'}),
+        };
+    case 'runner_offline':
+        return {
+            title: formatMessage({id: 'agent_harness.error.runner_offline.title', defaultMessage: 'The agent is offline'}),
+            description: formatMessage({id: 'agent_harness.error.runner_offline.description', defaultMessage: 'Check the workspace status. If the problem continues, contact your administrator.'}),
+        };
+    case 'timeout':
+        return {
+            title: formatMessage({id: 'agent_harness.error.timeout.title', defaultMessage: 'The task took too long'}),
+            description: formatMessage({id: 'agent_harness.error.timeout.description', defaultMessage: 'Check whether the agent completed any actions before trying again.'}),
+        };
+    case 'rate_limited':
+        return {
+            title: formatMessage({id: 'agent_harness.error.rate_limited.title', defaultMessage: 'Too many requests'}),
+            description: formatMessage({id: 'agent_harness.error.rate_limited.description', defaultMessage: 'Wait a little before trying again.'}),
+        };
+    default:
+        return {
+            title: formatMessage({id: 'agent_harness.error.provider_error.title', defaultMessage: 'The agent could not finish the task'}),
+            description: formatMessage({id: 'agent_harness.error.provider_error.description', defaultMessage: 'Check any actions already taken. You can then try again or choose another agent.'}),
+        };
+    }
+}
+
 function formatRetryAfterLabel(retryAfterAt: number | undefined): string | null {
     if (!retryAfterAt || !Number.isFinite(retryAfterAt)) {
         return null;
@@ -414,10 +455,12 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
         formatMessage({id: 'agent_harness.request.approval', defaultMessage: 'Approval required'});
 
     const meta = getRuntimeRequestMeta(request, defaultRequestTitle);
-    const plainSummary = useMemo(() => buildHumanApprovalSummary(request, meta), [request, meta]);
+    const plainSummary = buildHumanApprovalSummary(request, meta, formatMessage);
     const hasTechnicalDetails = Boolean(meta.command || meta.details.length > 0 || technicalArgsPreview);
 
     if (!isPending) {
+        const {service, action} = getToolIdentity(request.payload || {});
+        const resolvedLabel = [service, getActionLabel(action || request.kind, formatMessage)].filter(Boolean).join(' · ');
         return (
             <div
                 className={`AgentPost__resolvedRow AgentPost__resolvedRow--${request.status}`}
@@ -428,8 +471,8 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                 ) : (
                     <CheckIcon size={13}/>
                 )}
-                <span className='AgentPost__resolvedTitle'>{meta.title}</span>
-                <span className='AgentPost__resolvedStatus'>{request.status}</span>
+                <span className='AgentPost__resolvedTitle'>{resolvedLabel}</span>
+                <span className='AgentPost__resolvedStatus'>{getStatusLabel(request.status, formatMessage)}</span>
             </div>
         );
     }
@@ -445,7 +488,7 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                     <span>{meta.title}</span>
                 </span>
                 <span className={`AgentPost__statusPill AgentPost__statusPill--${request.status}`}>
-                    {request.status}
+                    {getStatusLabel(request.status, formatMessage)}
                 </span>
             </div>
 
@@ -457,6 +500,8 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                     {plainSummary}
                 </p>
             )}
+
+            {request.kind === 'approval' && <ApprovalContext request={request}/>}
 
             {request.kind === 'user_input' && meta.reason && (
                 <p className='AgentPost__requestReason'>{meta.reason}</p>
@@ -501,7 +546,7 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                                     ))}
                                 </ul>
                             )}
-                            {!meta.command && meta.details.length === 0 && technicalArgsPreview && (
+                            {technicalArgsPreview && (
                                 <pre className='AgentPost__codeBlock'>
                                     <code>{technicalArgsPreview}</code>
                                 </pre>
@@ -523,22 +568,18 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                         <CheckIcon size={14}/>
                         <FormattedMessage
                             id='agent_harness.request.approve'
-                            defaultMessage='Approve'
+                            defaultMessage='Allow once'
+                            description='Only allow the current action, without changing access for this chat'
                         />
                     </button>
                     {allowForThread && (
-                        <button
-                            type='button'
+                        <AllowInChatButton
+                            key={request.id}
                             className='btn btn-tertiary btn-xs'
+                            requestId={request.id}
                             disabled={submitting}
-                            onClick={() => handleAction('approved', {decision: 'acceptForSession'})}
-                            data-testid={`agent-request-allow-thread-${request.id}`}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.request.allow_for_thread'
-                                defaultMessage='Allow for this thread'
-                            />
-                        </button>
+                            onApprove={() => handleAction('approved', {decision: 'acceptForSession'})}
+                        />
                     )}
                     <button
                         type='button'
@@ -675,7 +716,7 @@ const AgentPost: React.FC<Props> = ({
     onClick,
 }) => {
     const dispatch = useDispatch();
-    const {formatMessage} = useIntl();
+    const {formatMessage, formatDate} = useIntl();
 
     const postProps = (post.props ?? {}) as Record<string, unknown>;
     const currentUserId = useSelector(getCurrentUserId);
@@ -699,6 +740,7 @@ const AgentPost: React.FC<Props> = ({
     const [reasoningOpen, setReasoningOpen] = useState(false);
     const [stepsOpen, setStepsOpen] = useState(false);
     const [errorTechOpen, setErrorTechOpen] = useState(false);
+    const chatActions = useContext(AgentChatActionsContext);
     const [retryingRun, setRetryingRun] = useState(false);
     const [retryError, setRetryError] = useState<string | null>(null);
     const [cancelling, setCancelling] = useState(false);
@@ -799,6 +841,7 @@ const AgentPost: React.FC<Props> = ({
         return filtered.filter((req) => req.status !== 'pending');
     }, [dockPendingRequests, mergedRequests]);
 
+    const pendingInput = mergedRequests.some((req) => req.status === 'pending' && req.kind === 'user_input');
     const hasPendingRequest = mergedRequests.some((r) => r.status === 'pending' && r.kind !== 'plan_review');
 
     const effectiveStatus = useMemo(() => {
@@ -806,13 +849,16 @@ const AgentPost: React.FC<Props> = ({
             return 'interrupted';
         }
         if (stream?.isStreaming) {
+            if (pendingInput) {
+                return 'waiting_input';
+            }
             return hasPendingRequest ? 'waiting_approval' : 'running';
         }
         if (runDetail?.run?.status) {
             return runDetail.run.status;
         }
         return persistedStatus || 'completed';
-    }, [stream?.cancelled, stream?.isStreaming, hasPendingRequest, runDetail?.run?.status, persistedStatus]);
+    }, [stream?.cancelled, stream?.isStreaming, hasPendingRequest, pendingInput, runDetail?.run?.status, persistedStatus]);
 
     const isActive = Boolean(stream?.isStreaming) || ACTIVE_RUN_STATUSES.has(effectiveStatus);
 
@@ -927,19 +973,33 @@ const AgentPost: React.FC<Props> = ({
 
     const showStatusTag = effectiveStatus && effectiveStatus !== 'completed' && !(dockPendingRequests && hasPendingRequest);
 
+    const showOtherAgent = Boolean((driverName && driverName !== thread?.driver_kind) || (modelName && modelName !== thread?.model));
+    const showAgentHeader = !minimalPostChrome || showOtherAgent || effectiveStatus === 'interrupted' || (effectiveStatus === 'failed' && !structuredError);
+    const activeStep = minimalPostChrome && isActive && !hasPendingRequest ?
+        workLogEntries.findLast((entry) => entry.status === 'running') :
+        undefined;
+    const hasStepIssue = workLogEntries.some((entry) => entry.status === 'failed' || entry.status === 'rejected');
     const workLogSummary = useMemo(
         () => summarizeWorkLog(workLogEntries, {
-            isStreaming: Boolean(stream?.isStreaming),
+            isStreaming: !minimalPostChrome && Boolean(stream?.isStreaming),
             reasoningText,
         }),
-        [workLogEntries, stream?.isStreaming, reasoningText],
+        [workLogEntries, stream?.isStreaming, reasoningText, minimalPostChrome],
     );
 
     const showStructuredErrorCard = effectiveStatus === 'failed' && Boolean(structuredError);
-    const retryAfterLabel = useMemo(
-        () => formatRetryAfterLabel(structuredError?.retry_after_at),
-        [structuredError?.retry_after_at],
-    );
+    const errorCopy = minimalPostChrome && structuredError ? getChatErrorCopy(structuredError.code, formatMessage) : structuredError;
+    const retryAfterLabel = useMemo(() => {
+        const at = structuredError?.retry_after_at;
+        if (!minimalPostChrome) {
+            return formatRetryAfterLabel(at);
+        }
+        if (!at || at <= Date.now() || !Number.isFinite(new Date(at).getTime())) {
+            return null;
+        }
+        const time = formatDate(at, {day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'});
+        return formatMessage({id: 'agent_harness.error.available_after', defaultMessage: 'Try again after {time}.'}, {time});
+    }, [structuredError?.retry_after_at, minimalPostChrome, formatDate, formatMessage]);
     const hideDuplicateRawErrorBody = showStructuredErrorCard && Boolean(agentErrorText) && effectiveText.trim() === agentErrorText.trim();
     const {artifacts: textHtmlArtifacts, cleanedText: displayMessage} = useMemo(
         () => extractHTMLArtifactsFromText(effectiveText),
@@ -957,99 +1017,101 @@ const AgentPost: React.FC<Props> = ({
             })}
             data-testid={`agent-post-${post.id}`}
         >
-            <div className='AgentPost__header'>
-                <div className='AgentPost__meta'>
-                    {minimalPostChrome ? (
-                        <>
-                            {effectiveDriver && (
-                                <span className='AgentPost__providerIdentity'>
-                                    <AgentProviderIcon
-                                        driverKind={effectiveDriver}
-                                        size={13}
-                                    />
-                                    <span>{effectiveDriver}</span>
-                                </span>
-                            )}
-                            {modelName && (
-                                <span className='AgentPost__modelQuiet'>
-                                    {effectiveDriver ? `· ${modelName}` : modelName}
-                                </span>
-                            )}
-                            {showStatusTag && (
-                                <span
-                                    className={`AgentPost__statusDotLabel AgentPost__statusDotLabel--${effectiveStatus}`}
-                                    role='status'
-                                >
-                                    {effectiveStatus.replace(/_/g, ' ')}
-                                </span>
-                            )}
-                        </>
-                    ) : (
-                        <>
-                            <span className='AgentPost__aiBadge'>
-                                {effectiveDriver ? (
-                                    <AgentProviderIcon
-                                        driverKind={effectiveDriver}
-                                        size={12}
-                                    />
-                                ) : (
-                                    <CreationOutlineIcon size={13}/>
+            {showAgentHeader && (
+                <div className='AgentPost__header'>
+                    <div className='AgentPost__meta'>
+                        {minimalPostChrome ? (
+                            <>
+                                {effectiveDriver && showOtherAgent && (
+                                    <span className='AgentPost__providerIdentity'>
+                                        <AgentProviderIcon
+                                            driverKind={effectiveDriver}
+                                            size={13}
+                                        />
+                                        <span>{effectiveDriver}</span>
+                                    </span>
                                 )}
-                                <FormattedMessage
-                                    id='agent_harness.post.badge'
-                                    defaultMessage='AI'
-                                />
-                            </span>
-                            {driverName && <span className='AgentPost__tag'>{driverName}</span>}
-                            {modelName && <span className='AgentPost__tag'>{modelName}</span>}
-                            {showStatusTag && (
-                                <span
-                                    className={`AgentPost__statusPill AgentPost__statusPill--${effectiveStatus}`}
-                                    role='status'
-                                >
-                                    {effectiveStatus.replace(/_/g, ' ')}
+                                {modelName && modelName !== thread?.model && (
+                                    <span className='AgentPost__modelQuiet'>
+                                        {effectiveDriver ? `· ${modelName}` : modelName}
+                                    </span>
+                                )}
+                                {showStatusTag && (
+                                    <span
+                                        className={`AgentPost__statusDotLabel AgentPost__statusDotLabel--${effectiveStatus}`}
+                                        role='status'
+                                    >
+                                        {getStatusLabel(effectiveStatus, formatMessage)}
+                                    </span>
+                                )}
+                            </>
+                        ) : (
+                            <>
+                                <span className='AgentPost__aiBadge'>
+                                    {effectiveDriver ? (
+                                        <AgentProviderIcon
+                                            driverKind={effectiveDriver}
+                                            size={12}
+                                        />
+                                    ) : (
+                                        <CreationOutlineIcon size={13}/>
+                                    )}
+                                    <FormattedMessage
+                                        id='agent_harness.post.badge'
+                                        defaultMessage='AI'
+                                    />
                                 </span>
-                            )}
-                        </>
-                    )}
-                </div>
+                                {driverName && <span className='AgentPost__tag'>{driverName}</span>}
+                                {modelName && <span className='AgentPost__tag'>{modelName}</span>}
+                                {showStatusTag && (
+                                    <span
+                                        className={`AgentPost__statusPill AgentPost__statusPill--${effectiveStatus}`}
+                                        role='status'
+                                    >
+                                        {effectiveStatus.replace(/_/g, ' ')}
+                                    </span>
+                                )}
+                            </>
+                        )}
+                    </div>
 
-                {isActive && !disableInteractions && !hideExecutionControls && (
-                    <div className='AgentPost__headerActions'>
-                        {supportsSteer && (
+                    {isActive && !disableInteractions && !hideExecutionControls && (
+                        <div className='AgentPost__headerActions'>
+                            {supportsSteer && (
+                                <button
+                                    type='button'
+                                    className='btn btn-tertiary btn-xs AgentPost__steerToggleBtn'
+                                    aria-expanded={steerOpen}
+                                    onClick={() => {
+                                        setSteerOpen((v) => !v);
+                                        setSteerError(null);
+                                        setSteerFeedback(null);
+                                    }}
+                                    data-testid={`agent-post-steer-toggle-${post.id}`}
+                                >
+                                    <SendIcon size={13}/>
+                                    <FormattedMessage
+                                        id='agent_harness.post.steer'
+                                        defaultMessage='Steer'
+                                    />
+                                </button>
+                            )}
                             <button
                                 type='button'
-                                className='btn btn-tertiary btn-xs AgentPost__steerToggleBtn'
-                                aria-expanded={steerOpen}
-                                onClick={() => {
-                                    setSteerOpen((v) => !v);
-                                    setSteerError(null);
-                                    setSteerFeedback(null);
-                                }}
-                                data-testid={`agent-post-steer-toggle-${post.id}`}
+                                className='btn btn-danger btn-xs AgentPost__stopBtn'
+                                disabled={cancelling}
+                                onClick={handleCancel}
+                                data-testid={`agent-post-stop-${post.id}`}
                             >
-                                <SendIcon size={13}/>
                                 <FormattedMessage
-                                    id='agent_harness.post.steer'
-                                    defaultMessage='Steer'
+                                    id='agent_harness.post.stop'
+                                    defaultMessage='Stop'
                                 />
                             </button>
-                        )}
-                        <button
-                            type='button'
-                            className='btn btn-danger btn-xs AgentPost__stopBtn'
-                            disabled={cancelling}
-                            onClick={handleCancel}
-                            data-testid={`agent-post-stop-${post.id}`}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.post.stop'
-                                defaultMessage='Stop'
-                            />
-                        </button>
-                    </div>
-                )}
-            </div>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {isActive && !disableInteractions && !hideExecutionControls && supportsSteer && steerOpen && (
                 <form
@@ -1116,7 +1178,7 @@ const AgentPost: React.FC<Props> = ({
                 </div>
             )}
 
-            {showStructuredErrorCard && structuredError && (
+            {showStructuredErrorCard && structuredError && errorCopy && (
                 <div
                     className={`AgentPost__errorCard AgentPost__errorCard--${structuredError.code}`}
                     role='alert'
@@ -1130,8 +1192,8 @@ const AgentPost: React.FC<Props> = ({
                             {structuredError.code === 'provider_error' && <AlertCircleOutlineIcon size={16}/>}
                         </span>
                         <div className='AgentPost__errorCardCopy'>
-                            <div className='AgentPost__errorCardTitle'>{structuredError.title}</div>
-                            <p className='AgentPost__errorCardDesc'>{structuredError.description}</p>
+                            <div className='AgentPost__errorCardTitle'>{errorCopy.title}</div>
+                            <p className='AgentPost__errorCardDesc'>{errorCopy.description}</p>
                             {retryAfterLabel && (
                                 <p
                                     className='AgentPost__errorCardHint'
@@ -1163,8 +1225,8 @@ const AgentPost: React.FC<Props> = ({
                                 <button
                                     type='button'
                                     className='btn btn-primary btn-xs'
-                                    disabled={retryingRun}
-                                    onClick={handleRetryRun}
+                                    disabled={retryingRun || Boolean(chatActions && !chatActions.canRepeat(post))}
+                                    onClick={chatActions ? () => chatActions.repeat(post) : handleRetryRun}
                                     data-testid={`agent-post-error-action-retry-${post.id}`}
                                 >
                                     <RefreshIcon size={13}/>
@@ -1233,7 +1295,7 @@ const AgentPost: React.FC<Props> = ({
                 </div>
             )}
 
-            {workLogSummary.liveThoughtLine && (
+            {(activeStep || workLogSummary.liveThoughtLine) && (
                 <div
                     className='AgentPost__liveThought'
                     role='status'
@@ -1243,11 +1305,11 @@ const AgentPost: React.FC<Props> = ({
                         className='AgentPost__liveThoughtDot'
                         aria-hidden='true'
                     />
-                    <span>{workLogSummary.liveThoughtLine}</span>
+                    <span>{activeStep ? getStepLabel(activeStep, formatMessage) : workLogSummary.liveThoughtLine}</span>
                 </div>
             )}
 
-            {reasoningText && (
+            {reasoningText && !minimalPostChrome && (
                 <div className='AgentPost__workLog'>
                     <button
                         type='button'
@@ -1288,20 +1350,22 @@ const AgentPost: React.FC<Props> = ({
                         className='AgentPost__workLogSummaryBar'
                         data-testid={`agent-post-worklog-summary-${post.id}`}
                     >
-                        <div className='AgentPost__workLogGroups'>
-                            {workLogSummary.groups.map((group) => (
-                                <span
-                                    key={group.category}
-                                    className={classNames('AgentPost__workLogGroupChip', {
-                                        'AgentPost__workLogGroupChip--error': group.hasError,
-                                        'AgentPost__workLogGroupChip--running': group.isRunning,
-                                    })}
-                                >
-                                    <WorkLogCategoryIcon category={group.category}/>
-                                    <span>{group.summary}</span>
-                                </span>
-                            ))}
-                        </div>
+                        {!minimalPostChrome && (
+                            <div className='AgentPost__workLogGroups'>
+                                {workLogSummary.groups.map((group) => (
+                                    <span
+                                        key={group.category}
+                                        className={classNames('AgentPost__workLogGroupChip', {
+                                            'AgentPost__workLogGroupChip--error': group.hasError,
+                                            'AgentPost__workLogGroupChip--running': group.isRunning,
+                                        })}
+                                    >
+                                        <WorkLogCategoryIcon category={group.category}/>
+                                        <span>{group.summary}</span>
+                                    </span>
+                                ))}
+                            </div>
+                        )}
                         <button
                             type='button'
                             className='AgentPost__workLogDetailsBtn'
@@ -1310,10 +1374,30 @@ const AgentPost: React.FC<Props> = ({
                             data-testid={`agent-post-steps-toggle-${post.id}`}
                         >
                             {stepsOpen ? <ChevronDownIcon size={13}/> : <ChevronRightIcon size={13}/>}
-                            <FormattedMessage
-                                id='agent_harness.post.worklog_details'
-                                defaultMessage='Details'
-                            />
+                            {minimalPostChrome ? (
+                                <>
+                                    <FormattedMessage
+                                        id='agent_harness.steps.summary'
+                                        defaultMessage='{count, plural, one {# step} other {# steps}}'
+                                        description='Expand or collapse the activity list of this agent response'
+                                        values={{count: workLogEntries.length}}
+                                    />
+                                    {hasStepIssue && (
+                                        <span className='AgentPost__stepIssue'>
+                                            <FormattedMessage
+                                                id='agent_harness.steps.incomplete'
+                                                defaultMessage='Some steps did not finish'
+                                                description='The agent encountered an error or a user declined a step'
+                                            />
+                                        </span>
+                                    )}
+                                </>
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.post.worklog_details'
+                                    defaultMessage='Details'
+                                />
+                            )}
                         </button>
                     </div>
                     {stepsOpen && (
@@ -1332,14 +1416,16 @@ const AgentPost: React.FC<Props> = ({
                                         <WorkLogCategoryIcon category={entry.category}/>
                                     </span>
                                     <span className='AgentPost__workLogRowText'>
-                                        <span className='AgentPost__workLogRowLabel'>{entry.label}</span>
+                                        <span className='AgentPost__workLogRowLabel'>
+                                            {minimalPostChrome ? getStepLabel(entry, formatMessage) : entry.label}
+                                        </span>
                                         {entry.errorDetail && (
                                             <span className='AgentPost__workLogRowError'>{entry.errorDetail}</span>
                                         )}
                                     </span>
-                                    {(entry.status === 'running' || entry.status === 'failed' || entry.status === 'rejected') && (
+                                    {(minimalPostChrome || entry.status === 'running' || entry.status === 'failed' || entry.status === 'rejected') && (
                                         <span className={`AgentPost__workLogRowStatus AgentPost__workLogRowStatus--${entry.status}`}>
-                                            {entry.status}
+                                            {minimalPostChrome ? getStatusLabel(entry.status, formatMessage) : entry.status}
                                         </span>
                                     )}
                                 </li>
@@ -1400,7 +1486,7 @@ const AgentPost: React.FC<Props> = ({
                             />
                         </HighlightCite>
                     ) : (
-                        htmlArtifacts.length === 0 && isActive && !hasPendingRequest && (
+                        htmlArtifacts.length === 0 && isActive && !hasPendingRequest && !activeStep && (
                             <span
                                 className='AgentPost__placeholder'
                                 data-testid={`agent-post-placeholder-${post.id}`}

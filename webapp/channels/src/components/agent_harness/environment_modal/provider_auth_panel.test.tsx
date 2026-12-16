@@ -71,7 +71,9 @@ describe('ProviderAuthPanel', () => {
 
         expect(screen.getByTestId('agent-provider-https-gate-codex')).toBeInTheDocument();
         expect(screen.queryByTestId('agent-provider-codex-device-start')).not.toBeInTheDocument();
-        expect(screen.getByText('codex login --device-auth')).toBeInTheDocument();
+        expect(screen.queryByText('codex login --device-auth')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Instructions for administrators'}));
+        expect(screen.getByText('codex login --device-auth')).toBeVisible();
     });
 
     test('runs Codex device_code sign-in, supports cancel, and preserves signing-in badge on collapse (P2-5)', async () => {
@@ -322,6 +324,19 @@ describe('ProviderAuthPanel', () => {
             />,
         );
 
+        const more = screen.getByRole('button', {name: 'Other sign-in methods'});
+        expect(more).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByTestId('agent-provider-auth-tab-terminal')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agent-provider-auth-tab-api_key')).not.toBeInTheDocument();
+        fireEvent.click(more);
+        expect(more).toHaveAttribute('aria-expanded', 'true');
+        fireEvent.click(screen.getByTestId('agent-provider-auth-tab-api_key'));
+        const previous = screen.getByTestId('agent-provider-key-input-codex') as HTMLInputElement;
+        previous.value = 'discard-on-collapse';
+        fireEvent.click(more);
+        expect(previous.value).toBe('');
+        expect(screen.getByTestId('agent-provider-auth-tab-device_code')).toHaveAttribute('aria-selected', 'true');
+        fireEvent.click(more);
         fireEvent.click(screen.getByTestId('agent-provider-auth-tab-api_key'));
         const input = screen.getByTestId('agent-provider-key-input-codex') as HTMLInputElement;
         input.value = 'sk-failed-attempt';
@@ -555,6 +570,8 @@ describe('ProviderAuthPanel', () => {
             />,
         );
 
+        expect(screen.queryByTestId('agent-provider-auth-tab-upstream_api_key')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Other sign-in methods'}));
         fireEvent.click(screen.getByTestId('agent-provider-auth-tab-upstream_api_key'));
         fireEvent.change(screen.getByTestId('agent-provider-antigravity-upstream-select'), {target: {value: 'vertex'}});
         const keyInput = screen.getByTestId('agent-provider-antigravity-key-input') as HTMLInputElement;
@@ -646,6 +663,11 @@ describe('ProviderAuthPanel', () => {
 
         await act(async () => {
             fireEvent.click(retryBtn);
+        });
+        expect(signOutSpy).not.toHaveBeenCalled();
+        expect(screen.getByRole('dialog')).toHaveTextContent('scheduled tasks');
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Disconnect'}));
         });
         expect(signOutSpy).toHaveBeenCalledWith('prov_agy_retry', {method: 'sign_out'});
 

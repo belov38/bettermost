@@ -1,6 +1,10 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type {IntlShape} from 'react-intl';
+
+import {getIntl} from 'utils/i18n';
+
 export type SchedulePresetKind = 'daily' | 'weekdays' | 'weekly' | 'interval' | 'custom';
 
 export type ScheduleWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -25,6 +29,7 @@ export type ScheduleTimingPayload = {
 };
 
 export type CronValidationResult = {
+    code?: 'min_interval';
     valid: boolean;
     error?: string;
 };
@@ -48,16 +53,6 @@ export const WEEKDAY_OPTIONS: Array<{value: ScheduleWeekday; label: string; shor
     {value: 6, label: 'Saturday', shortLabel: 'Sat'},
     {value: 0, label: 'Sunday', shortLabel: 'Sun'},
 ];
-
-const WEEKDAY_NAMES: Record<ScheduleWeekday, string> = {
-    0: 'Sunday',
-    1: 'Monday',
-    2: 'Tuesday',
-    3: 'Wednesday',
-    4: 'Thursday',
-    5: 'Friday',
-    6: 'Saturday',
-};
 
 const CRON_MONTH_NAMES: Record<string, number> = {
     JAN: 1,
@@ -436,7 +431,7 @@ export function validateCronExpression(rawExpr: string): CronValidationResult {
             return {valid: false, error: 'Invalid @every duration (example: @every 30m or @every 2h).'};
         }
         if (secs < MIN_SCHEDULE_INTERVAL_SECONDS) {
-            return {valid: false, error: 'Schedule interval must be at least 5 minutes.'};
+            return {valid: false, code: 'min_interval', error: 'Schedule interval must be at least 5 minutes.'};
         }
         return {valid: true};
     }
@@ -495,67 +490,121 @@ export function validateCronExpression(rawExpr: string): CronValidationResult {
     }
 
     if (hasSubFiveMinuteSpacing(minRes.values, hourRes.values)) {
-        return {valid: false, error: 'Schedule runs must be at least 5 minutes apart.'};
+        return {valid: false, code: 'min_interval', error: 'Schedule runs must be at least 5 minutes apart.'};
     }
 
     return {valid: true};
 }
 
-export function formatIntervalHuman(intervalSeconds: number): string {
-    if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
-        return 'Custom interval';
+// The scheduler stores its clock in UTC. Show the next actual local date
+// separately so a timezone conversion cannot silently change a saved weekday.
+export function nextScheduleTime(preset: SchedulePresetValue, now = new Date()): Date | undefined {
+    if (preset.kind === 'custom' || preset.kind === 'interval') {
+        return undefined;
     }
-    if (intervalSeconds % 86400 === 0) {
-        const days = intervalSeconds / 86400;
-        return days === 1 ? 'Every day' : `Every ${days} days`;
+    const next = new Date(now);
+    next.setUTCHours(preset.hour, preset.minute, 0, 0);
+    for (let offset = 0; offset <= 7; offset++) {
+        const day = next.getUTCDay();
+        const matches = preset.kind === 'daily' ||
+            (preset.kind === 'weekdays' && day > 0 && day < 6) ||
+            (preset.kind === 'weekly' && day === preset.weekday);
+        if (matches && next > now) {
+            return next;
+        }
+        next.setUTCDate(next.getUTCDate() + 1);
     }
-    if (intervalSeconds % 3600 === 0) {
-        const hours = intervalSeconds / 3600;
-        return hours === 1 ? 'Every hour' : `Every ${hours} hours`;
-    }
-    if (intervalSeconds % 60 === 0) {
-        const minutes = intervalSeconds / 60;
-        return minutes === 1 ? 'Every minute' : `Every ${minutes} minutes`;
-    }
-    return `Every ${intervalSeconds} seconds`;
+    return undefined;
 }
 
-/**
- * Formats a schedule's timing into a concise, human-friendly phrase such as:
- * "Weekdays at 09:00", "Every Monday at 10:30", "Every day at 08:30", or "Every 4 hours".
- */
-export function formatScheduleHuman(schedule: ScheduleTimingInput): string {
+export function formatIntervalHuman(seconds: number, {formatMessage}: IntlShape = getIntl()): string {
+    if (seconds <= 0) {
+        return formatMessage({id: 'agent_harness.schedules.custom_interval', defaultMessage: 'Custom interval', description: 'Unspecified recurring agent schedule interval'});
+    }
+    if (seconds % 86400 === 0) {
+        return formatMessage({
+            id: 'agent_harness.schedules.every_day',
+            defaultMessage: '{count, plural, one {Every day} other {Every # days}}',
+            description: 'Agent schedule repeating after a number of days',
+        }, {count: seconds / 86400});
+    }
+    if (seconds % 3600 === 0) {
+        return formatMessage({
+            id: 'agent_harness.schedules.every_hour',
+            defaultMessage: '{count, plural, one {Every hour} other {Every # hours}}',
+            description: 'Agent schedule repeating after a number of hours',
+        }, {count: seconds / 3600});
+    }
+    if (seconds % 60 === 0) {
+        return formatMessage({
+            id: 'agent_harness.schedules.every_minute',
+            defaultMessage: '{count, plural, one {Every minute} other {Every # minutes}}',
+            description: 'Agent schedule repeating after a number of minutes',
+        }, {count: seconds / 60});
+    }
+    return formatMessage({
+        id: 'agent_harness.schedules.every_second',
+        defaultMessage: '{count, plural, one {Every second} other {Every # seconds}}',
+        description: 'Agent schedule repeating after a number of seconds',
+    }, {count: seconds});
+}
+
+// 1 January 2023 was a Sunday. Schedule weekdays follow the same 0–6 indexing.
+export function weekdayLabel(day: ScheduleWeekday, intl: IntlShape): string {
+    return intl.formatDate(Date.UTC(2023, 0, 1 + day), {weekday: 'long', timeZone: 'UTC'});
+}
+
+export function formatScheduleHuman(schedule: ScheduleTimingInput, intl: IntlShape = getIntl()): string {
+    const {formatMessage} = intl;
+    const monthly = (day: number, time: string) => formatMessage({
+        id: 'agent_harness.schedules.monthly',
+        defaultMessage: 'Monthly on day {day} at {time} UTC',
+        description: 'Day of the month and fixed UTC time of an agent task',
+    }, {day, time});
     const intervalSeconds = schedule.interval_seconds ?? 0;
     const rawCron = (schedule.cron_expr ?? '').trim();
 
     if (intervalSeconds > 0 && !rawCron) {
-        return formatIntervalHuman(intervalSeconds);
+        return formatIntervalHuman(intervalSeconds, intl);
     }
 
     if (!rawCron) {
-        return 'Not scheduled';
+        return formatMessage({id: 'agent_harness.schedules.not_scheduled', defaultMessage: 'Not scheduled', description: 'Agent task without a set time'});
     }
 
     const lower = rawCron.toLowerCase();
     if (lower === '@hourly') {
-        return 'Every hour';
+        return formatIntervalHuman(3600, intl);
     }
     if (lower === '@monthly') {
-        return 'Monthly on day 1 at 00:00 UTC';
+        return monthly(1, '00:00');
     }
 
     const preset = scheduleTimingToPreset(schedule);
     if (preset.kind === 'interval') {
-        return formatIntervalHuman(preset.intervalSeconds);
+        return formatIntervalHuman(preset.intervalSeconds, intl);
     }
+    const time = formatTimeHHMM(preset.hour, preset.minute);
     if (preset.kind === 'daily') {
-        return `Every day at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
+        return formatMessage({
+            id: 'agent_harness.schedules.daily_at',
+            defaultMessage: 'Every day at {time} UTC',
+            description: 'Daily agent task timing',
+        }, {time});
     }
     if (preset.kind === 'weekdays') {
-        return `Weekdays at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
+        return formatMessage({
+            id: 'agent_harness.schedules.weekdays_at',
+            defaultMessage: 'Weekdays at {time} UTC',
+            description: 'Agent task on Monday through Friday at this UTC time',
+        }, {time});
     }
     if (preset.kind === 'weekly') {
-        return `Every ${WEEKDAY_NAMES[preset.weekday]} at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
+        return formatMessage({
+            id: 'agent_harness.schedules.every_week',
+            defaultMessage: 'Every {weekday} at {time} UTC',
+            description: 'Weekly schedule with the full localized weekday name',
+        }, {time, weekday: weekdayLabel(preset.weekday, intl)});
     }
 
     // Friendly formatting for common custom 5-field expressions like `*/15 * * * *` or `0 9 1 * *`.
@@ -563,29 +612,33 @@ export function formatScheduleHuman(schedule: ScheduleTimingInput): string {
     if (fields.length === 5) {
         const [minField, hourField, domField, monthField, dowField] = fields;
         if (minField === '0' && hourField === '*' && domField === '*' && monthField === '*' && dowField === '*') {
-            return 'Every hour';
+            return formatIntervalHuman(3600, intl);
         }
         const stepMinMatch = (/^\*\/(\d+)$/).exec(minField);
         if (stepMinMatch && hourField === '*' && domField === '*' && monthField === '*' && dowField === '*') {
             const mins = Number.parseInt(stepMinMatch[1], 10);
             if (mins > 0) {
-                return mins === 1 ? 'Every minute' : `Every ${mins} minutes`;
+                return formatIntervalHuman(mins * 60, intl);
             }
         }
         const stepHourMatch = (/^\*\/(\d+)$/).exec(hourField);
         if (minField === '0' && stepHourMatch && domField === '*' && monthField === '*' && dowField === '*') {
             const hrs = Number.parseInt(stepHourMatch[1], 10);
             if (hrs > 0) {
-                return hrs === 1 ? 'Every hour' : `Every ${hrs} hours`;
+                return formatIntervalHuman(hrs * 3600, intl);
             }
         }
         const minNum = parseSingleInt(minField, 0, 59);
         const hourNum = parseSingleInt(hourField, 0, 23);
         const domNum = parseSingleInt(domField, 1, 31);
         if (minNum !== null && hourNum !== null && domNum !== null && monthField === '*' && dowField === '*') {
-            return `Monthly on day ${domNum} at ${formatTimeHHMM(hourNum, minNum)} UTC`;
+            return monthly(domNum, formatTimeHHMM(hourNum, minNum));
         }
     }
 
-    return `Custom (${rawCron} UTC)`;
+    return formatMessage({
+        id: 'agent_harness.schedules.custom_cron',
+        defaultMessage: 'Custom ({rawCron} UTC)',
+        description: 'Advanced schedule with the unchanged expression and timezone',
+    }, {rawCron});
 }

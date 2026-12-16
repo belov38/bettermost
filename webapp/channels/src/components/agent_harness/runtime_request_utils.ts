@@ -25,6 +25,9 @@ export type WorkLogDisplayEntry = {
     label: string;
     status: string;
     errorDetail?: string;
+    service?: string;
+    action?: string;
+    fileName?: string;
 };
 
 const HIDDEN_INTERNAL_TOOLS = new Set([
@@ -55,9 +58,23 @@ function asString(value: unknown): string {
     return typeof value === 'string' ? value : '';
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
         return value as Record<string, unknown>;
+    }
+    return undefined;
+}
+
+export function getToolArguments(payload?: Record<string, unknown>) {
+    for (const input of [payload?.arguments, payload?.input]) {
+        try {
+            const args = asRecord(typeof input === 'string' ? JSON.parse(input) : input);
+            if (args) {
+                return args;
+            }
+        } catch {
+            // A partially streamed argument string is not ready for display.
+        }
     }
     return undefined;
 }
@@ -140,6 +157,16 @@ function looksLikeShellCommand(raw: string): boolean {
         return false;
     }
     return (/^(\/bin\/|\/usr\/bin\/|(?:bash|sh|zsh|pwsh|powershell)\s+)/i).test(trimmed);
+}
+
+// Claude and ACP can either namespace the tool or provide the service separately.
+// Only show a service if the event actually identified one.
+export function getToolIdentity(payload: Record<string, unknown>) {
+    const raw = (asString(payload.tool_name) || asString(payload.toolName) || asString(payload.name)).trim();
+    const parts = raw.match(/^mcp(__|::)(.+?)\1(.+)$/i);
+    const service = asString(payload.mcp_server).trim() || parts?.[2] || '';
+    const action = asString(payload.mcp_tool).trim() || parts?.[3] || raw;
+    return {service, action};
 }
 
 function humanizeToolName(raw: string): string {
@@ -399,6 +426,16 @@ export function mapToolCallStatusLabel(status?: number): string {
     }
 }
 
+function stepContext(toolName: string, args?: Record<string, unknown>, payload?: Record<string, unknown>) {
+    const {service, action} = getToolIdentity({...payload, tool_name: toolName});
+    const fileName = extractPathFromArgs(args).split(/[\\/]/).pop();
+    return {
+        service,
+        action: looksLikeSerializedJson(action) || looksLikeShellCommand(action) ? 'tool' : action,
+        fileName,
+    };
+}
+
 export function buildWorkLogEntries(
     stepItems: AgentTurnItem[],
     toolCalls: AgentToolCall[],
@@ -435,6 +472,7 @@ export function buildWorkLogEntries(
         const isError = item.status === 'failed' || item.status === 'rejected';
         entries.push({
             id: item.id,
+            ...stepContext(toolName, mergedArgs, payload),
             category,
             label,
             status: item.status || 'completed',
@@ -452,6 +490,7 @@ export function buildWorkLogEntries(
         const isError = status === 'failed' || status === 'rejected';
         entries.push({
             id: tc.id,
+            ...stepContext(tc.name, args),
             category,
             label,
             status,
@@ -772,15 +811,15 @@ export function getRuntimeRequestMeta(req: AgentRuntimeRequest, fallbackTitle: s
     details: string[];
 } {
     const payload = asRecord(req.payload) ?? {};
-    const args = asRecord(payload.arguments) || asRecord(payload.input);
+    const args = getToolArguments(payload);
 
     const rawTitle = asString(payload.title).trim();
     const safeExplicitTitle = rawTitle && !isHiddenInternalToolName(rawTitle) ? rawTitle : '';
 
-    const rawToolName = asString(payload.tool_name) || asString(payload.toolName);
+    const {service, action: rawToolName} = getToolIdentity(payload);
     const safeToolName = rawToolName && !isHiddenInternalToolName(rawToolName) ? humanizeToolName(rawToolName) : '';
 
-    let title = safeExplicitTitle || safeToolName || fallbackTitle;
+    let title = safeExplicitTitle || (service ? fallbackTitle : safeToolName) || fallbackTitle;
     if (!safeExplicitTitle && !safeToolName && payload.approval_type === 'permissions') {
         title = 'Permission request';
     } else if (!safeExplicitTitle && !safeToolName && payload.approval_type === 'file_change') {

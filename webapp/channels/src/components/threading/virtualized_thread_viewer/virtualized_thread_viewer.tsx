@@ -363,7 +363,7 @@ class ThreadViewerVirtualized extends PureComponent<Props, State> {
         }
 
         return (
-            <div className={className}>
+            <div className={this.props.surface === 'agent_center' && itemId === this.props.highlightedPostId ? className + ' AgentCenterView__linkedPost' : className}>
                 <Row
                     a11yIndex={a11yIndex}
                     isRootPost={isRootPost}

@@ -48,6 +48,35 @@ describe('components/UnreadsStatusHandler', () => {
         inScheduledPosts: false,
     };
 
+    test('titles agent routes independently from the last channel and preserves unread counts', () => {
+        const {rerender} = renderWithContext(<UnreadsStatusHandler {...defaultProps}/>);
+        const props = {...defaultProps, unreadStatus: 2};
+
+        rerender(
+            <UnreadsStatusHandler
+                {...props}
+                agentView='new'
+            />,
+        );
+        expect(document.title).toBe('(2) New task - Test team display name Test site');
+        rerender(
+            <UnreadsStatusHandler
+                {...props}
+                agentView='chat'
+            />,
+        );
+        expect(document.title).toBe('(2) Agent chat - Test team display name Test site');
+        rerender(
+            <UnreadsStatusHandler
+                {...props}
+                agentView='schedules'
+            />,
+        );
+        expect(document.title).toBe('(2) Schedules - Test team display name Test site');
+        rerender(<UnreadsStatusHandler {...props}/>);
+        expect(document.title).toBe('(2) Public test 1 - Test team display name Test site');
+    });
+
     test('set correctly the title when needed', () => {
         // Render with slightly different prop to trigger componentDidUpdate on first rerender
         const {rerender} = renderWithContext(

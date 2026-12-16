@@ -51,13 +51,211 @@ describe('components/agent_harness/composer/AgentPendingRequestDrawer', () => {
             'python3 build_summary.py --quarter=Q3',
         );
 
-        // "Allow for this thread" submits {decision: 'acceptForSession'}
+        expect(screen.getByTestId('agent-request-approve-req_drawer_approval_1')).toHaveTextContent('Allow once');
         const allowThreadBtn = screen.getByTestId('agent-request-allow-thread-req_drawer_approval_1');
-        expect(allowThreadBtn).toHaveTextContent('Allow for this thread');
         fireEvent.click(allowThreadBtn);
+        expect(onRespond).not.toHaveBeenCalled();
+        expect(screen.getByRole('dialog')).toHaveTextContent('other pending actions');
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
+        expect(onRespond).not.toHaveBeenCalled();
+        fireEvent.click(allowThreadBtn);
+        fireEvent.click(screen.getByRole('button', {name: 'Allow and change access'}));
         await waitFor(() => {
             expect(onRespond).toHaveBeenCalledWith('req_drawer_approval_1', 'approved', {decision: 'acceptForSession'});
         });
+    });
+
+    test.each(['mcp__Sales CRM__send_email', 'mcp::Sales CRM::send_email'])('shows the service, action and recipient for %s before approval', (tool) => {
+        const request: AgentRuntimeRequest = {
+            id: 'crm',
+            agent_thread_id: 'th',
+            run_id: 'run',
+            kind: 'approval',
+            status: 'pending',
+            payload: {
+                tool_name: tool,
+                title: 'Finish report',
+                arguments: {to: 'client@example.org', subject: 'March results', body: 'Full message', api_key: 'no-echo'},
+            },
+            create_at: 100,
+            resolved_at: 0,
+        };
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={request}
+                onRespond={jest.fn()}
+            />,
+        );
+
+        expect(screen.getByText('Sales CRM')).toBeVisible();
+        expect(screen.getByText('Send email')).toBeVisible();
+        expect(screen.getByText('client@example.org')).toBeVisible();
+        expect(screen.getByText('March results')).toBeVisible();
+        expect(screen.getByText('Full message')).toBeVisible();
+        fireEvent.click(screen.getByTestId('agent-request-tech-toggle-crm'));
+        expect(screen.queryByText(/no-echo/)).not.toBeInTheDocument();
+        expect(screen.getByTestId('agent-drawer-args-crm')).toHaveTextContent('Full message');
+    });
+
+    test('uses the localized approval heading and shows the destination even when the service uses a structured recipient', () => {
+        const request: AgentRuntimeRequest = {
+            id: 'expense',
+            agent_thread_id: 'th',
+            run_id: 'run',
+            kind: 'approval',
+            status: 'pending',
+            payload: {
+                mcp_server: 'Mail',
+                mcp_tool: 'send_email',
+                arguments: {
+                    to: [{email: 'billing@example.org'}, {address: 'care@example.org'}],
+                    cc: ['team@example.org'],
+                    body: 'Pay by 31 March',
+                    api_key: 'private',
+                },
+            },
+            create_at: 100,
+            resolved_at: 0,
+        };
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={request}
+                onRespond={jest.fn()}
+            />,
+        );
+        expect(screen.getByTestId('agent-pending-drawer-toggle')).toHaveTextContent('Approval required');
+        expect(screen.getByText('billing@example.org, care@example.org')).toBeVisible();
+        expect(screen.getByText('team@example.org')).toBeVisible();
+        expect(screen.getByText('Pay by 31 March')).toBeVisible();
+        expect(screen.queryByText('private')).not.toBeInTheDocument();
+    });
+
+    const mailRequest: AgentRuntimeRequest = {
+        id: 'corporate',
+        agent_thread_id: 'th',
+        run_id: 'run',
+        kind: 'approval',
+        status: 'pending',
+        payload: {
+            tool_name: 'mcp__Mail__send_email',
+            arguments: {
+                message: {
+                    subject: 'November invoices',
+                    toRecipients: [{emailAddress: {name: 'Ada', address: 'ada@example.org'}}],
+                    ccRecipients: [{emailAddress: {address: 'copy@example.org'}}],
+                    bccRecipients: [{emailAddress: {address: 'hidden@example.org'}}],
+                    body: {contentType: 'Text', content: 'Please check the balance.'},
+                    attachments: [{name: 'Act.pdf', contentBytes: 'private-document-bytes'}, {name: 'Totals.xlsx'}],
+                    access_token: 'never-echo-this',
+                },
+            },
+        },
+        create_at: 100,
+        resolved_at: 0,
+    };
+
+    test('surfaces the actual addresses, hidden copies, subject and body for a structured mail action', () => {
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={mailRequest}
+                onRespond={jest.fn()}
+            />,
+        );
+        for (const value of ['ada@example.org', 'copy@example.org', 'hidden@example.org', 'November invoices', 'Please check the balance.', 'Act.pdf', 'Totals.xlsx']) {
+            expect(screen.getByText(value, {exact: false})).toBeVisible();
+        }
+        fireEvent.click(screen.getByTestId('agent-request-tech-toggle-corporate'));
+        expect(screen.queryByText(/never-echo-this|private-document-bytes/)).not.toBeInTheDocument();
+    });
+
+    test('decodes structured tool arguments once and keeps credentials out of the preview', () => {
+        const request = {...mailRequest, payload: {tool_name: 'mcp__Mail__send_email', arguments: JSON.stringify(mailRequest.payload?.arguments)}};
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={request}
+                onRespond={jest.fn()}
+            />,
+        );
+        expect(screen.getByText('November invoices')).toBeVisible();
+        fireEvent.click(screen.getByTestId('agent-request-tech-toggle-corporate'));
+        expect(screen.queryByText(/never-echo-this|private-document-bytes/)).not.toBeInTheDocument();
+    });
+
+    test.each([
+        ['create_event', {
+            summary: 'Review expenses',
+            attendees: [{email: 'review@example.org'}],
+            start: {dateTime: '2026-12-18T11:00:00', timeZone: 'Europe/Berlin'},
+            end: {dateTime: '2026-12-18T12:00:00', timeZone: 'Europe/Berlin'},
+        }, ['Review expenses', 'review@example.org', '11:00', '12:00', 'Europe/Berlin']],
+        ['create_event', {
+            summary: 'Settlement',
+            start: {dateTime: '2026-12-18T00:15:00+03:00'},
+            end: {dateTime: '2026-12-19T01:00:00+03:00'},
+        }, ['Dec 18, 2026, 00:15 (UTC+3)', 'Dec 19, 2026, 01:00 (UTC+3)']],
+        ['create_task', {
+            title: 'Verify statement',
+            assignee: {name: 'Alex'},
+            due_date: '2026-12-21',
+            project: {name: 'North'},
+        }, ['Verify statement', 'Alex', 'Dec 21, 2026', 'North']],
+    ] as const)('shows who is affected and when before approving %s', (action, args, values) => {
+        const request = {...mailRequest, payload: {mcp_server: 'Team', mcp_tool: action, arguments: args}};
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={request}
+                onRespond={jest.fn()}
+            />,
+        );
+        for (const value of values) {
+            expect(screen.getAllByText(value, {exact: false})[0]).toBeVisible();
+        }
+    });
+
+    test.each([
+        {disabled: true},
+        {pendingCount: 2},
+        {request: {...mailRequest, status: 'rejected' as const}},
+        {request: {...mailRequest, payload: {...mailRequest.payload, allows_session: false}}},
+    ])('drops an open chat permission dialog if access changes or other actions arrive (%#)', (change) => {
+        const onRespond = jest.fn();
+        const props = {request: mailRequest, onRespond};
+        const {rerender} = renderWithContext(<AgentPendingRequestDrawer {...props}/>);
+        fireEvent.click(screen.getByTestId('agent-request-allow-thread-corporate'));
+        expect(screen.getByRole('dialog')).toBeVisible();
+        rerender(<AgentPendingRequestDrawer {...{...props, ...change}}/>);
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(onRespond).not.toHaveBeenCalled();
+    });
+
+    test('shows the proposed amount, account and action with a separate service name and no session approval', () => {
+        const request: AgentRuntimeRequest = {
+            id: 'amount',
+            agent_thread_id: 'th',
+            run_id: 'run',
+            kind: 'approval',
+            status: 'pending',
+            payload: {
+                mcp_server: 'Finance',
+                mcp_tool: 'update_invoice',
+                allows_session: false,
+                arguments: {record_name: 'Invoice 44', amount: 0, currency: 'EUR', credentials: 'Do not include'},
+            },
+            create_at: 100,
+            resolved_at: 0,
+        };
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={request}
+                onRespond={jest.fn()}
+            />,
+        );
+        expect(screen.getByText('0 EUR')).toBeVisible();
+        expect(screen.getByText('Invoice 44')).toBeVisible();
+        expect(screen.getByText('Update invoice')).toBeVisible();
+        expect(screen.queryByTestId('agent-request-allow-thread-amount')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('agent-request-tech-toggle-amount'));
+        expect(screen.queryByText(/Do not include/)).not.toBeInTheDocument();
     });
 
     test('hides Allow for this thread when suppressed by request payload and shows technical arguments fallback', () => {

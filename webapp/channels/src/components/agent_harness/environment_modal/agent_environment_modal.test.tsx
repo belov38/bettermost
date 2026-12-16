@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {within} from '@testing-library/react';
 import React from 'react';
 
 import type {AgentEnvironment, AgentProviderInstance} from '@mattermost/types/agent_harness';
@@ -101,9 +102,15 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         expect(screen.getByTestId('agent-provider-badge-codex')).toHaveTextContent('Not signed in');
         expect(screen.getByTestId('agent-provider-badge-claude')).toHaveTextContent('Connected');
 
-        // Expand Codex card inline to view terminal command & API key form
+        expect(screen.getByTestId('agent-env-tab-providers')).toHaveTextContent('AI accounts');
+        expect(screen.getByTestId('agent-services-help')).toHaveTextContent('Business services');
+        expect(screen.getByTestId('agent-services-help')).toHaveTextContent('administrator');
+
+        // Old workspaces still allow terminal setup, kept behind a disclosure for administrators.
         await userEvent.click(screen.getByTestId('agent-provider-action-codex'));
         expect(screen.getByTestId('agent-provider-panel-codex')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-provider-panel-codex')).not.toHaveTextContent('codex login --device-auth');
+        await userEvent.click(screen.getByRole('button', {name: 'Instructions for administrators'}));
         expect(screen.getByTestId('agent-provider-panel-codex')).toHaveTextContent('codex login --device-auth');
 
         // Switch to Workspace tab
@@ -111,6 +118,10 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         await waitFor(() => {
             expect(screen.getByTestId('agent-env-status-badge')).toHaveTextContent('Suspended');
         });
+
+        expect(screen.getByRole('tabpanel')).not.toHaveTextContent('/workspace');
+        await userEvent.click(screen.getByTestId('agent-workspace-technical-toggle'));
+        expect(screen.getByRole('tabpanel')).toHaveTextContent('/workspace');
 
         // Wake workspace
         await userEvent.click(screen.getByTestId('agent-env-wake-btn'));
@@ -135,9 +146,27 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         expect(screen.queryByText('sk-ant-super-secret')).not.toBeInTheDocument();
 
         await userEvent.click(screen.getByTestId('agent-secret-delete-OPENAI_API_KEY'));
+        expect(syncSecretsSpy).not.toHaveBeenCalledWith({}, ['OPENAI_API_KEY']);
+        const dialog = await screen.findByRole('dialog', {name: 'Remove OPENAI_API_KEY?'});
+        await userEvent.click(within(dialog).getByRole('button', {name: 'Remove'}));
         await waitFor(() => {
             expect(syncSecretsSpy).toHaveBeenCalledWith({}, ['OPENAI_API_KEY']);
         });
+    });
+
+    test('guides someone without an interactive sign-in method and does not present a terminal command as a normal login', async () => {
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue({...sampleEnv, provisioner_kind: 'external', status: 'ready'});
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([sampleProviders[0]]);
+        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockResolvedValue({keys: []});
+        renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
+        const action = await screen.findByTestId('agent-provider-action-codex');
+        expect(action).toHaveTextContent('How to connect');
+        await userEvent.click(action);
+        const panel = screen.getByTestId('agent-provider-panel-codex');
+        expect(panel).toHaveTextContent('administrator');
+        expect(panel).not.toHaveTextContent('codex login');
+        expect(screen.queryByTestId('agent-provider-key-input-codex')).not.toBeInTheDocument();
+        expect(screen.getByText(/Connect one AI account/)).toBeVisible();
     });
 
     test('renders Providers inventory even when workspace fetch fails and handles missing deep-linked provider', async () => {

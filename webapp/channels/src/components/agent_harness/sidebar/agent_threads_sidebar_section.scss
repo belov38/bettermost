@@ -2,18 +2,15 @@
 // See LICENSE.txt for license information.
 
 .AgentSidebarSection {
+
     margin-bottom: 4px;
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
 
     &__header {
         display: flex;
         align-items: center;
         justify-content: space-between;
         padding-right: 8px;
-
-        &:hover .AgentSidebarSection__overflowBtn,
-        &:focus-within .AgentSidebarSection__overflowBtn {
-            opacity: 1;
-        }
     }
 
     &__headerActions {
@@ -21,60 +18,29 @@
         flex-shrink: 0;
         align-items: center;
         gap: 2px;
-
-        &--menuOpen .AgentSidebarSection__overflowBtn {
-            opacity: 1;
-        }
     }
 
-    &__overflowWrap {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-    }
-
-    &__overflowBtn {
-        opacity: 0;
-        transition: opacity 0.12s ease;
-
-        @media (hover: none), (pointer: coarse), screen and (max-width: 768px) {
-            opacity: 1;
-        }
-    }
-
-    &__overflowMenu {
-        position: absolute;
-        z-index: 40;
-        top: calc(100% + 4px);
-        right: 0;
+    &__newTask {
         display: flex;
-        min-width: 196px;
-        flex-direction: column;
-        padding: 4px;
-        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
-        border-radius: 6px;
-        background: var(--center-channel-bg);
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
-    }
-
-    &__overflowItem {
-        display: flex;
-        width: 100%;
+        width: calc(100% - 24px);
+        min-height: 34px;
         align-items: center;
-        padding: 7px 10px;
+        padding: 6px 10px;
         border: 0;
-        border-radius: 4px;
-        background: transparent;
-        color: var(--center-channel-color);
+        border-radius: 6px;
+        margin: 2px 12px 6px;
+        background: rgba(var(--sidebar-text-rgb), 0.08);
+        color: var(--sidebar-text);
         cursor: pointer;
-        font-size: 13px;
+        font-size: 14px;
+        font-weight: 600;
         gap: 8px;
         text-align: left;
 
         &:hover,
-        &:focus-visible {
-            background: rgba(var(--center-channel-color-rgb), 0.08);
-            outline: none;
+        &:focus-visible,
+        &[aria-current='page'] {
+            background: rgba(var(--sidebar-text-rgb), 0.16);
         }
     }
 

@@ -22,8 +22,10 @@ import type {PostType} from '@mattermost/types/posts';
 import type {PropertyField} from '@mattermost/types/properties';
 import type {DeepPartial} from '@mattermost/types/utilities';
 
+import {Client4} from 'mattermost-redux/client';
 import {Posts} from 'mattermost-redux/constants';
 
+import {AgentChatActionsProvider} from 'components/agent_harness/center_view/agent_chat_actions';
 import {compassIconForName} from 'components/channel_type_icon';
 
 import mergeObjects from 'packages/mattermost-redux/test/merge_objects';
@@ -32,6 +34,7 @@ import {getHistory} from 'utils/browser_history';
 import {Locations, PostTypes} from 'utils/constants';
 import * as PopoutWindows from 'utils/popouts/popout_windows';
 import {TestHelper} from 'utils/test_helper';
+import * as clipboard from 'utils/write_text_to_clipboard';
 
 import type {GlobalState} from 'types/store';
 
@@ -79,6 +82,112 @@ describe('PostComponent', () => {
         },
         isChannelAutotranslated: false,
     };
+
+    describe('private agent chat actions', () => {
+        const post = TestHelper.getPostMock({
+            id: 'reply_1',
+            channel_id: channel.id,
+            type: 'custom_llmbot' as PostType,
+            user_id: 'bot',
+            root_id: 'root',
+            message: 'Invoice list',
+            props: {harness_thread_id: 'thread', harness_run_id: 'run', harness_status: 'completed', llm_requester_user_id: 'owner'},
+        });
+        const props = {...baseProps, post, currentUserId: 'owner'};
+        const chat = {
+            threadId: 'thread',
+            ownerId: 'owner',
+            botId: 'bot',
+            channelId: channel.id,
+            rootId: 'root',
+            team: 'work',
+            canReply: true,
+            canRun: true,
+        };
+
+        test('copies the rendered table from the chosen private reply without Markdown or surrounding text', async () => {
+            const copy = jest.spyOn(clipboard, 'writeTextToClipboard').mockResolvedValue(true);
+            const first = 'Not part of the table\n\n| Client | Amount |\n| --- | ---: |\n| **North** | 50 000 ₽ |';
+            const second = '| Client | Amount |\n| --- | ---: |\n| West | 1 000 ₽ |';
+            renderWithContext(
+                <AgentChatActionsProvider {...chat}>
+                    <PostComponent
+                        {...props}
+                        post={{...post, message: first}}
+                    />
+                    <PostComponent
+                        {...props}
+                        post={{...post, id: 'reply_2', message: second}}
+                    />
+                </AgentChatActionsProvider>,
+            );
+            const buttons = await screen.findAllByRole('button', {name: 'Copy table'});
+            expect(buttons).toHaveLength(2);
+            await userEvent.click(buttons[0]);
+            expect(copy).toHaveBeenCalledWith('Client\tAmount\nNorth\t50 000 ₽');
+            copy.mockRestore();
+        });
+
+        test('offers a private response menu only here and repeats a task only after confirmation', async () => {
+            const repeat = jest.spyOn(Client4, 'regenerateAgentPost').mockResolvedValue({id: 'run2'} as any);
+            const {container} = renderWithContext(
+                <AgentChatActionsProvider {...chat}>
+                    <PostComponent {...props}/>
+                </AgentChatActionsProvider>,
+            );
+            expect(container.querySelector('.post__header')).not.toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'Copy answer'})).toBeVisible();
+            expect(screen.queryByRole('button', {name: 'Copy table'})).not.toBeInTheDocument();
+            expect(screen.queryByText('Regenerate')).not.toBeInTheDocument();
+            await userEvent.click(screen.getByRole('button', {name: 'More answer actions'}));
+            await userEvent.click(await screen.findByRole('menuitem', {name: 'Regenerate'}));
+            expect(await screen.findByRole('dialog')).toHaveTextContent('original request and files');
+            expect(repeat).not.toHaveBeenCalled();
+            await userEvent.click(screen.getByRole('button', {name: 'Cancel'}));
+            expect(repeat).not.toHaveBeenCalled();
+            await userEvent.click(screen.getByRole('button', {name: 'More answer actions'}));
+            await userEvent.click(await screen.findByRole('menuitem', {name: 'Regenerate'}));
+            await userEvent.click(await screen.findByRole('button', {name: 'Regenerate'}));
+            expect(repeat).toHaveBeenCalledTimes(1);
+            expect(repeat).toHaveBeenCalledWith('reply_1');
+            repeat.mockRestore();
+        });
+
+        test.each(['queued', 'running', 'waiting_approval', 'waiting_input'])('hides response actions on a partial %s answer', (status) => {
+            renderWithContext(
+                <AgentChatActionsProvider {...chat}>
+                    <PostComponent
+                        {...props}
+                        post={{...post, props: {...post.props, harness_status: status}}}
+                    />
+                </AgentChatActionsProvider>,
+            );
+            expect(screen.queryByRole('button', {name: 'Copy answer'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'More answer actions'})).not.toBeInTheDocument();
+        });
+
+        test('keeps standard discussion actions outside private chat even for a bot answer', () => {
+            const {container} = renderWithContext(<PostComponent {...props}/>);
+            expect(container.querySelector('.post__header')).toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'More answer actions'})).not.toBeInTheDocument();
+        });
+
+        test('does not allow rerunning a task when another one is running or the chat is read-only', async () => {
+            renderWithContext(
+                <AgentChatActionsProvider
+                    {...chat}
+                    canRun={false}
+                    canReply={false}
+                >
+                    <PostComponent {...props}/>
+                </AgentChatActionsProvider>,
+            );
+            expect(screen.queryByRole('button', {name: 'Quote answer'})).not.toBeInTheDocument();
+            await userEvent.click(screen.getByRole('button', {name: 'More answer actions'}));
+            expect(await screen.findByRole('menuitem', {name: 'Copy link to answer'})).toBeVisible();
+            expect(screen.queryByText('Regenerate')).not.toBeInTheDocument();
+        });
+    });
 
     describe('reactions', () => {
         const baseState: DeepPartial<GlobalState> = {

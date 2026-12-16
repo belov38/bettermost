@@ -33,6 +33,22 @@
         }
     }
 
+    &__localTime {
+        display: block;
+        margin-top: 4px;
+        color: var(--center-channel-color);
+    }
+
+    &__channelNotice {
+        padding: 10px 12px;
+        border-radius: 4px;
+        background: rgba(var(--away-indicator-rgb), 0.1);
+        border-inline-start: 3px solid var(--away-indicator);
+        color: var(--center-channel-color);
+        font-size: 13px;
+        line-height: 1.5;
+    }
+
     &__banner {
         display: flex;
         align-items: center;
@@ -556,4 +572,15 @@
         border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
         gap: 8px;
     }
+}
+
+.AgentSchedulesPanel__publication {
+    overflow: auto;
+    max-height: 36vh;
+    padding: 12px;
+    border-radius: 8px;
+    margin: 12px 0;
+    background: rgba(var(--center-channel-color-rgb), 0.045);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }

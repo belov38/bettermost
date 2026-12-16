@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useCallback, useEffect, useRef, useState, useMemo} from 'react';
+import React, {useCallback, useContext, useEffect, useRef, useState, useMemo} from 'react';
 import type {MouseEvent} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 
@@ -18,6 +18,7 @@ import {
     isMeMessage as checkIsMeMessage,
     isPostPendingOrFailed} from 'mattermost-redux/utils/post_utils';
 
+import {AgentChatActionsContext} from 'components/agent_harness/agent_thread_surface_context';
 import BurnOnReadConfirmationModal from 'components/burn_on_read_confirmation_modal';
 import {compassIconForName, useChannelIconOverrideName} from 'components/channel_type_icon';
 import AutoHeightSwitcher, {AutoHeightSlots} from 'components/common/auto_height_switcher';
@@ -182,6 +183,8 @@ const ArchivedChannelIcon = ({channel, channelType}: ArchivedChannelIconProps) =
 
 function PostComponent(props: Props) {
     const {post, shouldHighlight, togglePostMenu} = props;
+    const agentChat = useContext(AgentChatActionsContext);
+    const agentAnswer = agentChat?.isAnswer(post);
     const {formatMessage} = useIntl();
 
     const isSearchResultItem = (props.matches && props.matches.length > 0) || props.isMentionSearch || (props.term && props.term.length > 0);
@@ -832,16 +835,17 @@ function PostComponent(props: Props) {
                         {profilePic}
                     </div>
                     <div>
-                        <div
-                            className='post__header'
-                            ref={postHeaderRef}
-                        >
-                            <PostUserProfile
-                                {...props}
-                                isSystemMessage={isSystemMessage}
-                            />
-                            <div className='badges-wrapper col d-flex align-items-center'>
-                                {showTimestamp &&
+                        {!agentAnswer && (
+                            <div
+                                className='post__header'
+                                ref={postHeaderRef}
+                            >
+                                <PostUserProfile
+                                    {...props}
+                                    isSystemMessage={isSystemMessage}
+                                />
+                                <div className='badges-wrapper col d-flex align-items-center'>
+                                    {showTimestamp &&
                                     <PostTime
                                         isPermalink={!(Posts.POST_DELETED === post.state || isPostPendingOrFailed(post))}
                                         teamName={props.team?.name}
@@ -850,32 +854,32 @@ function PostComponent(props: Props) {
                                         location={props.location}
                                         timestampProps={{...props.timestampProps, style: props.isConsecutivePost && !props.compactDisplay ? 'narrow' : undefined}}
                                     />
-                                }
-                                {showPostHeaderBadge && (
-                                    <Pluggable
-                                        pluggableName='PostHeader'
-                                        post={post}
-                                    />
-                                )}
-                                {priority}
-                                {burnOnReadBadge}
-                                {burnOnReadTimerChip}
-                                {PostUtils.hasAiGeneratedMetadata(post) &&
+                                    }
+                                    {showPostHeaderBadge && (
+                                        <Pluggable
+                                            pluggableName='PostHeader'
+                                            post={post}
+                                        />
+                                    )}
+                                    {priority}
+                                    {burnOnReadBadge}
+                                    {burnOnReadTimerChip}
+                                    {PostUtils.hasAiGeneratedMetadata(post) &&
                                     ((!props.compactDisplay) || (props.compactDisplay && isRHS)) && (
-                                    <AiGeneratedIndicator
-                                        userId={post.props.ai_generated_by as string}
-                                        username={post.props.ai_generated_by_username as string}
-                                        postAuthorId={post.user_id}
-                                    />
-                                )}
-                                {!isModal && !props.isConsecutivePost && props.isChannelAutotranslated && (
-                                    <PostHeaderTranslateIcon
-                                        postId={post.id}
-                                        translationState={translation?.state}
-                                        postType={post.type}
-                                    />
-                                )}
-                                {Boolean(post.props && post.props.card) &&
+                                        <AiGeneratedIndicator
+                                            userId={post.props.ai_generated_by as string}
+                                            username={post.props.ai_generated_by_username as string}
+                                            postAuthorId={post.user_id}
+                                        />
+                                    )}
+                                    {!isModal && !props.isConsecutivePost && props.isChannelAutotranslated && (
+                                        <PostHeaderTranslateIcon
+                                            postId={post.id}
+                                            translationState={translation?.state}
+                                            postType={post.type}
+                                        />
+                                    )}
+                                    {Boolean(post.props && post.props.card) &&
                                     <WithTooltip
                                         title={
                                             <FormattedMessage
@@ -897,10 +901,11 @@ function PostComponent(props: Props) {
                                             />
                                         </button>
                                     </WithTooltip>
-                                }
-                                {visibleMessage}
-                            </div>
-                            {!isModal && !props.isPostBeingEdited &&
+                                    }
+                                    {visibleMessage}
+                                </div>
+                                {agentChat && !props.isPostBeingEdited && agentChat.renderActions(post)}
+                                {!agentChat && !isModal && !props.isPostBeingEdited &&
                             <PostOptions
                                 {...props}
                                 teamId={teamId}
@@ -911,8 +916,9 @@ function PostComponent(props: Props) {
                                 handleJumpClick={handleJumpClick}
                                 isPostHeaderVisible={getPostHeaderVisible()}
                             />
-                            }
-                        </div>
+                                }
+                            </div>
+                        )}
                         {props.isPostAttributesEnabled && !props.isBoardCard && !isSystemMessage && !props.shouldDisplayBurnOnReadConcealed && post.state !== Posts.POST_DELETED && (
                             <PostAttributesChips
                                 post={post}
@@ -947,6 +953,7 @@ function PostComponent(props: Props) {
                                     compactDisplay={props.compactDisplay}
                                 />
                             )}
+                            {agentAnswer && agentChat?.renderActions(post, postRef)}
                             <div className='post__body-reactions-acks'>
                                 {props.isPostAcknowledgementsEnabled && post.metadata?.priority?.requested_ack && (
                                     <PostAcknowledgements

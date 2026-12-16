@@ -317,7 +317,7 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                                 <span>
                                     <FormattedMessage
                                         id='agent_harness.new_view.connect_provider_prompt'
-                                        defaultMessage='Connect a provider to start a thread.'
+                                        defaultMessage='Connect an agent to send your first task. You can write a draft now.'
                                     />
                                 </span>
                                 <button

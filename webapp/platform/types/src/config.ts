@@ -260,6 +260,7 @@ export type ClientConfig = {
     // Native Agent Harness Settings
     EnableAgentHarness?: string;
     AgentHarnessAccessMode?: string;
+    AgentHarnessDefaultRuntimeMode?: string;
 };
 
 export type License = {
