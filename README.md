@@ -112,12 +112,12 @@ See [`UPSTREAM.yaml`](UPSTREAM.yaml) for the upstream commits and backports incl
 
   | Component | Go | Node | Other |
   |---|---|---|---|
-  | `server/` | 1.27.4 | — | `TZ=UTC` |
+  | `server/` | 1.27.5 | — | `TZ=UTC` |
   | `webapp/`, `harness-runner/` (root `mise.toml`) | — | 24.11.1 | — |
   | `mobile/` | — | 24.15.0 | Ruby 3.2.11 (CocoaPods), Java 17 (Temurin), `ANDROID_HOME` |
   | `desktop/` | — | 24.16.0 | — |
-  | `plugins/calls/` | 1.27.4 | 24.18.1 | `TZ=UTC` |
-  | `push-proxy/` | 1.27.4 | — | — |
+  | `plugins/calls/` | 1.27.5 | 24.18.1 | `TZ=UTC` |
+  | `push-proxy/` | 1.27.5 | — | — |
 
   Go is uniform everywhere. Node versions differ intentionally to match each component's Electron / React Native / ICU test expectations.
 - Docker, for server tests (Postgres, MinIO, Redis, …).

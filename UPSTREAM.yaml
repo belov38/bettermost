@@ -350,6 +350,16 @@ tracked_prs:
     notes: "Applied cleanly; go directive stays 1.27.4."
 
   - repo: mattermost/mattermost
+    pr: 40874
+    status: adapted
+    category: deps
+    upstream_state_at_import: merged
+    bettermost_commit: 8295dbc6
+    date: "2026-12-16"
+    title: "Bump Go version to v1.27.5"
+    notes: "Go 1.27.5 applied to every Bettermost module (server, api, docs/site scripts, tools, plugins/calls, push-proxy) and mise pins, plus the golang:1.27.5 buildenv digest. Skipped .github/, .cursor/, the FIPS buildenv restructure and buildenv-tag.sh (Bettermost does not build FIPS images), and the mmgotool testify bump."
+
+  - repo: mattermost/mattermost
     pr: 40592
     status: adapted
     category: bugfix
