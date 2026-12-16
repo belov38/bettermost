@@ -30,6 +30,17 @@ enum DesktopAuthStatus {
     Error,
 }
 
+// Rewrites the browser's /login/desktop callback URL to the desktop app's deep-link scheme.
+export function getDesktopAppURL(currentURL: string): string {
+    const url = new URL(currentURL);
+    let protocol = 'bettermost';
+    if (url.searchParams.get('isDesktopDev')) {
+        protocol = 'bettermost-dev';
+    }
+
+    return url.toString().replace(url.protocol, `${protocol}:`);
+}
+
 type Props = {
     href: string;
     onLogin: () => void;
@@ -80,17 +91,14 @@ const DesktopAuthToken: React.FC<Props> = ({href, onLogin}: Props) => {
     };
 
     const forwardToDesktopApp = () => {
-        const url = new URL(window.location.href);
-        let protocol = 'bettermost';
-        if (url.searchParams.get('isDesktopDev')) {
-            protocol = 'bettermost-dev';
-        }
-
-        window.location.href = url.toString().replace(url.protocol, `${protocol}:`);
+        window.location.href = getDesktopAppURL(window.location.href);
     };
 
     useEffect(() => {
-        if (currentUser) {
+        // On the browser leg of the flow (server_token present) the browser may already hold its own web
+        // session. Redirecting it to the team would abandon the hand-off to the desktop app, so only leave
+        // this page when the app itself is already logged in.
+        if (currentUser && !serverToken) {
             if (redirectTo && redirectTo.match(/^\/([^/]|$)/)) {
                 history.push(redirectTo);
                 return;

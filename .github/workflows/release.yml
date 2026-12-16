@@ -109,6 +109,9 @@ jobs:
       contents: write
       packages: write
       actions: write
+      # Image provenance attestations (Sigstore keyless), checked by the cluster auto-update.
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -170,6 +173,40 @@ jobs:
         run: release/images.sh tag
       - name: Push image
         run: release/docker.sh
+      # Sign what :<tag> points to now. deploy/k8s/bettermost/auto-update.sh deploys an image only
+      # with an attestation from this workflow run on the release tag, by the attested digest.
+      - name: Image digests
+        id: digests
+        run: |
+          set -euo pipefail
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+          for pair in server:bettermost push_proxy:bettermost-push-proxy website:bettermost-website runner:bettermost-runner; do
+            digest=$(docker buildx imagetools inspect "$registry/${pair#*:}:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for ${pair#*:}:$VERSION"; exit 1; }
+            echo "${pair%%:*}=$digest" >> "$GITHUB_OUTPUT"
+            echo "${pair#*:}:$VERSION $digest"
+          done
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.digests.outputs.registry }}/bettermost
+          subject-digest: ${{ steps.digests.outputs.server }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.digests.outputs.registry }}/bettermost-push-proxy
+          subject-digest: ${{ steps.digests.outputs.push_proxy }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.digests.outputs.registry }}/bettermost-website
+          subject-digest: ${{ steps.digests.outputs.website }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.digests.outputs.registry }}/bettermost-runner
+          subject-digest: ${{ steps.digests.outputs.runner }}
+          push-to-registry: true
       - name: Push Helm chart
         env:
           REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || github.token }}
