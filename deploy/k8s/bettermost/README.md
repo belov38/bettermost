@@ -81,9 +81,11 @@ kubectl -n bettermost create job --from=cronjob/bettermost-auto-update auto-upda
 kubectl -n bettermost patch cronjob bettermost-auto-update -p '{"spec":{"suspend":true}}'  # pause
 ```
 
-To roll the server back to a dump (`bettermost-<old>-to-<new>-<time>.dump`):
+To roll the server back to a dump (`bettermost-<old>-to-<new>-<time>.dump`), run these in
+order and stop if any command fails, in particular a `kubectl wait` that times out:
 
 ```sh
+set -e
 kubectl -n bettermost patch cronjob bettermost-auto-update -p '{"spec":{"suspend":true}}'  # or it re-upgrades
 # suspending does not stop a job that already started
 kubectl -n bettermost delete jobs -l app.kubernetes.io/name=bettermost-auto-update --cascade=foreground --wait
