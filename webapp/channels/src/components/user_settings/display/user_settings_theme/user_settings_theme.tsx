@@ -34,6 +34,7 @@ type Props = {
     setRequireConfirm?: (requireConfirm: boolean) => void;
     allowedThemes?: string[];
     allowCustomThemes: boolean;
+    exceedsThemeLimit?: boolean;
     showAllTeamsCheckbox: boolean;
     applyToAllTeams: boolean;
     actions: {
@@ -106,6 +107,10 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
 
     submitTheme = async (): Promise<void> => {
         const {theme, applyToAllTeams} = this.state;
+        if (applyToAllTeams && this.props.exceedsThemeLimit) {
+            this.setState({saveFailed: true});
+            return;
+        }
         const teamId = applyToAllTeams ? '' : this.props.currentTeamId;
         this.setState({isSaving: true, saveFailed: false, retainedTeams: []});
 
@@ -253,12 +258,12 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
             }
 
             let allTeamsCheckbox = null;
-            if (this.state.showAllTeamsCheckbox) {
+            if (this.state.showAllTeamsCheckbox || this.props.exceedsThemeLimit) {
                 allTeamsCheckbox = (
                     <div className='checkbox no-padding user-settings__submit-checkbox'>
                         <Checkbox
                             id='applyThemeToAllTeams'
-                            disabled={this.state.isSaving}
+                            disabled={this.state.isSaving || (this.props.exceedsThemeLimit && !this.state.applyToAllTeams)}
                             checked={this.state.applyToAllTeams}
                             onChange={(e) => this.setState({applyToAllTeams: e.target.checked})}
                         >
@@ -267,6 +272,12 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
                                 defaultMessage='Apply new theme to all my teams'
                             />
                         </Checkbox>
+                        {this.props.exceedsThemeLimit && (
+                            <FormattedMessage
+                                id='user.settings.display.theme.limit'
+                                defaultMessage='You have more than 100 team themes. Leave this option unchecked to save for the current team only.'
+                            />
+                        )}
                     </div>
                 );
             }

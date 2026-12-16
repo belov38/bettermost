@@ -39050,6 +39050,9 @@
   "user.settings.display.theme.retainedTeams": {
     "defaultMessage": "Default theme saved. These teams kept their recently changed themes: {teams}."
   },
+  "user.settings.display.theme.limit": {
+    "defaultMessage": "You have more than 100 team themes. Leave this option unchecked to save for the current team only."
+  },
   "user.settings.display.theme.saveError": {
     "defaultMessage": "Could not apply the theme. Please try again."
   },

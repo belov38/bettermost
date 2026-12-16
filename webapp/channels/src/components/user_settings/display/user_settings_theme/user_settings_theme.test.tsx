@@ -115,6 +115,23 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         expect(updateSection).not.toHaveBeenCalled();
     });
 
+    it('offers a team-only save above the atomic override limit', async () => {
+        const actions = {...requiredProps.actions, saveTheme: jest.fn().mockResolvedValue({data: []})};
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                actions={actions}
+                selected={true}
+                exceedsThemeLimit={true}
+                applyToAllTeams={false}
+            />,
+        );
+        expect(screen.getByRole('checkbox')).toBeDisabled();
+        expect(screen.getByText(/more than 100 team themes/)).toBeVisible();
+        await userEvent.click(screen.getByText('Save'));
+        expect(actions.saveTheme).toHaveBeenCalledWith('teamId', expect.anything(), false);
+    });
+
     it('should saveTheme', async () => {
         const props = {
             ...requiredProps,

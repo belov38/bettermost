@@ -222,7 +222,7 @@ describe('Actions.Preferences', () => {
         } as unknown as Theme;
         nock(Client4.getUsersRoute()).
             put(`/${TestHelper.basicUser!.id}/preferences`).
-            reply(200, OK_RESPONSE);
+            reply(200, {...OK_RESPONSE, theme_revision: '42'});
         await store.dispatch(Actions.saveTheme(team.id, newTheme));
 
         const state = store.getState();
@@ -230,7 +230,20 @@ describe('Actions.Preferences', () => {
 
         // theme preference doesn't exist
         expect(myPreferences[`theme--${team.id}`]).toBeTruthy();
-        expect(myPreferences[`theme--${team.id}`].value).toEqual(JSON.stringify(newTheme));
+        const saved = myPreferences[`theme--${team.id}`];
+        expect(saved.value).toEqual(JSON.stringify(newTheme));
+        expect(saved.revision).toBe('42');
+
+        store.dispatch({type: PreferenceTypes.DELETED_PREFERENCES, data: [{...saved, revision: '41'}]});
+        expect(store.getState().entities.preferences.myPreferences[`theme--${team.id}`]).toEqual(saved);
+
+        const global = {...saved, name: '', value: JSON.stringify(Preferences.THEMES.denim)};
+        const request = nock(Client4.getUsersRoute()).
+            put(`/${user.id}/preferences/theme`, (body) => body[1]?.revision === '42').
+            reply(200, [global]);
+        const result = await store.dispatch(Actions.saveTheme('', Preferences.THEMES.denim, true));
+        expect(request.isDone()).toBe(true);
+        expect(result.data).toEqual([]);
     });
 
     it('reports a rejected theme write without replacing the saved preferences', async () => {

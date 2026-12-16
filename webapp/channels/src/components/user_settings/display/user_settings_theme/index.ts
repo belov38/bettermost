@@ -23,6 +23,7 @@ function mapStateToProps(state: GlobalState) {
         theme: getTheme(state),
         allowedThemes: getConfig(state).AllowedThemes?.split(',').map((name) => name.trim()).filter(Boolean),
         applyToAllTeams: themePreferences.length <= 1,
+        exceedsThemeLimit: themePreferences.filter((pref) => pref.name !== '').length > 100,
         showAllTeamsCheckbox: getMyTeamsCount(state) > 1,
     };
 }

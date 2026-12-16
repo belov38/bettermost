@@ -117,7 +117,10 @@ export function saveTheme(teamId: string, theme: Theme, applyToAllTeams = false)
         };
         try {
             if (!applyToAllTeams) {
-                await Client4.savePreferences(currentUserId, [preference]);
+                const result = await Client4.savePreferences(currentUserId, [preference]);
+                if (result.theme_revision) {
+                    preference.revision = result.theme_revision;
+                }
                 if (unchanged(preference)) {
                     dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: [preference]});
                 }

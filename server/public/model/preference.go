@@ -130,7 +130,8 @@ type Preference struct {
 
 type Preferences []Preference
 
-const MaxGlobalThemePreferences = 100
+// MaxGlobalThemePreferences allows one default plus a full batch of team overrides.
+const MaxGlobalThemePreferences = 1 + 100
 
 func (prefs Preferences) ValidGlobalThemeSnapshot(userID string) bool {
 	if len(prefs) == 0 || len(prefs) > MaxGlobalThemePreferences || prefs[0].Name != "" {

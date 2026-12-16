@@ -1139,3 +1139,56 @@ func TestSaveGlobalTheme(t *testing.T) {
 	require.Contains(t, stored, next)
 	require.NotContains(t, stored, unchanged)
 }
+
+func TestSaveGlobalThemeReplay(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := Setup(t)
+	th.LoginBasic(t)
+	ctx := context.Background()
+	id := th.BasicUser.Id
+	route := "/users/" + id + "/preferences"
+	team := model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Name: model.NewId(), Value: `{"type":"Onyx"}`}
+	res, err := th.Client.DoAPIPutJSON(ctx, route, model.Preferences{team})
+	require.NoError(t, err)
+	var status map[string]string
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&status))
+	res.Body.Close()
+	require.Equal(t, model.StatusOk, status[model.STATUS])
+	team.Revision = status["theme_revision"]
+	require.NotEmpty(t, team.Revision)
+
+	snapshot := model.Preferences{{UserId: id, Category: model.PreferenceCategoryTheme, Value: `{"type":"Denim"}`}, team}
+	for len(snapshot) < model.MaxGlobalThemePreferences {
+		snapshot = append(snapshot, model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Name: model.NewId()})
+	}
+	save := func() {
+		resp, err := th.Client.DoAPIPutJSON(ctx, route+"/theme", snapshot)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var remaining model.Preferences
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&remaining))
+		require.Equal(t, snapshot[:1], remaining)
+	}
+	save()
+	// A session that missed the first event must receive the retry.
+	ws := th.CreateConnectedWebSocketClient(t)
+	save()
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case event, ok := <-ws.EventChannel:
+			require.True(t, ok)
+			if event.EventType() != model.WebsocketEventPreferencesDeleted {
+				continue
+			}
+			var removed model.Preferences
+			require.NoError(t, json.Unmarshal([]byte(event.GetData()["preferences"].(string)), &removed))
+			require.Len(t, removed, 1)
+			require.Equal(t, team.Name, removed[0].Name)
+			require.Equal(t, team.Revision, removed[0].Revision)
+			return
+		case <-timeout:
+			t.Fatal("missing replayed theme deletion")
+		}
+	}
+}

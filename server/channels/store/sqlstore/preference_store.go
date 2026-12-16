@@ -77,6 +77,7 @@ func (s SqlPreferenceStore) SaveGlobalTheme(theme model.Preference, snapshot mod
 	var names []string
 	for _, pref := range current {
 		original, ok := submitted[pref.Name]
+		delete(submitted, pref.Name)
 		if ok && original.Value != pref.Value {
 			// The web client may still hold the pre-normalization JSON from a preference event.
 			original.PreUpdate()
@@ -95,6 +96,13 @@ func (s SqlPreferenceStore) SaveGlobalTheme(theme model.Preference, snapshot mod
 		}
 		if _, err = tx.Exec(query, args...); err != nil {
 			return nil, nil, err
+		}
+	}
+	// Replaying a committed request should repair a missed deletion event. Only
+	// absent rows are left here. Never replay a deletion for a retained override.
+	for name, original := range submitted {
+		if original.Revision != "" {
+			deleted = append(deleted, model.Preference{UserId: theme.UserId, Category: model.PreferenceCategoryTheme, Name: name, Revision: original.Revision})
 		}
 	}
 	return remaining, deleted, tx.Commit()

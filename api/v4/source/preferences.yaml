@@ -67,7 +67,13 @@
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StatusOK"
+                allOf:
+                  - $ref: "#/components/schemas/StatusOK"
+                  - type: object
+                    properties:
+                      theme_revision:
+                        type: string
+                        description: Revision returned when saving one team theme.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -106,7 +112,7 @@
             schema:
               type: array
               minItems: 1
-              maxItems: 100
+              maxItems: 101
               items:
                 $ref: "#/components/schemas/Preference"
       responses:

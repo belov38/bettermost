@@ -147,6 +147,13 @@ func updatePreferences(c *Context, w http.ResponseWriter, r *http.Request) {
 	}
 
 	auditRec.Success()
+	if len(sanitizedPreferences) == 1 && sanitizedPreferences[0].Category == model.PreferenceCategoryTheme && sanitizedPreferences[0].Revision != "" {
+		result := map[string]string{model.STATUS: model.StatusOk, "theme_revision": sanitizedPreferences[0].Revision}
+		if err := json.NewEncoder(w).Encode(result); err != nil {
+			c.Logger.Warn("Error while writing theme revision", mlog.Err(err))
+		}
+		return
+	}
 	ReturnStatusOK(w)
 }
 

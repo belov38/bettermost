@@ -3137,7 +3137,7 @@ export default class Client4 {
     };
 
     savePreferences = (userId: string, preferences: PreferenceType[]) => {
-        return this.doFetch<StatusOK>(
+        return this.doFetch<StatusOK & {theme_revision?: string}>(
             `${this.getPreferencesRoute(userId)}`,
             {method: 'put', body: JSON.stringify(preferences)},
         );

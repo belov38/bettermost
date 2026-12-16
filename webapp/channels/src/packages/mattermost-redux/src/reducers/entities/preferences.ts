@@ -66,7 +66,12 @@ function myPreferences(state: Record<string, PreferenceType> = {}, action: MMRed
 
         if (action.data) {
             for (const preference of action.data) {
-                Reflect.deleteProperty(nextState, getKey(preference));
+                const key = getKey(preference);
+                const current = nextState[key];
+                if (preference.revision && current?.revision && current.revision !== preference.revision) {
+                    continue;
+                }
+                Reflect.deleteProperty(nextState, key);
             }
         }
 
