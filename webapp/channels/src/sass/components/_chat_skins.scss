@@ -62,9 +62,11 @@
     }
 }
 
-:is([data-chat-layout='bubbles'], [data-chat-layout='glass']) #postListContent {
+[data-chat-skin] #postListContent {
     background: var(--chat-wallpaper, none), var(--chat-paper), var(--center-channel-bg);
+}
 
+:is([data-chat-layout='bubbles'], [data-chat-layout='glass']) #postListContent {
     .post:not(.post--system, .post--compact) .post__content {
         display: flex;
         padding-inline: 16px;

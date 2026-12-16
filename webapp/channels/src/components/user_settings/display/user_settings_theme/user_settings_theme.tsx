@@ -131,6 +131,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
 
     resetFields = (): void => {
         const state = this.getStateFromProps();
+        this.originalTheme = {...state.theme};
         state.serverError = '';
         this.setState(state);
 

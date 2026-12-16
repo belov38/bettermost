@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {Preferences} from 'mattermost-redux/constants';
-import {readOptions, resolvePalette, resolveSkin} from 'mattermost-redux/constants/skin_engine';
+import {readOptions, resolvePalette, resolveSkin, writeOptions} from 'mattermost-redux/constants/skin_engine';
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
 
 const fonts = {
@@ -33,7 +33,7 @@ export function applyChatSkin(base: Theme, refresh: () => void, allowed?: string
     if (!key) {
         return base;
     }
-    const theme = {...Preferences.THEMES[key], type: base.type, skin: base.skin};
+    const theme = {...Preferences.THEMES[key], type: base.type, skin: writeOptions(base, readOptions(base, allowed))};
     const skin = resolveSkin(theme)!;
     if (media && readOptions(base).mode === 'system') {
         media.addEventListener?.('change', refresh);

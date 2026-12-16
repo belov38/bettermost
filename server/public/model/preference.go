@@ -147,9 +147,16 @@ func (o *Preference) IsValid() *AppError {
 	}
 
 	if o.Category == PreferenceCategoryTheme {
-		var unused map[string]string
-		if err := json.NewDecoder(strings.NewReader(o.Value)).Decode(&unused); err != nil {
+		var props map[string]string
+		if err := json.NewDecoder(strings.NewReader(o.Value)).Decode(&props); err != nil {
 			return NewAppError("Preference.IsValid", "model.preference.is_valid.theme.app_error", nil, "value="+o.Value, http.StatusBadRequest).Wrap(err)
+		}
+		// Reject invalid writes so clients do not receive a successful save for discarded options.
+		if value, ok := props["skin"]; ok {
+			var options map[string]json.RawMessage
+			if len(value) > 4096 || json.Unmarshal([]byte(value), &options) != nil || options == nil {
+				return NewAppError("Preference.IsValid", "model.preference.is_valid.theme.app_error", nil, "invalid skin options", http.StatusBadRequest)
+			}
 		}
 	}
 
@@ -174,16 +181,7 @@ func (o *Preference) PreUpdate() {
 
 		// blank out any invalid theme values
 		for name, value := range props {
-			// The optional skin field is a JSON object encoded as a string to
-			// keep theme preferences compatible with map[string]string clients.
-			if name == "skin" {
-				var options map[string]json.RawMessage
-				if len(value) > 4096 || json.Unmarshal([]byte(value), &options) != nil || options == nil {
-					delete(props, name)
-				}
-				continue
-			}
-			if name == "image" || name == "type" || name == "codeTheme" {
+			if name == "skin" || name == "image" || name == "type" || name == "codeTheme" {
 				continue
 			}
 

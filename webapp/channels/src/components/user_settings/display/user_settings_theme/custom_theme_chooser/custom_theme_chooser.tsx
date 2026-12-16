@@ -210,8 +210,7 @@ export class CustomThemeChooser extends React.PureComponent<Props, State> {
             copyTheme: JSON.stringify(theme),
         });
 
-        theme.type = 'custom';
-        this.props.updateTheme(theme);
+        this.props.updateTheme({...theme, type: 'custom'});
     };
 
     onChangeHandle = (e: ChangeEvent<HTMLTextAreaElement>) => e.stopPropagation();

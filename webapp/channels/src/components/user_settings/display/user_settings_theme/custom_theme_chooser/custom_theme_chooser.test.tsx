@@ -7,13 +7,26 @@ import {Preferences} from 'mattermost-redux/constants';
 
 import CustomThemeChooser from 'components/user_settings/display/user_settings_theme/custom_theme_chooser/custom_theme_chooser';
 
-import {renderWithContext, screen, userEvent} from 'tests/react_testing_utils';
+import {fireEvent, renderWithContext, screen, userEvent} from 'tests/react_testing_utils';
 
 describe('components/user_settings/display/CustomThemeChooser', () => {
     const baseProps = {
         theme: Preferences.THEMES.denim,
         updateTheme: jest.fn(),
     };
+
+    it('does not mutate the catalog when a preset is pasted as a custom theme', () => {
+        const updateTheme = jest.fn();
+        const {container} = renderWithContext(
+            <CustomThemeChooser
+                {...baseProps}
+                updateTheme={updateTheme}
+            />,
+        );
+        fireEvent.paste(container.querySelector('textarea')!, {clipboardData: {getData: () => '{"type":"TelegramLight"}'}});
+        expect(updateTheme).toHaveBeenCalledWith(expect.objectContaining({type: 'custom'}));
+        expect(Preferences.THEMES.telegramlight.type).toBe('TelegramLight');
+    });
 
     it('should create a custom theme when the code theme changes', async () => {
         renderWithContext(

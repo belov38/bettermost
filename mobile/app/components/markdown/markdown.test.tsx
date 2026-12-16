@@ -323,6 +323,17 @@ describe('Markdown', () => {
         });
     });
 
+    it('preserves strong emphasis on links with a skin font', () => {
+        renderWithIntl(
+            <Markdown
+                {...baseProps}
+                theme={{...Preferences.THEMES.linearlight, skin: '{"font":"inter"}'}}
+                value='**[label](https://example.com)**'
+            />,
+        );
+        expect(screen.getByText('label')).toHaveStyle({fontWeight: '600'});
+    });
+
     describe('URL scheme allowlist for autolinks and unsafe links', () => {
         it('should not autolink unknown schemes like sha256: or nginx: and keep normal text color', () => {
             renderWithIntl(

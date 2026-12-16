@@ -105,7 +105,12 @@ const getSkinTextStyles = makeStyleSheetFromTheme((theme) => {
     }
 
     const result = {...styles};
-    for (const key of ['mention', 'link', 'error']) {
+
+    // Inherit the surrounding face so links inside strong spans keep their weight.
+    if (skin.font !== 'default') {
+        result.link = {color: theme.linkColor};
+    }
+    for (const key of ['mention', 'error']) {
         result[key] = {...styles[key], ...skinFont(skin)};
     }
     for (const key of ['strong', 'table_header_row', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6']) {

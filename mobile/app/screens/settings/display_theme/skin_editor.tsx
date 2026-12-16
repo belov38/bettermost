@@ -10,7 +10,7 @@ import Button from '@components/button';
 import ChatWallpaper from '@components/post_list/chat_wallpaper';
 import SettingOption from '@components/settings/option';
 import {Preferences} from '@constants';
-import {exportSkin, families, importSkin, readOptions, resolveSkin, skinLabel, type SkinOptions} from '@constants/skin_engine';
+import {exportSkin, families, importSkin, readOptions, resolveSkin, skinLabel, type SkinOptions, writeOptions} from '@constants/skin_engine';
 import {useTheme} from '@context/theme';
 import {changeOpacity, makeStyleSheetFromTheme, parseThemePreference} from '@utils/theme';
 import {chatSkinKey, skinFont} from '@utils/theme/chat_skin';
@@ -22,6 +22,7 @@ const getStyles = makeStyleSheetFromTheme((t) => ({
     panel: {gap: 12, marginBottom: 20},
     row: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8},
     options: {flexDirection: 'row', gap: 6, paddingVertical: 4},
+    pressed: {opacity: 0.65},
     option: {paddingHorizontal: 12, minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center', backgroundColor: changeOpacity(t.centerChannelColor, 0.06), borderRadius: 10},
     selected: {backgroundColor: t.buttonBg},
     selectedLabel: {color: t.buttonColor},
@@ -56,7 +57,7 @@ function Choices<T extends string>({title, selected, options, onSelect}: Choices
                         accessibilityLabel={title + ', ' + label}
                         accessibilityState={{checked: selected === key}}
                         onPress={() => onSelect(key)}
-                        style={[styles.option, selected === key && styles.selected]}
+                        style={({pressed}) => [styles.option, selected === key && styles.selected, pressed && styles.pressed]}
                     >
                         <Text style={[styles.label, selected === key && styles.selectedLabel]}>{label}</Text>
                     </Pressable>
@@ -78,7 +79,7 @@ export default function SkinEditor({theme, allowed, save}: Props) {
     const dark = useColorScheme() === 'dark';
     const styles = getStyles(theme);
     const [expanded, setExpanded] = useState(false);
-    const [options, setOptions] = useState<SkinOptions>(() => readOptions(theme));
+    const [options, setOptions] = useState<SkinOptions>(() => readOptions(theme, allowed));
     const key = chatSkinKey(theme);
     const available = families.filter((family) => allowed.includes(family + 'light') || allowed.includes(family + 'dark'));
     if (!available.length) {
@@ -110,7 +111,7 @@ export default function SkinEditor({theme, allowed, save}: Props) {
     }
 
     const base = Preferences.THEMES[key];
-    const draft = (values: SkinOptions) => (Object.keys(values).length ? {...base, skin: JSON.stringify(values)} : base);
+    const draft = (values: SkinOptions) => (Object.keys(values).length ? {...base, skin: writeOptions(theme, values)} : base);
     const preview = parseThemePreference(JSON.stringify(draft(options)), dark, allowed)!;
     const profile = resolveSkin(preview)!;
     const mode = options.mode ?? (key.endsWith('dark') ? 'dark' : 'light');
@@ -195,7 +196,7 @@ export default function SkinEditor({theme, allowed, save}: Props) {
                     emphasis='primary'
                     testID='skin.toggle'
                     onPress={() => {
-                        setOptions(readOptions(theme));
+                        setOptions(readOptions(theme, allowed));
                         setExpanded(!expanded);
                     }}
                 />

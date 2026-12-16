@@ -10,7 +10,7 @@ import {Select} from '@mattermost/compass-ui/components/select';
 import {TextArea} from '@mattermost/compass-ui/components/text-area';
 
 import {Preferences} from 'mattermost-redux/constants';
-import {exportSkin, families, importSkin, readOptions, resolvePalette, resolveSkin, skinLabel} from 'mattermost-redux/constants/skin_engine';
+import {exportSkin, families, importSkin, readOptions, resolvePalette, resolveSkin, skinLabel, writeOptions} from 'mattermost-redux/constants/skin_engine';
 import type {SkinOptions} from 'mattermost-redux/constants/skin_engine';
 import type {Theme, ThemeKey} from 'mattermost-redux/selectors/entities/preferences';
 
@@ -60,8 +60,8 @@ export default function SkinEditor({theme, allowed, updateTheme}: Props) {
         return null;
     }
     const family = theme.type!.toLowerCase().replace(/(light|dark)$/, '');
-    const options = readOptions(theme);
-    const profile = resolveSkin({...Preferences.THEMES[key], type: theme.type, skin: theme.skin})!;
+    const options = readOptions(theme, allowed);
+    const profile = resolveSkin({...Preferences.THEMES[key], type: theme.type, skin: writeOptions(theme, options)})!;
     const update = (patch: SkinOptions) => {
         const next = {...options, ...patch};
         for (const side of ['light', 'dark'] as const) {
@@ -70,7 +70,7 @@ export default function SkinEditor({theme, allowed, updateTheme}: Props) {
                 next[field] = palettes(side)[0]?.value;
             }
         }
-        updateTheme({...theme, skin: JSON.stringify(next)});
+        updateTheme({...theme, skin: writeOptions(theme, next)});
         setError(false);
         setJson('');
     };
@@ -160,7 +160,7 @@ export default function SkinEditor({theme, allowed, updateTheme}: Props) {
                     emphasis='secondary'
                     onClick={() => {
                         setError(false);
-                        setJson(exportSkin(theme));
+                        setJson(exportSkin({...theme, skin: writeOptions(theme, options)}));
                     }}
                 >{t('export')}</Button>
                 <Button

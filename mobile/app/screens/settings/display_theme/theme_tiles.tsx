@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback, useMemo} from 'react';
+import {useIntl} from 'react-intl';
 import {Text, TouchableOpacity, useWindowDimensions, View} from 'react-native';
 
 import CompassIcon from '@components/compass_icon';
@@ -12,6 +13,7 @@ import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {chatSkinLabel} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
+import skinLabels from './skin_labels';
 import ThemeThumbnail from './theme_thumbnail';
 
 const TILE_PADDING = 16;
@@ -126,6 +128,7 @@ export const ThemeTiles = ({allowedThemeKeys, onThemeChange, selectedTheme}: The
     const theme = useTheme();
 
     const styles = getStyleSheet(theme);
+    const {formatMessage} = useIntl();
     return (
         <View style={styles.tilesContainer}>
             {
@@ -134,12 +137,14 @@ export const ThemeTiles = ({allowedThemeKeys, onThemeChange, selectedTheme}: The
                         return null;
                     }
 
+                    const skin = chatSkinLabel(Preferences.THEMES[themeKey]);
+                    const appearance = themeKey.endsWith('dark') ? skinLabels.dark : skinLabels.light;
                     return (
                         <ThemeTile
                             key={themeKey}
                             label={(
                                 <Text style={styles.label}>
-                                    {chatSkinLabel(Preferences.THEMES[themeKey]) || themeKey}
+                                    {skin?.replace(/(Light|Dark)$/, formatMessage(appearance)) || themeKey}
                                 </Text>
                             )}
                             action={onThemeChange}

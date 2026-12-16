@@ -6,7 +6,7 @@ import {Appearance, StyleSheet} from 'react-native';
 import tinyColor from 'tinycolor2';
 
 import {Preferences} from '@constants';
-import {parseOptions, resolvePalette} from '@constants/skin_engine';
+import {readOptions, resolvePalette, writeOptions} from '@constants/skin_engine';
 import EphemeralStore from '@store/ephemeral_store';
 import {chatSkinKey} from '@utils/theme/chat_skin';
 
@@ -201,10 +201,15 @@ export function parseThemePreference(value: string, dark = Appearance.getColorSc
         const theme = JSON.parse(value);
         if (theme && typeof theme === 'object' && !Array.isArray(theme)) {
             const base = setThemeDefaults(theme);
-            if (base.skin) {
+            if (chatSkinKey(base)) {
+                // Mobile expands an unrestricted policy to the full preset list.
                 const key = resolvePalette(base, dark, allowed);
-                if (key && key !== base.type?.toLowerCase()) {
-                    return {...Preferences.THEMES[key], type: base.type, skin: base.skin};
+                if (!key || allowed?.length === 0) {
+                    return undefined;
+                }
+                if (base.skin) {
+                    const skin = writeOptions(base, readOptions(base, allowed));
+                    return {...Preferences.THEMES[key], type: base.type, skin};
                 }
             }
             return base;
@@ -224,15 +229,13 @@ export function setThemeDefaults(theme: ExtendedTheme): Theme {
     delete processedTheme.skin;
 
     // If this is a system theme, return the source theme object matching the theme preference type
-    const skin = chatSkinKey(theme);
-    if (skin) {
-        const preset = Preferences.THEMES[skin];
+    const presetKey = chatSkinKey(theme);
+    if (presetKey) {
+        const preset = Preferences.THEMES[presetKey];
         if (typeof theme.skin === 'string') {
-            try {
-                const options = parseOptions(theme.skin);
-                return {...preset, skin: JSON.stringify(options)};
-            } catch {
-                // Preserve the chosen preset if an older client cannot read newer options.
+            const skin = writeOptions(theme, readOptions(theme));
+            if (skin !== '{}') {
+                return {...preset, skin};
             }
         }
         return preset;

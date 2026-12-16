@@ -54,6 +54,13 @@ describe('ThemeProvider', () => {
         expect(screen.getByText('Denim ' + Preferences.THEMES.denim.centerChannelBg)).toBeTruthy();
     });
 
+    it('drops restricted styles and handles a policy matching no mobile presets', () => {
+        const saved = JSON.stringify({type: 'TelegramLight', skin: '{"layout":"linear","chat":"discord","size":18}'});
+        expect(parseThemePreference(saved, false, ['telegramlight'])?.skin).toBe('{"size":18}');
+        expect(parseThemePreference(saved, false, [])).toBeUndefined();
+        expect(parseThemePreference(JSON.stringify({type: 'TelegramLight'}), false, ['denim'])).toBeUndefined();
+    });
+
     it('ignores invalid options and respects allowed variants', () => {
         const saved = {type: 'TelegramLight', skin: '{"mode":"dark","darkPalette":"norddark"}'};
         const theme = parseThemePreference(JSON.stringify(saved), true, ['telegramlight', 'telegramdark']);

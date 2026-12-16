@@ -67,8 +67,8 @@ const Display = ({currentUser, hasMilitaryTimeFormat, isCRTEnabled, isCRTSwitchE
     const timezone = useUserTimezoneProps(currentUser);
     const {mode} = readOptions(theme);
     const skin = chatSkinLabel(theme);
-    const appearance = mode && intl.formatMessage(skinLabels[mode === 'system' ? 'auto' : mode]);
-    const themeLabel = skin && appearance ? skin.replace(/ (Light|Dark)$/, ' · ' + appearance) : skin || theme.type!;
+    const appearance = intl.formatMessage(skinLabels[mode === 'system' ? 'auto' : mode ?? (skin?.endsWith('Dark') ? 'dark' : 'light')]);
+    const themeLabel = skin ? skin.replace(/ (Light|Dark)$/, ' · ' + appearance) : theme.type!;
 
     const goToThemeSettings = usePreventDoubleTap(useCallback(() => {
         navigateToSettingsScreen(Screens.SETTINGS_DISPLAY_THEME);

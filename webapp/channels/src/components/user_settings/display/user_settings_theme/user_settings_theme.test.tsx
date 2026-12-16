@@ -34,6 +34,21 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         areAllSectionsInactive: false,
     };
 
+    it('uses the latest saved theme for confirmation after reopening', async () => {
+        const props = {...requiredProps, selected: true, setRequireConfirm: jest.fn()};
+        const {rerender} = renderWithContext(<UserSettingsTheme {...props}/>);
+        const remote = {...props, theme: Preferences.THEMES.onyx};
+        rerender(
+            <UserSettingsTheme
+                {...remote}
+                selected={false}
+            />,
+        );
+        rerender(<UserSettingsTheme {...remote}/>);
+        await userEvent.click(screen.getByRole('button', {name: /Denim$/}));
+        expect(props.setRequireConfirm).toHaveBeenLastCalledWith(true);
+    });
+
     it('should saveTheme', async () => {
         const props = {
             ...requiredProps,

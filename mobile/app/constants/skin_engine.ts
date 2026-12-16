@@ -85,12 +85,41 @@ export function parseOptions(json: string): SkinOptions {
     return data;
 }
 
-export function readOptions(theme: ThemeLike): SkinOptions {
+// Saved preferences may contain fields written by a newer client. Only interpret
+// known values, but keep unknown fields when editing a different setting.
+function savedFields(theme: ThemeLike): Record<string, unknown> {
     try {
-        return theme.skin ? parseOptions(theme.skin) : {};
+        const data = theme.skin && JSON.parse(theme.skin);
+        return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
     } catch {
         return {};
     }
+}
+
+export function readOptions(theme: ThemeLike, allowed?: string[]): SkinOptions {
+    const options: SkinOptions = Object.fromEntries(Object.entries(savedFields(theme)).filter(([key, value]) => {
+        return Object.prototype.hasOwnProperty.call(checks, key) && checks[key as keyof SkinOptions](value);
+    }));
+    if (allowed?.length) {
+        for (const field of ['layout', 'chat'] as const) {
+            const id = options[field];
+            if (id && !allowed.includes(id + 'light') && !allowed.includes(id + 'dark')) {
+                delete options[field];
+            }
+        }
+        for (const field of ['lightPalette', 'darkPalette'] as const) {
+            const id = options[field];
+            if (id && !allowed.includes(id)) {
+                delete options[field];
+            }
+        }
+    }
+    return options;
+}
+
+export function writeOptions(theme: ThemeLike, options: SkinOptions): string {
+    const extra = Object.entries(savedFields(theme)).filter(([key]) => !Object.prototype.hasOwnProperty.call(checks, key));
+    return JSON.stringify({...Object.fromEntries(extra), ...options});
 }
 
 export function exportSkin(theme: ThemeLike): string {
@@ -116,7 +145,7 @@ export function importSkin(json: string, allowed?: string[]): {type: string; ski
 // The stored type identifies the base preset. Do not overwrite it when the OS changes.
 export function resolvePalette(theme: ThemeLike, dark: boolean, allowed?: string[]): Variant | undefined {
     const key = theme.type?.toLowerCase() || '';
-    if (!variant(key)) {
+    if (!variant(key) || (allowed?.length && !allowed.includes(key))) {
         return undefined;
     }
     const config = readOptions(theme);
