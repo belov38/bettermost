@@ -5,16 +5,16 @@ import {CameraView, useCameraPermissions, type BarcodeScanningResult, type Barco
 import {useNavigation} from 'expo-router';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {defineMessages, useIntl} from 'react-intl';
-import {AppState, Linking, Pressable, StyleSheet, Text, View} from 'react-native';
-import {SafeAreaView} from 'react-native-safe-area-context';
+import {AppState, Linking, Platform, Pressable, StatusBar, StyleSheet, Text, View} from 'react-native';
+import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import Button from '@components/button';
 import CompassIcon from '@components/compass_icon';
 import Loading from '@components/loading';
 import {useThemeByAppearanceWithDefault} from '@context/theme';
+import {golosFonts, golosTypography} from '@utils/golos_typography';
 import {parseServerQrPayload, type ScannedQrResult} from '@utils/server/qr_scanner';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 export type ValidScannedQrResult = Exclude<ScannedQrResult, {type: 'invalid'}>;
 
@@ -52,7 +52,11 @@ const messages = defineMessages({
     },
     instruction: {
         id: 'scan_server_qr.instruction',
-        defaultMessage: 'Point your camera at a Bettermost server or sign-in QR code',
+        defaultMessage: 'Scan your private sign-in code on your own computer. Never share it.',
+    },
+    addressHint: {
+        id: 'scan_server_qr.address_hint',
+        defaultMessage: 'A server QR code only fills in the address. You’ll still need to sign in.',
     },
     invalidQr: {
         id: 'scan_server_qr.invalid_qr',
@@ -141,18 +145,25 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         textAlign: 'center',
         flex: 1,
         marginHorizontal: 8,
-        ...typography('Heading', 300, 'SemiBold'),
+        ...golosTypography('Heading', 300, 'SemiBold'),
     },
     headerTitleLight: {
         color: theme.centerChannelColor,
         textAlign: 'center',
         flex: 1,
         marginHorizontal: 8,
-        ...typography('Heading', 300, 'SemiBold'),
+        ...golosTypography('Heading', 300, 'SemiBold'),
     },
     overlay: {
         ...StyleSheet.absoluteFillObject,
         justifyContent: 'space-between',
+    },
+    statusBar: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        backgroundColor: theme.centerChannelBg,
     },
     scrimContainer: {
         ...StyleSheet.absoluteFillObject,
@@ -205,16 +216,22 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     bottomContent: {
         paddingHorizontal: 24,
-        paddingBottom: 32,
+        paddingBottom: 24,
         alignItems: 'center',
-        gap: 16,
+        gap: 8,
         zIndex: 2,
     },
     instruction: {
         color: '#FFFFFF',
         textAlign: 'center',
         maxWidth: 320,
-        ...typography('Body', 200, 'SemiBold'),
+        ...golosTypography('Body', 100, 'SemiBold'),
+    },
+    addressHint: {
+        color: '#FFFFFF',
+        textAlign: 'center',
+        maxWidth: 340,
+        ...golosTypography('Body', 75),
     },
     errorBanner: {
         flexDirection: 'row',
@@ -232,12 +249,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     errorText: {
         color: '#FFFFFF',
-        ...typography('Body', 100, 'SemiBold'),
+        ...golosTypography('Body', 100, 'SemiBold'),
     },
     errorRetryText: {
         color: 'rgba(255, 255, 255, 0.88)',
         marginTop: 2,
-        ...typography('Body', 75, 'Regular'),
+        ...golosTypography('Body', 75, 'Regular'),
     },
     centerState: {
         flex: 1,
@@ -257,14 +274,14 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     stateTitle: {
         color: theme.centerChannelColor,
         textAlign: 'center',
-        ...typography('Heading', 400, 'SemiBold'),
+        ...golosTypography('Heading', 400, 'SemiBold'),
     },
     stateDescription: {
         color: changeOpacity(theme.centerChannelColor, 0.72),
         textAlign: 'center',
         marginTop: 8,
         maxWidth: 320,
-        ...typography('Body', 100, 'Regular'),
+        ...golosTypography('Body', 100, 'Regular'),
     },
     stateAction: {
         marginTop: 24,
@@ -277,6 +294,7 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
     const intl = useIntl();
     const navigation = useNavigation();
     const theme = useThemeByAppearanceWithDefault(themeProp);
+    const insets = useSafeAreaInsets();
     const styles = getStyleSheet(theme);
     const [permission, requestPermission, getPermission] = useCameraPermissions();
 
@@ -501,6 +519,7 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
                     <View style={styles.stateAction}>
                         {isPermanentlyDenied ? (
                             <Button
+                                textStyle={golosFonts.semiBold}
                                 onPress={handleOpenSettings}
                                 size='lg'
                                 testID='scan_server_qr.open_settings.button'
@@ -509,6 +528,7 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
                             />
                         ) : (
                             <Button
+                                textStyle={golosFonts.semiBold}
                                 disabled={requestingPermission}
                                 onPress={handleRequestPermission}
                                 showLoader={requestingPermission}
@@ -558,6 +578,7 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
             style={styles.container}
             testID='scan_server_qr.screen'
         >
+            {Platform.OS === 'ios' && isCameraActive && <StatusBar barStyle='light-content'/>}
             {isCameraActive && (
                 <CameraView
                     active={isCameraActive && !scanLocked}
@@ -592,6 +613,12 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
                 <View style={styles.scrimFlex}/>
             </View>
 
+            {Platform.OS === 'android' && (
+                <View
+                    pointerEvents='none'
+                    style={[styles.statusBar, {height: insets.top}]}
+                />
+            )}
             <SafeAreaView
                 style={styles.overlay}
                 edges={['top', 'bottom', 'left', 'right']}
@@ -669,6 +696,14 @@ const ScanServerQr = ({onClose, onScanned, theme: themeProp}: ScanServerQrProps)
                     >
                         {intl.formatMessage(messages.instruction)}
                     </Text>
+                    {!invalidError && (
+                        <Text
+                            style={styles.addressHint}
+                            testID='scan_server_qr.address_hint'
+                        >
+                            {intl.formatMessage(messages.addressHint)}
+                        </Text>
+                    )}
                 </View>
             </SafeAreaView>
         </View>

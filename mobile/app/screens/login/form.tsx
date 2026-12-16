@@ -17,6 +17,7 @@ import {LOGIN_TYPE} from '@constants/sso';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {navigateToScreen} from '@screens/navigation';
 import {getFullErrorMessage, getServerError, isErrorWithMessage, isServerError} from '@utils/errors';
+import {golosFonts} from '@utils/golos_typography';
 import {logError} from '@utils/log';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {tryOpenURL} from '@utils/url';
@@ -71,7 +72,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     forgotPasswordTxt: {
         color: theme.buttonBg,
         fontSize: 14,
-        fontFamily: 'OpenSans-SemiBold',
+        ...golosFonts.semiBold,
     },
     loginButtonContainer: {
         marginTop: 20,
@@ -82,6 +83,8 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 }));
 
 const messages = defineMessages({
+    showPassword: {id: 'servers.sign_in.show_password', defaultMessage: 'Show password'},
+    hidePassword: {id: 'servers.sign_in.hide_password', defaultMessage: 'Hide password'},
     signIn: {
         id: 'login.signIn',
         defaultMessage: 'Log In',
@@ -204,38 +207,32 @@ const LoginForm = ({
         signIn();
     }, [signIn]));
 
+    // Keep administrator-defined directory labels outside the single-line
+    // floating label so that even a long identifier remains readable.
+    const directoryField = ldapEnabled ? config.LdapLoginFieldName?.trim() : '';
     const createLoginPlaceholder = () => {
         const {formatMessage} = intl;
-        const loginPlaceholders = [];
-
+        if (emailEnabled && usernameEnabled) {
+            return formatMessage({id: 'servers.sign_in.email_or_user', defaultMessage: 'Email or username'});
+        }
+        if (ldapEnabled && !directoryField && emailEnabled) {
+            return formatMessage({id: 'servers.sign_in.email_or_work', defaultMessage: 'Email or work username'});
+        }
         if (emailEnabled) {
-            loginPlaceholders.push(formatMessage({id: 'login.email', defaultMessage: 'Email'}));
+            return formatMessage({id: 'login.email', defaultMessage: 'Email'});
         }
-
         if (usernameEnabled) {
-            loginPlaceholders.push(formatMessage({id: 'login.username', defaultMessage: 'Username'}));
+            return formatMessage({id: 'login.username', defaultMessage: 'Username'});
         }
-
-        if (ldapEnabled) {
-            if (config.LdapLoginFieldName) {
-                loginPlaceholders.push(config.LdapLoginFieldName);
-            } else {
-                loginPlaceholders.push(formatMessage({id: 'login.ldapUsername', defaultMessage: 'AD/LDAP Username'}));
-            }
-        }
-
-        if (loginPlaceholders.length >= 2) {
-            return loginPlaceholders.slice(0, loginPlaceholders.length - 1).join(', ') +
-                ` ${formatMessage({id: 'login.or', defaultMessage: 'or'})} ` +
-                loginPlaceholders[loginPlaceholders.length - 1];
-        }
-
-        if (loginPlaceholders.length === 1) {
-            return loginPlaceholders[0];
-        }
-
-        return '';
+        return formatMessage({id: 'servers.sign_in.work', defaultMessage: 'Work username'});
     };
+
+    let loginHint;
+    if (directoryField) {
+        loginHint = emailEnabled || usernameEnabled ?
+            intl.formatMessage({id: 'servers.sign_in.also_accepts', defaultMessage: 'You can also use “{field}”.'}, {field: directoryField}) :
+            intl.formatMessage({id: 'servers.sign_in.use_field', defaultMessage: 'Use “{field}”.'}, {field: directoryField});
+    }
 
     const focusPassword = useCallback(() => {
         passwordRef?.current?.focus();
@@ -328,6 +325,7 @@ const LoginForm = ({
     const proceedButton = (
         <View style={styles.loginButtonContainer}>
             <Button
+                textStyle={golosFonts.semiBold}
                 disabled={buttonDisabled}
                 onPress={onLogin}
                 size='lg'
@@ -341,21 +339,27 @@ const LoginForm = ({
 
     const endAdornment = useMemo(() => (
         <TouchableOpacity
+            accessibilityRole='button'
+            accessibilityLabel={intl.formatMessage(isPasswordVisible ? messages.hidePassword : messages.showPassword)}
             onPress={togglePasswordVisiblity}
             hitSlop={hitSlop}
             style={styles.endAdornment}
         >
             <CompassIcon
+                accessible={false}
+                importantForAccessibility='no'
                 name={isPasswordVisible ? 'eye-off-outline' : 'eye-outline'}
                 size={20}
                 color={changeOpacity(theme.centerChannelColor, 0.64)}
             />
         </TouchableOpacity>
-    ), [isPasswordVisible, styles.endAdornment, theme.centerChannelColor, togglePasswordVisiblity]);
+    ), [intl, isPasswordVisible, styles.endAdornment, theme.centerChannelColor, togglePasswordVisiblity]);
 
     return (
         <View style={styles.container}>
             <FloatingTextInput
+                accessibleInput={true}
+                fontFamily={golosFonts.regular.fontFamily}
                 rawInput={true}
                 blurOnSubmit={false}
                 autoComplete='email'
@@ -364,6 +368,7 @@ const LoginForm = ({
                 error={userInputError}
                 keyboardType='email-address'
                 label={createLoginPlaceholder()}
+                helpText={loginHint}
                 onChangeText={onLoginChange}
                 onSubmitEditing={onIdInputSubmitting}
                 ref={loginRef}
@@ -376,6 +381,8 @@ const LoginForm = ({
             {showPasswordInput && (
                 <>
                     <FloatingTextInput
+                        accessibleInput={true}
+                        fontFamily={golosFonts.regular.fontFamily}
                         rawInput={true}
                         blurOnSubmit={false}
                         autoComplete='current-password'

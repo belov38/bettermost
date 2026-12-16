@@ -26872,8 +26872,8 @@
     "description": "Title of the upsell modal offering a free trial when an admin on a free plan tries to invite guests."
   },
   "invite_modal.show_qr_code": {
-    "defaultMessage": "Show QR code",
-    "description": "Button label next to Copy invite link in the Invite People modal that opens a modal displaying a scannable QR code for the team invite or server link."
+    "defaultMessage": "Show team invitation",
+    "description": "Show the team invite QR code for colleagues"
   },
   "invite_modal.title": {
     "defaultMessage": "Invite {inviteType} to {team_name}",
@@ -27355,6 +27355,10 @@
     "defaultMessage": "MFA Token",
     "description": "Placeholder/label of the input field for the one-time multi-factor authentication code during login."
   },
+  "login.alternative_identifier": {
+    "defaultMessage": "You can also use {fieldName}.",
+    "description": "A company can specify a long name for the LDAP identifier accepted alongside email or username."
+  },
   "login.cardtitle": {
     "defaultMessage": "Log in",
     "description": "Heading of the login form card on the login page."
@@ -27382,6 +27386,10 @@
   "login.email": {
     "defaultMessage": "Email",
     "description": "Word for the email login method; inserted into the login field placeholder listing available sign-in identifiers (e.g. 'Email or Username')."
+  },
+  "login.email_or_username": {
+    "defaultMessage": "Email or Username",
+    "description": "Short sign-in placeholder when either an email address or username is accepted."
   },
   "login.forgot": {
     "defaultMessage": "Forgot your password?",
@@ -27478,10 +27486,6 @@
   "login.openid": {
     "defaultMessage": "Open ID",
     "description": "Label on the external sign-in button for OpenID Connect SSO on the login page; protocol name, usually not translated."
-  },
-  "login.openInMobileAppQR": {
-    "defaultMessage": "Open in mobile app (QR)",
-    "description": "Subtle button below the login form that opens the reusable server onboarding QR code modal so a user can add the server on mobile without typing the URL."
   },
   "login.or": {
     "defaultMessage": "or log in with",
@@ -27831,9 +27835,37 @@
     "defaultMessage": "Multi-factor Authentication Setup",
     "description": "Page heading for the multi-factor authentication setup flow shown after login when MFA is required."
   },
+  "mobile_qr_login_modal.back_to_code": {
+    "defaultMessage": "Back to my code",
+    "description": "Return to the private sign-in dialog after a device notice without a matching code"
+  },
+  "mobile_qr_login_modal.back_to_sign_in": {
+    "defaultMessage": "Back to sign-in",
+    "description": "Return to mobile sign-in when there is no active code"
+  },
+  "mobile_qr_login_modal.cancel_code": {
+    "defaultMessage": "Cancel code",
+    "description": "Immediately disable this unused QR sign-in code"
+  },
+  "mobile_qr_login_modal.cancel_failed": {
+    "defaultMessage": "Cancellation could not be confirmed. The code may still work. Check your active sessions if someone else saw it.",
+    "description": "Warning if a mobile QR code could not be invalidated"
+  },
+  "mobile_qr_login_modal.cancelled": {
+    "defaultMessage": "This code has been cancelled.",
+    "description": "Server confirmed that this one-time QR code cannot be used anymore"
+  },
+  "mobile_qr_login_modal.cancelling": {
+    "defaultMessage": "Cancelling code…",
+    "description": "Removing a personal QR sign-in code on the server"
+  },
   "mobile_qr_login_modal.countdown": {
-    "defaultMessage": "Expires in {time}",
+    "defaultMessage": "Scan within {time}",
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; countdown under the QR code, {time} is minutes:seconds remaining such as 1:05."
+  },
+  "mobile_qr_login_modal.current_code": {
+    "defaultMessage": "Your code in this window is hidden. It may still work.",
+    "description": "A separate code can still be cancelled while reviewing a phone sign-in"
   },
   "mobile_qr_login_modal.device_signed_out": {
     "defaultMessage": "Device signed out.",
@@ -27859,17 +27891,37 @@
     "defaultMessage": "Generate new code",
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; button that creates a fresh QR code after the previous one expired."
   },
-  "mobile_qr_login_modal.instructions": {
-    "defaultMessage": "Scan this code with your phone's camera to sign in to the Bettermost mobile app. The code works once and expires in {seconds, plural, one {# second} other {# seconds}}. Don't share it.",
-    "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; instructions above the QR code; {seconds} is how long the code stays valid."
+  "mobile_qr_login_modal.hidden": {
+    "defaultMessage": "This hidden code may still work. To get a new code, cancel this one or wait for it to expire.",
+    "description": "Scanning ended before the latest possible server expiry"
   },
-  "mobile_qr_login_modal.instructions_generic": {
-    "defaultMessage": "Scan the code with your phone's camera to sign in to the Bettermost mobile app. The code works once and expires quickly. Don't share it.",
-    "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; instructions shown while the code is loading, has expired, or failed."
+  "mobile_qr_login_modal.inactive": {
+    "defaultMessage": "This code no longer works. If someone else may have used it, check your active sessions.",
+    "description": "The code expired, was cancelled earlier, or has already signed in a phone"
+  },
+  "mobile_qr_login_modal.instructions": {
+    "defaultMessage": "Scan with your own phone. This code works once and is valid for up to {seconds, plural, one {# second} other {# seconds}}.",
+    "description": "How to use a personal, time-limited sign-in QR code"
   },
   "mobile_qr_login_modal.loading": {
     "defaultMessage": "Generating code…",
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; status shown while the code is being created."
+  },
+  "mobile_qr_login_modal.prepare": {
+    "defaultMessage": "Have your phone ready. Stop sharing your screen before showing the code.",
+    "description": "Before generating or revealing a private QR sign-in token"
+  },
+  "mobile_qr_login_modal.previous_code": {
+    "defaultMessage": "This phone used an earlier code from this window.",
+    "description": "Sign-in with a code issued before the current code in this dialog"
+  },
+  "mobile_qr_login_modal.private_reason": {
+    "defaultMessage": "Anyone who scans it can sign in as you. Use a team invitation for colleagues.",
+    "description": "Distinguishes personal login from inviting someone to the workspace"
+  },
+  "mobile_qr_login_modal.private_warning": {
+    "defaultMessage": "Never share this code or a screenshot",
+    "description": "Safety warning before and during display of a personal sign-in token"
   },
   "mobile_qr_login_modal.qr_alt": {
     "defaultMessage": "QR code to sign in to the Bettermost mobile app",
@@ -27878,6 +27930,10 @@
   "mobile_qr_login_modal.retry": {
     "defaultMessage": "Try again",
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; button that retries creating a code after an error."
+  },
+  "mobile_qr_login_modal.show_private_code": {
+    "defaultMessage": "Show my sign-in code",
+    "description": "Deliberately request or reveal a one-time sign-in QR code"
   },
   "mobile_qr_login_modal.sign_out_device": {
     "defaultMessage": "Not you? Sign out that device",
@@ -27892,8 +27948,12 @@
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; success message shown in place of the QR code after a phone used it to sign in; {variant} is one of both, platform, os or neither depending on which device details are known, {platform} is the device platform such as iPhone or Android, {os} is the operating system version such as iOS 18."
   },
   "mobile_qr_login_modal.title": {
-    "defaultMessage": "Sign in on mobile",
-    "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; modal title. Same text as the account menu item that opens it."
+    "defaultMessage": "Sign in on your phone",
+    "description": "Personal sign-in on a second device, separate from inviting a coworker"
+  },
+  "mobile_qr_login_modal.unknown_code": {
+    "defaultMessage": "This phone may have used a code from another tab. Check the device before signing it out.",
+    "description": "A phone signed in on this workstation but an older server did not identify the code"
   },
   "mobile.set_status.away.icon": {
     "defaultMessage": "Away",
@@ -27910,6 +27970,10 @@
   "mobile.set_status.online.icon": {
     "defaultMessage": "Online",
     "description": "Accessibility label for the Online presence status icon."
+  },
+  "mobile_qr_login_modal.wait_for_expiry": {
+    "defaultMessage": "This code is hidden but may still work. Wait for it to expire before creating another.",
+    "description": "A server without cancellation support may still accept the hidden code"
   },
   "modal.header_close": {
     "defaultMessage": "Close",
@@ -31716,8 +31780,8 @@
     "description": "Explanatory text in the Share server QR code modal clarifying that the code is public and reusable for adding the server and does not authenticate as the sharer."
   },
   "server_qr_modal.instructions.team": {
-    "defaultMessage": "Scan this code with a phone camera to join {teamName} without typing the server URL.",
-    "description": "Explanatory text in the Invite QR code modal when sharing a team invite QR; {teamName} is the team display name."
+    "defaultMessage": "Only share this invitation with people who should join {teamName}. They will sign in with their own accounts.",
+    "description": "Team invitation QR code, which invites colleagues using their own accounts"
   },
   "server_qr_modal.mode.app": {
     "defaultMessage": "Direct app link",
@@ -31738,18 +31802,6 @@
   "server_qr_modal.qr_alt.team": {
     "defaultMessage": "QR code to join this team",
     "description": "Alt text for the team invite QR code image in the Share server QR code modal."
-  },
-  "server_qr_modal.tab.server": {
-    "defaultMessage": "Server QR",
-    "description": "Tab label in the QR code modal to switch to the public server onboarding QR code."
-  },
-  "server_qr_modal.tab.team_invite": {
-    "defaultMessage": "Team invite QR",
-    "description": "Tab label in the QR code modal to view the team invite signup QR code."
-  },
-  "server_qr_modal.tabs.aria_label": {
-    "defaultMessage": "QR code type",
-    "description": "Accessible label for the tablist in the QR code modal that switches between Team invite QR and Server QR."
   },
   "server_qr_modal.title": {
     "defaultMessage": "Share server QR code",
@@ -36435,6 +36487,18 @@
     "defaultMessage": "Away",
     "description": "Availability status option in the user account menu; adjective meaning the user is away from their desk."
   },
+  "userAccountMenu.copyServerAddress.failure": {
+    "defaultMessage": "Could not copy. The server address is {address}",
+    "description": "Fallback when the clipboard is inaccessible"
+  },
+  "userAccountMenu.copyServerAddress.label": {
+    "defaultMessage": "Copy server address",
+    "description": "Copy only the server address for use on another device"
+  },
+  "userAccountMenu.copyServerAddress.success": {
+    "defaultMessage": "Server address copied",
+    "description": "Confirmation that the server URL was copied without any personal sign-in credentials"
+  },
   "userAccountMenu.dndMenuItem.primaryLabel": {
     "defaultMessage": "Do not disturb",
     "description": "Availability status option in the user account menu; 'Do not disturb' silences notifications."
@@ -36520,8 +36584,8 @@
     "description": "Screen reader label for the avatar button in the global header that opens the user account menu."
   },
   "userAccountMenu.mobileQRLoginMenuItem.label": {
-    "defaultMessage": "Sign in on mobile",
-    "description": "Item in the account menu (avatar at top right) on web and desktop that opens a QR code the user scans with their phone's camera to sign in to the Bettermost mobile app."
+    "defaultMessage": "Sign in on your phone",
+    "description": "Open a private sign-in code for your own phone"
   },
   "userAccountMenu.offlineMenuItem.label": {
     "defaultMessage": "Offline",
@@ -36566,10 +36630,6 @@
   "userAccountMenu.setCustomStatusMenuItem.noStatusTextSet": {
     "defaultMessage": "Set custom status text",
     "description": "Menu item label in the user account menu prompting the user to set a custom status; also read by screen readers."
-  },
-  "userAccountMenu.shareServerQRMenuItem.label": {
-    "defaultMessage": "Share server QR",
-    "description": "Menu item label in the user account menu that opens the modal to view and share the reusable server onboarding QR code."
   },
   "userGuideHelp.askTheCommunity": {
     "defaultMessage": "Ask the community",

@@ -16,6 +16,7 @@ import Config from 'common/config';
 import {Logger} from 'common/log';
 import type {MattermostServer} from 'common/servers/MattermostServer';
 import ServerManager from 'common/servers/serverManager';
+import {isMobileQRLoginLink} from 'common/utils/mobileQRLogin';
 import {getFormattedPathName, isMagicLinkUrl, parseURL} from 'common/utils/url';
 import Utils from 'common/utils/util';
 import {ipcValidate} from 'common/Validator';
@@ -44,6 +45,14 @@ export class NavigationManager {
 
     private openLinkInTab = (url: string | URL, getView: (server: MattermostServer) => MattermostView | undefined) => {
         if (!url) {
+            return;
+        }
+
+        if (isMobileQRLoginLink(url)) {
+            MessageModal.showErrorModal(
+                localizeMessage('app.navigationManager.mobileQRTitle', 'Sign in on your own phone'),
+                localizeMessage('app.navigationManager.mobileQRDescription', 'Scan this code in Bettermost on your phone. Keep it private. Ask a colleague for the server address to connect on this computer.'),
+            );
             return;
         }
 

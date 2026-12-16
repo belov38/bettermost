@@ -18,8 +18,9 @@ import {usePreventDoubleTap} from '@hooks/utils';
 import IntuneManager from '@managers/intune_manager';
 import Background from '@screens/background';
 import {navigateBack, navigateToScreen} from '@screens/navigation';
+import {golosTypography} from '@utils/golos_typography';
+import {getCopyableServerAddress} from '@utils/server/address';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {typography} from '@utils/typography';
 
 import Form from './form';
 import LinkSent from './link_sent';
@@ -56,8 +57,19 @@ const getStyles = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     header: {
         color: theme.centerChannelColor,
-        marginBottom: 12,
-        ...typography('Heading', 1000, 'SemiBold'),
+        marginBottom: 8,
+        ...golosTypography('Heading', 700),
+    },
+    address: {
+        ...golosTypography('Body', 100, 'SemiBold'),
+        color: theme.centerChannelColor,
+        writingDirection: 'ltr',
+        marginBottom: 4,
+    },
+    insecure: {
+        ...golosTypography('Body', 100),
+        color: theme.errorTextColor,
+        marginBottom: 18,
     },
     innerContainer: {
         alignItems: 'center',
@@ -65,9 +77,9 @@ const getStyles = makeStyleSheetFromTheme((theme: Theme) => ({
         paddingHorizontal: 24,
     },
     subheader: {
-        color: changeOpacity(theme.centerChannelColor, 0.6),
-        marginBottom: 12,
-        ...typography('Body', 200, 'Regular'),
+        color: changeOpacity(theme.centerChannelColor, 0.74),
+        marginBottom: 20,
+        ...golosTypography('Body', 100),
     },
     linkSentContainer: {
         flex: 1,
@@ -75,11 +87,11 @@ const getStyles = makeStyleSheetFromTheme((theme: Theme) => ({
         paddingHorizontal: 24,
     },
     linkSentTitle: {
-        ...typography('Heading', 1000, 'SemiBold'),
+        ...golosTypography('Heading', 700),
         color: theme.centerChannelColor,
     },
     linkSentDescription: {
-        ...typography('Body', 200, 'Regular'),
+        ...golosTypography('Body', 200, 'Regular'),
         color: changeOpacity(theme.centerChannelColor, 0.72),
     },
 }));
@@ -101,7 +113,32 @@ const LoginOptions = ({
 
     const [magicLinkSent, setMagicLinkSent] = useState(false);
 
+    // Show the actual destination after redirects, never a user-supplied alias,
+    // access link, query string or fragment.
+    const address = useMemo(() => getCopyableServerAddress(serverUrl), [serverUrl]);
+
     const description = useMemo(() => {
+        if (hasLoginForm && address) {
+            if (address.startsWith('http://')) {
+                return (
+                    <FormattedText
+                        style={styles.insecure}
+                        id='servers.sign_in.insecure'
+                        testID='login_options.description.insecure'
+                        defaultMessage='This connection isn’t encrypted. Ask your administrator for a secure address.'
+                    />
+                );
+            }
+
+            return (
+                <FormattedText
+                    style={styles.subheader}
+                    id='servers.sign_in.verify_address'
+                    testID='login_options.description.enter_credentials'
+                    defaultMessage='Check the server address before signing in.'
+                />
+            );
+        }
         if (hasLoginForm) {
             return (
                 <FormattedText
@@ -130,7 +167,7 @@ const LoginOptions = ({
                 defaultMessage="You can't log in to your account yet. At least one login option must be configured. Contact your System Admin for assistance."
             />
         );
-    }, [hasLoginForm, numberSSOs, styles.subheader]);
+    }, [address, hasLoginForm, numberSSOs, styles.insecure, styles.subheader]);
 
     const goToSso = usePreventDoubleTap(useCallback((ssoType: string) => {
         navigateToScreen(Screens.SSO, {config, extra, isModal, launchError, launchType, license, theme, ssoType, serverDisplayName, serverUrl});
@@ -219,6 +256,15 @@ const LoginOptions = ({
                             style={styles.brandMark}
                         />
                         {title}
+                        {address && (
+                            <Text
+                                accessibilityLabel={intl.formatMessage({id: 'servers.sign_in.destination', defaultMessage: 'Server {address}'}, {address})}
+                                style={styles.address}
+                                testID='login_options.server_address'
+                            >
+                                {address}
+                            </Text>
+                        )}
                         {description}
                         {hasLoginForm &&
                         <Form
@@ -238,7 +284,6 @@ const LoginOptions = ({
                         {numberSSOs > 0 &&
                         <SsoOptions
                             goToSso={goToSso}
-                            ssoOnly={!hasLoginForm}
                             ssoOptions={ssoOptions}
                             theme={theme}
                             isIntuneEnabled={IntuneManager.isIntuneEnabledForConfigAndLicense(config, license)}

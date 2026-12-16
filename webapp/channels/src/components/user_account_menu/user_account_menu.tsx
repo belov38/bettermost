@@ -12,6 +12,7 @@ import * as Menu from 'components/menu';
 import {ModalIdentifiers, UserStatuses} from 'utils/constants';
 
 import UserAccountAwayMenuItem from './user_account_away_menuitem';
+import UserAccountCopyServerAddressMenuItem from './user_account_copy_server_address_menuitem';
 import UserAccountCustomStatusMenuItem from './user_account_custom_status_menuitem';
 import UserAccountDndMenuItem from './user_account_dnd_menuitem';
 import UserAccountLogoutMenuItem from './user_account_logout_menuitem';
@@ -23,7 +24,6 @@ import UserAccountOnlineMenuItem from './user_account_online_menuitem';
 import UserAccountOutOfOfficeMenuItem from './user_account_out_of_office_menuitem';
 import UserAccountProfileMenuItem from './user_account_profile_menuitem';
 import UserAccountSetCustomStatusMenuItem from './user_account_set_custom_status_menuitem';
-import UserAccountShareServerQRMenuItem from './user_account_share_server_qr_menuitem';
 
 import type {PropsFromRedux} from './index';
 
@@ -135,8 +135,8 @@ export default function UserAccountMenu(props: Props) {
             {props.isMobileQRLoginEnabled && (
                 <UserAccountMobileQRLoginMenuItem/>
             )}
-            {props.isServerQREnabled && (
-                <UserAccountShareServerQRMenuItem/>
+            {props.serverAddress && (
+                <UserAccountCopyServerAddressMenuItem address={props.serverAddress}/>
             )}
             <Menu.Separator/>
             <UserAccountLogoutMenuItem/>

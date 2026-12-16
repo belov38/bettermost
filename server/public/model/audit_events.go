@@ -515,6 +515,7 @@ const (
 const (
 	AuditEventAttachDeviceId                     = "attachDeviceId"                     // attach device IDs (standard or VoIP) to user session for mobile app
 	AuditEventCreateUser                         = "createUser"                         // create user account
+	AuditEventRevokeMobileQRLoginToken           = "revokeMobileQRLoginToken"           // cancel an unused mobile sign-in code from its originating session
 	AuditEventCreateMobileQRLoginToken           = "createMobileQRLoginToken"           // create short-lived code that signs a mobile device in from a signed-in workstation
 	AuditEventCreateUserAccessToken              = "createUserAccessToken"              // create personal access token for user API access
 	AuditEventDeleteUser                         = "deleteUser"                         // delete user account

@@ -141,6 +141,15 @@ describe('app/navigationManager', () => {
             serverId: 'server1',
         };
 
+        it('keeps personal mobile login codes out of tabs and server setup', () => {
+            MessageModal.showErrorModal.mockClear();
+            ServerManager.lookupServerByURL.mockClear();
+            navigationManager.openLinkInPrimaryTab('bettermost://server-1.com/office/login/mobile_qr?t=sample');
+            expect(MessageModal.showErrorModal).toHaveBeenCalledTimes(1);
+            expect(ServerManager.lookupServerByURL).not.toHaveBeenCalled();
+            expect(ServerHub.showNewServerModal).not.toHaveBeenCalled();
+        });
+
         it('should process queued deep link on init', () => {
             const nav = new NavigationManager();
             nav.openLinkInPrimaryTab('mattermost://server-1.com/deep/link?thing=yes');

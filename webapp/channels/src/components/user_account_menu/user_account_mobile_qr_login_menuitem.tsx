@@ -35,7 +35,8 @@ export default function UserAccountMobileQRLoginMenuItem() {
             labels={
                 <FormattedMessage
                     id='userAccountMenu.mobileQRLoginMenuItem.label'
-                    defaultMessage='Sign in on mobile'
+                    defaultMessage='Sign in on your phone'
+                    description='Open a private sign-in code for your own phone'
                 />
             }
             aria-haspopup={true}

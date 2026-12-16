@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {useManagedConfig} from '@mattermost/react-native-emm';
 import React, {useCallback} from 'react';
 import {useIntl} from 'react-intl';
 import {Platform} from 'react-native';
@@ -12,11 +13,10 @@ import SettingContainer from '@components/settings/container';
 import SettingItem from '@components/settings/item';
 import {Screens} from '@constants';
 import {useServerDisplayName, useServerUrl} from '@context/server';
-import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {navigateBack, navigateToSettingsScreen} from '@screens/navigation';
-import {shareServerQr} from '@utils/server';
+import {copyServerAddress} from '@utils/server/address';
 
 import ReportProblem from './report_problem';
 
@@ -29,7 +29,7 @@ type SettingsProps = {
 
 const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: SettingsProps) => {
     const intl = useIntl();
-    const theme = useTheme();
+    const canCopy = useManagedConfig<ManagedConfig>()?.copyAndPasteProtection !== 'true';
     const serverUrl = useServerUrl();
     const serverDisplayName = useServerDisplayName();
 
@@ -55,9 +55,9 @@ const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: Sett
         navigateToSettingsScreen(Screens.SETTINGS_ADVANCED);
     }, []));
 
-    const openShareServerQr = usePreventDoubleTap(useCallback(() => {
-        shareServerQr(theme, serverUrl, serverName);
-    }, [serverName, serverUrl, theme]));
+    const copyAddress = usePreventDoubleTap(useCallback(() => {
+        copyServerAddress(serverUrl, intl);
+    }, [serverUrl, intl]));
 
     const openAgentEnvironment = usePreventDoubleTap(useCallback(() => {
         goToAgentEnvironment();
@@ -93,11 +93,15 @@ const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: Sett
                 optionName='advanced_settings'
                 testID='settings.advanced_settings.option'
             />
-            <SettingItem
-                onPress={openShareServerQr}
-                optionName='share_server_qr'
-                testID='settings.share_server_qr.option'
-            />
+            {canCopy && (
+                <SettingItem
+                    description={intl.formatMessage({id: 'servers.address.hint', defaultMessage: 'An address alone does not sign anyone in.'})}
+                    onPress={copyAddress}
+                    optionName='copy_server_address'
+                    testID='settings.copy_server_address.option'
+                    type='default'
+                />
+            )}
             <SettingItem
                 icon='information-outline'
                 label={intl.formatMessage({id: 'settings.about', defaultMessage: 'About {appTitle}'}, {appTitle: serverName})}

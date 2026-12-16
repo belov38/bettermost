@@ -3,42 +3,44 @@
 
 .WelcomeScreenSlide {
     display: flex;
-    flex: 1;
-    flex-flow: column;
-    justify-content: flex-end;
-    padding: 24px;
+    max-width: 620px;
+    flex-direction: column;
+    align-items: center;
+    padding: 16px 24px;
+    margin: 0 auto;
+    color: var(--center-channel-color);
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
+    text-align: center;
 
     .WelcomeScreenSlide__image {
-        align-self: center;
+        display: flex;
+        height: clamp(96px, 18vh, 156px);
+        align-items: center;
+        justify-content: center;
+
+        img,
+        svg {
+            max-width: 100%;
+            max-height: 100%;
+        }
     }
 
     .WelcomeScreenSlide__title {
-        color: var(--center-channel-color);
-        font-family: 'Metropolis';
-        font-size: 64px;
-        font-weight: 600;
-        letter-spacing: -1.6px;
-        line-height: 68px;
-        text-align: center;
-        margin: 16px 0;
+        margin: 22px 0 12px;
+        font-family: inherit;
+        font-size: clamp(27px, 4vw, 38px);
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        line-height: 1.2;
+        text-wrap: balance;
     }
 
     .WelcomeScreenSlide__subtitle {
-        color: rgba(var(--center-channel-color-rgb), 0.72);
-        font-family: Open Sans;
+        max-width: 530px;
+        color: rgba(var(--center-channel-color-rgb), 0.8);
         font-size: 16px;
         font-weight: 400;
         line-height: 24px;
-        text-align: center;
-        max-width: 628px;
-        margin: auto;
-    }
-
-    &.WelcomeScreenSlide--main {
-
-        max-width: 582px;
-        .WelcomeScreenSlide__title {
-            font-size: 93px;
-        }
+        text-wrap: balance;
     }
 }

@@ -2,7 +2,8 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useCallback} from 'react';
+import React from 'react';
+import {useIntl} from 'react-intl';
 
 import 'renderer/css/components/Button.scss';
 import './CarouselPaginationIndicator.scss';
@@ -20,50 +21,26 @@ function CarouselPaginationIndicator({
     disabled,
     onClick = () => null,
 }: CarouselPaginationIndicatorProps) {
-    const handleOnClick = useCallback((pageIndex: number) => () => {
-        onClick(pageIndex);
-    }, [onClick]);
-
-    const handleOnKeyDown = useCallback((pageIndex: number) => (event: React.KeyboardEvent<HTMLInputElement>) => {
-        if (event.key === 'Enter') {
-            onClick(pageIndex);
-        }
-    }, [onClick]);
-
-    const getIndicators = useCallback(() => {
-        const indicators = [];
-
-        for (let pageIndex = 0; pageIndex < pages; pageIndex++) {
-            indicators.push(
-                <div
-                    key={pageIndex}
-                    id={`PaginationIndicator${pageIndex}`}
-                    onClick={handleOnClick(pageIndex)}
-                    onKeyDown={handleOnKeyDown(pageIndex)}
-                    className={classNames(
-                        'indicatorDot',
-                        {
-                            active: activePage === pageIndex,
-                            disabled,
-                        },
-                    )}
-                    role='button'
-                    tabIndex={0}
-                >
-                    <div className='dot'/>
-                </div>,
-            );
-        }
-
-        return indicators;
-    }, [pages, activePage, handleOnClick]);
-
+    const {formatMessage} = useIntl();
     return (
-        <div
-            className='CarouselPaginationIndicator'
-            tabIndex={-1}
-        >
-            {getIndicators()}
+        <div className='CarouselPaginationIndicator'>
+            {Array.from({length: pages}, (_, index) => (
+                <button
+                    key={index}
+                    type='button'
+                    id={`PaginationIndicator${index}`}
+                    disabled={disabled}
+                    className={classNames('indicatorDot', {active: activePage === index, disabled})}
+                    onClick={() => onClick(index)}
+                    aria-current={activePage === index ? 'step' : undefined}
+                    aria-label={formatMessage({
+                        id: 'renderer.components.carousel.page',
+                        defaultMessage: 'Slide {number} of {total}',
+                    }, {number: index + 1, total: pages})}
+                >
+                    <span className='dot'/>
+                </button>
+            ))}
         </div>
     );
 }

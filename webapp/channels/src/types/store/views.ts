@@ -59,6 +59,7 @@ export type EditingPostDetails = {
 };
 
 export type MobileQRLoginRedeemed = {
+    codeId?: string;
     sourceSessionId: string;
     sessionId: string;
     platform: string;
@@ -150,8 +151,9 @@ export type ViewsState = {
 
     i18n: I18nState;
 
+    // Keep each phone's sign-in notice, even on older servers without code IDs.
     mobileQRLogin: {
-        redeemedBySourceSessionId: Record<string, MobileQRLoginRedeemed>;
+        redemptions: Record<string, MobileQRLoginRedeemed>;
     };
 
     lhs: LhsViewState;

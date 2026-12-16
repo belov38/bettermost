@@ -8,6 +8,7 @@ import {defineMessage, useIntl} from 'react-intl';
 import {Alert, BackHandler, Modal, Platform, View} from 'react-native';
 import {KeyboardAwareScrollView} from 'react-native-keyboard-controller';
 import Animated from 'react-native-reanimated';
+import {SafeAreaProvider} from 'react-native-safe-area-context';
 import urlParse from 'url-parse';
 
 import {doPing} from '@actions/remote/general';
@@ -299,12 +300,8 @@ const Server = ({
     }, [managedConfig?.allowOtherServers, managedConfig?.serverUrl, managedConfig?.serverName, defaultServerUrl, deepLinkServerUrl, launchType, launchError, isServerDeepLink]);
 
     useEffect(() => {
-        if (url && (displayName || isAutoDisplayNameEligible) && !urlError && !preauthSecretError) {
-            setButtonDisabled(false);
-        } else {
-            setButtonDisabled(true);
-        }
-    }, [url, displayName, isAutoDisplayNameEligible, urlError, preauthSecretError]);
+        setButtonDisabled(!url?.trim() || Boolean(displayNameError || urlError || preauthSecretError));
+    }, [url, displayNameError, urlError, preauthSecretError]);
 
     useEffect(() => {
         if (disableServerUrl && scannerVisible) {
@@ -452,7 +449,7 @@ const Server = ({
         setConnecting(true);
 
         const effectiveDisplayName = options?.displayName ?? displayName;
-        const autoDeriveDisplayName = Boolean(options?.autoDeriveDisplayName || (!effectiveDisplayName.trim() && isAutoDisplayNameEligible));
+        const autoDeriveDisplayName = Boolean(options?.autoDeriveDisplayName || !effectiveDisplayName.trim());
         const attemptPreauthSecret = (options?.preauthSecret === undefined ? preauthSecret : options.preauthSecret).trim();
 
         if (!autoDeriveDisplayName) {
@@ -1011,10 +1008,11 @@ const Server = ({
                 >
                     <ServerHeader
                         additionalServer={additionalServer}
+                        showPersonalQr={!disableServerUrl && !isScannedServer}
                         theme={theme}
                     />
                     <ServerForm
-                        autoFocus={additionalServer}
+                        autoFocus={additionalServer && Boolean(url)}
                         buttonDisabled={buttonDisabled}
                         connecting={connecting}
                         displayName={displayName}
@@ -1025,6 +1023,7 @@ const Server = ({
                         handlePreauthSecretTextChanged={handlePreauthSecretTextChanged}
                         handleUrlTextChanged={handleUrlTextChanged}
                         onScanQr={handleOpenScanner}
+                        scannedServer={isScannedServer}
                         preauthSecret={preauthSecret}
                         preauthSecretError={preauthSecretError}
                         setShowAdvancedOptions={setShowAdvancedOptions}
@@ -1051,11 +1050,13 @@ const Server = ({
                 visible={scannerVisible}
             >
                 {scannerVisible && (
-                    <ScanServerQr
-                        onClose={handleCloseScanner}
-                        onScanned={handleQrScanned}
-                        theme={theme}
-                    />
+                    <SafeAreaProvider>
+                        <ScanServerQr
+                            onClose={handleCloseScanner}
+                            onScanned={handleQrScanned}
+                            theme={theme}
+                        />
+                    </SafeAreaProvider>
                 )}
             </Modal>
         </View>

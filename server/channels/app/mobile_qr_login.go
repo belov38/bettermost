@@ -51,7 +51,9 @@ func (a *App) CreateMobileQRLoginToken(rctx request.CTX, session *model.Session)
 	expirySeconds := *cfg.ServiceSettings.MobileQRLoginTokenExpirySeconds
 	expiresAt := model.GetMillis() + int64(expirySeconds)*1000
 
+	codeId := model.NewId()
 	extra, err := json.Marshal(model.MobileQRLoginTokenExtra{
+		CodeId:          codeId,
 		UserId:          user.Id,
 		SourceSessionId: session.Id,
 		ExpiresAt:       expiresAt,
@@ -77,11 +79,13 @@ func (a *App) CreateMobileQRLoginToken(rctx request.CTX, session *model.Session)
 	}
 
 	return &model.MobileQRLoginToken{
+		CodeId:    codeId,
 		Link:      link,
 		QRCode:    base64.StdEncoding.EncodeToString(code.PNG()),
 		ExpiresAt: expiresAt,
 		ExpiresIn: expirySeconds,
 		SessionId: session.Id,
+		CanRevoke: true,
 	}, nil
 }
 
@@ -92,46 +96,46 @@ func invalidMobileQRLoginToken(where, detail string) error {
 // validateMobileQRLoginToken checks a looked-up code and returns the user it signs in and the
 // workstation session that created it. Every rejection returns the same client-facing error;
 // the reason is only kept in its detailed error.
-func (a *App) validateMobileQRLoginToken(rctx request.CTX, where string, token *model.Token) (*model.User, *model.Session, error) {
+func (a *App) validateMobileQRLoginToken(rctx request.CTX, where string, token *model.Token) (*model.User, *model.Session, string, error) {
 	invalid := func(detail string) error {
 		return invalidMobileQRLoginToken(where, detail)
 	}
 
 	if token.Type != model.TokenTypeMobileQRLogin {
-		return nil, nil, invalid("token has the wrong type")
+		return nil, nil, "", invalid("token has the wrong type")
 	}
 
 	var extra model.MobileQRLoginTokenExtra
 	if err := json.Unmarshal([]byte(token.Extra), &extra); err != nil {
-		return nil, nil, invalid("token extra is malformed")
+		return nil, nil, "", invalid("token extra is malformed")
 	}
 
-	if token.IsExpired() || model.GetMillis() > extra.ExpiresAt {
-		return nil, nil, invalid("token expired")
+	if extra.IsExpired(token) {
+		return nil, nil, "", invalid("token expired")
 	}
 
 	if !*a.Config().ServiceSettings.EnableMobileQRLogin {
-		return nil, nil, invalid("feature disabled")
+		return nil, nil, "", invalid("feature disabled")
 	}
 
 	masterCtx := store.RequestContextWithMaster(rctx)
 	user, appErr := a.GetUser(masterCtx, extra.UserId)
 	if appErr != nil {
-		return nil, nil, invalid("user not found")
+		return nil, nil, "", invalid("user not found")
 	}
 	if user.DeleteAt != 0 || user.IsBot || user.IsRemote() {
-		return nil, nil, invalid("user is deactivated, remote, or a bot")
+		return nil, nil, "", invalid("user is deactivated, remote, or a bot")
 	}
 
 	sourceSession, appErr := a.GetSessionById(masterCtx, extra.SourceSessionId)
 	if appErr != nil {
-		return nil, nil, invalid("source session not found")
+		return nil, nil, "", invalid("source session not found")
 	}
 	if sourceSession.UserId != user.Id || sourceSession.IsExpired() || sourceSession.Local || sourceSession.IsMobileApp() || sourceSession.IsIntegration() {
-		return nil, nil, invalid("source session is invalid, expired, or belongs to another user")
+		return nil, nil, "", invalid("source session is invalid, expired, or belongs to another user")
 	}
 
-	return user, sourceSession, nil
+	return user, sourceSession, extra.CodeId, nil
 }
 
 // PreviewMobileQRLoginToken tells a mobile device whom a code would sign in without consuming it.
@@ -141,7 +145,7 @@ func (a *App) PreviewMobileQRLoginToken(rctx request.CTX, tokenString string) (*
 		return nil, invalidMobileQRLoginToken("PreviewMobileQRLoginToken", "token not found")
 	}
 
-	user, _, err := a.validateMobileQRLoginToken(rctx, "PreviewMobileQRLoginToken", token)
+	user, _, _, err := a.validateMobileQRLoginToken(rctx, "PreviewMobileQRLoginToken", token)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +175,7 @@ func (a *App) RedeemMobileQRLoginToken(rctx request.CTX, w http.ResponseWriter, 
 		return nil, invalidMobileQRLoginToken("RedeemMobileQRLoginToken", "token not found or already used")
 	}
 
-	user, sourceSession, err := a.validateMobileQRLoginToken(rctx, "RedeemMobileQRLoginToken", token)
+	user, sourceSession, codeId, err := a.validateMobileQRLoginToken(rctx, "RedeemMobileQRLoginToken", token)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +202,9 @@ func (a *App) RedeemMobileQRLoginToken(rctx request.CTX, w http.ResponseWriter, 
 
 	message := model.NewWebSocketEvent(model.WebsocketEventMobileQRLoginRedeemed, "", "", user.Id, nil, "")
 	message.Add("source_session_id", sourceSession.Id)
+	if codeId != "" {
+		message.Add("code_id", codeId)
+	}
 	message.Add("session_id", session.Id)
 	message.Add("platform", session.Props[model.SessionPropPlatform])
 	message.Add("os", session.Props[model.SessionPropOs])

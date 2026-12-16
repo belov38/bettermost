@@ -53,9 +53,9 @@ const messages = defineMessages({
         defaultMessage: 'About {appTitle}',
         id: 'general_settings.about',
     },
-    share_server_qr: {
-        defaultMessage: 'Share server QR',
-        id: 'general_settings.share_server_qr',
+    copy_server_address: {
+        defaultMessage: 'Copy server address',
+        id: 'general_settings.copy_server_address',
     },
     help: {
         defaultMessage: 'Help',
@@ -126,11 +126,11 @@ export const SettingOptionConfig: Record<string, SettingConfigDetails> = {
         icon: 'information-outline',
         testID: messages.about.id,
     },
-    share_server_qr: {
-        defaultMessage: messages.share_server_qr.defaultMessage,
-        id: messages.share_server_qr.id,
-        icon: 'share-variant-outline',
-        testID: messages.share_server_qr.id,
+    copy_server_address: {
+        defaultMessage: messages.copy_server_address.defaultMessage,
+        id: messages.copy_server_address.id,
+        icon: 'content-copy',
+        testID: messages.copy_server_address.id,
     },
     help: {
         defaultMessage: messages.help.defaultMessage,

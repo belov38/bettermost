@@ -5,11 +5,10 @@ import classNames from 'classnames';
 import throttle from 'lodash/throttle';
 import React, {useState, useEffect, useRef, useCallback, useMemo} from 'react';
 import type {FormEvent} from 'react';
-import {FormattedMessage, useIntl} from 'react-intl';
+import {useIntl} from 'react-intl';
 import {useSelector, useDispatch} from 'react-redux';
 import {Link, useLocation, useHistory, Route} from 'react-router-dom';
 
-import {CellphoneIcon} from '@mattermost/compass-icons/components';
 import {isDesktopApp} from '@mattermost/shared/utils/user_agent';
 import type {Team} from '@mattermost/types/teams';
 
@@ -39,7 +38,6 @@ import type {CustomizeHeaderType} from 'components/header_footer_route/header_fo
 import LoadingScreen from 'components/loading_screen';
 import Markdown from 'components/markdown';
 import SaveButton from 'components/save_button';
-import ServerQRModal, {buildServerOnboardingUrls} from 'components/server_qr_modal/server_qr_modal';
 import EntraIdIcon from 'components/widgets/icons/entra_id_icon';
 import LockIcon from 'components/widgets/icons/lock_icon';
 import LoginGitlabIcon from 'components/widgets/icons/login_gitlab_icon';
@@ -53,6 +51,7 @@ import DesktopApp from 'utils/desktop_api';
 import {isEmbedded} from 'utils/embed';
 import {DesktopNotificationSounds} from 'utils/notification_sounds';
 import {showNotification} from 'utils/notifications';
+import {getSiteURLFromWindowObject} from 'utils/url';
 import {setCSRFFromCookie} from 'utils/utils';
 
 import type {GlobalState} from 'types/store';
@@ -103,7 +102,6 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
         CustomBrandText,
         CustomDescriptionText,
         SiteName,
-        SiteURL,
         ExperimentalPrimaryTeam,
         ForgotPasswordLink,
         PasswordEnableForgotLink,
@@ -130,7 +128,6 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
     const [isMobileView, setIsMobileView] = useState(false);
     const [magicLinkSuccessful, setMagicLinkSuccessful] = useState(false);
     const [requiresPassword, setRequiresPassword] = useState(false);
-    const [showServerQRModal, setShowServerQRModal] = useState(false);
 
     const enableCustomBrand = EnableCustomBrand === 'true';
 
@@ -151,7 +148,6 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
     const ldapEnabled = isLicensed && enableLdap;
     const enableSignUpWithSaml = isLicensed && enableSaml;
     const siteName = SiteName ?? '';
-    const hasSiteURL = Boolean(buildServerOnboardingUrls(SiteURL ?? ''));
 
     const enableBaseLogin = enableSignInWithEmail || enableSignInWithUsername || ldapEnabled;
     const enableExternalSignup = enableSignUpWithGitLab || enableSignUpWithOffice365 || enableSignUpWithGoogle || enableSignUpWithOpenId || enableSignUpWithSaml;
@@ -553,7 +549,18 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
         return (<LoadingScreen/>);
     }
 
-    const getInputPlaceholder = () => {
+    const hasStandardLogin = enableSignInWithEmail || enableSignInWithUsername;
+    const ldapName = LdapLoginFieldName || formatMessage({id: 'login.ldapUsername', defaultMessage: 'AD/LDAP Username'});
+    const showLdapHint = ldapEnabled && (hasStandardLogin ? Boolean(LdapLoginFieldName) || isMobileView : ldapName.length > 24);
+    const getInputPlaceholder = (includeLdap: boolean) => {
+        if (enableSignInWithEmail && enableSignInWithUsername && !includeLdap) {
+            return formatMessage({
+                id: 'login.email_or_username',
+                defaultMessage: 'Email or Username',
+                description: 'Short sign-in placeholder when either an email address or username is accepted.',
+            });
+        }
+
         const loginPlaceholders = [];
 
         if (enableSignInWithEmail) {
@@ -564,8 +571,8 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
             loginPlaceholders.push(formatMessage({id: 'login.username', defaultMessage: 'Username'}));
         }
 
-        if (ldapEnabled) {
-            loginPlaceholders.push(LdapLoginFieldName || formatMessage({id: 'login.ldapUsername', defaultMessage: 'AD/LDAP Username'}));
+        if (includeLdap) {
+            loginPlaceholders.push(ldapName);
         }
 
         if (loginPlaceholders.length > 1) {
@@ -573,7 +580,7 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
             return `${loginPlaceholders.slice(0, lastIndex).join(', ')}${formatMessage({id: 'login.placeholderOr', defaultMessage: ' or '})}${loginPlaceholders[lastIndex]}`;
         }
 
-        return loginPlaceholders[0] ?? '';
+        return loginPlaceholders[0] ?? formatMessage({id: 'login.username', defaultMessage: 'Username'});
     };
 
     const preSubmit = (e: React.MouseEvent | React.KeyboardEvent) => {
@@ -966,9 +973,16 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
                             onError={handleBrandImageError}
                         />
                     ) : (
-                        <h1 className='login-body-message-title'>
-                            {formatMessage({id: 'login.title', defaultMessage: 'Log in to your account'})}
-                        </h1>
+                        <>
+                            {!enableCustomBrand && (
+                                <div className='login-body-site'>
+                                    {getSiteURLFromWindowObject(window)}
+                                </div>
+                            )}
+                            <h1 className='login-body-message-title'>
+                                {formatMessage({id: 'login.title', defaultMessage: 'Log in to your account'})}
+                            </h1>
+                        </>
                     )}
                     {getMessageSubtitle()}
                 </div>
@@ -1013,11 +1027,24 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
                                                     value={loginId}
                                                     onChange={handleInputOnChange}
                                                     hasError={hasError}
-                                                    placeholder={getInputPlaceholder()}
+                                                    placeholder={getInputPlaceholder(ldapEnabled && !showLdapHint)}
+                                                    aria-label={getInputPlaceholder(ldapEnabled)}
+                                                    autoComplete='username'
+                                                    autoCapitalize='none'
+                                                    spellCheck={false}
                                                     disabled={isWaiting}
                                                     autoFocus={true}
                                                     aria-describedby={alertBanner ? 'login-body-card-banner' : undefined}
                                                 />
+                                                {showLdapHint && (
+                                                    <div className='login-body-card-form-identifier'>
+                                                        {hasStandardLogin ? formatMessage({
+                                                            id: 'login.alternative_identifier',
+                                                            defaultMessage: 'You can also use {fieldName}.',
+                                                            description: 'A company can specify a long name for the LDAP identifier accepted alongside email or username.',
+                                                        }, {fieldName: ldapName}) : ldapName}
+                                                    </div>
+                                                )}
                                                 {(!enableGuestMagicLink || requiresPassword) && (
                                                     <>
                                                         <PasswordInput
@@ -1060,38 +1087,11 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
                                             ))}
                                         </div>
                                     )}
-                                    {hasSiteURL && (
-                                        <div className='login-body-card-server-qr'>
-                                            <button
-                                                type='button'
-                                                className='login-body-card-server-qr-button'
-                                                onClick={() => setShowServerQRModal(true)}
-                                                data-testid='login-server-qr-button'
-                                            >
-                                                <CellphoneIcon
-                                                    size={16}
-                                                    aria-hidden='true'
-                                                />
-                                                <span>
-                                                    <FormattedMessage
-                                                        id='login.openInMobileAppQR'
-                                                        defaultMessage='Open in mobile app (QR)'
-                                                    />
-                                                </span>
-                                            </button>
-                                        </div>
-                                    )}
                                 </>
                             )}
                         </div>
                     </div>
                 </div>
-                {showServerQRModal && (
-                    <ServerQRModal
-                        onHide={() => setShowServerQRModal(false)}
-                        onExited={() => setShowServerQRModal(false)}
-                    />
-                )}
             </>
         );
     };

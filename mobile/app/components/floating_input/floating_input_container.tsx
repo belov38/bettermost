@@ -43,6 +43,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         paddingVertical: 5,
         ...typography('Body', 75),
     },
+    accessibleHelpText: {color: changeOpacity(theme.centerChannelColor, 0.74)},
     errorContainer: {
         flexDirection: 'row',
 
@@ -98,6 +99,8 @@ type Props = {
     canGrow?: boolean;
     onLayout?: (e: LayoutChangeEvent) => void;
     label: string;
+    fontFamily?: string;
+    accessibleInput?: boolean;
     error?: string;
     hideErrorIcon?: boolean;
     theme: Theme;
@@ -116,6 +119,8 @@ const FloatingInputContainer = ({
     canGrow = false,
     onLayout,
     label,
+    fontFamily,
+    accessibleInput = false,
     error,
     hideErrorIcon = false,
     theme,
@@ -129,6 +134,10 @@ const FloatingInputContainer = ({
 }: Props) => {
     const styles = getStyleSheet(theme);
     const positions = useMemo(() => getLabelPositions(styles.textInput, styles.bigLabel, styles.smallLabel), [styles]);
+    const fontStyle = useMemo(() => (fontFamily ? {fontFamily} : undefined), [fontFamily]);
+
+    // Grouped parents hide text fields and inline controls from VoiceOver.
+    const groupContent = isRunningE2e || accessibleInput ? false : undefined;
     const errorIcon = 'alert-outline';
     const shouldShowError = !focused && error;
 
@@ -188,25 +197,28 @@ const FloatingInputContainer = ({
 
         return {
             ...(index === 1 ? styles.smallLabel : styles.bigLabel),
+            ...fontStyle,
             top: withTiming(toValue, {duration: 100, easing: Easing.linear}),
             fontSize: withTiming(toSize, {duration: 100, easing: Easing.linear}),
             backgroundColor: focusedLabel || inputText ? theme.centerChannelBg : 'transparent',
             paddingHorizontal: focusedLabel || inputText ? 4 : 0,
             color,
         };
-    }, [styles, theme, focusedLabel, hasValue, shouldShowError, positions]);
+    }, [styles, theme, focusedLabel, hasValue, shouldShowError, positions, fontStyle]);
 
     return (
         <TouchableWithoutFeedback
             onLayout={onLayout}
-            accessible={isRunningE2e ? false : undefined}
+            accessible={groupContent}
         >
             <View style={styles.container}>
                 <Pressable
                     onPress={handlePressOnContainer}
-                    accessible={isRunningE2e ? false : undefined}
+                    accessible={groupContent}
                 >
                     <Animated.Text
+                        accessible={accessibleInput ? false : undefined}
+                        importantForAccessibility={accessibleInput ? 'no' : undefined}
                         style={[styles.label, textAnimatedTextStyle]}
                         suppressHighlighting={true}
                         numberOfLines={1}
@@ -226,7 +238,7 @@ const FloatingInputContainer = ({
                         />
                         }
                         <Text
-                            style={styles.errorText}
+                            style={[styles.errorText, fontStyle]}
                             testID={`${testID}.error`}
                         >
                             {error}
@@ -234,7 +246,7 @@ const FloatingInputContainer = ({
                     </View>
                 )}
                 {Boolean(helpText) && (
-                    <Text style={styles.helpText}>
+                    <Text style={[styles.helpText, fontStyle, accessibleInput && styles.accessibleHelpText]}>
                         {helpText}
                     </Text>
                 )}

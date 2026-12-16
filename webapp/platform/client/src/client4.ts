@@ -1361,6 +1361,13 @@ export default class Client4 {
         );
     };
 
+    revokeMobileQRLoginToken = (token: string) => {
+        return this.doFetch<StatusOK>(
+            `${this.getUserRoute('me')}/mobile_login_token/revoke`,
+            {method: 'post', body: JSON.stringify({token}), keepalive: true},
+        );
+    };
+
     createUserAccessToken = (userId: string, description: string, expiresAt?: number) => {
         const body: {description: string; expires_at?: number} = {description};
         if (expiresAt !== undefined) {

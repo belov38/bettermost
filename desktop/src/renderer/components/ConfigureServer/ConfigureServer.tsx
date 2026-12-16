@@ -6,6 +6,7 @@ import React, {useState, useCallback, useEffect, useRef} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 
 import {MODAL_TRANSITION_TIMEOUT, URLValidationStatus} from 'common/utils/constants';
+import {isMobileQRLoginLink} from 'common/utils/mobileQRLogin';
 import Header from 'renderer/components/Header';
 import BackgroundImage from 'renderer/components/Images/background';
 import ServerImage from 'renderer/components/Images/server';
@@ -54,19 +55,26 @@ function ConfigureServer({
     const mounted = useRef(false);
     const [transition, setTransition] = useState<'inFromRight' | 'outToLeft'>();
     const [name, setName] = useState(prevName ?? '');
-    const [url, setUrl] = useState(prevURL ?? prefillURL ?? '');
+    const initialURL = prevURL ?? prefillURL ?? '';
+    const [url, setUrl] = useState(isMobileQRLoginLink(initialURL) ? '' : initialURL);
     const [nameError, setNameError] = useState('');
-    const [urlError, setURLError] = useState<{type: STATUS; value: string}>();
+    const mobileLoginWarning = {
+        type: STATUS.ERROR,
+        value: formatMessage({
+            id: 'renderer.components.configureServer.url.mobileLogin',
+            defaultMessage: 'This link signs you in on your phone. Keep it private and paste the server address instead.',
+        }),
+    };
+    const [urlError, setURLError] = useState<{type: STATUS; value: string} | undefined>(isMobileQRLoginLink(initialURL) ? mobileLoginWarning : undefined);
     const [showContent, setShowContent] = useState(false);
     const [waiting, setWaiting] = useState(false);
     const [isMagicLink, setIsMagicLink] = useState(false);
 
     const [validating, setValidating] = useState(false);
-    const validationTimestamp = useRef<number>();
+    const validationRequest = useRef(0);
     const validationTimeout = useRef<NodeJS.Timeout>();
-    const editing = useRef(false);
 
-    const canSave = name && url && !nameError && !validating && urlError && urlError.type !== STATUS.ERROR;
+    const canSave = name.trim() && url.trim() && !nameError && !validating && urlError && urlError.type !== STATUS.ERROR;
 
     useEffect(() => {
         setTransition('inFromRight');
@@ -79,6 +87,7 @@ function ConfigureServer({
 
         return () => {
             mounted.current = false;
+            clearTimeout(validationTimeout.current as unknown as number);
         };
     }, []);
 
@@ -93,17 +102,11 @@ function ConfigureServer({
         setValidating(true);
         setURLError({
             type: STATUS.INFO,
-            value: formatMessage({id: 'renderer.components.configureServer.url.validating', defaultMessage: 'Validating...'}),
+            value: formatMessage({id: 'renderer.components.configureServer.url.validating', defaultMessage: 'Checking address…'}),
         });
-        const requestTime = Date.now();
-        validationTimestamp.current = requestTime;
+        const requestId = ++validationRequest.current;
         validateURL(urlToValidate).then(({validatedURL, serverName, message, status}) => {
-            if (editing.current) {
-                setValidating(false);
-                setURLError(undefined);
-                return;
-            }
-            if (!validationTimestamp.current || requestTime < validationTimestamp.current) {
+            if (!mounted.current || requestId !== validationRequest.current) {
                 return;
             }
             if (validatedURL) {
@@ -122,6 +125,17 @@ function ConfigureServer({
 
             if (status === URLValidationStatus.MagicLink) {
                 setIsMagicLink(true);
+            }
+        }).catch(() => {
+            if (mounted.current && requestId === validationRequest.current) {
+                setValidating(false);
+                setURLError({
+                    type: STATUS.ERROR,
+                    value: formatMessage({
+                        id: 'renderer.components.configureServer.url.failed',
+                        defaultMessage: 'Cannot check this address. Check your connection and enter it again.',
+                    }),
+                });
             }
         });
     };
@@ -153,6 +167,16 @@ function ConfigureServer({
             };
         }
 
+        if (validationResult?.status === URLValidationStatus.URLExists) {
+            message = {
+                type: STATUS.ERROR,
+                value: formatMessage({
+                    id: 'renderer.components.newServerModal.error.serverUrlExists',
+                    defaultMessage: 'A server named {serverName} with the same Site URL already exists.',
+                }, {serverName: validationResult.existingServerName}),
+            };
+        }
+
         if (validationResult?.status === URLValidationStatus.Invalid) {
             message = {
                 type: STATUS.ERROR,
@@ -163,31 +187,35 @@ function ConfigureServer({
             };
         }
 
+        if (validationResult?.status === URLValidationStatus.MobileQRLogin) {
+            message = mobileLoginWarning;
+        }
+
         if (validationResult?.status === URLValidationStatus.Insecure) {
             message = {
                 type: STATUS.WARNING,
-                value: formatMessage({id: 'renderer.components.configureServer.url.insecure', defaultMessage: 'Your server URL is potentially insecure. For best results, use a URL with the HTTPS protocol.'}),
+                value: formatMessage({id: 'renderer.components.configureServer.url.insecure', defaultMessage: 'This connection uses HTTP. Ask your administrator for an HTTPS address.'}),
             };
         }
 
         if (validationResult?.status === URLValidationStatus.NotMattermost) {
             message = {
                 type: STATUS.WARNING,
-                value: formatMessage({id: 'renderer.components.configureServer.url.notMattermost', defaultMessage: 'The server URL provided does not appear to point to a valid Bettermost server. Please verify the URL and check your connection.'}),
+                value: formatMessage({id: 'renderer.components.configureServer.url.notMattermost', defaultMessage: 'Cannot find Bettermost at this address. Check the address and your connection.'}),
             };
         }
 
         if (validationResult?.status === URLValidationStatus.URLNotMatched) {
             message = {
                 type: STATUS.WARNING,
-                value: formatMessage({id: 'renderer.components.configureServer.url.urlNotMatched', defaultMessage: 'The server URL provided does not match the configured Site URL on your Bettermost server. Server version: {serverVersion}'}, {serverVersion: validationResult.serverVersion}),
+                value: formatMessage({id: 'renderer.components.configureServer.url.urlNotMatched', defaultMessage: 'The server returned a different address (version {serverVersion}). Check with your administrator.'}, {serverVersion: validationResult.serverVersion}),
             };
         }
 
         if (validationResult?.status === URLValidationStatus.URLUpdated) {
             message = {
                 type: STATUS.INFO,
-                value: formatMessage({id: 'renderer.components.configureServer.url.urlUpdated', defaultMessage: 'The server URL provided has been updated to match the configured Site URL on your Bettermost server. Server version: {serverVersion}'}, {serverVersion: validationResult.serverVersion}),
+                value: formatMessage({id: 'renderer.components.configureServer.url.urlUpdated', defaultMessage: 'Address updated to the one set by the server (version {serverVersion}).'}, {serverVersion: validationResult.serverVersion}),
             };
         }
 
@@ -201,7 +229,7 @@ function ConfigureServer({
         if (validationResult?.status === URLValidationStatus.PreAuthRequired) {
             message = {
                 type: STATUS.WARNING,
-                value: formatMessage({id: 'renderer.components.configureServer.error.preAuthRequired', defaultMessage: 'This secret requires an authentication secret. You will be prompted to enter it when you connect to the server.'}),
+                value: formatMessage({id: 'renderer.components.configureServer.error.preAuthRequired', defaultMessage: 'The server will ask for an access password when you connect.'}),
             };
         }
 
@@ -215,7 +243,7 @@ function ConfigureServer({
         if (validationResult?.status === URLValidationStatus.OK || validationResult?.status === URLValidationStatus.MagicLink) {
             message = {
                 type: STATUS.SUCCESS,
-                value: formatMessage({id: 'renderer.components.configureServer.url.ok', defaultMessage: 'Server URL is valid. Server version: {serverVersion}'}, {serverVersion: validationResult.serverVersion}),
+                value: formatMessage({id: 'renderer.components.configureServer.url.ok', defaultMessage: 'Bettermost found (version {serverVersion}).'}, {serverVersion: validationResult.serverVersion}),
             };
         }
 
@@ -236,20 +264,23 @@ function ConfigureServer({
     };
 
     const handleURLOnChange = ({target: {value}}: React.ChangeEvent<HTMLInputElement>) => {
-        setUrl(value);
-
-        if (urlError) {
-            setURLError(undefined);
+        validationRequest.current++;
+        setIsMagicLink(false);
+        clearTimeout(validationTimeout.current as unknown as number);
+        setValidating(false);
+        if (isMobileQRLoginLink(value)) {
+            setUrl('');
+            setURLError(mobileLoginWarning);
+            return;
         }
 
-        editing.current = true;
-        clearTimeout(validationTimeout.current as unknown as number);
+        setUrl(value);
+        setURLError(undefined);
         validationTimeout.current = setTimeout(() => {
             if (!mounted.current) {
                 return;
             }
-            editing.current = false;
-            fetchValidationResult(value);
+            fetchValidationResult(value.trim());
         }, 1000);
     };
 
@@ -258,7 +289,7 @@ function ConfigureServer({
     };
 
     const handleOnCardEnterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
             submit(e);
         }
     };
@@ -283,7 +314,7 @@ function ConfigureServer({
         setTimeout(() => {
             onConnect({
                 url,
-                name,
+                name: name.trim(),
                 id,
             });
         }, MODAL_TRANSITION_TIMEOUT);
@@ -319,6 +350,9 @@ function ConfigureServer({
         );
     }, [transition, alternateLinkURL, alternateLinkMessage, alternateLinkText]);
 
+    const addressLabel = formatMessage({id: 'renderer.components.configureServer.url.placeholder', defaultMessage: 'Server address'});
+    const nameLabel = formatMessage({id: 'renderer.components.configureServer.name.placeholder', defaultMessage: 'Server name'});
+
     return (
         <div
             className='LoadingScreen ConfigureServer'
@@ -339,7 +373,7 @@ function ConfigureServer({
                                 {messageTitle || (
                                     <FormattedMessage
                                         id='renderer.components.configureServer.title'
-                                        defaultMessage='Connect to your server'
+                                        defaultMessage='Connect to your team'
                                     />
                                 )}
                             </h1>
@@ -347,7 +381,7 @@ function ConfigureServer({
                                 {messageSubtitle || (
                                     <FormattedMessage
                                         id='renderer.components.configureServer.subtitle'
-                                        defaultMessage="A server is your team's communication hub accessed using a unique URL"
+                                        defaultMessage='Ask a colleague to open their profile in Bettermost and choose “Copy server address”. You can also get the address from your administrator.'
                                     />
                                 )}
                             </p>
@@ -356,14 +390,20 @@ function ConfigureServer({
                             <div
                                 className='ConfigureServer__card-content'
                                 onKeyDown={handleOnCardEnterKeyDown}
-                                tabIndex={0}
                             >
                                 <p className='ConfigureServer__card-title'>
-                                    {cardTitle || formatMessage({id: 'renderer.components.configureServer.cardtitle', defaultMessage: 'Enter your server details'})}
+                                    {cardTitle || formatMessage({id: 'renderer.components.configureServer.cardtitle', defaultMessage: 'Server details'})}
                                 </p>
                                 <div className='ConfigureServer__card-form'>
                                     <Input
                                         name='url'
+                                        autoFocus={true}
+                                        autoComplete='off'
+                                        spellCheck={false}
+                                        label={addressLabel}
+                                        aria-label={addressLabel}
+                                        aria-describedby='customMessage_url'
+                                        aria-invalid={urlError?.type === STATUS.ERROR}
                                         className='ConfigureServer__card-form-input'
                                         type='text'
                                         inputSize={SIZE.LARGE}
@@ -371,9 +411,9 @@ function ConfigureServer({
                                         onChange={handleURLOnChange}
                                         customMessage={urlError ?? ({
                                             type: STATUS.INFO,
-                                            value: formatMessage({id: 'renderer.components.configureServer.url.info', defaultMessage: 'The URL of your Bettermost server'}),
+                                            value: formatMessage({id: 'renderer.components.configureServer.url.info', defaultMessage: 'Paste the server address your team uses.'}),
                                         })}
-                                        placeholder={formatMessage({id: 'renderer.components.configureServer.url.placeholder', defaultMessage: 'Server URL'})}
+                                        placeholder='https://chat.example.com'
                                         disabled={waiting}
                                     />
                                     <Input
@@ -389,9 +429,12 @@ function ConfigureServer({
                                             value: nameError,
                                         }) : ({
                                             type: STATUS.INFO,
-                                            value: formatMessage({id: 'renderer.components.configureServer.name.info', defaultMessage: 'The name that will be displayed in your server list'}),
+                                            value: formatMessage({id: 'renderer.components.configureServer.name.info', defaultMessage: 'Choose a name you will recognize in your server list.'}),
                                         })}
-                                        placeholder={formatMessage({id: 'renderer.components.configureServer.name.placeholder', defaultMessage: 'Server display name'})}
+                                        placeholder={nameLabel}
+                                        aria-label={nameLabel}
+                                        aria-describedby='customMessage_name'
+                                        aria-invalid={Boolean(nameError)}
                                         disabled={waiting}
                                     />
                                     <SaveButton

@@ -60,6 +60,7 @@ export const URLValidationStatus = {
     BasicAuthRequired: 'BASICAUTH_REQUIRED',
     ClientCertRequired: 'CLIENTCERT_REQUIRED',
     MagicLink: 'MAGIC_LINK',
+    MobileQRLogin: 'MOBILE_QR_LOGIN',
 };
 
 export const nonTeamUrlPaths = [

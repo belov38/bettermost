@@ -1,16 +1,18 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {FormattedMessage, useIntl} from 'react-intl';
+import React, {useCallback, useEffect, useEffectEvent, useId, useRef, useState} from 'react';
+import {defineMessages, FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
+import {LockOutlineIcon, ShieldCheckOutlineIcon} from '@mattermost/compass-icons/components';
 import {Button} from '@mattermost/compass-ui/components/button';
 import {GenericModal} from '@mattermost/components';
 import type {ServerError} from '@mattermost/types/errors';
 import type {MobileQRLoginToken} from '@mattermost/types/users';
 
 import {createMobileQRLoginToken, revokeSession} from 'mattermost-redux/actions/users';
+import {Client4} from 'mattermost-redux/client';
 import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 
 import {closeModal} from 'actions/views/modals';
@@ -27,11 +29,113 @@ type Props = {
     onHide?: () => void;
 };
 
-type State = {status: 'loading'} |
-{status: 'ready'; token: MobileQRLoginToken; expiresAt: number; totalSeconds: number} |
-{status: 'error'; forbidden: boolean};
+type LoginCode = {
+    qr: string;
+    value: string | null;
+    scanUntil: number;
+    expiresAt: number;
+    totalSeconds: number;
+};
+
+type State = {status: 'loading'; reveal: boolean} |
+{status: 'private' | 'error' | 'forbidden' | 'cancelled' | 'inactive'} |
+{status: 'visible' | 'concealed' | 'cancelling' | 'unconfirmed' | 'waiting'; code: LoginCode};
+
+const messages = defineMessages({
+    loading: {
+        id: 'mobile_qr_login_modal.loading',
+        defaultMessage: 'Generating code…',
+    },
+    error: {
+        id: 'mobile_qr_login_modal.error.generic',
+        defaultMessage: "We couldn't generate a sign-in code. Try again.",
+    },
+    forbidden: {
+        id: 'mobile_qr_login_modal.error.forbidden',
+        defaultMessage: "You can't create a sign-in code from this session.",
+    },
+    cancelled: {
+        id: 'mobile_qr_login_modal.cancelled',
+        defaultMessage: 'This code has been cancelled.',
+        description: 'Server confirmed that this one-time QR code cannot be used anymore',
+    },
+    inactive: {
+        id: 'mobile_qr_login_modal.inactive',
+        defaultMessage: 'This code no longer works. If someone else may have used it, check your active sessions.',
+        description: 'The code expired, was cancelled earlier, or has already signed in a phone',
+    },
+    cancelling: {
+        id: 'mobile_qr_login_modal.cancelling',
+        defaultMessage: 'Cancelling code…',
+        description: 'Removing a personal QR sign-in code on the server',
+    },
+    unconfirmed: {
+        id: 'mobile_qr_login_modal.cancel_failed',
+        defaultMessage: 'Cancellation could not be confirmed. The code may still work. Check your active sessions if someone else saw it.',
+        description: 'Warning if a mobile QR code could not be invalidated',
+    },
+    expired: {
+        id: 'mobile_qr_login_modal.expired',
+        defaultMessage: 'This code has expired.',
+    },
+    hidden: {
+        id: 'mobile_qr_login_modal.hidden',
+        defaultMessage: 'This hidden code may still work. To get a new code, cancel this one or wait for it to expire.',
+        description: 'Scanning ended before the latest possible server expiry',
+    },
+    waiting: {
+        id: 'mobile_qr_login_modal.wait_for_expiry',
+        defaultMessage: 'This code is hidden but may still work. Wait for it to expire before creating another.',
+        description: 'A server without cancellation support may still accept the hidden code',
+    },
+});
 
 const HTTP_FORBIDDEN = 403;
+const HTTP_CONFLICT = 409;
+
+function cancellationToken(token: MobileQRLoginToken) {
+    if (!token.can_revoke) {
+        return null;
+    }
+    try {
+        return new URL(token.link).searchParams.get('t');
+    } catch {
+        return null;
+    }
+}
+
+function loginCode(token: MobileQRLoginToken, started: number, received: number): LoginCode {
+    // Keep one local clock. Issuance happens during the request, so stop
+    // showing the QR at the earliest expiry and allow replacement after the latest.
+    const seconds = token.expires_in;
+    const relative = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0;
+    const lifetime = relative ? seconds * 1000 : Math.max(0, token.expires_at - Date.now());
+    return {
+        qr: token.qr_code,
+        value: cancellationToken(token),
+        scanUntil: (relative ? started : received) + lifetime,
+
+        // Relative lifetimes include the final millisecond on the server.
+        expiresAt: received + lifetime + (relative ? 1 : 0),
+        totalSeconds: Math.max(1, Math.ceil(lifetime / 1000)),
+    };
+}
+
+// Never store the code in Redux, a URL, or an error message.
+async function cancelCode(value: string): Promise<'cancelled' | 'inactive' | 'failed'> {
+    try {
+        const result = await Client4.revokeMobileQRLoginToken(value);
+        return result.status === 'OK' ? 'cancelled' : 'failed';
+    } catch (error) {
+        // Sign-in and cancellation race for the same code. A conflict cannot
+        // tell which one won, but the server can confirm the code is inactive.
+        const response = error as ServerError;
+        if (response?.status_code === HTTP_CONFLICT && response.server_error_id === 'api.user.mobile_qr_login.invalid_token.app_error') {
+            return 'inactive';
+        }
+        return 'failed';
+    }
+}
 
 function secondsUntil(expiresAt: number, now: number) {
     return Math.max(0, Math.ceil((expiresAt - now) / 1000));
@@ -43,34 +147,22 @@ function formatCountdown(totalSeconds: number) {
     return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-type RedeemedStageProps = {
-    redeemed: MobileQRLoginRedeemed;
+type CodeSource = {
+    sessionId: string;
+    codeId?: string;
 };
 
-type RevokeStatus = 'idle' | 'pending' | 'done' | 'error';
+type RevokeStatus = 'pending' | 'done' | 'error';
 
-function RedeemedStage({redeemed}: RedeemedStageProps) {
-    const dispatch = useDispatch();
-    const currentUserId = useSelector(getCurrentUserId);
-    const [revokeStatus, setRevokeStatus] = useState<RevokeStatus>('idle');
-    const revokeRequestId = useRef(0);
+type DeviceNoticeProps = {
+    redeemed: MobileQRLoginRedeemed;
+    current: boolean;
+    revokeStatus?: RevokeStatus;
+    onRevoke: () => void;
+};
 
-    useEffect(() => {
-        return () => {
-            revokeRequestId.current += 1;
-        };
-    }, []);
-
-    const handleRevoke = useCallback(async () => {
-        const currentRequest = ++revokeRequestId.current;
-        setRevokeStatus('pending');
-        const result = await dispatch(revokeSession(currentUserId, redeemed.sessionId));
-        if (currentRequest !== revokeRequestId.current) {
-            return;
-        }
-        setRevokeStatus('error' in result && result.error ? 'error' : 'done');
-    }, [dispatch, currentUserId, redeemed.sessionId]);
-
+function DeviceNotice({redeemed, current, revokeStatus, onRevoke}: DeviceNoticeProps) {
+    const statusId = useId();
     let variant = 'neither';
     if (redeemed.platform && redeemed.os && redeemed.platform !== redeemed.os) {
         variant = 'both';
@@ -81,8 +173,13 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
     }
 
     return (
-        <div className='MobileQRLoginModal__redeemed'>
+        <div
+            role='group'
+            aria-labelledby={statusId}
+            className='MobileQRLoginModal__redeemed'
+        >
             <p
+                id={statusId}
                 role='status'
                 className='MobileQRLoginModal__status'
             >
@@ -92,6 +189,24 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
                     values={{variant, platform: redeemed.platform, os: redeemed.os}}
                 />
             </p>
+            {!redeemed.codeId && (
+                <p className='MobileQRLoginModal__instructions'>
+                    <FormattedMessage
+                        id='mobile_qr_login_modal.unknown_code'
+                        defaultMessage='This phone may have used a code from another tab. Check the device before signing it out.'
+                        description='A phone signed in on this workstation but an older server did not identify the code'
+                    />
+                </p>
+            )}
+            {redeemed.codeId && !current && (
+                <p className='MobileQRLoginModal__instructions'>
+                    <FormattedMessage
+                        id='mobile_qr_login_modal.previous_code'
+                        defaultMessage='This phone used an earlier code from this window.'
+                        description='Sign-in with a code issued before the current code in this dialog'
+                    />
+                </p>
+            )}
             {revokeStatus === 'done' ? (
                 <p
                     role='status'
@@ -108,7 +223,7 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
                     emphasis='tertiary'
                     destructive={true}
                     loading={revokeStatus === 'pending'}
-                    onClick={handleRevoke}
+                    onClick={onRevoke}
                 >
                     <FormattedMessage
                         id='mobile_qr_login_modal.sign_out_device'
@@ -131,145 +246,321 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
     );
 }
 
+type RedeemedStageProps = {
+    devices: MobileQRLoginRedeemed[];
+    current?: MobileQRLoginRedeemed;
+    hasCode: boolean;
+    children?: React.ReactNode;
+    onBackToCode?: () => void;
+};
+
+function RedeemedStage({devices, current, hasCode, children, onBackToCode}: RedeemedStageProps) {
+    const dispatch = useDispatch();
+    const currentUserId = useSelector(getCurrentUserId);
+    const [revocations, setRevocations] = useState<Record<string, RevokeStatus>>({});
+
+    const handleRevoke = async (sessionId: string) => {
+        setRevocations((previous) => ({...previous, [sessionId]: 'pending'}));
+        const result = await dispatch(revokeSession(currentUserId, sessionId));
+        const status = 'error' in result && result.error ? 'error' : 'done';
+        setRevocations((previous) => ({...previous, [sessionId]: status}));
+    };
+
+    return (
+        <>
+            {devices.map((device) => (
+                <DeviceNotice
+                    key={device.sessionId}
+                    redeemed={device}
+                    current={device === current}
+                    revokeStatus={revocations[device.sessionId]}
+                    onRevoke={() => handleRevoke(device.sessionId)}
+                />
+            ))}
+            {onBackToCode && (
+                <div className='MobileQRLoginModal__codeActions'>
+                    {children}
+                    <Button
+                        type='button'
+                        emphasis='secondary'
+                        onClick={onBackToCode}
+                        disabled={Object.values(revocations).includes('pending')}
+                    >
+                        {hasCode ? (
+                            <FormattedMessage
+                                id='mobile_qr_login_modal.back_to_code'
+                                defaultMessage='Back to my code'
+                                description='Return to the private sign-in dialog after a device notice without a matching code'
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='mobile_qr_login_modal.back_to_sign_in'
+                                defaultMessage='Back to sign-in'
+                                description='Return to mobile sign-in when there is no active code'
+                            />
+                        )}
+                    </Button>
+                </div>
+            )}
+        </>
+    );
+}
+
 export default function MobileQRLoginModal({onExited, onHide}: Props) {
     const intl = useIntl();
     const dispatch = useDispatch();
 
-    const [state, setState] = useState<State>({status: 'loading'});
-    const [sessionId, setSessionId] = useState<string | null>(null);
-    const [now, setNow] = useState(() => Date.now());
+    const [state, setState] = useState<State>({status: 'private'});
+    const [issued, setIssued] = useState<CodeSource[]>([]);
+    const [dismissed, setDismissed] = useState<string[]>([]);
+    const [now, setNow] = useState(() => performance.now());
     const requestId = useRef(0);
+    const outstanding = useRef<LoginCode | null>(null);
 
-    const redeemed = useSelector((globalState: GlobalState) => (
-        sessionId ? globalState.views.mobileQRLogin.redeemedBySourceSessionId[sessionId] ?? null : null
+    // A phone may sign in before issuance finishes or its notification may
+    // arrive after a replacement. Keep only public IDs for this dialog's codes.
+    const redemptions = useSelector((globalState: GlobalState) => globalState.views.mobileQRLogin.redemptions);
+    const source = issued[issued.length - 1];
+    const devices = Object.values(redemptions).filter((event) => (
+        source && event.sourceSessionId === source.sessionId &&
+        !dismissed.includes(event.sessionId) &&
+        (!event.codeId || issued.some((code) => code.sessionId === event.sourceSessionId && code.codeId === event.codeId))
     ));
 
-    const generate = useCallback(async () => {
+    // Session-only notices from older servers cannot confirm a particular tab's code.
+    const code = 'code' in state ? state.code : undefined;
+    const currentCodeId = code || state.status === 'inactive' ? source?.codeId : undefined;
+    const redeemed = devices.find((event) => event.codeId && event.codeId === currentCodeId);
+
+    useEffect(() => {
+        if (redeemed && outstanding.current === code) {
+            outstanding.current = null;
+        }
+    }, [redeemed, code]);
+
+    const discardUnusedCode = useCallback(() => {
+        requestId.current += 1;
+        const value = outstanding.current?.value;
+        outstanding.current = null;
+        if (value) {
+            cancelCode(value);
+        }
+    }, []);
+
+    const cancel = async (recovering = false) => {
+        const active = outstanding.current;
+        if (!active?.value) {
+            return;
+        }
+        const attempt = ++requestId.current;
+        setState({status: recovering ? 'unconfirmed' : 'cancelling', code: active});
+        const result = await cancelCode(active.value);
+
+        // A restored page can retry while the original request is still in flight.
+        if (outstanding.current !== active) {
+            return;
+        }
+        if (result === 'failed') {
+            if (attempt === requestId.current) {
+                setState({status: 'unconfirmed', code: active});
+            }
+            return;
+        }
+        outstanding.current = null;
+        setState({status: result});
+    };
+
+    const generate = async () => {
+        discardUnusedCode();
         const currentRequest = ++requestId.current;
-        const startedAt = Date.now();
-        setState({status: 'loading'});
+        const started = performance.now();
+        setState({status: 'loading', reveal: !document.hidden});
 
         const result = await dispatch(createMobileQRLoginToken());
         if (currentRequest !== requestId.current) {
+            const value = result.data && cancellationToken(result.data);
+            if (value) {
+                cancelCode(value);
+            }
             return;
         }
-
         if ('error' in result && result.error) {
             const error = result.error as ServerError;
-            setState({status: 'error', forbidden: error.status_code === HTTP_FORBIDDEN});
+            setState({status: error.status_code === HTTP_FORBIDDEN ? 'forbidden' : 'error'});
             return;
         }
 
         const token = result.data as MobileQRLoginToken;
-        const receivedAt = Date.now();
-        const hasExpiresIn = typeof token.expires_in === 'number' && Number.isFinite(token.expires_in) && token.expires_in > 0;
-        const expiresAt = hasExpiresIn ? startedAt + (token.expires_in! * 1000) : token.expires_at;
-        const totalSeconds = hasExpiresIn ? Math.ceil(token.expires_in!) : Math.max(1, secondsUntil(token.expires_at, receivedAt));
-        setSessionId(token.session_id);
-        setNow(receivedAt);
-        setState({status: 'ready', token, expiresAt, totalSeconds});
-    }, [dispatch]);
+        const received = performance.now();
+        const active = loginCode(token, started, received);
+        outstanding.current = active;
+        setIssued((previous) => [...previous, {sessionId: token.session_id, codeId: token.code_id}]);
+        setNow(received);
+        setState((current) => ({
+            status: current.status === 'loading' && current.reveal && !document.hidden ? 'visible' : 'concealed',
+            code: active,
+        }));
+    };
 
-    useEffect(() => {
-        generate();
+    const conceal = () => {
+        setState((current) => {
+            if (current.status === 'loading') {
+                return {status: 'loading', reveal: false};
+            }
+            return current.status === 'visible' ? {status: 'concealed', code: current.code} : current;
+        });
+    };
 
-        return () => {
-            requestId.current += 1;
-        };
-    }, [generate]);
-
-    const expiresAt = state.status === 'ready' ? state.expiresAt : 0;
-    const isExpired = state.status === 'ready' && now >= expiresAt;
-
-    useEffect(() => {
-        if (state.status !== 'ready' || isExpired) {
-            return undefined;
+    const handlePageHide = useEffectEvent((event: PageTransitionEvent) => {
+        const active = outstanding.current;
+        if (!event.persisted || !active) {
+            discardUnusedCode();
+            if (active || state.status === 'loading') {
+                setState({status: 'private'});
+            }
+            return;
         }
 
-        const interval = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(interval);
-    }, [state.status, expiresAt, isExpired]);
+        // The page survives in the history cache. Keep the QR hidden and
+        // preserve retry even if the browser never delivers the response.
+        if (!active.value) {
+            setState({status: 'waiting', code: active});
+        } else if (state.status === 'cancelling' || state.status === 'unconfirmed') {
+            setState({status: 'unconfirmed', code: active});
+        } else {
+            cancel(true);
+        }
+    });
 
-    const generateButton = (label: React.ReactNode) => (
+    useEffect(() => {
+        const refresh = () => (document.hidden ? conceal() : setNow(performance.now()));
+        const pageHide = (event: PageTransitionEvent) => handlePageHide(event);
+        document.addEventListener('visibilitychange', refresh);
+        window.addEventListener('pagehide', pageHide);
+        window.addEventListener('pageshow', refresh);
+        return () => {
+            discardUnusedCode();
+            window.removeEventListener('pagehide', pageHide);
+            window.removeEventListener('pageshow', refresh);
+            document.removeEventListener('visibilitychange', refresh);
+        };
+    }, [discardUnusedCode]);
+
+    const expired = Boolean(code && now >= code.expiresAt);
+    useEffect(() => {
+        if (!code || expired || redeemed) {
+            return undefined;
+        }
+        const interval = setInterval(() => setNow(performance.now()), 1000);
+        return () => clearInterval(interval);
+    }, [code, expired, redeemed]);
+
+    // Visibility and cancellation are mutually exclusive. Signing out a phone
+    // stays independent so it cannot block cancellation of another code.
+    let status: State['status'] | 'expired' | 'hidden' = state.status;
+    if (expired) {
+        status = 'expired';
+    } else if (code && now >= code.scanUntil && (status === 'visible' || status === 'concealed')) {
+        status = code.value ? 'hidden' : 'waiting';
+    }
+
+    const showGate = status === 'private' || status === 'concealed';
+    const canReplace = status === 'expired' || status === 'cancelled' || status === 'inactive';
+    const alert = status === 'unconfirmed' || status === 'error' || status === 'forbidden';
+    const message = status !== 'private' && status !== 'visible' && status !== 'concealed' && (
+        <p
+            role={alert ? 'alert' : 'status'}
+            className={alert ? 'MobileQRLoginModal__error' : 'MobileQRLoginModal__status'}
+        >
+            <FormattedMessage {...messages[status]}/>
+        </p>
+    );
+    const cancelButton = !redeemed && code?.value && !expired && (
         <Button
             type='button'
             emphasis='secondary'
-            onClick={generate}
+            onClick={() => cancel()}
+            disabled={status === 'cancelling'}
         >
-            {label}
+            <FormattedMessage
+                id='mobile_qr_login_modal.cancel_code'
+                defaultMessage='Cancel code'
+                description='Immediately disable this unused QR sign-in code'
+            />
         </Button>
     );
 
     let stage: React.ReactNode;
-    if (state.status === 'loading') {
+    if (showGate) {
         stage = (
-            <p
-                role='status'
-                className='MobileQRLoginModal__status'
-            >
-                <FormattedMessage
-                    id='mobile_qr_login_modal.loading'
-                    defaultMessage='Generating code…'
+            <>
+                <ShieldCheckOutlineIcon
+                    size={40}
+                    aria-hidden={true}
                 />
-            </p>
-        );
-    } else if (state.status === 'error') {
-        stage = (
-            <>
-                <p
-                    role='alert'
-                    className='MobileQRLoginModal__status'
-                >
-                    {state.forbidden ? (
-                        <FormattedMessage
-                            id='mobile_qr_login_modal.error.forbidden'
-                            defaultMessage="You can't create a sign-in code from this session."
-                        />
-                    ) : (
-                        <FormattedMessage
-                            id='mobile_qr_login_modal.error.generic'
-                            defaultMessage="We couldn't generate a sign-in code. Try again."
-                        />
-                    )}
-                </p>
-                {!state.forbidden && generateButton(
+                <p className='MobileQRLoginModal__instructions'>
                     <FormattedMessage
-                        id='mobile_qr_login_modal.retry'
-                        defaultMessage='Try again'
-                    />,
-                )}
-            </>
-        );
-    } else if (isExpired) {
-        stage = (
-            <>
-                <p
-                    role='status'
-                    className='MobileQRLoginModal__status'
-                >
-                    <FormattedMessage
-                        id='mobile_qr_login_modal.expired'
-                        defaultMessage='This code has expired.'
+                        id='mobile_qr_login_modal.prepare'
+                        defaultMessage='Have your phone ready. Stop sharing your screen before showing the code.'
+                        description='Before generating or revealing a private QR sign-in token'
                     />
                 </p>
-                {generateButton(
+                <Button
+                    type='button'
+                    emphasis='primary'
+                    onClick={() => {
+                        if (code) {
+                            setNow(performance.now());
+                            setState({status: 'visible', code});
+                        } else {
+                            generate();
+                        }
+                    }}
+                >
                     <FormattedMessage
-                        id='mobile_qr_login_modal.generate_new'
-                        defaultMessage='Generate new code'
-                    />,
-                )}
+                        id='mobile_qr_login_modal.show_private_code'
+                        defaultMessage='Show my sign-in code'
+                        description='Deliberately request or reveal a one-time sign-in QR code'
+                    />
+                </Button>
             </>
         );
-    } else {
+    } else if (status === 'visible' && code) {
         stage = (
             <img
                 className='MobileQRLoginModal__qr'
-                src={`data:image/png;base64,${state.token.qr_code}`}
+                draggable={false}
+                src={`data:image/png;base64,${code.qr}`}
                 alt={intl.formatMessage({
                     id: 'mobile_qr_login_modal.qr_alt',
                     defaultMessage: 'QR code to sign in to the Bettermost mobile app',
                 })}
             />
+        );
+    } else {
+        stage = (
+            <>
+                {message}
+                {(canReplace || status === 'error') && (
+                    <Button
+                        type='button'
+                        emphasis='secondary'
+                        onClick={generate}
+                    >
+                        {canReplace ? (
+                            <FormattedMessage
+                                id='mobile_qr_login_modal.generate_new'
+                                defaultMessage='Generate new code'
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='mobile_qr_login_modal.retry'
+                                defaultMessage='Try again'
+                            />
+                        )}
+                    </Button>
+                )}
+            </>
         );
     }
 
@@ -277,7 +568,13 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         dispatch(closeModal(ModalIdentifiers.MOBILE_QR_LOGIN));
     }, [dispatch]);
 
-    const doneButton = redeemed && (
+    const backToCode = redeemed ? undefined : () => {
+        setDismissed((previous) => [...previous, ...devices.map((device) => device.sessionId)]);
+        conceal();
+        setNow(performance.now());
+    };
+
+    const doneButton = devices.length > 0 && (
         <Button
             type='button'
             emphasis='primary'
@@ -297,46 +594,80 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
             compassDesign={true}
             modalHeaderText={intl.formatMessage({
                 id: 'mobile_qr_login_modal.title',
-                defaultMessage: 'Sign in on mobile',
+                defaultMessage: 'Sign in on your phone',
+                description: 'Personal sign-in on a second device, separate from inviting a coworker',
             })}
-            onHide={onHide}
+            onHide={() => {
+                discardUnusedCode();
+                onHide?.();
+            }}
             onExited={onExited}
             footerContent={doneButton}
         >
             <div className='MobileQRLoginModal__body'>
-                {redeemed ? (
+                {devices.length > 0 ? (
                     <RedeemedStage
-                        key={redeemed.sessionId}
-                        redeemed={redeemed}
-                    />
+                        devices={devices}
+                        current={redeemed}
+                        hasCode={Boolean(code && !expired)}
+                        onBackToCode={backToCode}
+                    >
+                        {message || (cancelButton && (
+                            <p className='MobileQRLoginModal__instructions'>
+                                <FormattedMessage
+                                    id='mobile_qr_login_modal.current_code'
+                                    defaultMessage='Your code in this window is hidden. It may still work.'
+                                    description='A separate code can still be cancelled while reviewing a phone sign-in'
+                                />
+                            </p>
+                        ))}
+                        {cancelButton}
+                    </RedeemedStage>
                 ) : (
                     <>
-                        <p className='MobileQRLoginModal__instructions'>
-                            {state.status === 'ready' && !isExpired ? (
+                        <div className='MobileQRLoginModal__warning'>
+                            <LockOutlineIcon
+                                size={20}
+                                aria-hidden={true}
+                            />
+                            <div>
+                                <strong>
+                                    <FormattedMessage
+                                        id='mobile_qr_login_modal.private_warning'
+                                        defaultMessage='Never share this code or a screenshot'
+                                        description='Safety warning before and during display of a personal sign-in token'
+                                    />
+                                </strong>
+                                <FormattedMessage
+                                    id='mobile_qr_login_modal.private_reason'
+                                    defaultMessage='Anyone who scans it can sign in as you. Use a team invitation for colleagues.'
+                                    description='Distinguishes personal login from inviting someone to the workspace'
+                                />
+                            </div>
+                        </div>
+                        {status === 'visible' && code && (
+                            <p className='MobileQRLoginModal__instructions'>
                                 <FormattedMessage
                                     id='mobile_qr_login_modal.instructions'
-                                    defaultMessage="Scan this code with your phone's camera to sign in to the Bettermost mobile app. The code works once and expires in {seconds, plural, one {# second} other {# seconds}}. Don't share it."
-                                    values={{seconds: state.totalSeconds}}
-                                />
-                            ) : (
-                                <FormattedMessage
-                                    id='mobile_qr_login_modal.instructions_generic'
-                                    defaultMessage="Scan the code with your phone's camera to sign in to the Bettermost mobile app. The code works once and expires quickly. Don't share it."
-                                />
-                            )}
-                        </p>
-                        <div className='MobileQRLoginModal__stage'>
-                            {stage}
-                        </div>
-                        {state.status === 'ready' && !isExpired && (
-                            <p className='MobileQRLoginModal__countdown'>
-                                <FormattedMessage
-                                    id='mobile_qr_login_modal.countdown'
-                                    defaultMessage='Expires in {time}'
-                                    values={{time: formatCountdown(secondsUntil(expiresAt, now))}}
+                                    defaultMessage='Scan with your own phone. This code works once and is valid for up to {seconds, plural, one {# second} other {# seconds}}.'
+                                    description='How to use a personal, time-limited sign-in QR code'
+                                    values={{seconds: code.totalSeconds}}
                                 />
                             </p>
                         )}
+                        <div className={status === 'visible' ? 'MobileQRLoginModal__stage' : 'MobileQRLoginModal__gate'}>
+                            {stage}
+                        </div>
+                        {status === 'visible' && code && (
+                            <p className='MobileQRLoginModal__countdown'>
+                                <FormattedMessage
+                                    id='mobile_qr_login_modal.countdown'
+                                    defaultMessage='Scan within {time}'
+                                    values={{time: formatCountdown(secondsUntil(code.scanUntil, now))}}
+                                />
+                            </p>
+                        )}
+                        {cancelButton}
                     </>
                 )}
             </div>

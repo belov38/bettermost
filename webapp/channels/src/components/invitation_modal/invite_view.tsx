@@ -179,7 +179,6 @@ export default function InviteView(props: Props) {
                 teamId: props.currentTeam.id,
                 teamDisplayName: props.currentTeam.display_name,
                 inviteUrl: canonicalInviteURL,
-                initialScope: 'team',
                 isStacked: true,
             },
         }));
@@ -196,7 +195,8 @@ export default function InviteView(props: Props) {
         >
             <FormattedMessage
                 id='invite_modal.show_qr_code'
-                defaultMessage='Show QR code'
+                defaultMessage='Show team invitation'
+                description='Show the team invite QR code for colleagues'
             />
         </Button>
     ) : null;

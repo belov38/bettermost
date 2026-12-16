@@ -328,6 +328,7 @@ jest.mock('@managers/intune_manager', () => ({
         getPendingWipes: jest.fn(() => Promise.resolve([])),
         getPolicy: jest.fn(() => Promise.resolve(null)),
         isIntuneMAMEnabledForServer: jest.fn(() => Promise.resolve(false)),
+        isIntuneEnabledForConfigAndLicense: jest.fn(() => false),
         isManagedServer: jest.fn(() => Promise.resolve(false)),
         subscribeToPolicyChanges: jest.fn(() => ({remove: jest.fn()})),
         subscribeToEnrollmentChanges: jest.fn(() => ({remove: jest.fn()})),

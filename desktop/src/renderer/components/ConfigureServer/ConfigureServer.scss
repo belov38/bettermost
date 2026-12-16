@@ -5,7 +5,7 @@
 .alternate-link {
     margin-left: auto;
     margin-bottom: 18px;
-    font-family: 'Open Sans';
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
 
     .alternate-link__message {
         color: var(--center-channel-color);
@@ -35,7 +35,17 @@
 .ConfigureServer {
     flex-direction: column;
     z-index: 20;
-    
+    font-family: 'Golos Text', 'Open Sans', sans-serif;
+
+    overflow-y: auto;
+    justify-content: flex-start;
+
+    button,
+    .Input_fieldset input.Input,
+    .Input_container {
+        font-family: 'Golos Text', 'Open Sans', sans-serif;
+    }
+
     * {
         z-index: 21;
     }
@@ -44,7 +54,7 @@
         display: flex;
         flex-direction: column;
         margin: auto;
-        font-family: 'Open Sans';
+        font-family: 'Golos Text', 'Open Sans', sans-serif;
         width: 100%;
 
         .ConfigureServer__content {
@@ -54,7 +64,7 @@
             align-items: center;
             justify-content: center;
             margin: auto;
-            max-width: 1280px;
+            max-width: 1120px;
             padding: 0 40px;
             gap: 48px;
 
@@ -70,11 +80,12 @@
                     margin-top: 24px;
                     margin-bottom: 20px;
                     color: var(--center-channel-color);
-                    font-family: 'Metropolis';
-                    font-size: 64px;
+                    font-family: 'Golos Text', 'Open Sans', sans-serif;
+                    font-size: 40px;
                     font-weight: 600;
-                    letter-spacing: -0.05em;
-                    line-height: 68px;
+                    letter-spacing: -0.025em;
+                    line-height: 1.2;
+                    text-wrap: balance;
                 }
 
                 .ConfigureServer__message-subtitle {
@@ -141,7 +152,7 @@
 
                     .ConfigureServer__card-title {
                         color: var(--center-channel-color);
-                        font-family: 'Metropolis';
+                        font-family: 'Golos Text', 'Open Sans', sans-serif;
                         font-size: 22px;
                         font-style: normal;
                         font-weight: 600;
@@ -185,7 +196,8 @@
     .ConfigureServer__footer {
         display: block;
         width: 100%;
-        height: 100px;
+        height: clamp(20px, 8vh, 100px);
+        flex-shrink: 0;
     }
 }
 
@@ -205,13 +217,16 @@
                 padding: 0;
 
                 .ConfigureServer__message-title {
-                    font-size: 56px;
-                    line-height: 60px;
+                    font-size: 32px;
+                    line-height: 1.2;
                     padding-right: 24px;
                 }
 
                 .ConfigureServer__message-subtitle {
                     padding-right: 0;
+                    margin-bottom: 0;
+                    font-size: 16px;
+                    line-height: 24px;
                 }
 
                 .ConfigureServer__message-img {
@@ -257,7 +272,7 @@
             width: auto;
 
             .ConfigureServer__content {
-                min-width: 320px;
+                min-width: 0;
                 padding: 0;
 
                 .ConfigureServer__message {
@@ -266,11 +281,17 @@
 
                     .ConfigureServer__message-title {
                         padding-right: 24px;
-                        font-size: 48px;
-                        line-height: 56px;
+                        font-size: 28px;
+                        line-height: 1.2;
                     }
                 }
             }
         }
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ConfigureServer .ConfigureServer__body * {
+        animation: none !important;
     }
 }

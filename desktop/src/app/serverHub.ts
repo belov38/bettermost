@@ -31,6 +31,7 @@ import {Logger} from 'common/log';
 import {MattermostServer} from 'common/servers/MattermostServer';
 import ServerManager from 'common/servers/serverManager';
 import {URLValidationStatus} from 'common/utils/constants';
+import {isMobileQRLoginLink} from 'common/utils/mobileQRLogin';
 import {isMagicLinkUrl, isServerHostname, isValidURI, isValidURL, parseURL} from 'common/utils/url';
 import PermissionsManager from 'main/security/permissionsManager';
 import {ServerInfo} from 'main/server/serverInfo';
@@ -224,6 +225,10 @@ export class ServerHub {
         if (!url) {
             log.debug('handleServerURLValidation: URL is missing');
             return {status: URLValidationStatus.Missing};
+        }
+
+        if (isMobileQRLoginLink(url)) {
+            return {status: URLValidationStatus.MobileQRLogin};
         }
 
         let httpUrl = url;

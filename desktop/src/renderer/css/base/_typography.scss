@@ -1,6 +1,15 @@
 @use "mixins";
 @use "variables";
 
+// Golos Text 2.005 from googlefonts/golos-text, distributed with GolosText-OFL.txt.
+@font-face {
+    font-display: swap;
+    font-family: 'Golos Text';
+    font-style: normal;
+    font-weight: 400 900;
+    src: url('assets/fonts/GolosText-Variable.woff2') format('woff2');
+}
+
 @font-face {
     font-family: 'Open Sans';
     font-style: normal;

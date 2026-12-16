@@ -14,6 +14,8 @@ import {GenericModal} from '@mattermost/components';
 import {Client4} from 'mattermost-redux/client';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
 
+import {writeTextToClipboard} from 'utils/write_text_to_clipboard';
+
 import './server_qr_modal.scss';
 
 export type ServerQRMode = 'landing' | 'app';
@@ -25,7 +27,6 @@ export type Props = {
     teamId?: string;
     teamDisplayName?: string;
     inviteUrl?: string;
-    initialScope?: ServerQRScope;
     isStacked?: boolean;
 };
 
@@ -97,33 +98,6 @@ export function buildServerQREmbedHtml(siteURL: string, mode: ServerQRMode, altT
 
 const COPY_CONFIRM_TIMEOUT_MS = 4000;
 
-async function writeTextToClipboard(text: string): Promise<boolean> {
-    if (navigator.clipboard) {
-        try {
-            await navigator.clipboard.writeText(text);
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    const textField = document.createElement('textarea');
-    textField.value = text;
-    textField.style.position = 'fixed';
-    textField.style.opacity = '0';
-    document.body.appendChild(textField);
-    textField.select();
-
-    let success = false;
-    try {
-        success = document.execCommand('copy');
-    } catch {
-        success = false;
-    }
-    textField.remove();
-    return success;
-}
-
 function useScopedCopy(value: string) {
     const [copiedValue, setCopiedValue] = useState<string | null>(null);
     const [failedValue, setFailedValue] = useState<string | null>(null);
@@ -190,7 +164,6 @@ export default function ServerQRModal({
     teamId,
     teamDisplayName,
     inviteUrl,
-    initialScope,
     isStacked = false,
 }: Props) {
     const intl = useIntl();
@@ -199,15 +172,12 @@ export default function ServerQRModal({
     const siteName = config.SiteName?.trim() || 'Bettermost';
 
     const hasTeamInvite = Boolean(teamId && inviteUrl);
-    const [scope, setScope] = useState<ServerQRScope>(initialScope ?? (hasTeamInvite ? 'team' : 'server'));
     const [mode, setMode] = useState<ServerQRMode>('landing');
     const [imageError, setImageError] = useState(false);
-    const teamTabRef = useRef<HTMLButtonElement>(null);
-    const serverTabRef = useRef<HTMLButtonElement>(null);
 
     const urls = useMemo(() => buildServerOnboardingUrls(siteURL), [siteURL]);
 
-    const activeScope: ServerQRScope = hasTeamInvite ? scope : 'server';
+    const activeScope: ServerQRScope = hasTeamInvite ? 'team' : 'server';
     const activeLink = useMemo(() => {
         if (activeScope === 'team' && inviteUrl) {
             return inviteUrl;
@@ -251,37 +221,6 @@ export default function ServerQRModal({
 
     const downloadFilename = activeScope === 'team' ? 'team-invite-qr.png' : `server-qr-${mode}.png`;
 
-    const handleScopeChange = (nextScope: ServerQRScope) => {
-        setScope(nextScope);
-        setImageError(false);
-    };
-
-    const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-        let nextScope: ServerQRScope | null = null;
-        switch (event.key) {
-        case 'ArrowRight':
-        case 'ArrowLeft':
-            nextScope = activeScope === 'team' ? 'server' : 'team';
-            break;
-        case 'Home':
-            nextScope = 'team';
-            break;
-        case 'End':
-            nextScope = 'server';
-            break;
-        default:
-            return;
-        }
-
-        event.preventDefault();
-        handleScopeChange(nextScope);
-        if (nextScope === 'team') {
-            teamTabRef.current?.focus();
-        } else {
-            serverTabRef.current?.focus();
-        }
-    };
-
     const handleModeChange = (nextMode: ServerQRMode) => {
         setMode(nextMode);
         setImageError(false);
@@ -312,8 +251,6 @@ export default function ServerQRModal({
         })
     );
 
-    const activeTabId = activeScope === 'team' ? 'server-qr-tab-team' : 'server-qr-tab-server';
-
     return (
         <GenericModal
             id='serverQRModal'
@@ -325,63 +262,13 @@ export default function ServerQRModal({
             onExited={onExited}
         >
             <div className='ServerQRModal__body'>
-                {hasTeamInvite && (
-                    <div
-                        className='ServerQRModal__tabs'
-                        role='tablist'
-                        aria-label={intl.formatMessage({
-                            id: 'server_qr_modal.tabs.aria_label',
-                            defaultMessage: 'QR code type',
-                        })}
-                    >
-                        <button
-                            ref={teamTabRef}
-                            id='server-qr-tab-team'
-                            type='button'
-                            role='tab'
-                            aria-selected={activeScope === 'team'}
-                            aria-controls='server-qr-panel'
-                            tabIndex={activeScope === 'team' ? 0 : -1}
-                            className={classNames('ServerQRModal__tab', {'ServerQRModal__tab--active': activeScope === 'team'})}
-                            onClick={() => handleScopeChange('team')}
-                            onKeyDown={handleTabKeyDown}
-                        >
-                            <FormattedMessage
-                                id='server_qr_modal.tab.team_invite'
-                                defaultMessage='Team invite QR'
-                            />
-                        </button>
-                        <button
-                            ref={serverTabRef}
-                            id='server-qr-tab-server'
-                            type='button'
-                            role='tab'
-                            aria-selected={activeScope === 'server'}
-                            aria-controls='server-qr-panel'
-                            tabIndex={activeScope === 'server' ? 0 : -1}
-                            className={classNames('ServerQRModal__tab', {'ServerQRModal__tab--active': activeScope === 'server'})}
-                            onClick={() => handleScopeChange('server')}
-                            onKeyDown={handleTabKeyDown}
-                        >
-                            <FormattedMessage
-                                id='server_qr_modal.tab.server'
-                                defaultMessage='Server QR'
-                            />
-                        </button>
-                    </div>
-                )}
-
-                <div
-                    id={hasTeamInvite ? 'server-qr-panel' : undefined}
-                    role={hasTeamInvite ? 'tabpanel' : undefined}
-                    aria-labelledby={hasTeamInvite ? activeTabId : undefined}
-                    className='ServerQRModal__panel'
-                >
+                <div className='ServerQRModal__panel'>
                     <p className='ServerQRModal__instructions'>
                         {activeScope === 'team' ? (
                             <FormattedMessage
                                 id='server_qr_modal.instructions.team'
-                                defaultMessage='Scan this code with a phone camera to join {teamName} without typing the server URL.'
+                                defaultMessage='Only share this invitation with people who should join {teamName}. They will sign in with their own accounts.'
+                                description='Team invitation QR code, which invites colleagues using their own accounts'
                                 values={{teamName: teamDisplayName || siteName}}
                             />
                         ) : (

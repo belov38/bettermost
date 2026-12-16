@@ -3,6 +3,7 @@
 
 import classNames from 'classnames';
 import React, {useState, useEffect, useRef} from 'react';
+import {useIntl} from 'react-intl';
 
 import CarouselButton, {ButtonDirection} from 'renderer/components/Carousel/CarouselButton';
 import CarouselPaginationIndicator from 'renderer/components/Carousel/CarouselPaginationIndicator';
@@ -23,7 +24,8 @@ function Carousel({
     const [slideIn, setSlideIn] = useState(startIndex);
     const [slideOut, setSlideOut] = useState(NaN);
     const [direction, setDirection] = useState(ButtonDirection.NEXT);
-    const [autoChange, setAutoChange] = useState(true);
+    const {formatMessage} = useIntl();
+    const [autoChange, setAutoChange] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const timerRef = useRef<NodeJS.Timeout | null>(null);
 
     const disableNavigation = slides.length <= 1;
@@ -82,7 +84,10 @@ function Carousel({
 
     return (
         <div className='Carousel'>
-            <div className='Carousel__slides'>
+            <div
+                className='Carousel__slides'
+                aria-live={autoChange ? 'off' : 'polite'}
+            >
                 {slides.map(({key, content}, slideIndex) => {
                     const isPrev = slideIndex === slideOut;
                     const isCurrent = slideIndex === slideIn;
@@ -91,6 +96,7 @@ function Carousel({
                         <div
                             key={key}
                             id={key}
+                            aria-hidden={!isCurrent}
                             className={classNames(
                                 'Carousel__slide',
                                 {
@@ -124,6 +130,22 @@ function Carousel({
                     disabled={disableNavigation}
                     onClick={handleOnNextButtonClick}
                 />
+                {!disableNavigation && (
+                    <button
+                        type='button'
+                        className='CarouselButton icon-button icon-button-small'
+                        aria-label={autoChange ? formatMessage({
+                            id: 'renderer.components.carousel.pause',
+                            defaultMessage: 'Pause slides',
+                        }) : formatMessage({
+                            id: 'renderer.components.carousel.play',
+                            defaultMessage: 'Play slides',
+                        })}
+                        onClick={() => setAutoChange((active) => !active)}
+                    >
+                        <i className={autoChange ? 'icon icon-pause' : 'icon icon-play'}/>
+                    </button>
+                )}
             </div>
         </div>
     );

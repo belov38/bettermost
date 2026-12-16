@@ -201,7 +201,7 @@ describe('ServerQRModal', () => {
         }
     });
 
-    test('supports Team Invite QR scope, keyboard tab navigation, and ARIA tabpanel semantics', async () => {
+    test('shows only an invitation in a team context, with no switch to another QR type', async () => {
         renderWithContext(
             <ServerQRModal
                 teamId='team123'
@@ -211,38 +211,13 @@ describe('ServerQRModal', () => {
             makeState(),
         );
 
-        const teamTab = screen.getByRole('tab', {name: 'Team invite QR'});
-        const serverTab = screen.getByRole('tab', {name: 'Server QR'});
-        const panel = screen.getByRole('tabpanel');
-
-        expect(teamTab).toHaveAttribute('aria-selected', 'true');
-        expect(teamTab).toHaveAttribute('tabindex', '0');
-        expect(serverTab).toHaveAttribute('aria-selected', 'false');
-        expect(serverTab).toHaveAttribute('tabindex', '-1');
-        expect(panel).toHaveAttribute('aria-labelledby', teamTab.id);
-
+        expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+        expect(screen.queryByText('Server QR')).not.toBeInTheDocument();
         expect(screen.getByText('Invite QR code for Engineering')).toBeInTheDocument();
         expect(screen.getByTestId('ServerQRModal__urlPreview')).toHaveTextContent('https://chat.example.com/signup_user_complete/?id=inv1');
         expect(screen.getByRole('img', {name: 'QR code to join this team'}).getAttribute('src')).toContain('/api/v4/teams/team123/invite_qr?format=png');
         expect(screen.getByTestId('ServerQRModal__downloadPng')).toHaveAttribute('download', 'team-invite-qr.png');
         expect(screen.queryByTestId('ServerQRModal__copyEmbed')).not.toBeInTheDocument();
-
-        teamTab.focus();
-        await userEvent.keyboard('{ArrowRight}');
-
-        expect(serverTab).toHaveFocus();
-        expect(serverTab).toHaveAttribute('aria-selected', 'true');
-        expect(serverTab).toHaveAttribute('tabindex', '0');
-        expect(teamTab).toHaveAttribute('tabindex', '-1');
-        expect(panel).toHaveAttribute('aria-labelledby', serverTab.id);
-        expect(screen.getByText('Share server QR code')).toBeInTheDocument();
-        expect(screen.getByTestId('ServerQRModal__copyEmbed')).toBeInTheDocument();
-        expect(screen.getByRole('img', {name: 'QR code to add this Bettermost server'}).getAttribute('src')).toContain('/api/v4/server_qr?mode=landing&format=png');
-
-        await userEvent.keyboard('{ArrowLeft}');
-        expect(teamTab).toHaveFocus();
-        expect(teamTab).toHaveAttribute('aria-selected', 'true');
-        expect(panel).toHaveAttribute('aria-labelledby', teamTab.id);
     });
 
     test('shows error message when SiteURL is missing or image fails to load', () => {

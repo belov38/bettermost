@@ -24,20 +24,20 @@ Why: typing server URLs and going through SSO/password/MFA on a phone is frictio
 ## 3. Goals, Non-Goals, and Anti-Goals
 
 **Goals**
-- G1: Signed-in interactive web/desktop users can open Account Menu → **Sign in on mobile** and view a single-use QR code (with live countdown, regenerate on expiry, real-time WebSocket confirmation with device label and **Not you? Sign out that device** revoke action, and sign-in email notification).
+- G1: Signed-in interactive web/desktop users can open Account Menu → **Sign in on your phone** and explicitly request a single-use QR code (with live countdown, regenerate on expiry, real-time WebSocket confirmation with device label and **Not you? Sign out that device** revoke action, and sign-in email notification).
 - G2: Scanning the QR code with the phone's OS camera opens Bettermost Mobile via `bettermost://<host>[/<subpath>]/login/mobile_qr?t=<code>` (or `https://` universal link if configured), previews the target account/server without consuming the token, asks explicit user confirmation (**Sign in as @username?**), and on confirmation adds the server (if new) and signs the user in.
 - G3: Feature works out of the box on Bettermost (`ServiceSettings.EnableMobileQRLogin` defaults to `true`, expiry defaults to `90` seconds, validated in `[60, 120]`), and System Admins can disable it or adjust expiry in System Console without an Enterprise license.
 - G4: All surfaces follow Bettermost branding (no user-visible `"Mattermost"` strings or `mattermost://` generated links), preserve RuStore Push registration on Android, close upstream CodeRabbit review findings, and record upstream attribution in `UPSTREAM.yaml` and commit trailers.
 
 **Non-Goals**
-- In-app camera QR scanner (`expo-camera`) on the mobile Add Server screen (deferred to a separate follow-up PR if needed; keeps zero new native dependencies/permissions here).
+- Changes to native camera dependencies or permissions. The Add Server screen already opens the in-app scanner (`expo-camera`).
 - Pre-auth secret forwarding through QR codes (same limitation as magic links; servers requiring a pre-auth secret are not supported by QR login).
 - Standalone "URL-only" QR onboarding without an existing workstation session.
 - Desktop consuming `bettermost://.../login/mobile_qr` links to log into Desktop itself.
 
 **Anti-Goals (failure even if it "works")**
 - Silent login without showing which account and server the phone is about to sign into (phishing / account-swap risk).
-- Consuming the single-use code on preview, cancel, malformed `device_id`, or duplicate deep-link delivery.
+- Consuming the single-use code on preview, dismissal on the phone, malformed `device_id`, or duplicate deep-link delivery.
 - Replacing an already signed-in server's HTTP client or credentials during preview or concurrent login.
 - Exposing QR tokens in logs, audit records, or error messages.
 - Leaving the System Console toggle hidden behind an Enterprise license gate on Bettermost.
@@ -45,14 +45,9 @@ Why: typing server URLs and going through SSO/password/MFA on a phone is frictio
 
 ## 4. Approaches Considered
 
-1. **Approach 1 (Selected): Adapted upstream port of `#40437` + `#10395` using the phone's OS camera.**
-   - Pros: Full end-to-end UX (preview + confirmation + live revoke + email + rate-limiting + audit), zero new native dependencies/permissions, clean `UPSTREAM.yaml` tracking and easy future upstream syncs, fully testable in unit/integration suites and iOS Simulator.
-   - Trade-off: No in-app QR scanner button inside the mobile Add Server form; users scan with the OS camera as instructed in the web/desktop modal.
-2. **Approach 2 (Deferred to optional follow-up PR): Approach 1 + in-app `expo-camera` scanner on mobile Add Server screen (`mobile/app/screens/server/form.tsx`) supporting both QR login tokens and plain server URLs.**
-   - Pros: Supports users who are already looking at the Add Server screen in the app.
-   - Trade-off: Adds native module (`expo-camera`), Podfile/Gradle/permission changes, Jest/Detox mocks, and requires physical-device camera testing; mixing a native feature with an upstream port conflicts with Bettermost's merge policy (merge commit for upstream ports vs squash for original features).
+The original port of `#40437` and `#10395` used the phone’s system camera to open a sign-in link. Bettermost also supports scanning inside the app. On Add Server, `mobile/app/screens/server/form.tsx` opens `mobile/app/screens/scan_server_qr/index.tsx`. The existing `expo-camera` scanner accepts personal sign-in links and older server address codes. Only a sign-in link starts the account preview and confirmation flow.
 
-The user selected **Approach 1**.
+This sign-in UI update adds no native dependencies or permissions. The in-app scanner still needs camera access. Test permission prompts and optical scanning on a physical device. Simulator tests can exercise the confirmation flow with a simulated scan.
 
 ## 5. Architecture & Surface-by-Surface Design
 
@@ -84,7 +79,7 @@ Port the server half of `mattermost/mattermost#40437` with the following Betterm
     - Re-runs full validation (generic `401` on any failure).
     - Calls `a.DoLogin` with `IsMobile: true`, preserving `sourceSession.IsSaml()` and `sourceSession.IsOAuthUser()`.
     - Records `mobile_qr_source_session_id` on the new session (revokes session if `SetExtraSessionProps` fails), clears user session cache.
-    - Publishes `mobile_qr_login_redeemed` WebSocket event to `user.Id` with `{source_session_id, session_id, platform, os}`.
+    - Publishes `mobile_qr_login_redeemed` to the user. The redeeming node echoes the public code identifier when present. Older nodes can sign in the phone without echoing it during rolling upgrades and rollbacks.
     - Sends background email notification (`SendMobileQRLoginEmail`) with device description and UTC time; send failure is logged without failing login.
     - Returns `{token, csrf}` (plus standard `Token` header set by `DoLogin`).
   - OpenAPI docs describe `bettermost://` scheme.
@@ -98,15 +93,20 @@ Port the server half of `mattermost/mattermost#40437` with the following Betterm
 Port the webapp half of `mattermost/mattermost#40437` with Bettermost adaptations:
 
 - **Account Menu (`webapp/channels/src/components/user_account_menu/`):**
-  - Show `UserAccountMobileQRLoginMenuItem` ("Sign in on mobile") when `config.EnableMobileQRLogin === 'true'` **and** `Boolean(config.SiteURL?.trim())` (Bettermost UX call: because `EnableMobileQRLogin` defaults to `true`, gating on a non-empty `SiteURL` avoids showing a menu item that always fails with `501` on fresh/unconfigured servers; server still enforces `501` if called directly).
-  - Clicking opens `MobileQRLoginModal` (`ModalIdentifiers.MOBILE_QR_LOGIN`).
+  - Show `UserAccountMobileQRLoginMenuItem` ("Sign in on your phone") when `config.EnableMobileQRLogin === 'true'` **and** `Boolean(config.SiteURL?.trim())` (Bettermost UX call: because `EnableMobileQRLogin` defaults to `true`, gating on a non-empty `SiteURL` avoids showing a menu item that always fails with `501` on fresh/unconfigured servers; server still enforces `501` if called directly).
+  - **Copy server address** is the way to share a server with a colleague. The personal QR code grants access to an existing account, so opening the sign-in dialog must not generate or reveal a code. Team invitations remain separate.
 - **QR Modal (`webapp/channels/src/components/mobile_qr_login_modal/`):**
-  - States: `loading`, `ready` (QR PNG + live `M:SS` countdown; on `0:00`, expired state with **Generate new code**), `error` (`403` session-not-allowed message vs generic error with retry), `redeemed` (triggered when WS event `mobile_qr_login_redeemed` arrives with `source_session_id === token.session_id`: shows `"Signed in on {device} just now."`, **Not you? Sign out that device** button that calls `revokeSession(currentUserId, redeemed.sessionId)` and transitions to `"Device signed out."`, and **Done** button).
+  - Closing the dialog requests cancellation of an outstanding code when the server supports it. A successful response to an explicit cancellation is the only confirmation of cancellation. With an older server or a lost connection, the code may remain valid until expiry.
+  - Sign-in and cancellation compete for the same single-use token. Only the issuing workstation session may cancel that token. Revoking an established device session remains a separate action. Keep cancellation of a different, unused code available while signing out a phone, including confirmation and retry.
+  - Tabs can share a workstation session. Only a matching source session and public code identifier confirm use of a specific code. A notification for a different code must never cancel or replace the current code. WebSocket events omit the login credential.
+  - A session-only notification identifies a signed-in phone, even when a different tab issued its code. Show the device and its own sign-out action separately. Leave the local code concealed and allow the user to return to it. Peer membership at issuance cannot predict which server version will redeem the code.
+  - Keep a separate sign-out action for each phone until the user dismisses the notices or closes the dialog. Include notifications buffered during issuance and delayed notifications for earlier codes issued in this dialog. Only the latest matching code confirms the current sign-in.
+  - A cached page must never reveal a discarded code. The scan countdown starts with the request, but the server issues the code later. Preserve cancellation and retry for the full lifetime measured from receipt using a monotonic clock. While the dialog stays open, offer a replacement only after the latest possible expiry or server confirmation that the code was cancelled or is already inactive.
   - Rebrand user-visible copy: `"Mattermost mobile app"` → `"Bettermost mobile app"`.
   - Works identically inside Bettermost Desktop (`WebContentsView`).
 - **Redux / Client4 / WebSocket (`webapp/platform/client/`, `webapp/platform/types/`, `webapp/channels/src/packages/mattermost-redux/`, `reducers/views/`, `actions/websocket_actions.ts`):**
   - Add `createMobileQRLoginToken()` to `Client4` and `mattermost-redux/actions/users.ts`.
-  - Add `mobile_qr_login_redeemed` WS event and `views.mobileQRLogin` reducer (stores latest redemption matched by `sourceSessionId`, cleared on modal open/regenerate/close).
+  - Add `mobile_qr_login_redeemed` WS event and `views.mobileQRLogin` reducer. Keep device notices separate from code confirmations. Clear notifications on modal open, close or logout.
 - **System Console (`webapp/channels/src/components/admin_console/admin_definition.tsx`):**
   - **Bettermost adaptation (unlicensed visibility):** remove `it.not(it.minLicenseTier(LicenseSkus.Enterprise))` from `environment.subsections.mobile_security.isHidden` (keep permission check `it.not(it.userHasReadPermissionOnResource(RESOURCE_KEYS.ENVIRONMENT.MOBILE_SECURITY))`), hide `mobile_security_feature_discovery` (or keep it hidden when `mobile_security` is visible so there is no duplicate sidebar entry — specifically, set `mobile_security_feature_discovery.isHidden` to `true` or gate the Enterprise-only `General` section on `minLicenseTier(LicenseSkus.Enterprise)` while `Intune` and `EphemeralMode` keep their existing `LicensedSectionContainer` / `EnterpriseAdvanced` gating!).
     - Specifically:
@@ -166,7 +166,7 @@ Port `mattermost/mattermost-mobile#10395` with Bettermost adaptations and harden
 
 1. **`ServiceSettings.EnableMobileQRLogin` defaults to `true`** (upstream defaults to `false`): gives zero-config out-of-the-box UX on Bettermost while letting admins turn it off in System Console.
 2. **Unlock `environment/mobile_security` in System Console without Enterprise license**, hiding `mobile_security_feature_discovery` and gating both Enterprise-only `General` (`Enterprise`) and `Intune` (`EnterpriseAdvanced`) sections on their license tiers: preserves the exact upstream System Console route while making QR settings usable on AGPL Bettermost with no Mattermost "Contact sales" upsell cards.
-3. **Hide "Sign in on mobile" in Account Menu when `SiteURL` is empty** (`config.EnableMobileQRLogin === 'true' && Boolean(config.SiteURL?.trim())`): avoids exposing a broken 501 menu item on unconfigured servers now that `EnableMobileQRLogin` defaults to `true`.
+3. **Hide "Sign in on your phone" in Account Menu when `SiteURL` is empty** (`config.EnableMobileQRLogin === 'true' && Boolean(config.SiteURL?.trim())`): avoids exposing a broken 501 menu item on unconfigured servers now that `EnableMobileQRLogin` defaults to `true`.
 4. **Emit `bettermost://` scheme on server** (matching `branding.config.json`); mobile deep-link parser accepts `bettermost://` and `https://` naturally because `removeProtocol` strips the scheme.
 5. **Preserve RuStore Push sync on Android** in `mobileQrLogin` (using `getDeviceTokenForLogin` + post-login `syncSessionPropsForServer`).
 6. **Fix all open upstream review findings** (translatable admin section title, strict Inbucket email delivery assertion, accurate `redeemAttempted` tracking, post-resolve `searchUrl` guard, accurate cold-start `launch.ts` routing when refused/cancelled).

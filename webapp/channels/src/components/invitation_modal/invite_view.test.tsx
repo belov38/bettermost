@@ -543,7 +543,7 @@ describe('InviteView', () => {
         );
 
         const qrButton = screen.getByTestId('InviteView__showQRCode');
-        expect(qrButton).toBeInTheDocument();
+        expect(qrButton).toHaveTextContent('Show team invitation');
 
         await userEvent.click(qrButton);
 
@@ -554,7 +554,6 @@ describe('InviteView', () => {
             teamId: 'team1',
             teamDisplayName: 'Team One',
             inviteUrl: 'https://chat.example.com/mm/signup_user_complete/?id=inv123',
-            initialScope: 'team',
             isStacked: true,
         });
     });

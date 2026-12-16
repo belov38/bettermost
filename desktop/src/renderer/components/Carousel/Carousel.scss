@@ -9,20 +9,22 @@
     width: 100%;
 
     .Carousel__slides {
-        min-height: 380px;
+        min-height: 0;
         width: 100%;
         position: relative;
-        display: flex;
-        justify-content: center;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
 
         .Carousel__slide {
-            position: absolute;
-            bottom: 0;
+            grid-area: 1 / 1;
+            align-self: center;
+            pointer-events: none;
             opacity: 0;
         }
 
         .Carousel__slide-current {
             opacity: 1;
+            pointer-events: auto;
         }
     }
 
@@ -31,7 +33,7 @@
         flex: 1;
         align-items: center;
         justify-content: center;
-        margin-top: 24px;
+        margin-top: 8px;
     }
 }
 

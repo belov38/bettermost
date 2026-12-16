@@ -17,7 +17,7 @@ jest.mock('actions/views/modals', () => ({
     openModal: jest.fn(() => ({type: 'MOCK_OPEN_MODAL'})),
 }));
 
-describe('UserAccountMenu share server QR item', () => {
+describe('UserAccountMenu copy server address item', () => {
     const user = TestHelper.getUserMock({id: 'user1'});
 
     const makeState = (siteURL?: string, enableMobileQRLogin = 'false') => ({
@@ -49,8 +49,8 @@ describe('UserAccountMenu share server QR item', () => {
         renderWithContext(<UserAccountMenu/>, makeState('https://chat.example.com', 'false'));
         await openMenu();
 
-        expect(screen.getByRole('menuitem', {name: 'Share server QR'})).toBeInTheDocument();
-        expect(screen.queryByRole('menuitem', {name: 'Sign in on mobile'})).not.toBeInTheDocument();
+        expect(screen.getByRole('menuitem', {name: 'Copy server address'})).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', {name: 'Sign in on your phone'})).not.toBeInTheDocument();
     });
 
     test.each([
@@ -62,17 +62,26 @@ describe('UserAccountMenu share server QR item', () => {
         await openMenu();
 
         expect(screen.getByRole('menuitem', {name: /Profile/})).toBeInTheDocument();
-        expect(screen.queryByRole('menuitem', {name: 'Share server QR'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', {name: 'Copy server address'})).not.toBeInTheDocument();
     });
 
-    test('opens the server QR modal when clicked', async () => {
-        renderWithContext(<UserAccountMenu/>, makeState('https://chat.example.com'));
-        await openMenu();
+    test('copies only the canonical server address and never opens a QR code', async () => {
+        const userActions = userEvent.setup();
+        renderWithContext(<UserAccountMenu/>, makeState('https://chat.example.com/work/?t=private#profile', 'true'));
+        await userActions.click(screen.getByRole('button', {name: "User's account menu"}));
+        const write = jest.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
 
-        await userEvent.click(screen.getByRole('menuitem', {name: 'Share server QR'}));
+        expect(screen.queryByText(/Share server QR/)).not.toBeInTheDocument();
+        await userActions.click(screen.getByRole('menuitem', {name: 'Copy server address'}));
 
         await waitFor(() => {
-            expect(openModal).toHaveBeenCalledWith(expect.objectContaining({modalId: ModalIdentifiers.SERVER_QR}));
+            expect(write).toHaveBeenCalledWith('https://chat.example.com/work');
+            expect(openModal).toHaveBeenCalledWith(expect.objectContaining({
+                modalId: ModalIdentifiers.INFO_TOAST,
+                dialogProps: expect.objectContaining({content: {message: 'Server address copied'}}),
+            }));
         });
+        expect(openModal).toHaveBeenCalledTimes(1);
+        write.mockRestore();
     });
 });
