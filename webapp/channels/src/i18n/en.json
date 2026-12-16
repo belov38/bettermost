@@ -27971,6 +27971,10 @@
     "defaultMessage": "Online",
     "description": "Accessibility label for the Online presence status icon."
   },
+  "mobile_qr_login_modal.wait_for_expiry": {
+    "defaultMessage": "This code is hidden but may still work. Wait for it to expire before creating another.",
+    "description": "A server without cancellation support may still accept the hidden code"
+  },
   "modal.header_close": {
     "defaultMessage": "Close",
     "description": "Accessibility label for the X close button in modal headers."

@@ -6957,6 +6957,7 @@
   "mobile_qr_login_modal.signed_in": "{variant, select, both {Выполнен вход на {platform} ({os}).} platform {Выполнен вход на {platform}.} os {Выполнен вход на {os}.} other {Выполнен вход на мобильном устройстве.}}",
   "mobile_qr_login_modal.title": "Войти на своём телефоне",
   "mobile_qr_login_modal.unknown_code": "Возможно, для входа использовали код из другой вкладки. Проверьте устройство, прежде чем завершить сеанс.",
+  "mobile_qr_login_modal.wait_for_expiry": "Код скрыт, но ещё может действовать. Дождитесь окончания срока действия, чтобы создать новый.",
   "modal.header_close": "Закрыть",
   "modal.manual_status.ask": "Больше не спрашивать",
   "modal.manual_status.auto_responder.message_away": "Вы хотите установить статус \"Отошёл\" и отключить автоматические ответы?",
