@@ -652,6 +652,86 @@ tracked_prs:
     title: "[MM-72968] Stop logging email recipients when sending mail"
     notes: "Applied with git am (author preserved)."
 
+  - repo: mattermost/mattermost
+    pr: 40792
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: f576e179
+    date: "2026-12-16"
+    title: "MM-72369 Fix plugin remotes never firing online event after an outage"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40274
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 70ad3367
+    date: "2026-12-16"
+    title: "Invalidate DM and GM channel-by-name cache entries using empty team ID"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40370
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 6ce963c2
+    date: "2026-12-16"
+    title: "Fix transparency and frame trails when resizing GIF emojis"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40598
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 6e380605
+    date: "2026-12-16"
+    title: "Fix scheduled posts delivered ~5 minutes late after the server clock steps back"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40634
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 9f85fb31
+    date: "2026-12-16"
+    title: "Fix S3 file store returning size -1 for uploads to Google Cloud Storage"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40815
+    status: cherry-picked
+    category: observability
+    upstream_state_at_import: merged
+    bettermost_commit: 5e94e7b7
+    date: "2026-12-16"
+    title: "Log new auth data when an SSO login matches an existing email"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40896
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: merged
+    bettermost_commit: 344aa20c
+    date: "2026-12-16"
+    title: "Add utils.Permanent to stop ProgressiveRetry on non-retryable errors"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40123
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: c4846323
+    date: "2026-12-16"
+    title: "Include rootId in Client4.DeleteDraft route"
+    notes: "Applied with git am (author preserved)."
+
   - repo: mattermost/desktop
     pr: 4134
     status: adapted
@@ -827,6 +907,11 @@ skipped_prs:
     pr: 38572
     date: "2026-12-04"
     reason: "Superseded: Bettermost already has the stronger isSitePluginActionURL + CheckRedirect guard from v12.1.1; PR #38572 would regress scheme/port/redirect checks."
+
+  - repo: mattermost/mattermost
+    pr: 40724
+    date: "2026-12-16"
+    reason: "Deferred: touches session_scope.go from the scoped-session feature (#39367, #39368), which Bettermost has not ported. Revisit together with those PRs."
 
   - repo: mattermost/mattermost-push-proxy
     pr: 173
