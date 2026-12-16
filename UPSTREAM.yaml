@@ -42,9 +42,9 @@ components:
     branch: main
     initial_tag: v2.46.2
     initial_commit: abc2c164
-    watermark_commit: 2ce7c089
-    watermark_date: "2026-12-14"
-    bettermost_commit: 889e4f99
+    watermark_commit: efb21cf3
+    watermark_date: "2026-12-15"
+    bettermost_commit: 7b7882a8
     excludes:
       - .github/
       - .ruby-version
@@ -57,9 +57,9 @@ components:
     branch: master
     initial_tag: v6.4.0
     initial_commit: 8bc5c9ca
-    watermark_commit: 92bf0003
-    watermark_date: "2026-12-14"
-    bettermost_commit: c2feae67
+    watermark_commit: a541d180
+    watermark_date: "2026-12-16"
+    bettermost_commit: e50a4787
     excludes:
       - .github/
       - .coderabbit.yaml
@@ -792,6 +792,26 @@ tracked_prs:
     title: "[MM-60952] Stop reopening closed DMs and GMs on reconnect and channel restore"
     notes: "Applied with git am (author preserved)."
 
+  - repo: mattermost/mattermost-mobile
+    pr: 10285
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 29aee6f6
+    date: "2026-12-16"
+    title: "MM-71102 - use network client event to refresh permissions on network change"
+    notes: "Applied with git am (author preserved); kept the Bettermost flushPendingDeviceTokenSync import next to the removed SessionAttributesManager import."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10461
+    status: adapted
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 7b7882a8
+    date: "2026-12-16"
+    title: "Show SSO login errors after the callback instead of an endless spinner"
+    notes: "Original author preserved. Kept the Bettermost preauth-secret header check after the code exchange; only the exchange is wrapped in try/catch. test/setup.ts hunk already present."
+
   - repo: mattermost/desktop
     pr: 4133
     status: cherry-picked
@@ -811,6 +831,16 @@ tracked_prs:
     date: "2026-12-15"
     title: "Switch the app's language as soon as it changes in Settings"
     notes: "Original author preserved; inlined resolveLanguage in desktop/src/main/i18nManager.ts to avoid pulling upstream translation pipeline #4135."
+
+  - repo: mattermost/desktop
+    pr: 4160
+    status: adapted
+    category: i18n
+    upstream_state_at_import: merged
+    bettermost_commit: e50a4787
+    date: "2026-12-16"
+    title: "Spell the Ukrainian language name with Cyrillic letters"
+    notes: "Original author preserved. Russian was already fixed by Bettermost #129; only the Ukrainian name changed, in desktop/i18n/i18n.ts (upstream uses i18n/languages.ts)."
 
 skipped_prs:
   - repo: mattermost/mattermost
@@ -1322,6 +1352,41 @@ skipped_prs:
     pr: 4146
     date: "2026-12-15"
     reason: "Upstream translation string rewordings; sync translations separately with branding audit."
+
+  - repo: mattermost/desktop
+    pr: 4147
+    date: "2026-12-16"
+    reason: "Upstream translation-pipeline run (Record the commit the catalogs were last brought up to date with); Bettermost keeps its own Russian/English catalogs (#129). Sync translations separately with a branding audit."
+
+
+  - repo: mattermost/desktop
+    pr: 4148
+    date: "2026-12-16"
+    reason: "Upstream translation-pipeline run (Remove translations the first translation run's translators flagged); Bettermost keeps its own Russian/English catalogs (#129). Sync translations separately with a branding audit."
+
+
+  - repo: mattermost/desktop
+    pr: 4149
+    date: "2026-12-16"
+    reason: "Upstream translation-pipeline run (Settle the glossary questions the first translation run raised); Bettermost keeps its own Russian/English catalogs (#129). Sync translations separately with a branding audit."
+
+
+  - repo: mattermost/desktop
+    pr: 4152
+    date: "2026-12-16"
+    reason: "Upstream translation-pipeline run (Translate the strings added and changed since the last run); Bettermost keeps its own Russian/English catalogs (#129). Sync translations separately with a branding audit."
+
+
+  - repo: mattermost/desktop
+    pr: 4155
+    date: "2026-12-16"
+    reason: "Upstream translation-pipeline run (Remove translations the second translation run's translators flagged); Bettermost keeps its own Russian/English catalogs (#129). Sync translations separately with a branding audit."
+
+
+  - repo: mattermost/desktop
+    pr: 4156
+    date: "2026-12-16"
+    reason: "Upstream translation-pipeline run (Update the glossary notes the second translation run found stale); Bettermost keeps its own Russian/English catalogs (#129). Sync translations separately with a branding audit."
 
   - repo: mattermost/desktop
     pr: 4150
