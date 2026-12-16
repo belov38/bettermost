@@ -1087,6 +1087,38 @@
     "defaultMessage": "Contact sales to use",
     "description": "Button on the AD/LDAP upsell banner shown when a trial was already used; opens the contact-sales page."
   },
+  "admin.aiAgents.jsonArrayError": {
+    "defaultMessage": "Enter a JSON array.",
+    "description": "Validation error under System Console > AI Agents > Workspace Secret Templates when the value is valid JSON but not an array."
+  },
+  "admin.aiAgents.jsonObjectError": {
+    "defaultMessage": "Enter a JSON object.",
+    "description": "Validation error under System Console > AI Agents > Shared Workspace Environment when the value is valid JSON but not an object."
+  },
+  "admin.aiAgents.secretTemplatesDesc": {
+    "defaultMessage": "Secrets every user is asked to fill in for their managed (Docker or Kubernetes) agent workspace, as a JSON array. Each entry needs \"Key\" and \"Label\", and may set \"Group\", \"Description\", \"Placeholder\", \"Sensitive\" and \"Required\". Values stay in each user’s own workspace secrets and are never shown to administrators. Agents see the list, without values, in the BETTERMOST_SECRET_TEMPLATES environment variable.",
+    "description": "Help text for the Workspace Secret Templates JSON setting in System Console > AI Agents. Keep the JSON field names (Key, Label, Group, Description, Placeholder, Sensitive, Required) and BETTERMOST_SECRET_TEMPLATES untranslated."
+  },
+  "admin.aiAgents.secretTemplatesPlaceholder": {
+    "defaultMessage": "['{\"Group\": \"Server A\", \"Key\": \"TOOL_SERVER_A_USER\", \"Label\": \"Login\", \"Required\": true}']",
+    "description": "Example JSON shown as the placeholder of the Workspace Secret Templates setting. Do not translate; the quotes keep the braces literal."
+  },
+  "admin.aiAgents.secretTemplatesTitle": {
+    "defaultMessage": "Workspace Secret Templates (JSON):",
+    "description": "Label of the System Console > AI Agents setting where admins define, as JSON, the workspace secrets every user should fill in."
+  },
+  "admin.aiAgents.sharedEnvDesc": {
+    "defaultMessage": "Non-secret environment variables added to every managed (Docker or Kubernetes) agent workspace, as a JSON object that maps each variable name to its value. Users cannot override these keys with their own secrets. Keys use uppercase letters, digits and underscores; runner-owned names such as PATH, HOME, proxies and BETTERMOST_* are rejected. Running workspaces pick up changes when they wake from suspend or are recreated. External runners are not affected.",
+    "description": "Help text for the Shared Workspace Environment JSON setting in System Console > AI Agents. Keep PATH, HOME and BETTERMOST_* untranslated."
+  },
+  "admin.aiAgents.sharedEnvPlaceholder": {
+    "defaultMessage": "'{\"TOOL_SERVER_URL\": \"https://tools.internal\"}'",
+    "description": "Example JSON shown as the placeholder of the Shared Workspace Environment setting. Do not translate; the quotes keep the braces literal."
+  },
+  "admin.aiAgents.sharedEnvTitle": {
+    "defaultMessage": "Shared Workspace Environment (JSON):",
+    "description": "Label of the System Console > AI Agents setting where admins define, as JSON, non-secret environment variables added to every agent workspace."
+  },
   "admin_settings.save_unsaved_changes": {
     "defaultMessage": "Please save unsaved changes first",
     "description": "Error shown to system admins when they click an action/test button in the System Console while the settings form still has unsaved changes."

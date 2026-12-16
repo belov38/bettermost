@@ -153,6 +153,26 @@ const AZURE_CLOUD_GOVERNMENT = 'government';
 const AZURE_CLOUD_CUSTOM = 'custom';
 const MEBIBYTE = Math.pow(1024, 2);
 
+function validateHarnessJSON(kind: 'array' | 'object') {
+    return (value: string) => {
+        if (!value?.trim()) {
+            return new ValidationResult(true, '');
+        }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(value);
+        } catch (error) {
+            return new ValidationResult(false, (error as Error).message);
+        }
+        const isArray = Array.isArray(parsed);
+        const ok = kind === 'array' ? isArray : (parsed !== null && typeof parsed === 'object' && !isArray);
+        if (!ok) {
+            return new ValidationResult(false, kind === 'array' ? defineMessage({id: 'admin.aiAgents.jsonArrayError', defaultMessage: 'Enter a JSON array.'}) : defineMessage({id: 'admin.aiAgents.jsonObjectError', defaultMessage: 'Enter a JSON object.'}));
+        }
+        return new ValidationResult(true, '');
+    };
+}
+
 const SAML_SETTINGS_SIGNATURE_ALGORITHM_SHA1 = 'RSAwithSHA1';
 const SAML_SETTINGS_SIGNATURE_ALGORITHM_SHA256 = 'RSAwithSHA256';
 const SAML_SETTINGS_SIGNATURE_ALGORITHM_SHA512 = 'RSAwithSHA512';
@@ -6215,6 +6235,28 @@ const AdminDefinition: AdminDefinitionType = {
                                 1,
                                 defineMessage({id: 'admin.aiAgents.idleSuspendMinError', defaultMessage: 'Idle suspend timeout must be at least 1 minute.'}),
                             ),
+                        },
+                        {
+                            type: 'longtext',
+                            key: 'HarnessSettings.SharedEnv',
+                            label: defineMessage({id: 'admin.aiAgents.sharedEnvTitle', defaultMessage: 'Shared Workspace Environment (JSON):'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.sharedEnvDesc', defaultMessage: 'Non-secret environment variables added to every managed (Docker or Kubernetes) agent workspace, as a JSON object that maps each variable name to its value. Users cannot override these keys with their own secrets. Keys use uppercase letters, digits and underscores; runner-owned names such as PATH, HOME, proxies and BETTERMOST_* are rejected. Running workspaces pick up changes when they wake from suspend or are recreated. External runners are not affected.'}),
+                            placeholder: defineMessage({id: 'admin.aiAgents.sharedEnvPlaceholder', defaultMessage: "'{\"TOOL_SERVER_URL\": \"https://tools.internal\"}'"}),
+                            isDisabled: it.not(it.isSystemAdmin),
+                            validate: validateHarnessJSON('object'),
+                            onConfigLoad: (configVal) => JSON.stringify(configVal ?? {}, null, '  '),
+                            onConfigSave: (displayVal) => (displayVal?.trim() ? JSON.parse(displayVal) : {}),
+                        },
+                        {
+                            type: 'longtext',
+                            key: 'HarnessSettings.SecretTemplates',
+                            label: defineMessage({id: 'admin.aiAgents.secretTemplatesTitle', defaultMessage: 'Workspace Secret Templates (JSON):'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.secretTemplatesDesc', defaultMessage: 'Secrets every user is asked to fill in for their managed (Docker or Kubernetes) agent workspace, as a JSON array. Each entry needs "Key" and "Label", and may set "Group", "Description", "Placeholder", "Sensitive" and "Required". Values stay in each user’s own workspace secrets and are never shown to administrators. Agents see the list, without values, in the BETTERMOST_SECRET_TEMPLATES environment variable.'}),
+                            placeholder: defineMessage({id: 'admin.aiAgents.secretTemplatesPlaceholder', defaultMessage: "['{\"Group\": \"Server A\", \"Key\": \"TOOL_SERVER_A_USER\", \"Label\": \"Login\", \"Required\": true}']"}),
+                            isDisabled: it.not(it.isSystemAdmin),
+                            validate: validateHarnessJSON('array'),
+                            onConfigLoad: (configVal) => JSON.stringify(configVal ?? [], null, '  '),
+                            onConfigSave: (displayVal) => (displayVal?.trim() ? JSON.parse(displayVal) : []),
                         },
                         {
                             type: 'custom',

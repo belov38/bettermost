@@ -695,6 +695,19 @@ func resolveActiveProvisionerMode(cfg *model.Config) model.AgentProvisionerKind 
 	}
 }
 
+// runnerAdminEnv reads admin-managed runner env from the live config, so runners pick up
+// changes on their next recreate without a server restart.
+func (ch *Channels) runnerAdminEnv() agents.RunnerAdminEnv {
+	if ch.cfgSvc == nil {
+		return agents.RunnerAdminEnv{}
+	}
+	cfg := ch.cfgSvc.Config()
+	if cfg == nil {
+		return agents.RunnerAdminEnv{}
+	}
+	return agents.RunnerAdminEnvFromSettings(cfg.HarnessSettings)
+}
+
 func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 	var cfg *model.Config
 	if ch.cfgSvc != nil {
@@ -707,6 +720,7 @@ func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 	switch resolveActiveProvisionerMode(cfg) {
 	case model.AgentProvisionerDocker:
 		dockerCfg := agents.DockerProvisionerConfigFromModel(cfg.HarnessSettings, siteURL, ch.srv.Log())
+		dockerCfg.AdminEnv = ch.runnerAdminEnv
 		prov, err := agents.NewDockerProvisioner(dockerCfg)
 		if err != nil {
 			ch.srv.Log().Error("Failed to initialize Docker agent harness provisioner; failing closed",
@@ -723,6 +737,7 @@ func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 		return prov
 	case model.AgentProvisionerK8s:
 		k8sCfg := agents.K8sProvisionerConfigFromModel(cfg.HarnessSettings, siteURL, ch.srv.Log())
+		k8sCfg.AdminEnv = ch.runnerAdminEnv
 		prov, err := agents.NewK8sProvisioner(k8sCfg)
 		if err != nil {
 			ch.srv.Log().Error("Failed to initialize Kubernetes agent harness provisioner; failing closed",

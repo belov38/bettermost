@@ -3242,6 +3242,8 @@ type HarnessSettings struct {
 	SystemBotUsername             *string                   `access:"manage_system_write,cloud_restrictable"`
 	SystemBotDisplayName          *string                   `access:"manage_system_write,cloud_restrictable"`
 	TrustedProxyCIDRs             []string                  `access:"manage_system_write,cloud_restrictable"`
+	SecretTemplates               []HarnessSecretTemplate   `access:"manage_system_write,cloud_restrictable"`
+	SharedEnv                     map[string]string         `access:"manage_system_write,cloud_restrictable"`
 	K8s                           *HarnessK8sSettings       `access:"manage_system_write,cloud_restrictable"`
 	Tailscale                     *HarnessTailscaleSettings `access:"manage_system_write,cloud_restrictable"`
 }
@@ -3342,6 +3344,12 @@ func (s *HarnessSettings) SetDefaults() {
 	}
 	if s.TrustedProxyCIDRs == nil {
 		s.TrustedProxyCIDRs = []string{}
+	}
+	if s.SecretTemplates == nil {
+		s.SecretTemplates = []HarnessSecretTemplate{}
+	}
+	if s.SharedEnv == nil {
+		s.SharedEnv = map[string]string{}
 	}
 	if s.K8s == nil {
 		s.K8s = &HarnessK8sSettings{}
@@ -5925,6 +5933,13 @@ func (s *HarnessSettings) isValid() *AppError {
 		default:
 			return NewAppError("Config.IsValid", "model.config.is_valid.harness.access_mode.app_error", nil, "", http.StatusBadRequest)
 		}
+	}
+
+	if err := ValidateHarnessSharedEnv(s.SharedEnv); err != nil {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.shared_env.app_error", nil, err.Error(), http.StatusBadRequest)
+	}
+	if err := ValidateHarnessSecretTemplates(s.SecretTemplates, s.SharedEnv); err != nil {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.secret_templates.app_error", nil, err.Error(), http.StatusBadRequest)
 	}
 
 	if s.Enable == nil || !*s.Enable {

@@ -1193,6 +1193,18 @@ export type HarnessSettings = {
     DefaultIdleSuspendMinutes?: number;
     SystemBotUsername?: string;
     SystemBotDisplayName?: string;
+    SecretTemplates?: HarnessSecretTemplate[];
+    SharedEnv?: Record<string, string>;
+};
+
+export type HarnessSecretTemplate = {
+    Key: string;
+    Label: string;
+    Group?: string;
+    Description?: string;
+    Placeholder?: string;
+    Sensitive?: boolean;
+    Required?: boolean;
 };
 
 export type ReplicaLagSetting = {

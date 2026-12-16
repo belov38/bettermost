@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { buildSanitizedChildEnv } from "../../core/env.js";
+import { buildSanitizedChildEnv, secretTemplateKeys } from "../../core/env.js";
 import { isValidRegistryAgentId, type AcpRegistryDistributionPreference } from "./manifest.js";
 import type { AcpQuirkProfile } from "./quirks.js";
 
@@ -419,6 +419,15 @@ export function buildAcpRegistryChildEnv(opts: {
     const val = source[key];
     if (typeof val === "string" && val.length >= 4 && SENSITIVE_ENV_KEY_RE.test(key)) {
       secretSet.add(val);
+    }
+  }
+
+  // Template values reach the child through BETTERMOST_AGENT_ENV_KEYS whatever their names.
+  for (const key of secretTemplateKeys(source)) {
+    for (const val of [source[key], overrides[key]]) {
+      if (typeof val === "string" && val.length >= 4) {
+        secretSet.add(val);
+      }
     }
   }
 

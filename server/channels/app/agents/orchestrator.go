@@ -1372,6 +1372,30 @@ func (o *Orchestrator) SyncEnvironmentSecrets(rctx request.CTX, ownerUserID stri
 	return o.provisioner.SyncSecrets(rctx.Context(), env, set, del)
 }
 
+// ListEnvironmentSecretKeys lists the owner's workspace secret keys without provisioning a
+// missing workspace or retrying a failed one, so reading secret metadata has no side effects.
+func (o *Orchestrator) ListEnvironmentSecretKeys(rctx request.CTX, ownerUserID string) ([]string, error) {
+	env, err := o.store.GetEnvironmentByOwner(store.RequestContextWithMaster(rctx), ownerUserID)
+	if err != nil {
+		var nf *store.ErrNotFound
+		if !errors.As(err, &nf) {
+			return nil, err
+		}
+		if !isManagedProvisionerKind(o.provisioner.Kind()) {
+			// External runners report "not supported" whether or not a workspace exists.
+			return o.provisioner.SyncSecrets(rctx.Context(), &model.AgentEnvironment{OwnerUserId: ownerUserID}, nil, nil)
+		}
+		return []string{}, nil
+	}
+	if env.Status == model.AgentEnvStatusProvisioning && isManagedProvisionerKind(o.provisioner.Kind()) {
+		// The runner may not exist yet; it has no secrets beyond what the next save writes.
+		return []string{}, nil
+	}
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
+	return o.provisioner.SyncSecrets(rctx.Context(), env, nil, nil)
+}
+
 // CanApplySecretsDuringRun reports whether live non-disruptive secret persistence is supported
 // for the owner's environment during an active turn. External runners do not support secret sync,
 // Docker recreates the active container, and K8s patches the StatefulSet secrets-hash annotation

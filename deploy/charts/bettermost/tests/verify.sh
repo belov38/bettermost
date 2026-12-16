@@ -170,6 +170,17 @@ server_ro="$(only agents-values.yaml server-deployment.yaml \
 has "extra read-only mounts env serialized" "$server_ro" "MM_HARNESSSETTINGS_K8S_EXTRAREADONLYMOUNTS"
 has "extra read-only mounts env contains configMapName" "$server_ro" "bettermost-shared-skills"
 [[ "$(env_value "$server_ro" MM_HARNESSSETTINGS_K8S_EXTRAPATH)" == 'value: "/opt/shared/bin"' ]] && ok "extra path env wired" || bad "extra path env wired"
+lacks "omits shared env when unset" "$server" "MM_HARNESSSETTINGS_SHAREDENV"
+lacks "omits secret templates when unset" "$server" "MM_HARNESSSETTINGS_SECRETTEMPLATES"
+server_tpl="$(only agents-values.yaml server-deployment.yaml \
+	--set 'agents.sharedEnv.TOOL_SERVER_A_URL=tcp://server-a.internal/base' \
+	--set 'agents.secretTemplates[0].Key=TOOL_SERVER_A_USER' \
+	--set 'agents.secretTemplates[0].Label=Login')"
+[[ "$(env_value "$server_tpl" MM_HARNESSSETTINGS_SHAREDENV)" == 'value: "{\"TOOL_SERVER_A_URL\":\"tcp://server-a.internal/base\"}"' ]] && ok "shared env serialized as JSON" || bad "shared env serialized as JSON"
+[[ "$(env_value "$server_tpl" MM_HARNESSSETTINGS_SECRETTEMPLATES)" == 'value: "[{\"Key\":\"TOOL_SERVER_A_USER\",\"Label\":\"Login\"}]"' ]] && ok "secret templates serialized as JSON" || bad "secret templates serialized as JSON"
+server_dollar="$(only agents-values.yaml server-deployment.yaml \
+	--set 'agents.sharedEnv.TOOL_PASS=a$(HOME)b')"
+[[ "$(env_value "$server_dollar" MM_HARNESSSETTINGS_SHAREDENV)" == 'value: "{\"TOOL_PASS\":\"a$$(HOME)b\"}"' ]] && ok "shared env escapes dollar signs for Kubernetes" || bad "shared env escapes dollar signs for Kubernetes"
 agent_cms="$(only agents-values.yaml agents-configmaps.yaml \
 	--set 'agents.extraConfigMaps.bettermost-shared-skills.data.skill\.md=hello')"
 has "extra agent ConfigMap rendered in runners namespace" "$agent_cms" "namespace: bettermost-runners"
@@ -241,6 +252,7 @@ fails_with "external S3 needs bucket" "s3.bucket is required" ha-cloud-values.ya
 fails_with "external S3 needs endpoint" "s3.endpoint is required" ha-cloud-values.yaml --set s3.endpoint=
 fails_with "cluster cannot be off with replicas" "cluster.enabled cannot be false" agents-values.yaml --set cluster.enabled=false
 fails_with "ingress needs host" "ingress.host is required" quickstart-values.yaml --set ingress.enabled=true
+fails_with "agents caps secret templates size" "must stay under 32 KiB as JSON" agents-values.yaml --set "agents.secretTemplates[0].Key=A" --set "agents.secretTemplates[0].Label=x" --set "agents.secretTemplates[0].Description=$(printf '%33000s' '' | tr ' ' x)"
 fails_with "agents refuses plaintext ws://" "must use wss:// or https://" agents-values.yaml --set agents.runnerWsEndpointUrl=ws://plain.local:8065/ws
 fails_with "agents requires https siteUrl or explicit wss" "requires either an https:// siteUrl" agents-values.yaml --set siteUrl=http://insecure.local
 fails_with "agents extra mounts rejects invalid source" 'source must be "configMap" or "pvc"' agents-values.yaml \

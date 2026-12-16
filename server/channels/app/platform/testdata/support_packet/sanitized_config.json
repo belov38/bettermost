@@ -750,6 +750,8 @@
         "SystemBotUsername": null,
         "SystemBotDisplayName": null,
         "TrustedProxyCIDRs": null,
+        "SecretTemplates": null,
+        "SharedEnv": null,
         "K8s": null,
         "Tailscale": null
     },

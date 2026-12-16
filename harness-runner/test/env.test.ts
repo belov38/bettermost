@@ -259,3 +259,51 @@ describe("bundled Claude binary + auto-update", () => {
     ).toBe("0");
   });
 });
+
+describe("admin-managed agent env (BETTERMOST_AGENT_ENV_KEYS)", () => {
+  const sourceEnv = {
+    PATH: "/usr/bin",
+    BETTERMOST_AGENT_ENV_KEYS: "TOOL_URL, TOOL_PIN,BM_SECRET,BETTERMOST_RUNNER_TOKEN,lower,HARNESS_X",
+    BETTERMOST_SECRET_TEMPLATES: '[{"key":"TOOL_PIN","label":"PIN","required":true,"sensitive":true}]',
+    BETTERMOST_SHADOWED_TOOL_URL: "user-value",
+    BETTERMOST_RUNNER_TOKEN: "runner-token",
+    BM_SECRET: "bm",
+    HARNESS_X: "h",
+    TOOL_URL: "http://tool.internal",
+    TOOL_PIN: "1234",
+    UNLISTED_SECRET: "nope",
+    lower: "x",
+  };
+
+  it("passes listed keys and the manifest through every driver, and nothing internal", () => {
+    for (const env of [
+      buildSanitizedChildEnv({ sourceEnv }),
+      buildCodexChildEnv({ sourceEnv }),
+      buildClaudeChildEnv({ sourceEnv }),
+      buildOpenCodeChildEnv({ sourceEnv }),
+    ]) {
+      expect(env.TOOL_URL).toBe("http://tool.internal");
+      expect(env.TOOL_PIN).toBe("1234");
+      expect(env.BETTERMOST_SECRET_TEMPLATES).toBe(sourceEnv.BETTERMOST_SECRET_TEMPLATES);
+      expect(env.BETTERMOST_AGENT_ENV_KEYS).toBeUndefined();
+      expect(env.BETTERMOST_SHADOWED_TOOL_URL).toBeUndefined();
+      expect(env.BETTERMOST_RUNNER_TOKEN).toBeUndefined();
+      expect(env.BM_SECRET).toBeUndefined();
+      expect(env.HARNESS_X).toBeUndefined();
+      expect(env.UNLISTED_SECRET).toBeUndefined();
+      expect(env.lower).toBeUndefined();
+    }
+  });
+
+  it("still honors a driver's forbidden vars", () => {
+    const env = buildSanitizedChildEnv({ sourceEnv, forbiddenVars: ["TOOL_PIN"] });
+    expect(env.TOOL_PIN).toBeUndefined();
+    expect(env.TOOL_URL).toBe("http://tool.internal");
+  });
+
+  it("passes nothing extra without the key list", () => {
+    const env = buildSanitizedChildEnv({ sourceEnv: { PATH: "/usr/bin", TOOL_URL: "x" } });
+    expect(env.TOOL_URL).toBeUndefined();
+    expect(env.BETTERMOST_SECRET_TEMPLATES).toBeUndefined();
+  });
+});
