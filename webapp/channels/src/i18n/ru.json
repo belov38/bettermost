@@ -6941,7 +6941,7 @@
   "mobile_qr_login_modal.error.generic": "Не удалось создать код для входа. Попробуйте ещё раз.",
   "mobile_qr_login_modal.expired": "Срок действия кода истёк.",
   "mobile_qr_login_modal.generate_new": "Создать новый код",
-  "mobile_qr_login_modal.hidden": "Код скрыт, но ещё может действовать. Его можно отменить.",
+  "mobile_qr_login_modal.hidden": "Скрытый код ещё может действовать. Чтобы получить новый, отмените этот код или дождитесь окончания срока действия.",
   "mobile_qr_login_modal.inactive": "Код больше не действует. Если им мог воспользоваться кто-то другой, проверьте активные сеансы.",
   "mobile_qr_login_modal.instructions": "Отсканируйте код своим телефоном. Одноразовый код действует до {seconds, plural, one {# секунды} few {# секунд} many {# секунд} other {# секунды}}.",
   "mobile_qr_login_modal.loading": "Создаём код…",

@@ -598,12 +598,12 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
                     ) : (
                         <FormattedMessage
                             id='mobile_qr_login_modal.hidden'
-                            defaultMessage='This code is hidden but may still work. You can cancel it now.'
+                            defaultMessage='This hidden code may still work. To get a new code, cancel this one or wait for it to expire.'
                             description='Scanning ended before the latest possible server expiry'
                         />
                     )}
                 </p>
-                {generateButton(
+                {isExpired && generateButton(
                     <FormattedMessage
                         id='mobile_qr_login_modal.generate_new'
                         defaultMessage='Generate new code'

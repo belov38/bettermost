@@ -158,10 +158,47 @@ describe('MobileQRLoginModal', () => {
         expect(screen.getByText(/may still work/)).toBeVisible();
         expect(screen.queryByText(/Scan within/)).not.toBeInTheDocument();
         expect(screen.queryByRole('button', {name: 'Show my sign-in code'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Generate new code'})).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', {name: 'Cancel code'}));
+        expect(screen.queryByRole('button', {name: 'Generate new code'})).not.toBeInTheDocument();
         await flush();
         expect(revoke).toHaveBeenLastCalledWith('ISSUED_LATE');
         expect(screen.getByText('This code has been cancelled.')).toBeVisible();
+        expect(screen.getByRole('button', {name: 'Generate new code'})).toBeEnabled();
+    });
+
+    test('only offers a replacement after the latest expiry if a hidden code was never cancelled', async () => {
+        let issue: (token: MobileQRLoginToken) => void = () => {};
+        const create = jest.spyOn(Client4, 'createMobileQRLoginToken').
+            mockReturnValueOnce(new Promise((resolve) => {
+                issue = resolve;
+            })).
+            mockImplementationOnce(async () => ({...makeToken('SECOND', 60), expires_in: 60}));
+        const revoke = jest.spyOn(Client4, 'revokeMobileQRLoginToken').mockResolvedValue({status: 'OK'});
+        renderWithContext(<MobileQRLoginModal/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Show my sign-in code'}));
+        jest.advanceTimersByTime(5_000);
+        issue({...makeToken('FIRST', 60), can_revoke: true, expires_in: 60});
+        await flush();
+
+        act(() => {
+            jest.advanceTimersByTime(60_000);
+        });
+        expect(screen.queryByRole('img')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Cancel code'})).toBeEnabled();
+        expect(screen.queryByRole('button', {name: 'Generate new code'})).not.toBeInTheDocument();
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(revoke).not.toHaveBeenCalled();
+
+        act(() => {
+            jest.advanceTimersByTime(1000);
+        });
+        expect(screen.getByText('This code has expired.')).toBeVisible();
+        expect(screen.queryByRole('button', {name: 'Cancel code'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Generate new code'}));
+        await flush();
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,SECOND');
     });
 
     test('an unconfirmed cancellation survives a clock adjustment and ends after the full lifetime from receipt', async () => {

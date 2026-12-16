@@ -27892,7 +27892,7 @@
     "description": "Sign in on mobile modal (opened from the account menu on web or desktop), which shows a one-time QR code the user scans with their phone's camera to sign in to the Bettermost mobile app; button that creates a fresh QR code after the previous one expired."
   },
   "mobile_qr_login_modal.hidden": {
-    "defaultMessage": "This code is hidden but may still work. You can cancel it now.",
+    "defaultMessage": "This hidden code may still work. To get a new code, cancel this one or wait for it to expire.",
     "description": "Scanning ended before the latest possible server expiry"
   },
   "mobile_qr_login_modal.inactive": {
