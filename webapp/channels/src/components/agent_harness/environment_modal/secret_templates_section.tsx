@@ -40,25 +40,9 @@ export function groupTemplates(templates: AgentSecretTemplate[]): TemplateGroup[
     return groups;
 }
 
-// matchesTemplatePattern mirrors the server's whole-value check. Patterns use Go RE2 syntax;
-// when the browser cannot compile one, the server still validates the value.
-export function matchesTemplatePattern(pattern: string | undefined, value: string): boolean {
-    if (!pattern) {
-        return true;
-    }
-    let re: RegExp;
-    try {
-        re = new RegExp(`^(?:${pattern})$`, 'u');
-    } catch {
-        return true;
-    }
-    return re.test(value);
-}
-
 const SecretTemplatesSection: React.FC<Props> = ({templates, secretKeys, disabled, onSave, onRemove}) => {
     const {formatMessage} = useIntl();
     const [values, setValues] = useState<Record<string, string>>({});
-    const [errors, setErrors] = useState<Record<string, string>>({});
 
     const filled = useMemo(() => new Set(secretKeys), [secretKeys]);
     const groups = useMemo(() => groupTemplates(templates), [templates]);
@@ -67,24 +51,14 @@ const SecretTemplatesSection: React.FC<Props> = ({templates, secretKeys, disable
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        const nextErrors: Record<string, string> = {};
         const set: Record<string, string> = {};
         for (const t of templates) {
             const value = values[t.key];
-            if (!value) {
-                continue;
+            if (value) {
+                set[t.key] = value;
             }
-            if (!matchesTemplatePattern(t.pattern, value)) {
-                nextErrors[t.key] = formatMessage({
-                    id: 'agent_harness.secret_templates.pattern_error',
-                    defaultMessage: 'This value is not in the expected format.',
-                });
-                continue;
-            }
-            set[t.key] = value;
         }
-        setErrors(nextErrors);
-        if (Object.keys(nextErrors).length > 0 || Object.keys(set).length === 0) {
+        if (Object.keys(set).length === 0) {
             return;
         }
         if (await onSave(set)) {
@@ -96,7 +70,6 @@ const SecretTemplatesSection: React.FC<Props> = ({templates, secretKeys, disable
         const isFilled = filled.has(t.key);
         const inputId = `agent-secret-template-${t.key}`;
         const descriptionId = t.description ? `${inputId}-description` : undefined;
-        const errorId = errors[t.key] ? `${inputId}-error` : undefined;
         return (
             <div
                 key={t.key}
@@ -152,20 +125,12 @@ const SecretTemplatesSection: React.FC<Props> = ({templates, secretKeys, disable
                         onChange={(e) => {
                             const value = e.target.value;
                             setValues((prev) => ({...prev, [t.key]: value}));
-                            if (errors[t.key]) {
-                                setErrors((prev) => {
-                                    const next = {...prev};
-                                    delete next[t.key];
-                                    return next;
-                                });
-                            }
                         }}
                         placeholder={isFilled ? formatMessage({id: 'agent_harness.secret_templates.replace_placeholder', defaultMessage: 'Enter a new value to replace it'}) : t.placeholder}
                         autoComplete={t.sensitive ? 'new-password' : 'off'}
                         spellCheck={false}
                         disabled={disabled}
-                        aria-describedby={[descriptionId, errorId].filter(Boolean).join(' ') || undefined}
-                        aria-invalid={Boolean(errors[t.key])}
+                        aria-describedby={descriptionId}
                         data-testid={`agent-secret-template-input-${t.key}`}
                     />
                     {isFilled && (
@@ -184,15 +149,6 @@ const SecretTemplatesSection: React.FC<Props> = ({templates, secretKeys, disable
                         </button>
                     )}
                 </div>
-                {errors[t.key] && (
-                    <div
-                        id={errorId}
-                        className='AgentSettings__fieldError'
-                        role='alert'
-                    >
-                        {errors[t.key]}
-                    </div>
-                )}
             </div>
         );
     };

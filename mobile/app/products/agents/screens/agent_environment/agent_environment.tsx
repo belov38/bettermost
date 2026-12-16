@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {useLocalSearchParams} from 'expo-router';
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {defineMessages, type IntlShape, useIntl} from 'react-intl';
 import {
     Alert,
@@ -45,7 +45,6 @@ import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {getSupportedDeviceTimezone} from '@utils/timezone';
 
 import AgentConnections, {settingsTitles} from './agent_connections';
-
 import SecretTemplatesForm from './secret_templates_form';
 
 import type {

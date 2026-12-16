@@ -24,18 +24,3 @@ export function groupSecretTemplates(templates: AgentSecretTemplate[]): SecretTe
     }
     return groups;
 }
-
-// matchesSecretTemplatePattern mirrors the server's whole-value check. Patterns use Go RE2
-// syntax; when JavaScript cannot compile one, the server still validates the value.
-export function matchesSecretTemplatePattern(pattern: string | undefined, value: string): boolean {
-    if (!pattern) {
-        return true;
-    }
-    let re: RegExp;
-    try {
-        re = new RegExp(`^(?:${pattern})$`, 'u');
-    } catch {
-        return true;
-    }
-    return re.test(value);
-}

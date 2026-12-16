@@ -6,7 +6,7 @@ import {useIntl} from 'react-intl';
 import {Pressable, Text, TextInput, View} from 'react-native';
 
 import {TOUCH_TARGET_SIZE} from '@agents/constants';
-import {groupSecretTemplates, matchesSecretTemplatePattern} from '@agents/secret_templates';
+import {groupSecretTemplates} from '@agents/secret_templates';
 import FormattedText from '@components/formatted_text';
 import {useTheme} from '@context/theme';
 import {usePreventDoubleTap} from '@hooks/utils';
@@ -97,13 +97,6 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         backgroundColor: theme.centerChannelBg,
         ...typography('Body', 100),
     },
-    inputError: {
-        borderColor: theme.errorTextColor,
-    },
-    error: {
-        color: theme.errorTextColor,
-        ...typography('Body', 75),
-    },
     removeButton: {
         justifyContent: 'center',
         paddingHorizontal: 12,
@@ -150,13 +143,12 @@ type FieldProps = {
     template: AgentSecretTemplate;
     filled: boolean;
     value: string;
-    error?: string;
     disabled: boolean;
     onChange: (key: string, value: string) => void;
     onRemove: (key: string) => void;
 };
 
-const SecretTemplateField = ({template, filled, value, error, disabled, onChange, onRemove}: FieldProps) => {
+const SecretTemplateField = ({template, filled, value, disabled, onChange, onRemove}: FieldProps) => {
     const intl = useIntl();
     const theme = useTheme();
     const styles = getStyleSheet(theme);
@@ -202,7 +194,7 @@ const SecretTemplateField = ({template, filled, value, error, disabled, onChange
             )}
             <View style={styles.inputRow}>
                 <TextInput
-                    style={[styles.input, Boolean(error) && styles.inputError]}
+                    style={styles.input}
                     value={value}
                     onChangeText={handleChange}
                     secureTextEntry={template.sensitive}
@@ -238,24 +230,14 @@ const SecretTemplateField = ({template, filled, value, error, disabled, onChange
                     </Pressable>
                 )}
             </View>
-            {Boolean(error) && (
-                <Text
-                    style={styles.error}
-                    accessibilityLiveRegion='polite'
-                >
-                    {error}
-                </Text>
-            )}
         </View>
     );
 };
 
 const SecretTemplatesForm = ({templates, secretKeys, disabled, onSave, onRemove}: Props) => {
-    const intl = useIntl();
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const [values, setValues] = useState<Record<string, string>>({});
-    const [errors, setErrors] = useState<Record<string, string>>({});
 
     const filled = useMemo(() => new Set(secretKeys), [secretKeys]);
     const groups = useMemo(() => groupSecretTemplates(templates), [templates]);
@@ -264,41 +246,23 @@ const SecretTemplatesForm = ({templates, secretKeys, disabled, onSave, onRemove}
 
     const handleChange = useCallback((key: string, value: string) => {
         setValues((prev) => ({...prev, [key]: value}));
-        setErrors((prev) => {
-            if (!(key in prev)) {
-                return prev;
-            }
-            const next = {...prev};
-            delete next[key];
-            return next;
-        });
     }, []);
 
     const handleSave = usePreventDoubleTap(useCallback(async () => {
-        const nextErrors: Record<string, string> = {};
         const set: Record<string, string> = {};
         for (const t of templates) {
             const value = values[t.key];
-            if (!value) {
-                continue;
+            if (value) {
+                set[t.key] = value;
             }
-            if (!matchesSecretTemplatePattern(t.pattern, value)) {
-                nextErrors[t.key] = intl.formatMessage({
-                    id: 'agents.harness.secret_templates.pattern_error',
-                    defaultMessage: 'This value is not in the expected format.',
-                });
-                continue;
-            }
-            set[t.key] = value;
         }
-        setErrors(nextErrors);
-        if (Object.keys(nextErrors).length > 0 || Object.keys(set).length === 0) {
+        if (Object.keys(set).length === 0) {
             return;
         }
         if (await onSave(set)) {
             setValues({});
         }
-    }, [templates, values, intl, onSave]));
+    }, [templates, values, onSave]));
 
     const saveDisabled = disabled || !hasChanges;
 
@@ -341,7 +305,6 @@ const SecretTemplatesForm = ({templates, secretKeys, disabled, onSave, onRemove}
                             template={t}
                             filled={filled.has(t.key)}
                             value={values[t.key] ?? ''}
-                            error={errors[t.key]}
                             disabled={disabled}
                             onChange={handleChange}
                             onRemove={onRemove}

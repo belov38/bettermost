@@ -299,7 +299,7 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
             templates: [
                 {group: 'Server A', key: 'TOOL_SERVER_A_USER', label: 'Login', required: true, sensitive: false},
                 {group: 'Server A', key: 'TOOL_SERVER_A_PASSWORD', label: 'Password', description: 'Your Server A password', required: true, sensitive: true},
-                {group: 'Server A', key: 'TOOL_SERVER_A_PIN', label: 'PIN', pattern: '[0-9]{4}', required: false, sensitive: true},
+                {group: 'Server A', key: 'TOOL_SERVER_A_PIN', label: 'PIN', required: false, sensitive: true},
             ],
             shared_env_keys: ['TOOL_SERVER_A_URL'],
         });
@@ -322,13 +322,6 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         expect(screen.getByLabelText(/Login/, {selector: 'input'})).toHaveAttribute('type', 'text');
         expect(screen.getByLabelText(/Password/, {selector: 'input'})).toHaveAccessibleDescription('Your Server A password');
 
-        // Pattern is checked before anything is sent.
-        await userEvent.type(screen.getByTestId('agent-secret-template-input-TOOL_SERVER_A_PIN'), '12345');
-        await userEvent.click(screen.getByTestId('agent-secret-templates-save'));
-        expect(await screen.findByText('This value is not in the expected format.')).toBeInTheDocument();
-        expect(syncSpy).not.toHaveBeenCalled();
-
-        await userEvent.clear(screen.getByTestId('agent-secret-template-input-TOOL_SERVER_A_PIN'));
         await userEvent.type(screen.getByTestId('agent-secret-template-input-TOOL_SERVER_A_PIN'), '1234');
         await userEvent.type(screen.getByTestId('agent-secret-template-input-TOOL_SERVER_A_PASSWORD'), 'hunter2-secret');
         await userEvent.click(screen.getByTestId('agent-secret-templates-save'));

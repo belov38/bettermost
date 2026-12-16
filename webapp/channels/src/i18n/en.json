@@ -20379,10 +20379,6 @@
     "defaultMessage": "Your administrator asks you to fill in these credentials for your agent tools. {count, plural, one {# required value is} other {# required values are}} missing. Values are write-only and saving restarts your workspace.",
     "description": "Hint above the Integrations credentials form in Agent Settings > Workspace when some required values are missing. {count} is the number of missing required values."
   },
-  "agent_harness.secret_templates.pattern_error": {
-    "defaultMessage": "This value is not in the expected format.",
-    "description": "Error under a credential input in the Integrations form when the value does not match the format the administrator defined."
-  },
   "agent_harness.secret_templates.remove_label": {
     "defaultMessage": "Remove {label}",
     "description": "Accessible label of the Remove button next to a saved credential in the Integrations form. {label} is the administrator-defined credential name."

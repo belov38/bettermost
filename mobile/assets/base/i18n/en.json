@@ -178,7 +178,6 @@
   "agents.harness.secret_templates.hint": "Credentials your administrator set up for your agent tools. Values are write-only and saving restarts your workspace.",
   "agents.harness.secret_templates.missing": "Not set",
   "agents.harness.secret_templates.missing_hint": "Your administrator asks you to fill in these credentials for your agent tools. {count, plural, one {# required value is} other {# required values are}} missing. Values are write-only and saving restarts your workspace.",
-  "agents.harness.secret_templates.pattern_error": "This value is not in the expected format.",
   "agents.harness.secret_templates.remove_label": "Remove {label}",
   "agents.harness.secret_templates.replace_placeholder": "Enter a new value to replace it",
   "agents.harness.secret_templates.required": "Required",
