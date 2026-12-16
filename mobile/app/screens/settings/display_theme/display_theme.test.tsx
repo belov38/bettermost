@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {fireEvent, render, screen, waitFor} from '@testing-library/react-native';
+import {fireEvent, screen, waitFor} from '@testing-library/react-native';
 import React from 'react';
 import {BackHandler} from 'react-native';
 
@@ -38,7 +38,7 @@ describe('DisplayTheme', () => {
     });
 
     it('should render with a few themes, denim selected', () => {
-        render(
+        renderWithIntl(
             <DisplayTheme
                 allowedThemeKeys={['denim', 'sapphire']}
                 {...displayThemeOtherProps}
@@ -49,6 +49,26 @@ describe('DisplayTheme', () => {
 
         expect(screen.getByTestId('theme_display_settings.sapphire.option')).toBeTruthy();
         expect(screen.queryByTestId('theme_display_settings.sapphire.option.selected')).toBeFalsy();
+    });
+
+    it('shows allowed skin variants and persists the selected variant for the current team', async () => {
+        jest.mocked(useTheme).mockReturnValue(Preferences.THEMES.telegramlight);
+        renderWithIntl(
+            <DisplayTheme
+                allowedThemeKeys={['telegramlight', 'telegramdark']}
+                {...displayThemeOtherProps}
+            />,
+        );
+
+        expect(screen.getByTestId('theme_display_settings.telegramlight.option.selected')).toBeTruthy();
+        expect(screen.queryByText('WhatsApp Light')).toBeNull();
+        fireEvent.press(screen.getByText('Telegram Dark'));
+        await waitFor(() => expect(savePreference).toHaveBeenCalledWith(expect.any(String), [{
+            category: 'theme',
+            name: displayThemeOtherProps.currentTeamId,
+            user_id: displayThemeOtherProps.currentUserId,
+            value: JSON.stringify(Preferences.THEMES.telegramdark),
+        }]));
     });
 
     it('should render with custom theme, current theme is custom', () => {

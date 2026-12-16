@@ -7,6 +7,18 @@ import {getContrastingSimpleColor} from 'mattermost-redux/utils/theme_utils';
 import {Preferences} from '../constants';
 
 describe('ThemeUtils', () => {
+    test.each(['null', '{"type":42}', '{"sidebarBg":{}}'])('falls back to Denim for invalid theme %s', (json) => {
+        expect(ThemeUtils.setThemeDefaults(JSON.parse(json))).toBe(Preferences.THEMES.denim);
+    });
+
+    test('resolves saved skins by type while preserving custom palettes', () => {
+        for (const theme of Object.values(Preferences.THEMES)) {
+            expect(ThemeUtils.setThemeDefaults({type: theme.type})).toEqual(theme);
+        }
+        const custom = ThemeUtils.setThemeDefaults({type: 'custom', sidebarBg: '#123456'});
+        expect(custom.sidebarBg).toBe('#123456');
+    });
+
     describe('getComponents', () => {
         it('hex color', () => {
             const input = 'ff77aa';

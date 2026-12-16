@@ -5,12 +5,17 @@ type LegacyThemeKey = 'default' | 'organization' | 'mattermostDark' | 'windows10
 
 type LegacyThemeType = 'Mattermost' | 'Organization' | 'Mattermost Dark' | 'Windows Dark';
 
-type ThemeKey = 'denim' | 'sapphire' | 'quartz' | 'indigo' | 'onyx' | 'custom';
+type ChatSkinKey = keyof typeof import('../../app/constants/chat_skins.json');
 
-type ThemeType = 'Denim' | 'Sapphire' | 'Quartz' | 'Indigo' | 'Onyx' | 'custom';
+type ChatSkinType = `${string}${'Light' | 'Dark'}`;
+
+type ThemeKey = ChatSkinKey | 'denim' | 'sapphire' | 'quartz' | 'indigo' | 'onyx' | 'custom';
+
+type ThemeType = ChatSkinType | 'Denim' | 'Sapphire' | 'Quartz' | 'Indigo' | 'Onyx' | 'custom';
 
 type Theme = {
     type?: ThemeType | LegacyThemeType;
+    skin?: string;
     sidebarBg: string;
     sidebarText: string;
     sidebarUnreadText: string;
@@ -39,4 +44,4 @@ type Theme = {
 
 type ExtendedTheme = Theme & {[key: string]: string | undefined};
 
-type ThemeTypeMap = Record<ThemeType | LegacyThemeType, ThemeKey>;
+type ThemeTypeMap = Record<Exclude<ThemeType, ChatSkinType> | LegacyThemeType, ThemeKey>;

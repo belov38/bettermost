@@ -2,11 +2,13 @@
 // See LICENSE.txt for license information.
 
 import deepEqual from 'deep-equal';
-import {StyleSheet} from 'react-native';
+import {Appearance, StyleSheet} from 'react-native';
 import tinyColor from 'tinycolor2';
 
 import {Preferences} from '@constants';
+import {parseOptions, resolvePalette} from '@constants/skin_engine';
 import EphemeralStore from '@store/ephemeral_store';
+import {chatSkinKey} from '@utils/theme/chat_skin';
 
 import type {NamedStyles} from '@typings/global/styles';
 
@@ -193,16 +195,50 @@ const themeTypeMap: ThemeTypeMap = {
     custom: 'custom',
 };
 
+// A server can return the serialized value "null" for an invalid theme.
+export function parseThemePreference(value: string, dark = Appearance.getColorScheme() === 'dark', allowed?: string[]): Theme | undefined {
+    try {
+        const theme = JSON.parse(value);
+        if (theme && typeof theme === 'object' && !Array.isArray(theme)) {
+            const base = setThemeDefaults(theme);
+            if (base.skin) {
+                const key = resolvePalette(base, dark, allowed);
+                if (key && key !== base.type?.toLowerCase()) {
+                    return {...Preferences.THEMES[key], type: base.type, skin: base.skin};
+                }
+            }
+            return base;
+        }
+    } catch {
+        // Ignore invalid saved preferences and use the device appearance.
+    }
+    return undefined;
+}
+
 // setThemeDefaults will set defaults on the theme for any unset properties.
 export function setThemeDefaults(theme: ExtendedTheme): Theme {
     const themes = Preferences.THEMES as Record<ThemeKey, ExtendedTheme>;
     const defaultTheme = themes.denim;
 
     const processedTheme = {...theme};
+    delete processedTheme.skin;
 
     // If this is a system theme, return the source theme object matching the theme preference type
-    if (theme.type && theme.type !== 'custom' && Object.keys(themeTypeMap).includes(theme.type)) {
-        return Preferences.THEMES[themeTypeMap[theme.type]];
+    const skin = chatSkinKey(theme);
+    if (skin) {
+        const preset = Preferences.THEMES[skin];
+        if (typeof theme.skin === 'string') {
+            try {
+                const options = parseOptions(theme.skin);
+                return {...preset, skin: JSON.stringify(options)};
+            } catch {
+                // Preserve the chosen preset if an older client cannot read newer options.
+            }
+        }
+        return preset;
+    }
+    if (theme.type && theme.type !== 'custom' && Object.prototype.hasOwnProperty.call(themeTypeMap, theme.type)) {
+        return Preferences.THEMES[themeTypeMap[theme.type as keyof ThemeTypeMap]];
     }
 
     for (const key of Object.keys(defaultTheme)) {

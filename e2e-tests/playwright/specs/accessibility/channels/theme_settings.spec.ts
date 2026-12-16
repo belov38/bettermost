@@ -68,6 +68,12 @@ test('Theme settings should be keyboard accessible', async ({axe, pw}) => {
     await expect(page.getByRole('button', {name: 'Indigo'})).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', {name: 'Onyx'})).toBeFocused();
+    for (const skin of ['WhatsApp', 'Telegram', 'Discord', 'Linear', 'Nord', 'Dracula', 'Glass', 'OLED']) {
+        for (const variant of ['Light', 'Dark']) {
+            await page.keyboard.press('Tab');
+            await expect(page.getByRole('button', {name: `${skin} ${variant}`})).toBeFocused();
+        }
+    }
     await page.keyboard.press('Tab');
 
     // Note: There's no "Apply to all your teams" option because this user is only on one team

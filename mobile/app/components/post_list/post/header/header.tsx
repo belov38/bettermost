@@ -12,6 +12,7 @@ import FormattedTime from '@components/formatted_time';
 import ExpiryTimer from '@components/post_list/post/header/expiry_timer';
 import PostPriorityLabel from '@components/post_priority/post_priority_label';
 import {Screens} from '@constants';
+import {resolveSkin} from '@constants/skin_engine';
 import {usePostConfig} from '@context/post_config';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
@@ -19,6 +20,7 @@ import {DEFAULT_LOCALE} from '@i18n';
 import {isUnrevealedBoRPost} from '@utils/bor';
 import {getPostTranslation, postUserDisplayName} from '@utils/post';
 import {makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {ensureString} from '@utils/types';
 import {typography} from '@utils/typography';
 import {
@@ -59,10 +61,11 @@ type HeaderProps = {
 }
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const skin = resolveSkin(theme);
     return {
         container: {
             flex: 1,
-            marginTop: 10,
+            marginTop: skin?.density === 'compact' ? 4 : 10,
         },
         pendingPost: {
             opacity: 0.5,
@@ -77,11 +80,13 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             color: theme.centerChannelColor,
             opacity: 0.5,
             ...typography('Body', 75, 'Regular'),
+            ...skinFont(skin),
         },
         visibleToYou: {
             color: theme.centerChannelColor,
             opacity: 0.5,
             ...typography('Body', 75, 'Regular'),
+            ...skinFont(skin),
         },
     };
 });

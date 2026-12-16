@@ -6,10 +6,13 @@ import {Text, TouchableOpacity, useWindowDimensions, View} from 'react-native';
 
 import CustomStatusEmoji from '@components/custom_status/custom_status_emoji';
 import FormattedText from '@components/formatted_text';
+import {Screens} from '@constants';
+import {resolveSkin} from '@constants/skin_engine';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {openUserProfile} from '@utils/navigation';
 import {nonBreakingString} from '@utils/strings';
 import {makeStyleSheetFromTheme} from '@utils/theme';
+import {authorColor, skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 import type {AvailableScreens} from '@typings/screens/navigation';
@@ -30,11 +33,14 @@ type HeaderDisplayNameProps = {
 }
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const skin = resolveSkin(theme);
     return {
         displayName: {
             color: theme.centerChannelColor,
             flexGrow: 1,
             ...typography('Body', 200, 'SemiBold'),
+            ...skinFont(skin, true),
+            ...(skin && {fontSize: skin.size, lineHeight: Math.round(skin.size * 1.4)}),
         },
         displayNameCustomEmojiWidth: {
             maxWidth: '90%',
@@ -98,6 +104,7 @@ const HeaderDisplayName = ({
     const displayNameWidth = calcNameWidth();
     const displayNameContainerStyle = [style.displayNameContainer, displayNameWidth];
 
+    const color = location === Screens.CHANNEL ? authorColor(theme, userId) : undefined;
     const displayNameStyle = showCustomStatusEmoji ? style.displayNameCustomEmojiWidth : null;
 
     if (displayName) {
@@ -108,7 +115,7 @@ const HeaderDisplayName = ({
             >
                 <View style={displayNameStyle}>
                     <Text
-                        style={style.displayName}
+                        style={[style.displayName, color && {color}]}
                         ellipsizeMode={'tail'}
                         numberOfLines={1}
                         testID='post_header.display_name'

@@ -7,11 +7,15 @@ import {defineMessage, useIntl} from 'react-intl';
 import SettingContainer from '@components/settings/container';
 import SettingItem from '@components/settings/item';
 import {Screens} from '@constants';
+import {readOptions} from '@constants/skin_engine';
 import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import useUserTimezoneProps from '@hooks/user_timezone';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {navigateBack, navigateToSettingsScreen} from '@screens/navigation';
+import {chatSkinLabel} from '@utils/theme/chat_skin';
+
+import skinLabels from '../display_theme/skin_labels';
 
 import type UserModel from '@typings/database/models/servers/user';
 
@@ -61,6 +65,10 @@ const Display = ({currentUser, hasMilitaryTimeFormat, isCRTEnabled, isCRTSwitchE
     const theme = useTheme();
 
     const timezone = useUserTimezoneProps(currentUser);
+    const {mode} = readOptions(theme);
+    const skin = chatSkinLabel(theme);
+    const appearance = mode && intl.formatMessage(skinLabels[mode === 'system' ? 'auto' : mode]);
+    const themeLabel = skin && appearance ? skin.replace(/ (Light|Dark)$/, ' · ' + appearance) : skin || theme.type!;
 
     const goToThemeSettings = usePreventDoubleTap(useCallback(() => {
         navigateToSettingsScreen(Screens.SETTINGS_DISPLAY_THEME);
@@ -86,7 +94,7 @@ const Display = ({currentUser, hasMilitaryTimeFormat, isCRTEnabled, isCRTSwitchE
                 <SettingItem
                     optionName='theme'
                     onPress={goToThemeSettings}
-                    info={theme.type!}
+                    info={themeLabel}
                     testID='display_settings.theme.option'
                 />
             )}

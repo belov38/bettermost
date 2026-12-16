@@ -12,6 +12,7 @@ import RewritingIndicator from '@agents/components/rewriting_indicator';
 import {useAgentConversation} from '@agents/screens/agent_conversation/context';
 import {useCurrentCall} from '@calls/state';
 import {Screens} from '@constants';
+import {resolveSkin} from '@constants/skin_engine';
 import {useKeyboardState} from '@context/keyboard_state';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
@@ -82,6 +83,7 @@ export type Props = {
 const SAFE_AREA_VIEW_EDGES: Edge[] = ['left', 'right'];
 
 const getStyleSheet = makeStyleSheetFromTheme((theme) => {
+    const skin = resolveSkin(theme);
     return {
         agentWrapper: {
             backgroundColor: theme.centerChannelBg,
@@ -127,12 +129,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
             justifyContent: 'center',
             overflow: 'visible',
             paddingBottom: 2,
-            backgroundColor: theme.centerChannelBg,
+            backgroundColor: skin?.inputBg || theme.centerChannelBg,
             borderWidth: 1,
             borderBottomWidth: 0,
-            borderColor: changeOpacity(theme.centerChannelColor, 0.20),
-            borderTopLeftRadius: 12,
-            borderTopRightRadius: 12,
+            borderColor: skin?.inputBorder || changeOpacity(theme.centerChannelColor, 0.20),
+            borderTopLeftRadius: skin?.inputRadius ?? 12,
+            borderTopRightRadius: skin?.inputRadius ?? 12,
         },
         voiceNoticeContainer: {
             paddingHorizontal: 14,

@@ -23,7 +23,7 @@ import EphemeralStore from '@store/ephemeral_store';
 import {getServerError, isErrorWithStatusCode} from '@utils/errors';
 import {dismissKeyboard} from '@utils/keyboard';
 import {emitNotificationError} from '@utils/notification';
-import {setThemeDefaults, updateThemeIfNeeded} from '@utils/theme';
+import {parseThemePreference, updateThemeIfNeeded} from '@utils/theme';
 
 import type MyChannelModel from '@typings/database/models/servers/my_channel';
 import type MyTeamModel from '@typings/database/models/servers/my_team';
@@ -66,7 +66,7 @@ export async function pushNotificationEntry(serverUrl: string, notification: Not
         const themes = await queryThemePreferences(database, teamId).fetch();
         let theme = getDefaultThemeByAppearance();
         if (themes.length) {
-            theme = setThemeDefaults(JSON.parse(themes[0].value) as Theme);
+            theme = parseThemePreference(themes[0].value) ?? theme;
         }
         updateThemeIfNeeded(theme, true);
     }

@@ -2,7 +2,8 @@
 // See LICENSE.txt for license information.
 
 import {Preferences} from 'mattermost-redux/constants';
-import type {LegacyThemeType, Theme, ThemeKey, ThemeType} from 'mattermost-redux/selectors/entities/preferences';
+import chatSkins from 'mattermost-redux/constants/chat_skins.json';
+import type {LegacyThemeType, SkinType, Theme, ThemeKey, ThemeType} from 'mattermost-redux/selectors/entities/preferences';
 
 export function makeStyleFromTheme(getStyleFromTheme: (a: any) => any): (a: any) => any {
     let lastTheme: any;
@@ -116,7 +117,7 @@ export const blendColors = (background: string, foreground: string, opacity: num
     return `rgba(${red},${green},${blue},${alpha})`;
 };
 
-type ThemeTypeMap = Record<ThemeType | LegacyThemeType, ThemeKey>;
+type ThemeTypeMap = Record<Exclude<ThemeType, SkinType> | LegacyThemeType, ThemeKey>;
 
 // object mapping theme types to their respective keys for retrieving the source themes directly
 // - supports mapping old themes to new themes
@@ -133,14 +134,26 @@ const themeTypeMap: ThemeTypeMap = {
 };
 
 // setThemeDefaults will set defaults on the theme for any unset properties.
-export function setThemeDefaults(theme: Partial<Theme>): Theme {
+export function setThemeDefaults(theme: Partial<Theme> | null): Theme {
     const defaultTheme = Preferences.THEMES.denim;
+
+    // A pasted JSON palette may contain non-string values despite the API type.
+    if (!theme || typeof theme !== 'object' || Array.isArray(theme) || Object.values(theme).some((value) => value != null && typeof value !== 'string')) {
+        return defaultTheme;
+    }
 
     const processedTheme = {...theme};
 
     // If this is a system theme, return the source theme object matching the theme preference type
-    if (theme.type && theme.type !== 'custom' && Object.keys(themeTypeMap).includes(theme.type)) {
-        return Preferences.THEMES[themeTypeMap[theme.type]];
+    if (theme.type && theme.type !== 'custom') {
+        const key = theme.type.toLowerCase() as ThemeKey;
+        if (Object.hasOwn(chatSkins, key)) {
+            const preset = Preferences.THEMES[key];
+            return theme.skin ? {...preset, skin: theme.skin} : preset;
+        }
+        if (Object.hasOwn(themeTypeMap, theme.type)) {
+            return Preferences.THEMES[themeTypeMap[theme.type as keyof ThemeTypeMap]];
+        }
     }
 
     for (const key of Object.keys(defaultTheme)) {

@@ -117,3 +117,20 @@ func TestPreferencePreUpdate(t *testing.T) {
 
 	require.NotEqual(t, "invalid", props["invalid"], "should have changed invalid prop")
 }
+
+func TestPreferenceSkinOptions(t *testing.T) {
+	for _, options := range []string{`{"font":"inter","size":16}`, `null`, `[]`, `not json`, `{"x":"` + strings.Repeat("x", 4096) + `"}`} {
+		b, err := json.Marshal(map[string]string{"skin": options, "centerChannelBg": "#abc"})
+		require.NoError(t, err)
+		p := Preference{Category: PreferenceCategoryTheme, Value: string(b)}
+		p.PreUpdate()
+		var saved map[string]string
+		require.NoError(t, json.Unmarshal([]byte(p.Value), &saved))
+		require.Equal(t, "#abc", saved["centerChannelBg"])
+		if strings.Contains(options, "inter") {
+			require.Equal(t, options, saved["skin"])
+		} else {
+			require.NotContains(t, saved, "skin")
+		}
+	}
+}

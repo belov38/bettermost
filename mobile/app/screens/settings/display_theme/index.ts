@@ -5,6 +5,7 @@ import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 
 import {
     observeAllowedThemesKeys,
+    observeConfigBooleanValue,
     observeCurrentTeamId,
     observeCurrentUserId,
 } from '@queries/servers/system';
@@ -19,6 +20,7 @@ const enhanced = withObservables([], ({database}: WithDatabaseArgs) => {
 
     return {
         allowedThemeKeys: observeAllowedThemesKeys(database),
+        allowCustomThemes: observeConfigBooleanValue(database, 'AllowCustomThemes', true),
         currentTeamId,
         currentUserId,
     };

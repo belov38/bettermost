@@ -14,6 +14,7 @@ import type {Team} from '@mattermost/types/teams';
 import type {UserProfile} from '@mattermost/types/users';
 
 import {Posts} from 'mattermost-redux/constants/index';
+import {authorIndex} from 'mattermost-redux/constants/skin_engine';
 import {
     isMeMessage as checkIsMeMessage,
     isPostPendingOrFailed} from 'mattermost-redux/utils/post_utils';
@@ -833,11 +834,12 @@ function PostComponent(props: Props) {
                         center: props.center,
                     })}
                     data-testid='postContent'
+                    data-author-accent={authorIndex(post.user_id)}
                 >
                     <div className='post__img'>
                         {profilePic}
                     </div>
-                    <div>
+                    <div className='post__message-container'>
                         {!agentAnswer && (
                             <div
                                 className='post__header'

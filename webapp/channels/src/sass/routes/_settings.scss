@@ -351,13 +351,13 @@
 
                     .premade-themes {
                         margin-bottom: 10px;
+                        padding-inline: 8px;
 
                         .theme-label {
                             overflow: hidden;
                             margin-top: 5px;
                             font-weight: 400;
-                            text-overflow: ellipsis;
-                            white-space: nowrap;
+                            white-space: normal;
                         }
 
                         .premadeThemeButton {

@@ -2,20 +2,20 @@
 // See LICENSE.txt for license information.
 
 import {withObservables} from '@nozbe/watermelondb/react';
-import React, {type ComponentType, createContext, useEffect, useState} from 'react';
-import {Appearance} from 'react-native';
+import React, {type ComponentType, createContext, useEffect, useMemo, useState} from 'react';
+import {Appearance, useColorScheme} from 'react-native';
 
 import {Preferences} from '@constants';
-import useDidUpdate from '@hooks/did_update';
 import {queryThemePreferences} from '@queries/servers/preference';
-import {observeCurrentTeamId} from '@queries/servers/system';
-import {setThemeDefaults, updateThemeIfNeeded} from '@utils/theme';
+import {observeAllowedThemesKeys, observeCurrentTeamId} from '@queries/servers/system';
+import {parseThemePreference, updateThemeIfNeeded} from '@utils/theme';
 
 import type {PreferenceModel} from '@database/models/server';
 import type Database from '@nozbe/watermelondb/Database';
 
 type Props = {
     currentTeamId?: string;
+    allowedThemeKeys: string[];
     children: React.ReactNode;
     themes: PreferenceModel[];
 }
@@ -34,70 +34,19 @@ export function getDefaultThemeByAppearance(): Theme {
 export const ThemeContext = createContext(getDefaultThemeByAppearance());
 const {Consumer, Provider} = ThemeContext;
 
-const themeCache = new Map<string, Theme>();
-let clearingThemeCache = false;
-const clearThemeCache = () => {
-    if (clearingThemeCache) {
-        return;
-    }
-    clearingThemeCache = true;
-    themeCache.clear();
-    setTimeout(() => {
-        // We set this timeout to avoid clearing the cache multiple times
-        // this would happen as we have a Provider for each screen in the stack
-        // and when the themes changes we only want to invalidate the cache once
-        clearingThemeCache = false;
-    }, 300);
-};
+export const ThemeProvider = ({currentTeamId, children, themes, allowedThemeKeys}: Props) => {
+    const dark = useColorScheme() === 'dark';
+    const value = (themes.find((t) => t.name === currentTeamId) || themes.find((t) => t.name === ''))?.value;
 
-const getTheme = (teamId: string | undefined, themes: PreferenceModel[]): Theme => {
-    if (teamId && themeCache.has(teamId)) {
-        return themeCache.get(teamId)!;
-    }
-
-    const newTheme = (() => {
-        if (teamId) {
-            const teamTheme = themes.find((t) => t.name === teamId) || themes[0];
-            if (teamTheme?.value) {
-                try {
-                    return setThemeDefaults(JSON.parse(teamTheme.value));
-                } catch {
-                    // no theme change
-                }
-            }
-        }
-        return getDefaultThemeByAppearance();
-    })();
-
-    themeCache.set(teamId || 'default', newTheme);
-    return newTheme;
-};
-
-const ThemeProvider = ({currentTeamId, children, themes}: Props) => {
-    const [theme, setTheme] = useState(() => getTheme(currentTeamId, themes));
-
-    useEffect(() => {
-        const listener = Appearance.addChangeListener(() => {
-            const newTheme = getTheme(currentTeamId, themes);
-            if (theme !== newTheme) {
-                setTheme(newTheme);
-            }
-        });
-
-        return () => listener.remove();
-    }, [currentTeamId, themes, theme]);
+    // Memoize by the serialized value, since WatermelonDB mutates preference models in place.
+    const theme = useMemo(() => {
+        const saved = value && parseThemePreference(value, dark, allowedThemeKeys);
+        return saved || (dark ? Preferences.THEMES.onyx : Preferences.THEMES.denim);
+    }, [value, dark, allowedThemeKeys]);
 
     useEffect(() => {
         updateThemeIfNeeded(theme);
     }, [theme]);
-
-    useDidUpdate(() => {
-        clearThemeCache();
-    }, [themes]);
-
-    useDidUpdate(() => {
-        setTheme(getTheme(currentTeamId, themes));
-    }, [currentTeamId, themes]);
 
     return (<Provider value={theme}>{children}</Provider>);
 };
@@ -146,6 +95,7 @@ export function useThemeByAppearanceWithDefault(themeProp?: Theme): Theme {
 
 const enhancedThemeProvider = withObservables([], ({database}: {database: Database}) => ({
     currentTeamId: observeCurrentTeamId(database),
+    allowedThemeKeys: observeAllowedThemesKeys(database),
     themes: queryThemePreferences(database).observeWithColumns(['value']),
 }));
 

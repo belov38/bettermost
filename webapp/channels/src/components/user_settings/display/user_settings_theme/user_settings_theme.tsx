@@ -22,6 +22,7 @@ import type {ModalData} from 'types/actions';
 
 import CustomThemeChooser from './custom_theme_chooser/custom_theme_chooser';
 import PremadeThemeChooser from './premade_theme_chooser';
+import SkinEditor from './skin_editor';
 
 type Props = {
     currentTeamId: string;
@@ -30,6 +31,7 @@ type Props = {
     areAllSectionsInactive: boolean;
     updateSection: (section: string) => void;
     setRequireConfirm?: (requireConfirm: boolean) => void;
+    allowedThemes?: string[];
     allowCustomThemes: boolean;
     showAllTeamsCheckbox: boolean;
     applyToAllTeams: boolean;
@@ -76,7 +78,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
 
     componentWillUnmount() {
         if (this.props.selected) {
-            applyTheme(this.props.theme);
+            applyTheme(this.props.theme, this.props.allowedThemes);
         }
     }
 
@@ -118,22 +120,11 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
     };
 
     updateTheme = (theme: Theme): void => {
-        let themeChanged = this.state.theme.length === theme.length;
-        if (!themeChanged) {
-            for (const field in theme) {
-                if (Object.hasOwn(theme, field)) {
-                    if (this.state.theme[field] !== theme[field]) {
-                        themeChanged = true;
-                        break;
-                    }
-                }
-            }
-        }
-
+        const themeChanged = Object.keys({...this.originalTheme, ...theme}).some((field) => theme[field] !== this.originalTheme[field]);
         this.props.setRequireConfirm?.(themeChanged);
 
         this.setState({theme});
-        applyTheme(theme);
+        applyTheme(theme, this.props.allowedThemes);
     };
 
     updateType = (type: string): void => this.setState({type});
@@ -143,7 +134,7 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
         state.serverError = '';
         this.setState(state);
 
-        applyTheme(state.theme);
+        applyTheme(state.theme, this.props.allowedThemes);
 
         this.props.setRequireConfirm?.(false);
     };
@@ -173,6 +164,13 @@ export default class ThemeSetting extends React.PureComponent<Props, State> {
             premade = (
                 <div key='premadeThemeChooser'>
                     <br/>
+                    {this.props.allowCustomThemes && (
+                        <SkinEditor
+                            theme={this.state.theme}
+                            allowed={this.props.allowedThemes || []}
+                            updateTheme={this.updateTheme}
+                        />
+                    )}
                     <PremadeThemeChooser
                         theme={this.state.theme}
                         updateTheme={this.updateTheme}

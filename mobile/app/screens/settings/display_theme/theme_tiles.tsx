@@ -9,6 +9,7 @@ import {Preferences} from '@constants';
 import {useTheme} from '@context/theme';
 import {useIsTablet} from '@hooks/device';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {chatSkinLabel} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 import ThemeThumbnail from './theme_thumbnail';
@@ -138,7 +139,7 @@ export const ThemeTiles = ({allowedThemeKeys, onThemeChange, selectedTheme}: The
                             key={themeKey}
                             label={(
                                 <Text style={styles.label}>
-                                    {themeKey}
+                                    {chatSkinLabel(Preferences.THEMES[themeKey]) || themeKey}
                                 </Text>
                             )}
                             action={onThemeChange}

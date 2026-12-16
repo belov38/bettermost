@@ -3,6 +3,8 @@
 
 import type {Theme, ThemeKey} from 'mattermost-redux/selectors/entities/preferences';
 
+import chatSkins from './chat_skins.json';
+
 const Preferences = {
     APP_BAR: 'app_bar',
     CATEGORY_CHANNEL_OPEN_TIME: 'channel_open_time',
@@ -232,6 +234,7 @@ const Preferences = {
             mentionHighlightLink: '#d1ffec',
             codeTheme: 'monokai',
         },
+        ...chatSkins,
     } as Record<ThemeKey, Theme>,
     RECENT_EMOJIS: 'recent_emojis',
 };

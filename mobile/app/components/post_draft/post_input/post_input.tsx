@@ -17,6 +17,7 @@ import {updateDraftMessage} from '@actions/local/draft';
 import {userTyping} from '@actions/websocket/users';
 import {useRewrite} from '@agents/hooks';
 import {Events, Screens} from '@constants';
+import {resolveSkin} from '@constants/skin_engine';
 import {useKeyboardState} from '@context/keyboard_state';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
@@ -26,6 +27,7 @@ import {handleDraftUpdate} from '@utils/draft';
 import {extractFileInfo} from '@utils/file';
 import {golosTypography} from '@utils/golos_typography';
 import {changeOpacity, makeStyleSheetFromTheme, getKeyboardAppearanceFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 
 import type {AvailableScreens} from '@typings/screens/navigation';
 
@@ -86,6 +88,15 @@ const getPlaceHolder = (rootId: string, isAgentConversation: boolean) => {
     return placeholder;
 };
 
+function composerText(theme: Theme) {
+    const skin = resolveSkin(theme);
+    return skin ? {
+        ...skinFont(skin),
+        fontSize: skin.composerSize,
+        lineHeight: Math.round(skin.composerSize * 1.35),
+    } : {fontSize: 15, lineHeight: 20};
+}
+
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     agentInput: {
         color: theme.centerChannelColor,
@@ -97,8 +108,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     input: {
         color: theme.centerChannelColor,
-        fontSize: 15,
-        lineHeight: 20,
+        ...composerText(theme),
         paddingHorizontal: 12,
         paddingTop: Platform.select({
             ios: 6,

@@ -2,6 +2,8 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback, useState} from 'react';
+import {useIntl} from 'react-intl';
+import {Alert} from 'react-native';
 
 import {savePreference} from '@actions/remote/preference';
 import SettingContainer from '@components/settings/container';
@@ -14,30 +16,41 @@ import {usePreventDoubleTap} from '@hooks/utils';
 import {navigateBack} from '@screens/navigation';
 
 import CustomTheme from './custom_theme';
+import SkinEditor from './skin_editor';
+import messages from './skin_labels';
 import {ThemeTiles} from './theme_tiles';
 
 type DisplayThemeProps = {
     allowedThemeKeys: string[];
+    allowCustomThemes?: boolean;
     currentTeamId: string;
     currentUserId: string;
 }
-const DisplayTheme = ({allowedThemeKeys, currentTeamId, currentUserId}: DisplayThemeProps) => {
+const DisplayTheme = ({allowedThemeKeys, allowCustomThemes = true, currentTeamId, currentUserId}: DisplayThemeProps) => {
+    const intl = useIntl();
     const serverUrl = useServerUrl();
     const theme = useTheme();
     const [customTheme, setCustomTheme] = useState(theme.type?.toLowerCase() === 'custom' ? theme : undefined);
 
-    const handleThemeChange = usePreventDoubleTap(useCallback(async (themeSelected: string) => {
-        const allowedTheme = allowedThemeKeys.find((tk) => tk === themeSelected);
-        const themeJson = Preferences.THEMES[allowedTheme as ThemeKey] || customTheme;
-
-        const pref: PreferenceType = {
+    const saveTheme = useCallback(async (next: Theme) => {
+        const result = await savePreference(serverUrl, [{
             category: Preferences.CATEGORIES.THEME,
             name: currentTeamId,
             user_id: currentUserId,
-            value: JSON.stringify(themeJson),
-        };
-        await savePreference(serverUrl, [pref]);
-    }, [allowedThemeKeys, currentTeamId, currentUserId, customTheme, serverUrl]));
+            value: JSON.stringify(next),
+        }]);
+        if (result?.error) {
+            Alert.alert(intl.formatMessage(messages.saveError));
+        }
+    }, [currentTeamId, currentUserId, serverUrl, intl]);
+
+    const handleThemeChange = usePreventDoubleTap(useCallback(async (themeSelected: string) => {
+        const preset = allowedThemeKeys.includes(themeSelected) && Preferences.THEMES[themeSelected as ThemeKey];
+        const next = themeSelected === 'custom' && allowCustomThemes ? customTheme : preset;
+        if (next) {
+            await saveTheme(next);
+        }
+    }, [allowedThemeKeys, allowCustomThemes, customTheme, saveTheme]));
 
     useDidUpdate(() => {
         // when the user selects any of the predefined theme when the current theme is custom, the custom theme will disappear.
@@ -51,12 +64,20 @@ const DisplayTheme = ({allowedThemeKeys, currentTeamId, currentUserId}: DisplayT
 
     return (
         <SettingContainer testID='theme_display_settings'>
+            {allowCustomThemes && (
+                <SkinEditor
+                    key={JSON.stringify([currentTeamId, theme.type, theme.skin, allowedThemeKeys])}
+                    theme={theme}
+                    allowed={allowedThemeKeys}
+                    save={saveTheme}
+                />
+            )}
             <ThemeTiles
                 allowedThemeKeys={allowedThemeKeys}
                 onThemeChange={handleThemeChange}
                 selectedTheme={theme.type}
             />
-            {customTheme && (
+            {allowCustomThemes && customTheme && (
                 <CustomTheme
                     setTheme={handleThemeChange}
                     displayTheme={'custom'}

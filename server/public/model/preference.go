@@ -174,6 +174,15 @@ func (o *Preference) PreUpdate() {
 
 		// blank out any invalid theme values
 		for name, value := range props {
+			// The optional skin field is a JSON object encoded as a string to
+			// keep theme preferences compatible with map[string]string clients.
+			if name == "skin" {
+				var options map[string]json.RawMessage
+				if len(value) > 4096 || json.Unmarshal([]byte(value), &options) != nil || options == nil {
+					delete(props, name)
+				}
+				continue
+			}
 			if name == "image" || name == "type" || name == "codeTheme" {
 				continue
 			}
