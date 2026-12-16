@@ -151,6 +151,7 @@ export type ViewsState = {
 
     i18n: I18nState;
 
+    // Keep each phone's sign-in notice, even on older servers without code IDs.
     mobileQRLogin: {
         redemptions: Record<string, MobileQRLoginRedeemed>;
     };

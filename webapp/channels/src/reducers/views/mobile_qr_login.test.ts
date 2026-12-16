@@ -16,16 +16,23 @@ describe('reducers/views/mobile_qr_login', () => {
         expect(reducer(undefined, {type: 'unknown'})).toEqual({redemptions: {}});
     });
 
-    test('stores redeemed event data keyed by sourceSessionId without erasing other source sessions', () => {
-        expect(withRedeemed).toEqual({redemptions: {source_a: redeemedA}});
+    test('stores redeemed event data by phone session across multiple workstations', () => {
+        expect(withRedeemed).toEqual({redemptions: {new_a: redeemedA}});
 
         const withBoth = reducer(withRedeemed, {type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED, data: redeemedB});
         expect(withBoth).toEqual({
             redemptions: {
-                source_a: redeemedA,
-                source_b: redeemedB,
+                new_a: redeemedA,
+                new_b: redeemedB,
             },
         });
+    });
+
+    test('stores both phone sessions from one workstation and deduplicates repeat notifications', () => {
+        const next = {...redeemedA, sessionId: 'another_phone'};
+        const both = reducer(withRedeemed, {type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED, data: next});
+        const replayed = reducer(both, {type: ActionTypes.MOBILE_QR_LOGIN_REDEEMED, data: redeemedA});
+        expect(Object.values(replayed.redemptions)).toEqual([redeemedA, next]);
     });
 
     test('retains independent code confirmations from a shared session until the modal closes', () => {
@@ -40,8 +47,8 @@ describe('reducers/views/mobile_qr_login', () => {
     test.each([
         [ActionTypes.MODAL_OPEN, ModalIdentifiers.MOBILE_QR_LOGIN, {}],
         [ActionTypes.MODAL_CLOSE, ModalIdentifiers.MOBILE_QR_LOGIN, {}],
-        [ActionTypes.MODAL_OPEN, 'other_modal', {source_a: redeemedA}],
-        [ActionTypes.MODAL_CLOSE, 'other_modal', {source_a: redeemedA}],
+        [ActionTypes.MODAL_OPEN, 'other_modal', {new_a: redeemedA}],
+        [ActionTypes.MODAL_CLOSE, 'other_modal', {new_a: redeemedA}],
     ])('%s of %s leaves redemptions as %j', (type, modalId, expected) => {
         expect(reducer(withRedeemed, {type, modalId}).redemptions).toEqual(expected);
     });

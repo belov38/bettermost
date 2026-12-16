@@ -6,7 +6,6 @@ import {combineReducers} from 'redux';
 import {UserTypes} from 'mattermost-redux/action_types';
 
 import {ActionTypes, ModalIdentifiers} from 'utils/constants';
-import {mobileQRLoginKey} from 'utils/mobile_qr_login';
 
 import type {MMAction} from 'types/store';
 import type {MobileQRLoginRedeemed} from 'types/store/views';
@@ -19,7 +18,7 @@ function redemptions(
     case ActionTypes.MOBILE_QR_LOGIN_REDEEMED:
         return {
             ...state,
-            [mobileQRLoginKey(action.data.sourceSessionId, action.data.codeId)]: action.data,
+            [action.data.sessionId]: action.data,
         };
     case ActionTypes.MODAL_OPEN:
     case ActionTypes.MODAL_CLOSE:

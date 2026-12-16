@@ -27903,6 +27903,10 @@
     "defaultMessage": "Have your phone ready. Stop sharing your screen before showing the code.",
     "description": "Before generating or revealing a private QR sign-in token"
   },
+  "mobile_qr_login_modal.previous_code": {
+    "defaultMessage": "This phone used an earlier code from this window.",
+    "description": "Sign-in with a code issued before the current code in this dialog"
+  },
   "mobile_qr_login_modal.private_reason": {
     "defaultMessage": "Anyone who scans it can sign in as you. Use a team invitation for colleagues.",
     "description": "Distinguishes personal login from inviting someone to the workspace"

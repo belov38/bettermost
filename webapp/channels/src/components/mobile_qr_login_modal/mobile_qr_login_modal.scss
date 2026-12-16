@@ -95,10 +95,15 @@
 
     &__redeemed {
         display: flex;
-        max-width: 100%;
+        width: 100%;
         flex-direction: column;
         align-items: center;
         gap: 16px;
+
+        & + & {
+            padding-top: 16px;
+            border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        }
     }
 
     &__error {

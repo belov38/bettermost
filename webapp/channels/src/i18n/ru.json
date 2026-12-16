@@ -6944,6 +6944,7 @@
   "mobile_qr_login_modal.instructions": "Отсканируйте код своим телефоном. Одноразовый код действует до {seconds, plural, one {# секунды} few {# секунд} many {# секунд} other {# секунды}}.",
   "mobile_qr_login_modal.loading": "Создаём код…",
   "mobile_qr_login_modal.prepare": "Возьмите свой телефон. Если вы показываете экран, остановите демонстрацию перед тем, как открыть код.",
+  "mobile_qr_login_modal.previous_code": "На этом телефоне вошли по коду, который вы открывали раньше в этом окне.",
   "mobile_qr_login_modal.private_reason": "По нему можно войти в ваш аккаунт. Для коллег используйте приглашение в команду.",
   "mobile_qr_login_modal.private_warning": "Никому не отправляйте код или снимок экрана",
   "mobile_qr_login_modal.qr_alt": "Личный QR-код для входа в мобильное приложение Bettermost",
