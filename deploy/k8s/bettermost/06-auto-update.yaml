@@ -74,6 +74,9 @@ spec:
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 5
   jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bettermost-auto-update
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 1800

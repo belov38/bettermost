@@ -85,7 +85,10 @@ To roll the server back to a dump (`bettermost-<old>-to-<new>-<time>.dump`):
 
 ```sh
 kubectl -n bettermost patch cronjob bettermost-auto-update -p '{"spec":{"suspend":true}}'  # or it re-upgrades
+# suspending does not stop a job that already started
+kubectl -n bettermost delete jobs -l app.kubernetes.io/name=bettermost-auto-update --wait
 kubectl -n bettermost scale deploy/bettermost-server --replicas=0
+kubectl -n bettermost wait --for=delete pod -l app.kubernetes.io/name=bettermost-server --timeout=120s
 kubectl -n bettermost run restore --rm -it --restart=Never --image=postgres:18.7-alpine3.25 \
   --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"bettermost-auto-update-backups"}}],
     "containers":[{"name":"restore","image":"postgres:18.7-alpine3.25","stdin":true,"tty":true,

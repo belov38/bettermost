@@ -74,10 +74,11 @@ verify() {
 
 backup() { # current server version, for the file name
   mkdir -p "$BACKUP_DIR"
+  rm -f "$BACKUP_DIR"/*.partial # left by an interrupted run
   file="$BACKUP_DIR/bettermost-$1-to-$TAG-$(date -u +%Y%m%dT%H%M%SZ).dump"
-  pg_dump --format=custom --file="$file.partial" "$DATABASE_URI" || die "pg_dump failed"
+  pg_dump --format=custom --file="$file.partial" "$DATABASE_URI" || { rm -f "$file.partial"; die "pg_dump failed"; }
   tables=$(pg_restore --list "$file.partial" | grep -c 'TABLE DATA' || true)
-  [ "$tables" -gt 0 ] || die "dump $file.partial has no table data"
+  [ "$tables" -gt 0 ] || { rm -f "$file.partial"; die "dump of $1 has no table data"; }
   mv "$file.partial" "$file"
   log "database dumped to $file ($tables tables, $(du -h "$file" | cut -f1))"
   # Keep the newest KEEP_BACKUPS dumps.
@@ -85,12 +86,17 @@ backup() { # current server version, for the file name
   ls -1t "$BACKUP_DIR"/*.dump | tail -n +"$((KEEP_BACKUPS + 1))" | while read -r old; do rm -f "$old"; done
 }
 
+# True if Deployment $1 runs image $3 in container $2 (index) on every replica, rolled out.
+ready() {
+  deployment "$1" | jq -e --argjson i "$2" --arg img "$3" '.status as $s | .spec.replicas as $n |
+    .spec.template.spec.containers[$i].image == $img and
+    ($s.observedGeneration // 0) >= .metadata.generation and ($s.updatedReplicas // 0) == $n and
+    ($s.availableReplicas // 0) == $n and ($s.replicas // 0) == $n' >/dev/null
+}
 wait_rollout() {
   deadline=$(($(date +%s) + ROLLOUT_TIMEOUT))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    deployment "$1" | jq -e '.status as $s | .spec.replicas as $n |
-      ($s.observedGeneration // 0) >= .metadata.generation and ($s.updatedReplicas // 0) == $n and
-      ($s.availableReplicas // 0) == $n and ($s.replicas // 0) == $n' >/dev/null && return 0
+    ready "$@" && return 0
     sleep 5
   done
   return 1
@@ -114,7 +120,13 @@ for spec in "bettermost-push-proxy push-proxy bettermost-push-proxy" \
   current=$(deployment "$dep" | jq -r ".spec.template.spec.containers[$index].image")
   version=$(image_version "$current")
   if [ -n "$version" ] && ! newer "$TAG" "$version"; then
-    log "$dep: at $version, nothing to do"
+    # Up to date, unless an earlier run patched it and the rollout never finished.
+    if ready "$dep" "$index" "$current"; then
+      log "$dep: at $version, nothing to do"
+    else
+      log "$dep: at $version but not rolled out and ready; needs attention"
+      failed=1
+    fi
     continue
   fi
   digest=$(verify "$image") || { failed=1; continue; }
@@ -136,9 +148,9 @@ for spec in "bettermost-push-proxy push-proxy bettermost-push-proxy" \
   kube PATCH "/apis/apps/v1/namespaces/$NS/deployments/$dep" \
     -H 'Content-Type: application/json-patch+json' --data "$patch" >/dev/null ||
     die "$dep: patch refused (image changed since it was read, or API error); nothing changed"
-  wait_rollout "$dep" || die "$dep did not become ready on $TAG within ${ROLLOUT_TIMEOUT}s; previous image was $current"
+  wait_rollout "$dep" "$index" "$target" || die "$dep did not become ready on $TAG within ${ROLLOUT_TIMEOUT}s; previous image was $current"
   log "$dep: running $TAG"
 done
 
-[ "$failed" = 0 ] || die "some images were not verified; see above"
+[ "$failed" = 0 ] || die "some deployments were not verified or are not ready; see above"
 log "done"
