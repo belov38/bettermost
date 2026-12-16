@@ -20359,6 +20359,50 @@
     "defaultMessage": "Could not send secret securely. Please try again.",
     "description": "Secure input for credentials requested during an agent task. Submit failed."
   },
+  "agent_harness.secret_templates.filled": {
+    "defaultMessage": "Saved",
+    "description": "Status badge on a credential in the Integrations form when the user has already saved a value (values are never shown)."
+  },
+  "agent_harness.secret_templates.heading": {
+    "defaultMessage": "Integrations",
+    "description": "Heading of the Workspace tab section in Agent Settings that lists the credentials an administrator asked the user to fill in."
+  },
+  "agent_harness.secret_templates.hint": {
+    "defaultMessage": "Credentials your administrator set up for your agent tools. Values are write-only and saving restarts your workspace.",
+    "description": "Hint above the Integrations credentials form in Agent Settings > Workspace when every required value is filled in."
+  },
+  "agent_harness.secret_templates.missing": {
+    "defaultMessage": "Not set",
+    "description": "Status badge on a credential in the Integrations form when the user has not saved a value yet."
+  },
+  "agent_harness.secret_templates.missing_hint": {
+    "defaultMessage": "Your administrator asks you to fill in these credentials for your agent tools. {count, plural, one {# required value is} other {# required values are}} missing. Values are write-only and saving restarts your workspace.",
+    "description": "Hint above the Integrations credentials form in Agent Settings > Workspace when some required values are missing. {count} is the number of missing required values."
+  },
+  "agent_harness.secret_templates.pattern_error": {
+    "defaultMessage": "This value is not in the expected format.",
+    "description": "Error under a credential input in the Integrations form when the value does not match the format the administrator defined."
+  },
+  "agent_harness.secret_templates.remove_label": {
+    "defaultMessage": "Remove {label}",
+    "description": "Accessible label of the Remove button next to a saved credential in the Integrations form. {label} is the administrator-defined credential name."
+  },
+  "agent_harness.secret_templates.replace_placeholder": {
+    "defaultMessage": "Enter a new value to replace it",
+    "description": "Placeholder of a credential input in the Integrations form when a value is already saved; typing replaces it."
+  },
+  "agent_harness.secret_templates.required": {
+    "defaultMessage": "Required",
+    "description": "Small tag next to a credential label in the Integrations form showing the administrator marked it as required."
+  },
+  "agent_harness.secret_templates.save": {
+    "defaultMessage": "Save credentials",
+    "description": "Button that saves all entered credentials in the Integrations form at once."
+  },
+  "agent_harness.secret_templates.saved": {
+    "defaultMessage": "Credentials saved.",
+    "description": "Screen reader announcement after the Integrations credentials are saved."
+  },
   "agent_harness.secrets.delete": {
     "defaultMessage": "Remove",
     "description": "Private credentials stored for agent tasks. Delete."
@@ -20414,6 +20458,10 @@
   "agent_harness.secrets.saved": {
     "defaultMessage": "Workspace secret saved.",
     "description": "Private credentials stored for agent tasks. Saved."
+  },
+  "agent_harness.secrets.shared_key": {
+    "defaultMessage": "Your administrator manages {key} for every workspace, so it cannot be set here.",
+    "description": "Error in the Workspace secrets form when the user enters a key the administrator manages for every workspace. {key} is the environment variable name."
   },
   "agent_harness.secrets.value_label": {
     "defaultMessage": "Secret value",

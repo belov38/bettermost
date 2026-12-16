@@ -7,6 +7,7 @@ import type {
     AgentCreateThreadRequest,
     AgentEnvironment,
     AgentEnvironmentPatch,
+    AgentEnvironmentSecrets,
     AgentProviderInstance,
     AgentRun,
     AgentRunDetail,
@@ -69,6 +70,7 @@ export interface ClientAgentsMix {
     wakeHarnessEnvironment: () => Promise<AgentEnvironment>;
     suspendHarnessEnvironment: (force?: boolean) => Promise<AgentEnvironment>;
     recreateHarnessEnvironment: () => Promise<AgentEnvironment>;
+    getHarnessEnvironmentSecrets: () => Promise<AgentEnvironmentSecrets>;
     syncHarnessEnvironmentSecrets: (set?: Record<string, string>, del?: string[]) => Promise<AgentSecretsSyncResponse>;
     listHarnessProviders: () => Promise<AgentProviderInstance[]>;
     probeHarnessProviders: (drivers?: string[]) => Promise<void>;
@@ -297,6 +299,13 @@ const ClientAgents = (superclass: any) => class extends superclass {
     recreateHarnessEnvironment = async (): Promise<AgentEnvironment> => {
         await this.deleteHarnessEnvironment();
         return this.getHarnessEnvironment();
+    };
+
+    getHarnessEnvironmentSecrets = async (): Promise<AgentEnvironmentSecrets> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment/secrets`,
+            {method: 'get'},
+        );
     };
 
     syncHarnessEnvironmentSecrets = async (

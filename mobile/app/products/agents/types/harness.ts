@@ -289,6 +289,25 @@ export type AgentSecretsSyncResponse = {
     keys: string[];
 };
 
+// AgentSecretTemplate is a workspace secret the server administrator asks every user to fill in.
+export type AgentSecretTemplate = {
+    key: string;
+    label: string;
+    group?: string;
+    description?: string;
+    placeholder?: string;
+
+    // Whole-value regular expression, checked by the server with Go (RE2) syntax.
+    pattern?: string;
+    sensitive: boolean;
+    required: boolean;
+};
+
+export type AgentEnvironmentSecrets = AgentSecretsSyncResponse & {
+    templates: AgentSecretTemplate[];
+    shared_env_keys: string[];
+};
+
 export type AgentSchedule = {
     id: string;
     user_id: string;

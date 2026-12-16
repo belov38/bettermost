@@ -28,6 +28,7 @@ const SERVER_URL = 'https://test.mattermost.com';
 const mockClient = {
     getHarnessEnvironment: jest.fn(),
     deleteHarnessEnvironment: jest.fn(),
+    getHarnessEnvironmentSecrets: jest.fn(),
     syncHarnessEnvironmentSecrets: jest.fn(),
     listHarnessProviders: jest.fn(),
     listHarnessThreads: jest.fn(),
@@ -235,8 +236,33 @@ describe('harness remote actions', () => {
         expect(harnessStore.getState(SERVER_URL).environment?.id).toBe('env2');
     });
 
+    it('fetchHarnessSecretKeys stores keys, admin templates and shared env keys', async () => {
+        const templates = [{key: 'TOOL_USER', label: 'Login', required: true, sensitive: false}];
+        mockClient.getHarnessEnvironmentSecrets.mockResolvedValue({keys: ['TOOL_USER'], templates, shared_env_keys: ['TOOL_URL']});
+
+        const res = await fetchHarnessSecretKeys(SERVER_URL);
+
+        expect(res.data).toEqual(['TOOL_USER']);
+        const state = harnessStore.getState(SERVER_URL);
+        expect(state.secretKeys).toEqual(['TOOL_USER']);
+        expect(state.secretTemplates).toEqual(templates);
+        expect(state.sharedEnvKeys).toEqual(['TOOL_URL']);
+        expect(mockClient.syncHarnessEnvironmentSecrets).not.toHaveBeenCalled();
+    });
+
+    it('fetchHarnessSecretKeys falls back to the key listing on servers without secret templates', async () => {
+        mockClient.getHarnessEnvironmentSecrets.mockRejectedValue({status_code: 405});
+        mockClient.syncHarnessEnvironmentSecrets.mockResolvedValue({keys: ['OPENAI_API_KEY']});
+
+        const res = await fetchHarnessSecretKeys(SERVER_URL);
+
+        expect(res.data).toEqual(['OPENAI_API_KEY']);
+        expect(mockClient.syncHarnessEnvironmentSecrets).toHaveBeenCalledWith({}, []);
+        expect(harnessStore.getState(SERVER_URL).secretTemplates).toEqual([]);
+    });
+
     it('fetchHarnessSecretKeys handles 501 external runner gracefully without error', async () => {
-        mockClient.syncHarnessEnvironmentSecrets.mockRejectedValue({
+        mockClient.getHarnessEnvironmentSecrets.mockRejectedValue({
             status_code: 501,
             server_error_id: 'api.agent_harness.secrets_not_supported.app_error',
             message: 'Secrets not supported',

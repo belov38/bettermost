@@ -11,6 +11,7 @@ import type {
     AgentRuntimeMode,
     AgentRuntimeRequest,
     AgentSchedule,
+    AgentSecretTemplate,
     AgentThread,
     AgentThreadDetail,
     AgentThreadStatus,
@@ -175,6 +176,16 @@ export function getAgentProvidersProbedAt(state: GlobalState): number {
 
 export function getAgentSecretKeys(state: GlobalState): string[] {
     return state.views?.agentHarness?.secretKeys ?? EMPTY_KEYS;
+}
+
+const EMPTY_TEMPLATES: AgentSecretTemplate[] = [];
+
+export function getAgentSecretTemplates(state: GlobalState): AgentSecretTemplate[] {
+    return state.views?.agentHarness?.secretTemplates ?? EMPTY_TEMPLATES;
+}
+
+export function getAgentSharedEnvKeys(state: GlobalState): string[] {
+    return state.views?.agentHarness?.sharedEnvKeys ?? EMPTY_KEYS;
 }
 
 export function isAgentSecretsSupported(state: GlobalState): boolean {

@@ -8,6 +8,7 @@ import type {
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentSchedule,
+    AgentSecretTemplate,
     AgentThread,
     AgentThreadDetail,
     AgentToolCall,
@@ -42,6 +43,8 @@ export type AgentHarnessViewState = {
     providersWsReceivedAt?: number;
     secretKeys: string[];
     secretsSupported: boolean;
+    secretTemplates?: AgentSecretTemplate[];
+    sharedEnvKeys?: string[];
     threadsById: Record<string, AgentThread>;
     threadDetailsById: Record<string, AgentThreadDetail>;
     threadDetailFetchSeqById?: Record<string, number>;

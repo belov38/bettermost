@@ -17,6 +17,7 @@ import type {
     AgentRuntimeRequestDecisionStatus,
     AgentSchedule,
     AgentSecretRequest,
+    AgentSecretTemplate,
     AgentStartTurnRequest,
     AgentThread,
     AgentThreadDetail,
@@ -162,17 +163,37 @@ export async function recreateHarnessEnvironment(
     }
 }
 
+// Servers released before secret templates have no GET on this route.
+function isMissingRouteError(error: unknown): boolean {
+    const status = (error as {status_code?: number} | undefined)?.status_code;
+    return status === 404 || status === 405;
+}
+
 export async function fetchHarnessSecretKeys(
     serverUrl: string,
 ): Promise<{data?: string[]; unsupported?: boolean; error?: string}> {
     const isCurrent = harnessStore.captureSession(serverUrl);
     try {
         const client = NetworkManager.getClient(serverUrl);
-        const res = await client.syncHarnessEnvironmentSecrets({}, []);
+        let keys: string[];
+        let templates: AgentSecretTemplate[] = [];
+        let sharedEnvKeys: string[] = [];
+        try {
+            const res = await client.getHarnessEnvironmentSecrets();
+            keys = res?.keys ?? [];
+            templates = res?.templates ?? [];
+            sharedEnvKeys = res?.shared_env_keys ?? [];
+        } catch (error) {
+            if (!isMissingRouteError(error)) {
+                throw error;
+            }
+            const res = await client.syncHarnessEnvironmentSecrets({}, []);
+            keys = res?.keys ?? [];
+        }
         if (!isCurrent()) {
             return {};
         }
-        const keys = res?.keys ?? [];
+        harnessStore.setSecretTemplates(serverUrl, templates, sharedEnvKeys);
         harnessStore.setSecretKeys(serverUrl, keys);
         return {data: keys};
     } catch (error) {
