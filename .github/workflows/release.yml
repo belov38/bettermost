@@ -174,7 +174,7 @@ jobs:
       - name: Push image
         run: release/docker.sh
       # Sign what :<tag> points to now. deploy/k8s/bettermost/auto-update.sh deploys an image only
-      # with an attestation from this workflow on a release tag or main, by the attested digest.
+      # with an attestation from this workflow run on the release tag, by the attested digest.
       - name: Image digests
         id: digests
         run: |

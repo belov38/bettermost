@@ -57,12 +57,17 @@ cluster: the job reads public GitHub and ghcr, and its ServiceAccount can only `
 For each image it:
 
 1. checks the provenance attestation with cosign (Sigstore keyless). The attestation must be
-   signed by `.github/workflows/release.yml` of `belov38/bettermost` running on a `vX.Y.Z` tag or
-   on `main`. Release creates it after pushing the images (`actions/attest-build-provenance`,
-   stored next to the image in ghcr). Without a valid attestation the image is not deployed,
-   and the job fails;
+   signed by `.github/workflows/release.yml` of `belov38/bettermost` running on that release's
+   own tag (`refs/tags/vX.Y.Z`), so an image signed for another release is refused even if ghcr
+   serves it under this tag. Release creates it after pushing the images
+   (`actions/attest-build-provenance`, stored next to the image in ghcr). Without a valid
+   attestation the image is not deployed, and the job fails. A release published by
+   Actions → Release → Run workflow from `main` is signed for `main`, not its tag, so it is
+   not deployed automatically. Retry a tag's own run with `gh run rerun` instead;
 2. deploys `image:vX.Y.Z@sha256:<digest from the attestation>`, so a tag moved in ghcr later
-   cannot change what runs;
+   cannot change what runs. The patch is a JSON Patch that first tests the image it read, so a
+   concurrent change (a `kubectl apply`, a manual run of the job) makes it fail instead of being
+   overwritten;
 3. before the server, writes a `pg_dump` (custom format, checked with `pg_restore --list`) to
    PVC `bettermost-auto-update-backups` and keeps the newest 10;
 4. waits up to 10 minutes for the rollout. If the server does not become ready, the job fails
@@ -76,9 +81,26 @@ kubectl -n bettermost create job --from=cronjob/bettermost-auto-update auto-upda
 kubectl -n bettermost patch cronjob bettermost-auto-update -p '{"spec":{"suspend":true}}'  # pause
 ```
 
-To restore a dump, scale the server to 0 and copy the file into the database pod with
-`kubectl cp`. Then run `pg_restore --clean --if-exists -d bettermost <file>` there and scale
-the server back up on the image the dump was taken before (the file name says which).
+To roll the server back to a dump (`bettermost-<old>-to-<new>-<time>.dump`):
+
+```sh
+kubectl -n bettermost patch cronjob bettermost-auto-update -p '{"spec":{"suspend":true}}'  # or it re-upgrades
+kubectl -n bettermost scale deploy/bettermost-server --replicas=0
+kubectl -n bettermost run restore --rm -it --restart=Never --image=postgres:18.7-alpine3.25 \
+  --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"bettermost-auto-update-backups"}}],
+    "containers":[{"name":"restore","image":"postgres:18.7-alpine3.25","stdin":true,"tty":true,
+    "command":["sh"],"volumeMounts":[{"name":"b","mountPath":"/backups"}]}]}}'
+# in that shell, with the superuser URI (secret bettermost-db-superuser, key uri; enable
+# spec.enableSuperuserAccess on the Cluster if it is missing):
+#   psql "$SUPERUSER_URI" -c 'DROP DATABASE bettermost WITH (FORCE)' -c 'CREATE DATABASE bettermost OWNER bettermost'
+#   pg_restore --no-owner --role=bettermost -d "${SUPERUSER_URI%/*}/bettermost" /backups/<file>
+kubectl -n bettermost set image deploy/bettermost-server bettermost=ghcr.io/belov38/bettermost:<old>
+kubectl -n bettermost scale deploy/bettermost-server --replicas=1
+```
+
+Restore into a recreated database: `pg_restore --clean` over the migrated one would keep
+whatever the migration added. Resume the CronJob only once a release newer than the bad one
+is out (or keep it suspended and pin the version in `04-server.yaml`).
 
 Releases before v0.3.4 have no attestations, so the job never deploys them.
 

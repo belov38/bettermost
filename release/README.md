@@ -93,7 +93,7 @@ Stable releases also attest the four images (`bettermost`, `bettermost-runner`,
 `bettermost-push-proxy`, `bettermost-website`): after pushing them, `publish` signs the digest
 `:<tag>` points to with `actions/attest-build-provenance` and stores the attestation next to the
 image in ghcr. The cluster auto-update (`deploy/k8s/bettermost/auto-update.sh`) deploys only
-images with an attestation from `release.yml` on a `vX.Y.Z` tag or `main`. To check one by hand:
+images with an attestation from `release.yml` running on that release's own `vX.Y.Z` tag. To check one by hand:
 `gh attestation verify oci://ghcr.io/belov38/bettermost:vX.Y.Z --repo belov38/bettermost
 --signer-workflow belov38/bettermost/.github/workflows/release.yml`. Nightlies are not attested.
 

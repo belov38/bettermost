@@ -3,9 +3,10 @@
 #
 # Moves the push-proxy, website and server Deployments to the newest stable GitHub release
 # (vX.Y.Z, never a nightly), only forward. Each image must carry a provenance attestation
-# signed by release.yml of this repository on a release tag or main (Sigstore keyless, checked
-# with cosign), and is deployed by the digest that attestation names, so a tag moved in ghcr
-# afterwards cannot change what runs. The database is dumped before the server is touched.
+# signed by release.yml of this repository running on that very tag (Sigstore keyless, checked
+# with cosign), and is deployed by the digest that attestation names, so neither a tag moved in
+# ghcr afterwards nor an image signed for another release can change what runs. The database is
+# dumped before the server is touched. Patches are conditional on the image read before.
 #
 # Pull model: the cluster reads public GitHub and ghcr; GitHub holds no cluster credentials.
 #
@@ -27,10 +28,8 @@ SA=/var/run/secrets/kubernetes.io/serviceaccount
 NS=$(cat "$SA/namespace")
 API=https://kubernetes.default.svc
 ISSUER=https://token.actions.githubusercontent.com
-REPO_RE=$(printf '%s' "$REPO" | sed 's/[.]/\\./g')
-IDENTITY="^https://github\.com/$REPO_RE/\.github/workflows/release\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+|heads/main)$"
 
-log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
+log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
 kube() { # METHOD PATH [curl args...]
@@ -51,19 +50,24 @@ newer() {
     exit 1 }'
 }
 
-# Prints the digest of $REGISTRY/$1:$TAG after checking its release.yml attestation.
+# Prints the digest of $REGISTRY/$1:$TAG after checking its attestation: signed by release.yml
+# running on refs/tags/$TAG, so an image signed for another release (or by a run from main) is
+# refused even if ghcr serves it under this tag. Diagnostics go to stderr.
 verify() {
   name="$REGISTRY/$1"
-  out=$(cosign verify-attestation --type https://slsa.dev/provenance/v1 \
-    --certificate-oidc-issuer "$ISSUER" --certificate-identity-regexp "$IDENTITY" \
-    "$name:$TAG" 2>/dev/null) || { log "no valid release.yml attestation for $name:$TAG"; return 1; }
+  identity="https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$TAG"
+  if ! out=$(cosign verify-attestation --type https://slsa.dev/provenance/v1 \
+    --certificate-oidc-issuer "$ISSUER" --certificate-identity "$identity" "$name:$TAG" 2>"$HOME/cosign.err"); then
+    log "no attestation for $name:$TAG from $identity:"
+    sed 's/^/  cosign: /' "$HOME/cosign.err" >&2
+    return 1
+  fi
   # Every line cosign prints passed verification; take the statement for this image.
   printf '%s\n' "$out" | while read -r line; do
     printf '%s' "$line" | jq -r .payload | base64 -d | jq -c .
     echo
   done | jq -rs --arg n "$name" --arg tag "refs/tags/$TAG" '
-    [ .[] | select(.predicate.buildDefinition.externalParameters.workflow.ref as $r
-                   | $r == $tag or $r == "refs/heads/main")
+    [ .[] | select(.predicate.buildDefinition.externalParameters.workflow.ref == $tag)
           | .subject[] | select(.name == $n) | .digest.sha256 ] | first // empty' |
     grep -E '^[0-9a-f]{64}$' || { log "attestation for $name:$TAG names no digest of $name"; return 1; }
 }
@@ -105,8 +109,9 @@ for spec in "bettermost-push-proxy push-proxy bettermost-push-proxy" \
   # shellcheck disable=SC2086 # split "deployment container image"
   set -- $spec
   dep=$1 container=$2 image=$3
-  current=$(deployment "$dep" | jq -r --arg c "$container" '.spec.template.spec.containers[] | select(.name == $c) | .image')
-  [ -n "$current" ] || die "$dep has no container $container"
+  index=$(deployment "$dep" | jq -r --arg c "$container" '.spec.template.spec.containers | map(.name) | index($c) // empty')
+  [ -n "$index" ] || die "$dep has no container $container"
+  current=$(deployment "$dep" | jq -r ".spec.template.spec.containers[$index].image")
   version=$(image_version "$current")
   if [ -n "$version" ] && ! newer "$TAG" "$version"; then
     log "$dep: at $version, nothing to do"
@@ -120,11 +125,17 @@ for spec in "bettermost-push-proxy push-proxy bettermost-push-proxy" \
     continue
   fi
   [ "$dep" != bettermost-server ] || backup "${version:-unknown}"
-  patch=$(jq -nc --arg c "$container" --arg i "$target" --arg why "auto-update to $TAG" '
-    {metadata: {annotations: {"kubernetes.io/change-cause": $why}},
-     spec: {template: {spec: {containers: [{name: $c, image: $i}]}}}}')
+  # JSON Patch with a test: refused if someone changed the image meanwhile (kubectl apply, a
+  # manual run of this job), instead of overwriting their change.
+  path="/spec/template/spec/containers/$index"
+  patch=$(jq -nc --arg p "$path" --arg c "$container" --arg old "$current" --arg new "$target" --arg why "auto-update to $TAG" '[
+    {op: "test", path: ($p + "/name"), value: $c},
+    {op: "test", path: ($p + "/image"), value: $old},
+    {op: "replace", path: ($p + "/image"), value: $new},
+    {op: "add", path: "/metadata/annotations/kubernetes.io~1change-cause", value: $why}]')
   kube PATCH "/apis/apps/v1/namespaces/$NS/deployments/$dep" \
-    -H 'Content-Type: application/strategic-merge-patch+json' --data "$patch" >/dev/null
+    -H 'Content-Type: application/json-patch+json' --data "$patch" >/dev/null ||
+    die "$dep: patch refused (image changed since it was read, or API error); nothing changed"
   wait_rollout "$dep" || die "$dep did not become ready on $TAG within ${ROLLOUT_TIMEOUT}s; previous image was $current"
   log "$dep: running $TAG"
 done
