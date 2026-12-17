@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ProcessLedger } from "../src/core/processLedger.js";
 import { SessionManager } from "../src/core/sessionManager.js";
+import { mapAcpSessionUpdate } from "../src/drivers/acp/eventMapper.js";
 import {
   AcpRegistryDriver,
   AcpRegistryProbeCache,
@@ -801,5 +802,96 @@ describe("buildAcpRegistryChildEnv with secret templates", () => {
     });
     expect(env.TOOL_LOGIN).toBe("override-credential");
     expect(knownSecrets).toEqual(expect.arrayContaining(["alice-credential", "override-credential"]));
+  });
+
+  it("advertises clientCapabilities.plan for ACP Registry agents and marks created ACP files as new in diff", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-acpreg-plan-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const capFile = path.join(localTmp, "client-caps.json");
+    const fakeAgent = path.join(localTmp, "plan-agent.mjs");
+    await fs.writeFile(
+      fakeAgent,
+      `#!/usr/bin/env node
+import * as fs from "node:fs";
+import * as readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    fs.writeFileSync(${JSON.stringify(capFile)}, JSON.stringify(msg.params.clientCapabilities));
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-plan" } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const driver = new AcpRegistryDriver({
+      stateDir: path.join(localTmp, "state"),
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+      agents: [
+        {
+          id: "minimax-test",
+          displayName: "MiniMax Test",
+          source: "local",
+          command: process.execPath,
+          args: [fakeAgent],
+          env: {},
+          allowedEnv: [],
+          enabled: true,
+        },
+      ],
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((e) => events.push(e));
+    try {
+      await driver.startTurn({
+        runId: "run-plan-cap",
+        threadId: "th-plan-cap",
+        instanceKey: "minimax-test",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "make a plan",
+      });
+      await waitForEvent(events, (e) => e.run_id === "run-plan-cap" && e.kind === "run.completed");
+      const caps = JSON.parse(await fs.readFile(capFile, "utf8"));
+      expect(caps.plan).toEqual({});
+    } finally {
+      await driver.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
+
+    // ACP file creation diff includes Git new file mode header and operation=add.
+    const mapped = mapAcpSessionUpdate(
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-add",
+        title: "",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: "src/created.ts", oldText: null, newText: "export const x = 1;\n" }],
+      },
+      {
+        threadId: "th-add",
+        runId: "run-add",
+        nativeThreadId: "sess-add",
+        toolCalls: new Map(),
+      },
+    );
+    expect(mapped).toHaveLength(1);
+    expect(mapped[0]?.data.kind).toBe("file_change");
+    expect(mapped[0]?.data.title).toBe("Create src/created.ts");
+    expect((mapped[0]?.data.payload as Record<string, unknown>).operation).toBe("add");
+    expect(String((mapped[0]?.data.payload as Record<string, unknown>).diff)).toContain(
+      "new file mode 100644\n--- /dev/null\n+++ b/src/created.ts\n@@ -0,0 +1,1 @@\n+export const x = 1;",
+    );
   });
 });

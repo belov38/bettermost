@@ -516,6 +516,27 @@ function extractCommandOutput(
   };
 }
 
+function quoteAcpPatchPath(filePath: string): string {
+  if (!/[\s"\\]/.test(filePath)) {
+    return filePath;
+  }
+  return `"${filePath.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function buildAcpNewFileDiff(filePath: string, newText: string): string {
+  const normalized = newText.replace(/\r\n/g, "\n");
+  const lines = normalized.length === 0 ? [] : normalized.replace(/\n$/, "").split("\n");
+  const header =
+    `diff --git ${quoteAcpPatchPath(`a/${filePath}`)} ${quoteAcpPatchPath(`b/${filePath}`)}\n` +
+    `new file mode 100644\n` +
+    `--- /dev/null\n` +
+    `+++ ${quoteAcpPatchPath(`b/${filePath}`)}\n`;
+  if (lines.length === 0) {
+    return header;
+  }
+  return `${header}@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join("\n")}\n`;
+}
+
 function extractFileChanges(tracked: TrackedAcpToolCall): Array<Record<string, unknown>> {
   const changes: Array<Record<string, unknown>> = [];
   if (tracked.content) {
@@ -605,8 +626,22 @@ function buildToolCallUpsert(
 
   if (tracked.kind === "edit") {
     const changes = extractFileChanges(tracked);
-    const firstPath = changes[0] && typeof changes[0].path === "string" ? changes[0].path : undefined;
-    const rawTitle = tracked.title || (firstPath ? `Edit ${firstPath}` : "File change");
+    const first = changes[0];
+    const firstPath = first && typeof first.path === "string" ? first.path : undefined;
+    const firstKind = first && typeof first.kind === "string" ? first.kind : undefined;
+    const newFileDiff =
+      changes.length === 1 &&
+      firstPath &&
+      firstKind === "add" &&
+      typeof first?.new_text === "string"
+        ? buildAcpNewFileDiff(firstPath, first.new_text)
+        : undefined;
+    const defaultTitle = firstPath
+      ? firstKind === "add"
+        ? `Create ${firstPath}`
+        : `Edit ${firstPath}`
+      : "File change";
+    const rawTitle = tracked.title && tracked.title !== "Tool call" ? tracked.title : defaultTitle;
     const title = redactSecrets(rawTitle, knownSecrets).slice(0, 512);
     return {
       ...base,
@@ -618,6 +653,9 @@ function buildToolCallUpsert(
         title,
         payload: {
           changes: redactObject(changes, knownSecrets),
+          ...(firstPath ? { path: redactSecrets(firstPath, knownSecrets) } : {}),
+          ...(changes.length === 1 && firstKind ? { operation: firstKind } : {}),
+          ...(newFileDiff ? { diff: redactSecrets(newFileDiff, knownSecrets) } : {}),
           ...(tracked.rawInput !== undefined
             ? { arguments: redactObject(tracked.rawInput, knownSecrets) }
             : {}),

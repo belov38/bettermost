@@ -169,6 +169,7 @@ export function classifyCompactionPrompt(prompt: string): CompactionPromptClassi
 export function shouldPrepareBackgroundCompaction(
   usage: BackgroundCompactionUsage | undefined,
   sessionThreshold?: number,
+  retainedTokens = 0,
 ): boolean {
   const threshold = usage?.autoCompactThreshold ?? sessionThreshold;
   return (
@@ -178,7 +179,10 @@ export function shouldPrepareBackgroundCompaction(
     threshold !== undefined &&
     Number.isFinite(threshold) &&
     threshold > 0 &&
-    usage.usedTokens >= BACKGROUND_COMPACTION_START_RATIO * threshold
+    Number.isFinite(retainedTokens) &&
+    retainedTokens >= 0 &&
+    usage.usedTokens - retainedTokens >=
+      BACKGROUND_COMPACTION_START_RATIO * (threshold - retainedTokens)
   );
 }
 
@@ -310,6 +314,7 @@ function sourceOf(entry: CompactionEntry): BackgroundCompactionSource | Backgrou
 export interface BackgroundCompactionCoordinatorOptions {
   readonly enabled?: boolean;
   readonly getDriver: (driverKind: AgentDriverKind) => CompactionDriverAdapter | undefined;
+  readonly onPendingChange?: (threadId: string, driverKind: AgentDriverKind) => void;
   readonly log?: (
     level: "info" | "warn" | "error",
     message: string,
@@ -325,11 +330,13 @@ export interface BackgroundCompactionCoordinatorOptions {
 export class BackgroundCompactionCoordinator {
   private enabled: boolean;
   private readonly getDriver: BackgroundCompactionCoordinatorOptions["getDriver"];
+  private readonly onPendingChange?: BackgroundCompactionCoordinatorOptions["onPendingChange"];
   private readonly log?: BackgroundCompactionCoordinatorOptions["log"];
 
   private readonly entries = new Map<string, CompactionEntry>();
   private readonly preparingControllers = new Map<string, AbortController>();
   private readonly preparingTasks = new Map<string, Promise<void>>();
+  private readonly preparingDrivers = new Map<string, AgentDriverKind>();
   private readonly pendingDiscards = new Set<Promise<void>>();
   private readonly usageHistoryByThread = new Map<string, BackgroundCompactionUsage[]>();
   private readonly liveUsageByRun = new Map<
@@ -343,6 +350,7 @@ export class BackgroundCompactionCoordinator {
   constructor(options: BackgroundCompactionCoordinatorOptions) {
     this.enabled = options.enabled ?? false;
     this.getDriver = options.getDriver;
+    this.onPendingChange = options.onPendingChange;
     this.log = options.log;
   }
 
@@ -360,6 +368,25 @@ export class BackgroundCompactionCoordinator {
 
   has(threadId: string): boolean {
     return this.currentEntry(threadId) !== undefined;
+  }
+
+  hasPendingForThread(threadId: string): boolean {
+    return this.preparingTasks.has(threadId) || this.currentEntry(threadId) !== undefined;
+  }
+
+  hasPendingForDriver(driverKind: AgentDriverKind): boolean {
+    for (const driver of this.preparingDrivers.values()) {
+      if (driver === driverKind) {
+        return true;
+      }
+    }
+    for (const threadId of [...this.entries.keys()]) {
+      const entry = this.currentEntry(threadId);
+      if (entry && sourceOf(entry).driverKind === driverKind) {
+        return true;
+      }
+    }
+    return false;
   }
 
   getReady(threadId: string): PreparedBackgroundCompaction | undefined {
@@ -385,8 +412,19 @@ export class BackgroundCompactionCoordinator {
     readonly cwd: string;
     readonly usage: BackgroundCompactionUsage;
     readonly sessionThreshold?: number;
+    readonly retainedTokens?: number;
   }): void {
-    const { threadId, runId, driverKind, nativeThreadId, model, reasoningEffort, cwd, usage } = input;
+    const {
+      threadId,
+      runId,
+      driverKind,
+      nativeThreadId,
+      model,
+      reasoningEffort,
+      cwd,
+      usage,
+      retainedTokens,
+    } = input;
     this.liveUsageByRun.set(runId, { threadId, usage });
 
     if (
@@ -418,7 +456,7 @@ export class BackgroundCompactionCoordinator {
     // Fast path: when threshold is already known synchronously, check before reserving.
     const knownThreshold = usage.autoCompactThreshold ?? input.sessionThreshold;
     if (knownThreshold !== undefined) {
-      if (!shouldPrepareBackgroundCompaction(usage, knownThreshold)) {
+      if (!shouldPrepareBackgroundCompaction(usage, knownThreshold, retainedTokens)) {
         return;
       }
       this.launchPrepare({
@@ -433,6 +471,7 @@ export class BackgroundCompactionCoordinator {
         usage,
         inputTokens,
         knownThreshold,
+        ...(retainedTokens !== undefined ? { retainedTokens } : {}),
       });
       return;
     }
@@ -452,6 +491,7 @@ export class BackgroundCompactionCoordinator {
       cwd,
       usage,
       inputTokens,
+      ...(retainedTokens !== undefined ? { retainedTokens } : {}),
     });
   }
 
@@ -518,7 +558,7 @@ export class BackgroundCompactionCoordinator {
     }
 
     for (const entry of dropped) {
-      const { threadId } = sourceOf(entry);
+      const { threadId, driverKind } = sourceOf(entry);
       const controller = this.preparingControllers.get(threadId);
       if (controller && !controller.signal.aborted) {
         controller.abort(new Error(`background compaction invalidated: ${event.type}`));
@@ -534,6 +574,9 @@ export class BackgroundCompactionCoordinator {
         threadId,
         reason: event.type,
       });
+      if (!this.hasPendingForThread(threadId)) {
+        this.onPendingChange?.(threadId, driverKind);
+      }
     }
   }
 
@@ -672,6 +715,9 @@ export class BackgroundCompactionCoordinator {
           });
         }
       }
+      if (!this.hasPendingForThread(input.threadId)) {
+        this.onPendingChange?.(input.threadId, entry.driverKind);
+      }
     }
   }
 
@@ -797,6 +843,7 @@ export class BackgroundCompactionCoordinator {
     readonly usage: BackgroundCompactionUsage;
     readonly inputTokens: number;
     readonly knownThreshold?: number;
+    readonly retainedTokens?: number;
   }): void {
     const start: BackgroundCompactionStart = {
       threadId: input.threadId,
@@ -809,6 +856,7 @@ export class BackgroundCompactionCoordinator {
 
     const controller = new AbortController();
     this.preparingControllers.set(input.threadId, controller);
+    this.preparingDrivers.set(input.threadId, input.driverKind);
 
     let task!: Promise<void>;
     task = (async () => {
@@ -829,7 +877,7 @@ export class BackgroundCompactionCoordinator {
         if (
           !this.enabled ||
           controller.signal.aborted ||
-          !shouldPrepareBackgroundCompaction(input.usage, threshold)
+          !shouldPrepareBackgroundCompaction(input.usage, threshold, input.retainedTokens)
         ) {
           return;
         }
@@ -915,6 +963,10 @@ export class BackgroundCompactionCoordinator {
         }
         if (this.preparingTasks.get(input.threadId) === task) {
           this.preparingTasks.delete(input.threadId);
+          this.preparingDrivers.delete(input.threadId);
+        }
+        if (!this.hasPendingForThread(input.threadId)) {
+          this.onPendingChange?.(input.threadId, input.driverKind);
         }
       }
     })();

@@ -153,6 +153,16 @@ export class SessionManager {
     this.backgroundCompaction = new BackgroundCompactionCoordinator({
       enabled: options.backgroundCompactionEnabled ?? false,
       getDriver: (kind) => this.drivers.get(kind),
+      onPendingChange: (threadId, driverKind) => {
+        if (this.shuttingDown) {
+          return;
+        }
+        const entry = this.loadedThreads.get(threadId);
+        if (entry && entry.driverKind === driverKind) {
+          this.scheduleThreadIdleRelease(entry);
+        }
+        this.scheduleDriverIdleRelease(driverKind);
+      },
       ...(options.log ? { log: options.log } : {}),
     });
 
@@ -213,6 +223,7 @@ export class SessionManager {
           ...(evt.reasoningEffort ? { reasoningEffort: evt.reasoningEffort } : {}),
           cwd: evt.cwd,
           usage: evt.usage,
+          ...(evt.retainedTokens !== undefined ? { retainedTokens: evt.retainedTokens } : {}),
         });
       },
       onNativeCompaction: (evt) => {
@@ -1603,8 +1614,23 @@ export class SessionManager {
     }
   }
 
-  private effectiveThreadIdleTtlMs(entry: LoadedThreadEntry): number {
+  private effectiveDriverIdleTtlMs(driverKind: AgentDriverKind): number {
     if (this.idleSessionTtlMs <= 0) {
+      return 0;
+    }
+    const driver = this.drivers.get(driverKind);
+    const driverFloor =
+      driver?.idleTimeoutMs !== undefined &&
+      Number.isFinite(driver.idleTimeoutMs) &&
+      driver.idleTimeoutMs > 0
+        ? driver.idleTimeoutMs
+        : 0;
+    return Math.max(this.idleSessionTtlMs, driverFloor);
+  }
+
+  private effectiveThreadIdleTtlMs(entry: LoadedThreadEntry): number {
+    const baseTtl = this.effectiveDriverIdleTtlMs(entry.driverKind);
+    if (baseTtl <= 0) {
       return 0;
     }
     const driver = this.drivers.get(entry.driverKind);
@@ -1612,12 +1638,12 @@ export class SessionManager {
       return 0;
     }
     if (
-      this.warmThreadTtlMs > this.idleSessionTtlMs &&
+      this.warmThreadTtlMs > baseTtl &&
       this.mruThreadByDriver.get(entry.driverKind) === entry.threadId
     ) {
       return this.warmThreadTtlMs;
     }
-    return this.idleSessionTtlMs;
+    return baseTtl;
   }
 
   private scheduleThreadIdleRelease(entry: LoadedThreadEntry, minDelayMs?: number): void {
@@ -1630,7 +1656,8 @@ export class SessionManager {
     }
     if (
       this.hasActiveRunForThread(entry.threadId) ||
-      this.hasPendingRequestsForThread(entry.threadId)
+      this.hasPendingRequestsForThread(entry.threadId) ||
+      this.backgroundCompaction.hasPendingForThread(entry.threadId)
     ) {
       return;
     }
@@ -1662,6 +1689,7 @@ export class SessionManager {
     if (
       this.hasActiveRunForThread(threadId) ||
       this.hasPendingRequestsForThread(threadId) ||
+      this.backgroundCompaction.hasPendingForThread(threadId) ||
       this.inFlightThreadUnloads.has(threadId)
     ) {
       return;
@@ -1700,13 +1728,14 @@ export class SessionManager {
           stillEntry === entry &&
           stillEntry.generation === expectedGeneration &&
           !this.hasActiveRunForThread(threadId) &&
-          !this.hasPendingRequestsForThread(threadId)
+          !this.hasPendingRequestsForThread(threadId) &&
+          !this.backgroundCompaction.hasPendingForThread(threadId)
         ) {
           this.log?.("info", "Deferring idle thread release while agent background server is active", {
             threadId,
             driverKind: entry.driverKind,
           });
-          this.scheduleThreadIdleRelease(stillEntry, this.idleSessionTtlMs);
+          this.scheduleThreadIdleRelease(stillEntry, this.effectiveDriverIdleTtlMs(entry.driverKind));
         }
         return;
       }
@@ -1722,6 +1751,7 @@ export class SessionManager {
       current.generation !== expectedGeneration ||
       this.hasActiveRunForThread(threadId) ||
       this.hasPendingRequestsForThread(threadId) ||
+      this.backgroundCompaction.hasPendingForThread(threadId) ||
       this.inFlightThreadUnloads.has(threadId)
     ) {
       return;
@@ -1773,7 +1803,7 @@ export class SessionManager {
 
   private scheduleDriverIdleRelease(
     driverKind: AgentDriverKind,
-    delayMs = this.idleSessionTtlMs,
+    delayMs = this.effectiveDriverIdleTtlMs(driverKind),
   ): void {
     const existing = this.driverIdleTimers.get(driverKind);
     if (existing) {
@@ -1790,7 +1820,8 @@ export class SessionManager {
     if (
       this.hasLoadedThreadsForDriver(driverKind) ||
       this.hasActiveRunForDriver(driverKind) ||
-      this.hasPendingRequestsForDriver(driverKind)
+      this.hasPendingRequestsForDriver(driverKind) ||
+      this.backgroundCompaction.hasPendingForDriver(driverKind)
     ) {
       return;
     }
@@ -1825,6 +1856,7 @@ export class SessionManager {
       this.hasLoadedThreadsForDriver(driverKind) ||
       this.hasActiveRunForDriver(driverKind) ||
       this.hasPendingRequestsForDriver(driverKind) ||
+      this.backgroundCompaction.hasPendingForDriver(driverKind) ||
       this.hasInFlightUnloadsForDriver(driverKind)
     ) {
       return;

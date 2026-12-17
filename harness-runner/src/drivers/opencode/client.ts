@@ -554,6 +554,7 @@ export class OpenCodeClient {
         ...(signal ? { signal } : {}),
       });
       if (
+        res.status === 403 ||
         res.status === 404 ||
         res.status === 405 ||
         (res.ok && !isJsonContentType(res.contentType))
@@ -572,12 +573,26 @@ export class OpenCodeClient {
             // ignore non-JSON error body
           }
         }
-        return { kind: "failed", ...(message ? { message } : {}) };
+        message ??= `OpenCode usage request failed (HTTP ${res.status}).${
+          res.status === 401 ? " Check the OpenCode API key." : ""
+        }`;
+        return { kind: "failed", message };
       }
-      const parsed = JSON.parse(res.text) as unknown;
-      return { kind: "ok", body: parsed };
-    } catch {
-      return { kind: "failed" };
+      try {
+        const parsed = JSON.parse(res.text) as unknown;
+        return { kind: "ok", body: parsed };
+      } catch {
+        return { kind: "failed", message: "Could not read the OpenCode usage response." };
+      }
+    } catch (err) {
+      const isTimeout =
+        err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+      return {
+        kind: "failed",
+        message: isTimeout
+          ? "The OpenCode usage check timed out."
+          : "Could not reach OpenCode to read usage.",
+      };
     }
   }
 
@@ -1143,6 +1158,22 @@ export class OpenCodeClient {
       "POST",
       `/session/${encodeURIComponent(sessionId)}/abort`,
       { cwd, ...(signal ? { signal } : {}) },
+    );
+  }
+
+  /**
+   * Moves foreground shell commands and eligible Code Mode scripts in an OpenCode 2
+   * session to the background so an accepted steer can be read without waiting.
+   */
+  async backgroundSession(sessionId: string, signal?: AbortSignal): Promise<void> {
+    if (this.apiVersion !== "v2") {
+      return;
+    }
+    await this.requestText(
+      `backgroundSession(${sessionId})`,
+      "POST",
+      `/api/session/${encodeURIComponent(sessionId)}/background`,
+      { ...(signal ? { signal } : {}) },
     );
   }
 
