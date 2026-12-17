@@ -9,8 +9,11 @@ import { BETTERMOST_COWORK_INSTRUCTIONS } from "../src/core/mcp.js";
 import { ProcessLedger } from "../src/core/processLedger.js";
 import { clearKnownSecrets, registerKnownSecret } from "../src/core/redact.js";
 import {
+  ANTIGRAVITY_IDLE_TIMEOUT_MS,
   AntigravityDriver,
+  antigravityChildToolSessionId,
   buildAntigravitySessionMeta,
+  isAntigravityForwardedChildToolUpdate,
   selectAntigravityPermissionOutcome,
 } from "../src/drivers/antigravity/antigravityDriver.js";
 import {
@@ -2882,5 +2885,34 @@ describe("AntigravityDriver", () => {
     expect(driver.hasActiveTurns()).toBe(false);
     expect(await driver.hasPendingBackgroundWork()).toBe(false);
     expect(await driver.releaseIdleSession()).toBe(true);
+  });
+
+  it("defaults idleTimeoutMs to 30 minutes and ignores forwarded child subagent tool updates", () => {
+    const driver = new AntigravityDriver({
+      binaryPath: fakeAgy,
+      stateDir,
+      workspaceRoot,
+      processLedger,
+    });
+    expect(driver.idleTimeoutMs).toBe(ANTIGRAVITY_IDLE_TIMEOUT_MS);
+    expect(driver.idleTimeoutMs).toBe(30 * 60 * 1_000);
+
+    const rootSession = "11111111-1111-4111-8111-111111111111";
+    const childSession = "22222222-2222-4222-8222-222222222222";
+    expect(antigravityChildToolSessionId(`${childSession}:call_1`, rootSession)).toBe(childSession);
+    expect(antigravityChildToolSessionId(`${rootSession}:call_1`, rootSession)).toBeUndefined();
+    expect(antigravityChildToolSessionId("plain_call_id", rootSession)).toBeUndefined();
+    expect(
+      isAntigravityForwardedChildToolUpdate({
+        sessionId: rootSession,
+        update: { sessionUpdate: "tool_call", toolCallId: `${childSession}:call_1` },
+      }),
+    ).toBe(true);
+    expect(
+      isAntigravityForwardedChildToolUpdate({
+        sessionId: rootSession,
+        update: { sessionUpdate: "agent_message_chunk", toolCallId: `${childSession}:call_1` },
+      }),
+    ).toBe(false);
   });
 });

@@ -97,15 +97,23 @@ const DEFAULT_PROVIDER_RETRY_TIMEOUT_MS = 6 * 60 * 1000;
 const TITLE_EXEC_TIMEOUT_MS = 10_000;
 const MAX_TITLE_STDOUT_BYTES = 64 * 1024;
 
-export const CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT = 65;
+export const CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT = 85;
 
 // Codex compacts beside the turn and swaps the result in at a step boundary, keeping what came
-// after its cut. It decides when to start at model_async_compact_threshold_percent (65%) and
-// drops a result the thread has moved past.
+// after its cut. Older Codex (<0.163.0) and early 0.163 prereleases accept only the boolean flag;
+// Codex 0.163.0+ accepts the table form so we start at 85% instead of the 65% default when the
+// user has not configured a custom model_auto_compact_token_limit.
 export const CODEX_BACKGROUND_COMPACTION_CONFIG = {
   "features.async_compaction": true,
-  model_async_compact_threshold_percent: CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT,
   suppress_unstable_features_warning: true,
+} as const;
+
+export const CODEX_LATE_BACKGROUND_COMPACTION_CONFIG = {
+  ...CODEX_BACKGROUND_COMPACTION_CONFIG,
+  "features.async_compaction": {
+    enabled: true,
+    model_async_compact_threshold_percent: CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT,
+  },
 } as const;
 
 export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
@@ -240,10 +248,15 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function parseSemver(
-  version: string,
-): { readonly major: number; readonly minor: number; readonly patch: number } | undefined {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+function parseSemver(version: string):
+  | {
+      readonly major: number;
+      readonly minor: number;
+      readonly patch: number;
+      readonly prerelease?: string;
+    }
+  | undefined {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(version.trim());
   if (!match) {
     return undefined;
   }
@@ -251,7 +264,64 @@ function parseSemver(
     major: Number(match[1]),
     minor: Number(match[2]),
     patch: Number(match[3]),
+    ...(match[4] ? { prerelease: match[4] } : {}),
   };
+}
+
+function quoteGitPatchPath(filePath: string): string {
+  if (!/[\s"\\]/.test(filePath)) {
+    return filePath;
+  }
+  return `"${filePath.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function formatCodexFileChangePatch(
+  changes: ReadonlyArray<Record<string, unknown>>,
+): string | undefined {
+  const sections: string[] = [];
+  for (const change of changes) {
+    const oldPath = asString(change.path);
+    const diff = typeof change.diff === "string" ? change.diff : "";
+    if (!oldPath) {
+      continue;
+    }
+    const kindObj = isRecord(change.kind) ? change.kind : undefined;
+    const kindType =
+      asString(kindObj?.type) ?? (typeof change.kind === "string" ? change.kind : "update");
+    const movePath = kindType === "update" ? asString(kindObj?.move_path) : undefined;
+    const newPath = movePath || oldPath;
+    const rename =
+      newPath === oldPath
+        ? ""
+        : `similarity index ${/^@@/m.test(diff) ? 0 : 100}%\nrename from ${quoteGitPatchPath(oldPath)}\nrename to ${quoteGitPatchPath(newPath)}\n`;
+    const git = `diff --git ${quoteGitPatchPath(`a/${oldPath}`)} ${quoteGitPatchPath(`b/${newPath}`)}\n${rename}`;
+    let section: string;
+    if (kindType === "update" && diff.startsWith("diff --git ")) {
+      section = diff;
+    } else if (kindType === "update" && diff.startsWith("--- ")) {
+      section = `${git}${diff}`;
+    } else {
+      let hunks = diff;
+      if (kindType !== "update" && diff.length > 0 && !/^@@ /m.test(diff)) {
+        const lines = diff.replace(/\r?\n$/, "").split(/\r?\n/);
+        const prefix = kindType === "add" ? "+" : "-";
+        const header =
+          kindType === "add" ? `@@ -0,0 +1,${lines.length} @@` : `@@ -1,${lines.length} +0,0 @@`;
+        hunks = `${header}\n${lines.map((line) => `${prefix}${line}`).join("\n")}\n`;
+      }
+      const before = kindType === "add" ? "/dev/null" : quoteGitPatchPath(`a/${oldPath}`);
+      const after = kindType === "delete" ? "/dev/null" : quoteGitPatchPath(`b/${newPath}`);
+      const mode =
+        kindType === "add"
+          ? "new file mode 100644\n"
+          : kindType === "delete"
+            ? "deleted file mode 100644\n"
+            : "";
+      section = `${git}${mode}--- ${before}\n+++ ${after}\n${hunks}`;
+    }
+    sections.push(section.endsWith("\n") ? section : `${section}\n`);
+  }
+  return sections.length > 0 ? sections.join("") : undefined;
 }
 
 function pendingRequestKey(runId: string, nativeRequestId: string): string {
@@ -442,13 +512,18 @@ function buildCodexThreadConfig(options: {
   readonly mcp?: TurnMcpConfig;
   readonly clearServerName?: string;
   readonly backgroundCompactionEnabled: boolean;
+  readonly lateBackgroundCompaction?: boolean;
 }): Record<string, unknown> | undefined {
   const mcpOverride = buildCodexMcpConfigOverride(options.mcp, options.clearServerName);
   if (!options.backgroundCompactionEnabled && !mcpOverride) {
     return undefined;
   }
   return {
-    ...(options.backgroundCompactionEnabled ? CODEX_BACKGROUND_COMPACTION_CONFIG : {}),
+    ...(!options.backgroundCompactionEnabled
+      ? {}
+      : options.lateBackgroundCompaction
+        ? CODEX_LATE_BACKGROUND_COMPACTION_CONFIG
+        : CODEX_BACKGROUND_COMPACTION_CONFIG),
     ...(mcpOverride ?? {}),
   };
 }
@@ -499,6 +574,8 @@ export class CodexDriver implements HarnessDriver {
   private cachedDefaultModel: string | undefined;
   private pendingAuthRefresh = false;
   private supportsRestartSteerReceipts = false;
+  private supportsCompactionThreshold = false;
+  private defaultCompactLimit = false;
   private rateLimitSnapshot: CodexRateLimitSnapshot | undefined;
 
   private readonly activeTurnsByRunId = new Map<string, ActiveTurnContext>();
@@ -618,6 +695,8 @@ export class CodexDriver implements HarnessDriver {
       this.rpc = undefined;
       this.initializeResult = undefined;
       this.supportsRestartSteerReceipts = false;
+      this.supportsCompactionThreshold = false;
+      this.defaultCompactLimit = false;
       this.rateLimitSnapshot = undefined;
       this.threadsWithMcp.clear();
       this.loadedThreadBackgroundCompaction.clear();
@@ -878,6 +957,7 @@ export class CodexDriver implements HarnessDriver {
           ...(params.mcp ? { mcp: params.mcp } : {}),
           ...(!params.mcp && previousMcpServerName ? { clearServerName: previousMcpServerName } : {}),
           backgroundCompactionEnabled: this.backgroundCompactionEnabled,
+          lateBackgroundCompaction: this.supportsCompactionThreshold && this.defaultCompactLimit,
         });
         try {
           const resumed = await this.resumeThread(
@@ -944,6 +1024,7 @@ export class CodexDriver implements HarnessDriver {
         const startConfig = buildCodexThreadConfig({
           ...(params.mcp ? { mcp: params.mcp } : {}),
           backgroundCompactionEnabled: this.backgroundCompactionEnabled,
+          lateBackgroundCompaction: this.supportsCompactionThreshold && this.defaultCompactLimit,
         });
         const startRes = (await rpc.request(
           "thread/start",
@@ -1518,6 +1599,8 @@ export class CodexDriver implements HarnessDriver {
     this.initializeResult = undefined;
     this.resolveAllThreadClosings();
     this.supportsRestartSteerReceipts = false;
+    this.supportsCompactionThreshold = false;
+    this.defaultCompactLimit = false;
     this.rateLimitSnapshot = undefined;
     this.tokenUsageByThread.clear();
     this.threadModelByNativeThreadId.clear();
@@ -1608,6 +1691,8 @@ export class CodexDriver implements HarnessDriver {
     this.tokenUsageByThread.clear();
     this.threadModelByNativeThreadId.clear();
     this.supportsRestartSteerReceipts = false;
+    this.supportsCompactionThreshold = false;
+    this.defaultCompactLimit = false;
     this.rateLimitSnapshot = undefined;
 
     const titleHandles = [...this.activeTitleHandles];
@@ -1704,6 +1789,29 @@ export class CodexDriver implements HarnessDriver {
       this.supportsRestartSteerReceipts = parsedVersion
         ? parsedVersion.major > 0 || parsedVersion.minor >= 166
         : false;
+      // The first 0.163 prereleases still accept only a boolean for features.async_compaction.
+      this.supportsCompactionThreshold = parsedVersion
+        ? parsedVersion.major > 0 ||
+          parsedVersion.minor > 163 ||
+          (parsedVersion.minor === 163 && !parsedVersion.prerelease)
+        : false;
+      this.defaultCompactLimit = false;
+      if (this.supportsCompactionThreshold) {
+        try {
+          const configRes = (await rpc.request(
+            "config/read",
+            { includeLayers: false },
+            CONTROL_RPC_TIMEOUT_MS,
+          )) as Record<string, unknown> | undefined;
+          const config = isRecord(configRes?.config) ? configRes.config : undefined;
+          this.defaultCompactLimit =
+            config !== undefined && config.model_auto_compact_token_limit == null;
+        } catch (err) {
+          this.log?.("debug", "Codex config/read failed while checking compact limit", {
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+        }
+      }
     } catch (err) {
       await handle.stop();
       throw err;
@@ -1722,6 +1830,8 @@ export class CodexDriver implements HarnessDriver {
     this.processHandle = undefined;
     this.initializeResult = undefined;
     this.supportsRestartSteerReceipts = false;
+    this.supportsCompactionThreshold = false;
+    this.defaultCompactLimit = false;
     this.rateLimitSnapshot = undefined;
     this.threadsWithMcp.clear();
     this.loadedThreadBackgroundCompaction.clear();
@@ -2852,8 +2962,33 @@ export class CodexDriver implements HarnessDriver {
 
       case "fileChange": {
         const status = mapCodexItemStatus(item.status ?? (isCompleted ? "completed" : "inProgress"));
-        const changes = Array.isArray(item.changes) ? item.changes : [];
-        const firstPath = isRecord(changes[0]) ? asString(changes[0].path) : undefined;
+        const rawChanges = Array.isArray(item.changes) ? item.changes : [];
+        const changeRecords = rawChanges.filter((c): c is Record<string, unknown> => isRecord(c));
+        const firstChange = changeRecords[0];
+        const firstPath = firstChange ? asString(firstChange.path) : undefined;
+        const firstKindObj = firstChange && isRecord(firstChange.kind) ? firstChange.kind : undefined;
+        const firstKindType =
+          asString(firstKindObj?.type) ??
+          (firstChange && typeof firstChange.kind === "string" ? firstChange.kind : undefined);
+        const firstMovePath =
+          firstKindType === "update" ? asString(firstKindObj?.move_path) : undefined;
+        const firstDiff = firstChange && typeof firstChange.diff === "string" ? firstChange.diff : "";
+        const needsWrappedDiff =
+          changeRecords.length > 1 ||
+          (firstKindType !== undefined && firstKindType !== "update" && firstDiff.length > 0) ||
+          (firstKindType === "update" && Boolean(firstMovePath));
+        const diffStr = needsWrappedDiff
+          ? formatCodexFileChangePatch(changeRecords)
+          : firstDiff || undefined;
+        const title = firstPath
+          ? firstKindType === "add"
+            ? `Create ${firstPath}`
+            : firstKindType === "delete"
+              ? `Delete ${firstPath}`
+              : firstMovePath
+                ? `Move ${firstPath} -> ${firstMovePath}`
+                : `Edit ${firstPath}`
+          : "File change";
         this.emit({
           ...base,
           kind: "item.upsert",
@@ -2861,8 +2996,14 @@ export class CodexDriver implements HarnessDriver {
             native_item_id: itemId,
             kind: "file_change" satisfies AgentTurnItemKind,
             status,
-            title: firstPath ? `Edit ${firstPath}` : "File change",
-            payload: { changes },
+            title,
+            payload: {
+              changes: rawChanges,
+              ...(firstPath ? { path: firstMovePath ?? firstPath } : {}),
+              ...(firstMovePath ? { old_path: firstPath } : {}),
+              ...(firstKindType && changeRecords.length === 1 ? { operation: firstKindType } : {}),
+              ...(diffStr ? { diff: redactSecrets(diffStr) } : {}),
+            },
           },
         });
         return;

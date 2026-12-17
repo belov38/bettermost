@@ -150,6 +150,19 @@ rl.on("line", (line) => {
       return;
     }
 
+    case "config/read": {
+      const limitEnv = process.env.MOCK_CODEX_COMPACT_LIMIT;
+      send({
+        id,
+        result: {
+          config: {
+            ...(limitEnv !== undefined ? { model_auto_compact_token_limit: Number(limitEnv) } : {}),
+          },
+        },
+      });
+      return;
+    }
+
     case "account/rateLimits/read": {
       if (process.env.MOCK_CODEX_RATE_LIMIT_MODE === "exhausted") {
         send({
@@ -420,6 +433,56 @@ rl.on("line", (line) => {
       // Emit turn/started + scenario based on prompt tag
       setImmediate(async () => {
         send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+
+        if (promptText.includes("[SCENARIO:FILE_CHANGES]")) {
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: {
+                id: "fc_add",
+                type: "fileChange",
+                status: "completed",
+                changes: [{ path: "src/new.ts", kind: { type: "add" }, diff: "export const a = 1;\n" }],
+              },
+            },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: {
+                id: "fc_del",
+                type: "fileChange",
+                status: "completed",
+                changes: [{ path: "src/old.ts", kind: { type: "delete" }, diff: "export const old = 1;\n" }],
+              },
+            },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: {
+                id: "fc_move",
+                type: "fileChange",
+                status: "completed",
+                changes: [
+                  {
+                    path: "src/before.ts",
+                    kind: { type: "update", move_path: "src/after.ts" },
+                    diff: "",
+                  },
+                ],
+              },
+            },
+          });
+          send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+          return;
+        }
 
         if (promptText.includes("[SCENARIO:ECHO_THREAD_CONFIG]")) {
           const cfg = threadConfigs.get(threadId) || null;

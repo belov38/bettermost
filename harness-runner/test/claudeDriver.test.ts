@@ -2336,4 +2336,252 @@ describe("ClaudeDriver", () => {
     expect(await driver.hasPendingBackgroundWork()).toBe(false);
     expect(await driver.releaseIdleSession()).toBe(true);
   });
+
+  it("respects Claude precomputeCompactionEnabled opt-outs and suppresses immediate repeat summaries after adoption", async () => {
+    const claudeConfigDir = path.join(tmpDir, "claude-config");
+    const projectKey = tmpDir.replace(/[^a-zA-Z0-9]/g, "-");
+    const projectDir = path.join(claudeConfigDir, "projects", projectKey);
+    await fs.mkdir(projectDir, { recursive: true });
+    const sourceId = "sess-claude-src";
+    const copyId = "sess-claude-copy";
+    const sourceTranscript = [
+      JSON.stringify({
+        type: "user",
+        uuid: "u1",
+        parentUuid: null,
+        sessionId: sourceId,
+        message: { role: "user", content: "hello" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        uuid: "a1",
+        parentUuid: "u1",
+        sessionId: sourceId,
+        message: {
+          role: "assistant",
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "hi" }],
+        },
+      }),
+    ].join("\n") + "\n";
+    await fs.writeFile(path.join(projectDir, `${sourceId}.jsonl`), sourceTranscript, "utf8");
+
+    // 1. Project .claude/settings.json opt-out prevents prepareBackgroundCompaction from forking.
+    await fs.mkdir(path.join(tmpDir, ".claude"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, ".claude", "settings.json"),
+      JSON.stringify({ precomputeCompactionEnabled: false }),
+      "utf8",
+    );
+
+    let forkCalled = 0;
+    const driverOptOut = new ClaudeDriver({
+      claudeConfigDir,
+      workspaceRoot: tmpDir,
+      backgroundCompactionEnabled: true,
+      forkSessionFn: async () => {
+        forkCalled += 1;
+        return { sessionId: copyId };
+      },
+      queryFn: () => {
+        throw new Error("should not run");
+      },
+    });
+    expect(
+      await driverOptOut.prepareBackgroundCompaction({
+        threadId: "th-optout",
+        sourceNativeThreadId: sourceId,
+        cwd: tmpDir,
+      }),
+    ).toBeNull();
+    expect(forkCalled).toBe(0);
+
+    // Remove settings opt-out to test query-level getSettings + applyFlagSettings & adoptedCompactions.
+    await fs.rm(path.join(tmpDir, ".claude", "settings.json"), { force: true });
+
+    let effectivePrecompute = true;
+    const appliedFlags: Array<Record<string, unknown>> = [];
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const observedUsages: Array<{ usedTokens: number; retainedTokens?: number }> = [];
+
+    const queryFn: ClaudeQueryFn = (invocation: ClaudeQueryInvocation): ClaudeQueryHandle => {
+      const resumed = invocation.options?.resume;
+      const isCompactionQuery = resumed === copyId && invocation.options?.permissionMode === "default";
+      if (isCompactionQuery) {
+        // Compaction query must pass precomputeCompactionEnabled: false.
+        expect((invocation.options as Record<string, unknown>).settings).toMatchObject({
+          precomputeCompactionEnabled: false,
+        });
+        async function* compactGen() {
+          yield {
+            type: "system",
+            subtype: "compact_boundary",
+            session_id: copyId,
+            compact_metadata: { pre_tokens: 80_000, post_tokens: 20_000 },
+          };
+          yield { type: "result", subtype: "success", session_id: copyId, result: "compacted" };
+        }
+        return Object.assign(compactGen(), {
+          interrupt: async () => {},
+          close: () => {},
+        }) as unknown as ClaudeQueryHandle;
+      }
+      async function* liveGen() {
+        yield { type: "system", subtype: "init", session_id: resumed ?? sourceId };
+        if (resumed === copyId) {
+          // First step after adopting compacted copy reports 70k (already > 65% of 100k).
+          yield {
+            type: "assistant",
+            session_id: copyId,
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "step 1" }],
+              usage: { input_tokens: 70_000, output_tokens: 500 },
+            },
+          };
+          // Second step grows to 90k -> 90k - 70k = 20k >= 0.65 * (100k - 70k) = 19.5k.
+          yield {
+            type: "assistant",
+            session_id: copyId,
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "step 2" }],
+              usage: { input_tokens: 90_000, output_tokens: 500 },
+            },
+          };
+        } else {
+          await turnGate;
+        }
+        yield { type: "result", subtype: "success", session_id: resumed ?? sourceId, result: "ok" };
+      }
+      return Object.assign(liveGen(), {
+        interrupt: async () => {},
+        close: () => {},
+        getContextUsage: async () => ({ autoCompactThreshold: 100_000 }),
+        getSettings: async () => ({
+          effective: { precomputeCompactionEnabled: effectivePrecompute },
+        }),
+        applyFlagSettings: async (settings: Record<string, unknown>) => {
+          appliedFlags.push(settings);
+          if (typeof settings.precomputeCompactionEnabled === "boolean") {
+            effectivePrecompute = settings.precomputeCompactionEnabled;
+          }
+        },
+      }) as unknown as ClaudeQueryHandle;
+    };
+
+    const events: RunnerEventPayload[] = [];
+    const driver = new ClaudeDriver({
+      claudeConfigDir,
+      workspaceRoot: tmpDir,
+      backgroundCompactionEnabled: true,
+      queryFn,
+      forkSessionFn: async () => {
+        // Write valid compacted copy transcript for applyPreparedCompaction later.
+        const copyTranscript = [
+          JSON.stringify({ type: "custom-title", customTitle: "Bettermost (background compaction)", sessionId: copyId }),
+          JSON.stringify({
+            type: "user",
+            uuid: "f-u1",
+            parentUuid: null,
+            sessionId: copyId,
+            forkedFrom: { sessionId: sourceId, messageUuid: "u1" },
+            message: { role: "user", content: "hello" },
+          }),
+          JSON.stringify({
+            type: "assistant",
+            uuid: "f-a1",
+            parentUuid: "f-u1",
+            sessionId: copyId,
+            forkedFrom: { sessionId: sourceId, messageUuid: "a1" },
+            message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "hi" }] },
+          }),
+          JSON.stringify({
+            type: "system",
+            subtype: "compact_boundary",
+            uuid: "cb1",
+            parentUuid: null,
+            logicalParentUuid: "f-a1",
+            sessionId: copyId,
+          }),
+          JSON.stringify({
+            type: "user",
+            uuid: "sum1",
+            parentUuid: "cb1",
+            sessionId: copyId,
+            isCompactSummary: true,
+            message: { role: "user", content: "Summary" },
+          }),
+        ].join("\n") + "\n";
+        await fs.writeFile(path.join(projectDir, `${copyId}.jsonl`), copyTranscript, "utf8");
+        return { sessionId: copyId };
+      },
+    });
+    driver.setEventListener((e) => events.push(e));
+    driver.setCompactionObserver({
+      onTokenUsage: (e) =>
+        observedUsages.push({
+          usedTokens: e.usage.usedTokens,
+          ...(e.retainedTokens !== undefined ? { retainedTokens: e.retainedTokens } : {}),
+        }),
+      onNativeCompaction: () => {},
+    });
+
+    await driver.startTurn({
+      runId: "run-claim",
+      threadId: "th-claim",
+      nativeThreadId: sourceId,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "work",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run-claim" && e.kind === "run.started");
+
+    const prepared = await driver.prepareBackgroundCompaction({
+      threadId: "th-claim",
+      sourceNativeThreadId: sourceId,
+      cwd: tmpDir,
+    });
+    expect(prepared?.nativeThreadId).toBe(copyId);
+    expect(appliedFlags).toEqual([{ precomputeCompactionEnabled: false }]);
+
+    releaseTurn();
+    await waitForEvent(events, (e) => e.run_id === "run-claim" && e.kind === "run.completed");
+
+    // Adopt the compacted copy -> adoptedCompactions guards against immediate re-prepare.
+    const applied = await driver.applyPreparedCompaction({
+      threadId: "th-claim",
+      sourceNativeThreadId: sourceId,
+      prepared: prepared!,
+      cwd: tmpDir,
+    });
+    expect(applied?.nativeThreadId).toBe(copyId);
+    expect(
+      await driver.prepareBackgroundCompaction({
+        threadId: "th-claim",
+        sourceNativeThreadId: copyId,
+        cwd: tmpDir,
+      }),
+    ).toBeNull();
+
+    // Run a turn on the adopted copy: first usage anchors retainedTokens=70_000,
+    // second usage at 90_500 clears adoptedCompactions once remaining headroom threshold is reached.
+    await driver.startTurn({
+      runId: "run-post-adopt",
+      threadId: "th-claim",
+      nativeThreadId: copyId,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "next",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run-post-adopt" && e.kind === "run.completed");
+
+    expect(observedUsages.some((u) => u.retainedTokens === 70_000)).toBe(true);
+    await driver.shutdown();
+  });
 });

@@ -308,6 +308,8 @@ export class AcpRegistryDriver implements HarnessDriver {
       env: launch.env,
       label: agent.id,
       ...(launch.knownSecrets.length > 0 ? { knownSecrets: launch.knownSecrets } : {}),
+      // Advertise ACP plan support so registry agents such as MiniMax Code emit their plan before review.
+      clientCapabilities: { plan: {} },
       reopenOnUnsupportedResume: true,
       defaultSupportsReasoning: false,
       ...(agent.supportsAttachments !== false

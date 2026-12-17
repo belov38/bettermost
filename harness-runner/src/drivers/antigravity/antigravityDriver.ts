@@ -121,6 +121,51 @@ export function parseAntigravitySessionConfig(
   return parseAcpSessionConfig(response, { defaultSupportsReasoning: true });
 }
 
+/** Reopening `agy` after short idleness drops prompt-cache stickiness, kills daemon tasks, and injects a server-restart notice. */
+export const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60 * 1_000;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * `agy acp` forwards concurrent child subagent tool calls onto the root session with
+ * `toolCallId = "<childConversationId>:<toolCallId>"`. Returns the child conversation ID
+ * when the prefix is a conversation UUID distinct from `sessionId` followed by a non-empty call ID.
+ */
+export function antigravityChildToolSessionId(
+  toolCallId: string,
+  sessionId: string,
+): string | undefined {
+  const separator = toolCallId.indexOf(":");
+  if (separator <= 0) return undefined;
+  const suffix = toolCallId.slice(separator + 1);
+  if (suffix.trim().length === 0) return undefined;
+  const prefix = toolCallId.slice(0, separator);
+  if (!UUID_RE.test(prefix)) return undefined;
+  if (prefix.toLowerCase() === sessionId.trim().toLowerCase()) return undefined;
+  return prefix;
+}
+
+/**
+ * True when an ACP session update carries a forwarded child-conversation tool call.
+ * Ignoring these prevents background subagent tools from splitting parent streaming replies.
+ */
+export function isAntigravityForwardedChildToolUpdate(
+  notification: { readonly sessionId?: string; readonly update: { readonly sessionUpdate?: string; readonly toolCallId?: string } },
+): boolean {
+  const update = notification.update;
+  if (
+    update.sessionUpdate !== "tool_call" &&
+    update.sessionUpdate !== "tool_call_update" &&
+    update.sessionUpdate !== "tool_call_content_chunk"
+  ) {
+    return false;
+  }
+  if (typeof update.toolCallId !== "string" || typeof notification.sessionId !== "string") {
+    return false;
+  }
+  return antigravityChildToolSessionId(update.toolCallId, notification.sessionId) !== undefined;
+}
+
 export interface AntigravityDriverOptions {
   readonly installer?: ManagedCliInstaller;
   readonly binaryPath?: string;
@@ -130,6 +175,7 @@ export interface AntigravityDriverOptions {
   readonly clientVersion?: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
+  readonly idleTimeoutMs?: number;
   readonly interruptGraceMs?: number;
   readonly unrequestedCancelGraceMs?: number;
   readonly probeTimeoutMs?: number;
@@ -208,6 +254,7 @@ export function buildAntigravitySessionMeta(
 export class AntigravityDriver implements HarnessDriver {
   readonly driverKind = "antigravity" as const;
   readonly capabilities: DriverCapabilities = ANTIGRAVITY_DRIVER_CAPABILITIES;
+  readonly idleTimeoutMs: number;
 
   private readonly installer?: ManagedCliInstaller;
   private readonly binaryPath?: string;
@@ -247,6 +294,10 @@ export class AntigravityDriver implements HarnessDriver {
     this.clientVersion = options.clientVersion;
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
+    this.idleTimeoutMs =
+      options.idleTimeoutMs !== undefined
+        ? Math.max(0, options.idleTimeoutMs)
+        : ANTIGRAVITY_IDLE_TIMEOUT_MS;
     this.probeTimeoutMs = Math.max(50, options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
     this.usageLimitsTimeoutMs = Math.max(
       500,
@@ -736,6 +787,8 @@ export class AntigravityDriver implements HarnessDriver {
         allowImplicitHttpMcp: true,
         defaultSupportsReasoning: true,
         reopenOnUnsupportedResume: false,
+        normalizeNotification: (notification) =>
+          isAntigravityForwardedChildToolUpdate(notification) ? undefined : notification,
         validateInitialize: (init) => {
           if (!isSupportedAntigravityVersion(init.agentInfo?.version)) {
             throw new Error(MIN_ANTIGRAVITY_VERSION_ERROR);

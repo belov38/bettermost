@@ -50,6 +50,8 @@ export interface OpenAcpConnectionOptions {
   readonly processLedger?: ProcessLedger;
   readonly clientName?: string;
   readonly clientVersion?: string;
+  /** Additional ACP client capabilities merged into `initialize.clientCapabilities`. */
+  readonly clientCapabilities?: Record<string, unknown>;
   /** Human-readable label for diagnostic messages (defaults to "acp"). */
   readonly label?: string;
   /** Extra dynamic secrets to redact from diagnostic stderr tails. */
@@ -437,6 +439,7 @@ export async function openAcpConnection(
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
+          ...(opts.clientCapabilities ?? {}),
         },
       }),
       exited.then(() => {

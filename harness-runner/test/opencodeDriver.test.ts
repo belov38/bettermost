@@ -10,6 +10,8 @@ import { ProcessLedger } from "../src/core/processLedger.js";
 import { buildV2PermissionRules, OpenCodeClient } from "../src/drivers/opencode/client.js";
 import {
   extractApplyPatchChanges,
+  extractOpenCodeFilePatches,
+  extractOpenCodeUsageLimitResetAt,
   mapApprovalReply,
   mapFormAnswersToRecord,
   normalizeV2FormFields,
@@ -3427,5 +3429,199 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
     expect(snap.status).toBe("ready");
     expect(spawnedPids).toHaveLength(2);
     expect(spawnedPids[1]).not.toBe(firstPid);
+  });
+
+  it("extracts OpenCode 2 patch/edit diffs & line counts, backgrounds foreground commands on steer, and preserves 429 resets_at and usage diagnostics", async () => {
+    // 1. OpenCode 2 patch metadata aliases (file/status) and per-file unified patches + line counts.
+    expect(
+      extractApplyPatchChanges({
+        files: [{ file: "src/app.ts", status: "update" }],
+      }),
+    ).toEqual([{ operation: "update", kind: "update", path: "src/app.ts" }]);
+    expect(
+      extractOpenCodeFilePatches({
+        files: [
+          { patch: "@@ -1 +1 @@\n-old\n+new", additions: 1, deletions: 1 },
+          { patch: "@@ -1 +1,2 @@\n-a\n+a\n+b\n", additions: 2, deletions: 1 },
+        ],
+      }),
+    ).toEqual({
+      diffStr: "@@ -1 +1 @@\n-old\n+new\n@@ -1 +1,2 @@\n-a\n+a\n+b\n",
+      additions: 3,
+      deletions: 2,
+    });
+    expect(
+      extractOpenCodeUsageLimitResetAt(JSON.stringify({ error: { resets_at: 1_800_000_000 } })),
+    ).toBe(new Date(1_800_000_000 * 1000).toISOString());
+
+    // 2. Live HTTP server testing OpenCode 2 steer backgrounding, patch/edit items, 429 reset_at, and descriptive usage failure.
+    const sseClients: http.ServerResponse[] = [];
+    let backgroundCalls = 0;
+    let usageStatus = 401;
+    const srv = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/info" || url.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, healthy: true, version: "2.3.2" }));
+        return;
+      }
+      if (url.pathname === "/api/experimental/usage/limits") {
+        res.writeHead(usageStatus, { "Content-Type": "text/plain" });
+        res.end("Unauthorized");
+        return;
+      }
+      if (url.pathname === "/api/event") {
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.write(": ok\n\n");
+        sseClients.push(res);
+        req.on("close", () => {
+          const idx = sseClients.indexOf(res);
+          if (idx >= 0) sseClients.splice(idx, 1);
+        });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/session") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: "sess_v2_bg" }));
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/session/sess_v2_bg/prompt") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ inboxID: "inbox_steer_1" }));
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/session/sess_v2_bg/background") {
+        backgroundCalls += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({}));
+    });
+
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const client = new OpenCodeClient({ baseUrl, apiVersion: "v2" });
+      const failedUsage = await client.readUsageLimits(tmpDir);
+      expect(failedUsage).toEqual({
+        kind: "failed",
+        message: "OpenCode usage request failed (HTTP 401). Check the OpenCode API key.",
+      });
+      usageStatus = 403;
+      expect(await client.readUsageLimits(tmpDir)).toEqual({ kind: "unsupported" });
+
+      driver = new OpenCodeDriver({
+        workspaceRoot: tmpDir,
+        processLedger: ledger,
+        serverUrl: baseUrl,
+      });
+      const events: RunnerEventPayload[] = [];
+      driver.setEventListener((e) => events.push(e));
+
+      await driver.startTurn({
+        runId: "run_v2_fixes",
+        threadId: "th_v2_fixes",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "run shell and patch",
+      });
+
+      const emitSse = (payload: Record<string, unknown>) => {
+        for (const c of sseClients) {
+          c.write(`data: ${JSON.stringify(payload)}\n\n`);
+        }
+      };
+
+      // Foreground shell tool starts -> steer must trigger POST /api/session/:id/background.
+      emitSse({
+        type: "session.tool.called",
+        data: {
+          sessionID: "sess_v2_bg",
+          id: "call_sh_1",
+          name: "shell",
+          input: { command: "sleep 30" },
+        },
+      });
+      await waitForEvent(
+        events,
+        (e) => e.kind === "item.upsert" && e.data.native_item_id === "call_sh_1",
+      );
+
+      await driver.steerTurn({
+        runId: "run_v2_fixes",
+        threadId: "th_v2_fixes",
+        message: "check status instead",
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(backgroundCalls).toBe(1);
+
+      // Single-file OpenCode 2 "patch" and "edit" items keep patch diffs, line counts, and operation.
+      emitSse({
+        type: "session.tool.called",
+        data: { sessionID: "sess_v2_bg", id: "call_p2", name: "patch", input: {} },
+      });
+      emitSse({
+        type: "session.tool.success",
+        data: {
+          sessionID: "sess_v2_bg",
+          id: "call_p2",
+          content: [{ type: "text", text: "ok" }],
+          metadata: {
+            files: [
+              {
+                file: "src/index.ts",
+                status: "update",
+                patch: "@@ -1 +1,2 @@\n-a\n+a\n+b",
+                additions: 2,
+                deletions: 1,
+              },
+            ],
+          },
+        },
+      });
+      const patchItem = await waitForEvent(
+        events,
+        (e) =>
+          e.kind === "item.upsert" &&
+          e.data.native_item_id === "call_p2" &&
+          e.data.status === "completed",
+      );
+      expect(patchItem.data.kind).toBe("file_change");
+      expect(patchItem.data.payload).toMatchObject({
+        tool_name: "patch",
+        path: "src/index.ts",
+        operation: "update",
+        additions: 2,
+        deletions: 1,
+      });
+      expect(String((patchItem.data.payload as Record<string, unknown>).diff)).toContain("@@ -1 +1,2 @@");
+
+      // ChatGPT 429 error preserves reset_at.
+      emitSse({
+        type: "session.execution.failed",
+        data: {
+          sessionID: "sess_v2_bg",
+          error: {
+            type: "provider.rate-limit",
+            message: "Rate limited",
+            response: { body: JSON.stringify({ error: { resets_at: 1_800_000_000 } }) },
+          },
+        },
+      });
+      const failed = await waitForEvent(events, (e) => e.kind === "run.failed");
+      expect(failed.data.error_class).toBe("usage_limit");
+      expect(failed.data.reset_at).toBe(new Date(1_800_000_000 * 1000).toISOString());
+    } finally {
+      await driver?.shutdown();
+      for (const c of sseClients) c.end();
+      srv.closeAllConnections();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 });

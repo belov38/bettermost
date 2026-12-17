@@ -844,4 +844,220 @@ describe("SessionManager background compaction integration", () => {
 
     await sm.shutdown();
   });
+
+  it("evaluates shouldPrepareBackgroundCompaction against remaining headroom when retainedTokens is set", () => {
+    // Threshold 100k, retained 60k -> headroom 40k, 65% of headroom = 26k -> trigger at 86k.
+    expect(shouldPrepareBackgroundCompaction({ usedTokens: 70_000 }, 100_000, 60_000)).toBe(false);
+    expect(shouldPrepareBackgroundCompaction({ usedTokens: 85_999 }, 100_000, 60_000)).toBe(false);
+    expect(shouldPrepareBackgroundCompaction({ usedTokens: 86_000 }, 100_000, 60_000)).toBe(true);
+  });
+
+  it("keeps idle threads and drivers alive while background compaction is preparing or holding a ready summary, and honors driver.idleTimeoutMs", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-bg-idle-"));
+    try {
+      let resolvePrepare!: (value: PreparedCompaction | null) => void;
+      const preparePromise = new Promise<PreparedCompaction | null>((resolve) => {
+        resolvePrepare = resolve;
+      });
+      let unloadCount = 0;
+      let releaseCount = 0;
+      let observer: DriverCompactionObserver | undefined;
+      let listener: DriverEventListener | undefined;
+
+      const driver: HarnessDriver = {
+        driverKind: "claude",
+        capabilities: {
+          supportsMultipleProviderThreadsPerSession: true,
+          supportsSteer: true,
+          supportsInterrupt: true,
+          supportsPlanMode: true,
+          supportsApprovals: true,
+          supportsUserInput: true,
+          supportsReasoning: true,
+          supportsResume: true,
+          supportsAttachments: true,
+          supportsBackgroundCompaction: true,
+          runtimeModes: ["full-access"],
+          interactionModes: ["default"],
+        },
+        setEventListener: (l) => {
+          listener = l;
+        },
+        setCompactionObserver: (o) => {
+          observer = o;
+        },
+        probe: async (): Promise<ProviderSnapshot> => ({
+          driverKind: "claude",
+          instanceKey: "default",
+          displayName: "Claude",
+          enabled: true,
+          status: "ready",
+          authStatus: "authenticated",
+          capabilities: driver.capabilities,
+          models: [],
+          updatedAt: Date.now(),
+        }),
+        ensureSession: async () => {},
+        startTurn: async (params: StartTurnParams) => {
+          listener?.({
+            kind: "run.started",
+            thread_id: params.threadId,
+            run_id: params.runId,
+            native_thread_id: "nat-keepalive",
+            data: {},
+          });
+          observer?.onTokenUsage({
+            threadId: params.threadId,
+            runId: params.runId,
+            driverKind: "claude",
+            nativeThreadId: "nat-keepalive",
+            cwd: params.cwd,
+            usage: { usedTokens: 80_000, autoCompactThreshold: 100_000 },
+          });
+          listener?.({
+            kind: "run.completed",
+            thread_id: params.threadId,
+            run_id: params.runId,
+            native_thread_id: "nat-keepalive",
+            data: {},
+          });
+          return { nativeThreadId: "nat-keepalive" };
+        },
+        steerTurn: async () => {},
+        interruptTurn: async () => {},
+        respondRequest: async () => {},
+        unloadThread: async () => {
+          unloadCount += 1;
+        },
+        releaseIdleSession: async () => {
+          releaseCount += 1;
+          return true;
+        },
+        generateTitle: async () => "Title",
+        prepareBackgroundCompaction: async () => preparePromise,
+        applyPreparedCompaction: async ({ prepared }) => ({
+          nativeThreadId: prepared.nativeThreadId,
+        }),
+        discardPreparedCompaction: async () => {},
+        shutdown: async () => {},
+      };
+
+      const sm = new SessionManager({
+        environmentId: "env-keepalive",
+        workspaceRoot: tmpDir,
+        deltaFlushMs: 10,
+        idleSessionTtlMs: 30,
+        backgroundCompactionEnabled: true,
+        drivers: [driver],
+        sink: {
+          sendRunEvent: () => {},
+          sendRunlessEvent: () => {},
+        },
+      });
+
+      await sm.handleServerFrame({
+        id: "frame-keepalive-1",
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: "run-keepalive-1",
+          thread_id: "thread-keepalive",
+          driver_kind: "claude",
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          cwd: tmpDir,
+          prompt: "hello",
+        },
+      });
+
+      // Wait longer than idleSessionTtlMs while compaction is still preparing -> must stay alive.
+      await new Promise((r) => setTimeout(r, 80));
+      expect(unloadCount).toBe(0);
+      expect(releaseCount).toBe(0);
+
+      // Finish preparing -> summary is now ready; session must STILL stay alive.
+      resolvePrepare({
+        nativeThreadId: "nat-compacted",
+        sourceNativeThreadId: "nat-keepalive",
+        cutPoint: "cut-1",
+        afterTokenCount: 20_000,
+        tokensAtCut: 80_000,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(unloadCount).toBe(0);
+      expect(releaseCount).toBe(0);
+
+      // Once background compaction is disabled (dropping the ready summary), idle release resumes.
+      sm.setBackgroundCompactionEnabled(false);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(unloadCount).toBe(1);
+      expect(releaseCount).toBeGreaterThanOrEqual(1);
+
+      await sm.shutdown();
+
+      // Verify per-driver idleTimeoutMs extends idle TTL beyond global idleSessionTtlMs.
+      let floorUnloaded = false;
+      const floorDriver: HarnessDriver = {
+        ...driver,
+        driverKind: "antigravity",
+        idleTimeoutMs: 120,
+        setEventListener: (l) => {
+          listener = l;
+        },
+        setCompactionObserver: undefined,
+        startTurn: async (params: StartTurnParams) => {
+          listener?.({
+            kind: "run.started",
+            thread_id: params.threadId,
+            run_id: params.runId,
+            native_thread_id: "nat-agy",
+            data: {},
+          });
+          listener?.({
+            kind: "run.completed",
+            thread_id: params.threadId,
+            run_id: params.runId,
+            native_thread_id: "nat-agy",
+            data: {},
+          });
+          return { nativeThreadId: "nat-agy" };
+        },
+        unloadThread: async () => {
+          floorUnloaded = true;
+        },
+      };
+      const smFloor = new SessionManager({
+        environmentId: "env-floor",
+        workspaceRoot: tmpDir,
+        deltaFlushMs: 10,
+        idleSessionTtlMs: 25,
+        drivers: [floorDriver],
+        sink: {
+          sendRunEvent: () => {},
+          sendRunlessEvent: () => {},
+        },
+      });
+      await smFloor.handleServerFrame({
+        id: "frame-floor-1",
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: "run-floor-1",
+          thread_id: "thread-floor",
+          driver_kind: "antigravity",
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          cwd: tmpDir,
+          prompt: "hello",
+        },
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(floorUnloaded).toBe(false);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(floorUnloaded).toBe(true);
+      await smFloor.shutdown();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

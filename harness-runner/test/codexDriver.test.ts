@@ -791,7 +791,6 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     expect(echo2.unsubscribes).toBe(1);
     expect(echo2.config).toEqual({
       "features.async_compaction": true,
-      model_async_compact_threshold_percent: 65,
       suppress_unstable_features_warning: true,
     });
 
@@ -1504,5 +1503,114 @@ describe("Codex token usage & ANSI helpers", () => {
         "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b(B\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007",
       ),
     ).toBe("[catellect] link");
+  });
+
+  it("requests 85% table async compaction on Codex >= 0.163.0 with default compact limit, and falls back on prerelease or custom limit", async () => {
+    const runWithEnv = async (extraEnv: Record<string, string>) => {
+      const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-bg85-"));
+      const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+      const d = new CodexDriver({
+        binaryPath: process.execPath,
+        launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+        codexHome: path.join(localTmp, "codex-home"),
+        workspaceRoot: localTmp,
+        processLedger: localLedger,
+        backgroundCompactionEnabled: true,
+        baseEnv: { ...process.env, ...extraEnv },
+        extraAllowedEnv: ["MOCK_CODEX_VERSION", "MOCK_CODEX_COMPACT_LIMIT"],
+      });
+      try {
+        const events: RunnerEventPayload[] = [];
+        d.setEventListener((e) => events.push(e));
+        await d.startTurn({
+          runId: "run_cfg",
+          threadId: "th_cfg",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: localTmp,
+          prompt: "[SCENARIO:ECHO_THREAD_CONFIG]",
+        });
+        await waitForEvent(events, (e) => e.run_id === "run_cfg" && e.kind === "run.completed");
+        return JSON.parse(
+          events
+            .filter((e) => e.run_id === "run_cfg" && e.kind === "text.delta")
+            .map((e) => String(e.data.delta))
+            .join(""),
+        ).config;
+      } finally {
+        await d.shutdown();
+        await fs.rm(localTmp, { recursive: true, force: true });
+      }
+    };
+
+    expect(await runWithEnv({ MOCK_CODEX_VERSION: "0.163.0" })).toEqual({
+      "features.async_compaction": {
+        enabled: true,
+        model_async_compact_threshold_percent: 85,
+      },
+      suppress_unstable_features_warning: true,
+    });
+    expect(await runWithEnv({ MOCK_CODEX_VERSION: "0.163.0-alpha.1" })).toEqual({
+      "features.async_compaction": true,
+      suppress_unstable_features_warning: true,
+    });
+    expect(
+      await runWithEnv({ MOCK_CODEX_VERSION: "0.164.0", MOCK_CODEX_COMPACT_LIMIT: "120000" }),
+    ).toEqual({
+      "features.async_compaction": true,
+      suppress_unstable_features_warning: true,
+    });
+  });
+
+  it("formats added, deleted, and moved Codex fileChange items with Git mode and rename headers", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-fc-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const d = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      codexHome: path.join(localTmp, "codex-home"),
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+      baseEnv: { ...process.env },
+    });
+    try {
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+      await d.startTurn({
+        runId: "run_fc",
+        threadId: "th_fc",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "[SCENARIO:FILE_CHANGES]",
+      });
+      await waitForEvent(events, (e) => e.run_id === "run_fc" && e.kind === "run.completed");
+
+      const items = events.filter((e) => e.kind === "item.upsert");
+      const addItem = items.find((e) => e.data.native_item_id === "fc_add")!;
+      const delItem = items.find((e) => e.data.native_item_id === "fc_del")!;
+      const moveItem = items.find((e) => e.data.native_item_id === "fc_move")!;
+
+      expect(addItem.data.title).toBe("Create src/new.ts");
+      expect((addItem.data.payload as Record<string, unknown>).operation).toBe("add");
+      expect(String((addItem.data.payload as Record<string, unknown>).diff)).toContain(
+        "new file mode 100644\n--- /dev/null\n+++ b/src/new.ts",
+      );
+
+      expect(delItem.data.title).toBe("Delete src/old.ts");
+      expect((delItem.data.payload as Record<string, unknown>).operation).toBe("delete");
+      expect(String((delItem.data.payload as Record<string, unknown>).diff)).toContain(
+        "deleted file mode 100644\n--- a/src/old.ts\n+++ /dev/null",
+      );
+
+      expect(moveItem.data.title).toBe("Move src/before.ts -> src/after.ts");
+      expect((moveItem.data.payload as Record<string, unknown>).old_path).toBe("src/before.ts");
+      expect(String((moveItem.data.payload as Record<string, unknown>).diff)).toContain(
+        "similarity index 100%\nrename from src/before.ts\nrename to src/after.ts",
+      );
+    } finally {
+      await d.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
   });
 });

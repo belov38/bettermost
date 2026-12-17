@@ -17,9 +17,10 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 
-import type {
-  BackgroundCompactionUsage,
-  PreparedCompaction,
+import {
+  shouldPrepareBackgroundCompaction,
+  type BackgroundCompactionUsage,
+  type PreparedCompaction,
 } from "../../core/backgroundCompaction.js";
 import type {
   DriverAuthRuntimeConfig,
@@ -152,6 +153,8 @@ export type ClaudeQueryHandle = Pick<
     readonly skipBehaviors?: boolean;
   }) => Promise<unknown>;
   readonly getContextUsage?: (opts?: { readonly detail?: "summary" | "full" }) => Promise<unknown>;
+  readonly getSettings?: () => Promise<{ readonly effective?: Record<string, unknown> }>;
+  readonly applyFlagSettings?: (settings: Record<string, unknown>) => Promise<unknown>;
   readonly backgroundTasks?: (toolUseId?: string) => Promise<boolean>;
 };
 
@@ -949,6 +952,75 @@ function parseClaudeInitModels(rawModels: unknown): AgentProviderModel[] {
   return models;
 }
 
+function stripJsonCommentsAndTrailingCommas(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+async function readClaudePrecomputeCompactionOptOut(
+  cwd: string,
+  claudeConfigDir: string,
+): Promise<boolean> {
+  // Check most-specific settings first, matching Claude Code's settings precedence.
+  const candidates = [
+    path.join(cwd, ".claude", "settings.local.json"),
+    path.join(cwd, ".claude", "settings.json"),
+    path.join(claudeConfigDir, "settings.json"),
+  ];
+  for (const filePath of candidates) {
+    try {
+      const raw = await fs.readFile(filePath, "utf8");
+      const parsed: unknown = JSON.parse(stripJsonCommentsAndTrailingCommas(raw));
+      if (isRecord(parsed) && typeof parsed.precomputeCompactionEnabled === "boolean") {
+        return parsed.precomputeCompactionEnabled === false;
+      }
+    } catch {
+      // Missing or unreadable settings file; continue to lower-precedence layer.
+    }
+  }
+  return false;
+}
+
+const CLAUDE_CLAIM_COMPACTION_TIMEOUT_MS = 5_000;
+
 export class ClaudeDriver implements HarnessDriver {
   readonly driverKind = "claude" as const;
   readonly capabilities: DriverCapabilities = CLAUDE_DRIVER_CAPABILITIES;
@@ -979,6 +1051,8 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly pendingRequests = new Map<string, PendingClaudeRequest>();
   private readonly autoCompactThresholds = new Map<string, number>();
   private readonly settledCursorByNativeThread = new Map<string, string>();
+  private readonly adoptedCompactions = new Map<string, { inputTokens?: number }>();
+  private readonly compactionClaimByHandle = new WeakMap<ClaudeQueryHandle, Promise<boolean>>();
   private readonly activeCompactionHandles = new Set<ClaudeQueryHandle>();
   private readonly activeProbeChildren = new Set<ClaudeGroupChildProcess>();
 
@@ -1520,6 +1594,51 @@ export class ClaudeDriver implements HarnessDriver {
     this.pendingRequests.clear();
     this.autoCompactThresholds.clear();
     this.settledCursorByNativeThread.clear();
+    this.adoptedCompactions.clear();
+  }
+
+  /**
+   * Disables Claude Code's own precompute compaction on the live query before Bettermost
+   * prepares a paid background summary, respecting explicit user opt-outs.
+   */
+  private claimBackgroundCompaction(handle: ClaudeQueryHandle): Promise<boolean> {
+    if (!handle.getSettings) {
+      return Promise.resolve(true);
+    }
+    const cached = this.compactionClaimByHandle.get(handle);
+    if (cached) {
+      return cached;
+    }
+    const task = (async (): Promise<boolean> => {
+      if (!handle.applyFlagSettings) {
+        return false;
+      }
+      const timeoutPromise = new Promise<false>((resolve) => {
+        const timer = setTimeout(() => resolve(false), CLAUDE_CLAIM_COMPACTION_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      const work = (async (): Promise<boolean> => {
+        const before = await handle.getSettings!();
+        if (before?.effective?.precomputeCompactionEnabled === false) {
+          return false;
+        }
+        await handle.applyFlagSettings!({ precomputeCompactionEnabled: false });
+        const after = await handle.getSettings!();
+        return after?.effective?.precomputeCompactionEnabled === false;
+      })().catch(() => false);
+      return Promise.race([work, timeoutPromise]);
+    })();
+    this.compactionClaimByHandle.set(handle, task);
+    return task;
+  }
+
+  private findActiveTurnForNativeThread(nativeThreadId: string): ActiveClaudeTurn | undefined {
+    for (const ctx of this.activeTurnsByRunId.values()) {
+      if (!ctx.settled && ctx.nativeThreadId === nativeThreadId) {
+        return ctx;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -1535,6 +1654,23 @@ export class ClaudeDriver implements HarnessDriver {
     readonly signal?: AbortSignal;
   }): Promise<PreparedCompaction | null> {
     if (!this.backgroundCompactionEnabled || params.signal?.aborted) {
+      return null;
+    }
+    if (this.adoptedCompactions.has(params.sourceNativeThreadId)) {
+      return null;
+    }
+    const activeTurn = this.findActiveTurnForNativeThread(params.sourceNativeThreadId);
+    if (activeTurn?.queryHandle) {
+      const claimed = await this.claimBackgroundCompaction(activeTurn.queryHandle);
+      if (!claimed || params.signal?.aborted) {
+        return null;
+      }
+    }
+    // Recheck settings files on disk because a long-lived session can cross settings edits.
+    if (await readClaudePrecomputeCompactionOptOut(params.cwd, this.claudeConfigDir)) {
+      return null;
+    }
+    if (params.signal?.aborted) {
       return null;
     }
 
@@ -1672,6 +1808,8 @@ export class ClaudeDriver implements HarnessDriver {
       this.autoCompactThresholds.set(prepared.nativeThreadId, prevThreshold);
     }
     this.settledCursorByNativeThread.delete(sourceNativeThreadId);
+    // Anchor repeat-summary suppression until the adopted fork grows past remaining headroom.
+    this.adoptedCompactions.set(prepared.nativeThreadId, {});
 
     return { nativeThreadId: prepared.nativeThreadId };
   }
@@ -1809,6 +1947,7 @@ export class ClaudeDriver implements HarnessDriver {
           abortController,
           permissionMode: "default",
           resume: input.copyNativeThreadId,
+          ...({ settings: { precomputeCompactionEnabled: false } } as Record<string, unknown>),
           ...(input.model ? { model: input.model } : {}),
           ...(effort ? { effort } : {}),
           canUseTool: async (_toolName, _toolInput, opts): Promise<PermissionResult> => ({
@@ -1937,6 +2076,23 @@ export class ClaudeDriver implements HarnessDriver {
     if (!ctx.nativeThreadId || ctx.nativeCompactionObserved) {
       return;
     }
+    let retainedTokens: number | undefined;
+    const adoptedCompaction = this.adoptedCompactions.get(ctx.nativeThreadId);
+    if (adoptedCompaction !== undefined) {
+      const stepInput = usage.inputTokens ?? usage.usedTokens;
+      if (stepInput > 0) {
+        adoptedCompaction.inputTokens ??= stepInput;
+      }
+      retainedTokens = adoptedCompaction.inputTokens;
+      const threshold =
+        usage.autoCompactThreshold ?? this.autoCompactThresholds.get(ctx.nativeThreadId);
+      if (
+        retainedTokens !== undefined &&
+        shouldPrepareBackgroundCompaction(usage, threshold, retainedTokens)
+      ) {
+        this.adoptedCompactions.delete(ctx.nativeThreadId);
+      }
+    }
     this.compactionObserver?.onTokenUsage({
       threadId: ctx.threadId,
       runId: ctx.runId,
@@ -1946,6 +2102,7 @@ export class ClaudeDriver implements HarnessDriver {
       ...(ctx.reasoningEffort ? { reasoningEffort: ctx.reasoningEffort } : {}),
       cwd: ctx.cwd,
       usage,
+      ...(retainedTokens !== undefined ? { retainedTokens } : {}),
     });
   }
 
@@ -2114,6 +2271,9 @@ export class ClaudeDriver implements HarnessDriver {
       }
 
       ctx.queryHandle = handle;
+      if (this.backgroundCompactionEnabled) {
+        void this.claimBackgroundCompaction(handle);
+      }
       if (ctx.pendingSteerUuids.size > 0) {
         this.scheduleSteerBackgroundMoves(ctx);
       }
@@ -2387,6 +2547,9 @@ export class ClaudeDriver implements HarnessDriver {
         (subtype === "status" && asString(rawMessage.status) === "compacting")
       ) {
         ctx.nativeCompactionObserved = true;
+        if (ctx.nativeThreadId) {
+          this.adoptedCompactions.delete(ctx.nativeThreadId);
+        }
         this.compactionObserver?.onNativeCompaction({
           threadId: ctx.threadId,
           runId: ctx.runId,

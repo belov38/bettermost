@@ -92,8 +92,11 @@ export interface AcpSpawnSpec {
   readonly env: NodeJS.ProcessEnv;
   readonly label?: string;
   readonly knownSecrets?: ReadonlyArray<string>;
+  readonly clientCapabilities?: Record<string, unknown>;
   readonly validateInitialize?: (init: InitializeResponse) => void;
-  readonly normalizeNotification?: (notification: SessionNotification) => SessionNotification;
+  readonly normalizeNotification?: (
+    notification: SessionNotification,
+  ) => SessionNotification | undefined;
   readonly normalizeToolCall?: (tracked: TrackedAcpToolCall) => TrackedAcpToolCall;
   readonly filterPermissionOptions?: (
     request: RequestPermissionRequest,
@@ -176,7 +179,11 @@ interface ActiveAcpTurn {
   readonly permissionMode: AcpPermissionMode;
   readonly knownSecrets?: ReadonlyArray<string>;
   readonly abortController: AbortController;
-  readonly normalizeNotification?: (notification: SessionNotification) => SessionNotification;
+  readonly initialPromptReady: Promise<void>;
+  readonly resolveInitialPrompt: () => void;
+  readonly normalizeNotification?: (
+    notification: SessionNotification,
+  ) => SessionNotification | undefined;
   readonly normalizeToolCall?: (tracked: TrackedAcpToolCall) => TrackedAcpToolCall;
   readonly filterPermissionOptions?: (
     request: RequestPermissionRequest,
@@ -509,6 +516,10 @@ export class AcpTurnRuntime {
       baseKnownSecrets.push(params.mcp.bearerToken);
     }
 
+    let resolveInitialPrompt!: () => void;
+    const initialPromptReady = new Promise<void>((resolve) => {
+      resolveInitialPrompt = resolve;
+    });
     const ctx: ActiveAcpTurn = {
       runId: params.runId,
       threadId: params.threadId,
@@ -518,6 +529,8 @@ export class AcpTurnRuntime {
       permissionMode: mapAcpPermissionMode(params.runtimeMode),
       ...(baseKnownSecrets.length > 0 ? { knownSecrets: baseKnownSecrets } : {}),
       abortController: new AbortController(),
+      initialPromptReady,
+      resolveInitialPrompt,
       ...(params.nativeThreadId ? { nativeThreadId: params.nativeThreadId } : {}),
       acceptingUpdates: false,
       startedEmitted: false,
@@ -588,6 +601,9 @@ export class AcpTurnRuntime {
           const notif = turnCtx.normalizeNotification
             ? turnCtx.normalizeNotification(rawNotif)
             : rawNotif;
+          if (!notif) {
+            return;
+          }
           if (notif.sessionId && notif.sessionId !== turnCtx.nativeThreadId) {
             return;
           }
@@ -629,6 +645,7 @@ export class AcpTurnRuntime {
         signal: turnSetupSignal,
         label: turnCtx.label,
         ...(turnCtx.knownSecrets ? { knownSecrets: turnCtx.knownSecrets } : {}),
+        ...(spec.clientCapabilities ? { clientCapabilities: spec.clientCapabilities } : {}),
         ...(this.clientName ? { clientName: this.clientName } : {}),
         ...(this.clientVersion ? { clientVersion: this.clientVersion } : {}),
         onStderr: (line) => {
@@ -1027,9 +1044,11 @@ export class AcpTurnRuntime {
           : effectivePrompt;
 
       this.dispatchPrompt(turnCtx, promptPayload, false, outcomeWatcher);
+      turnCtx.resolveInitialPrompt();
       return { nativeThreadId: sessionId };
     } catch (err) {
       const latestCtx = this.activeTurnsByRunId.get(params.runId) ?? ctx;
+      latestCtx.resolveInitialPrompt();
       if (latestCtx.interruptRequested && !this.shuttingDown) {
         this.finalizeTurn(latestCtx, {
           kind: "run.interrupted",
@@ -1064,6 +1083,14 @@ export class AcpTurnRuntime {
   }
 
   async steerTurn(params: SteerTurnParams): Promise<void> {
+    const initialCtx = this.activeTurnsByRunId.get(params.runId);
+    if (!initialCtx || initialCtx.settled) {
+      throw new Error(
+        `${this.label} turn for run "${params.runId}" is not active or cannot accept input`,
+      );
+    }
+    // Never let a steer overtake the turn's initial prompt while session setup / MCP is pending.
+    await initialCtx.initialPromptReady;
     const ctx = this.activeTurnsByRunId.get(params.runId);
     if (!ctx || ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
       throw new Error(
@@ -1840,6 +1867,7 @@ export class AcpTurnRuntime {
   private finalizeTurn(ctx: ActiveAcpTurn, terminalEvent: RunnerEventPayload): void {
     if (ctx.settled) return;
     ctx.settled = true;
+    ctx.resolveInitialPrompt();
     ctx.acceptingUpdates = false;
     ctx.awaitingUnrequestedCancelExit = false;
     if (ctx.interruptTimer) {

@@ -127,6 +127,7 @@ export interface DriverCompactionObserver {
     readonly reasoningEffort?: string;
     readonly cwd: string;
     readonly usage: BackgroundCompactionUsage;
+    readonly retainedTokens?: number;
   }): void;
   onNativeCompaction(event: {
     readonly threadId: string;
@@ -152,6 +153,12 @@ export interface DriverAuthRuntimeConfig {
 export interface HarnessDriver extends CompactionDriverAdapter {
   readonly driverKind: AgentDriverKind;
   readonly capabilities: DriverCapabilities;
+  /**
+   * Optional per-driver minimum idle session TTL in milliseconds. When global
+   * idle release is enabled (`idleSessionTtlMs > 0`), SessionManager keeps this
+   * driver's threads and session open for at least `idleTimeoutMs`.
+   */
+  readonly idleTimeoutMs?: number;
   setEventListener(listener: DriverEventListener): void;
   setCompactionObserver?(observer: DriverCompactionObserver): void;
   setBackgroundCompactionEnabled?(enabled: boolean): void;

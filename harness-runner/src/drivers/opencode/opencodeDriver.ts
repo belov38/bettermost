@@ -310,6 +310,7 @@ interface ActiveOpenCodeTurn {
   readonly completedReasoningParts: Set<string>;
   readonly v2ToolNames: Map<string, string>;
   readonly v2ToolInputs: Map<string, unknown>;
+  readonly v2BackgroundableToolIds: Set<string>;
   readonly completedV2ToolIds: Set<string>;
   readonly emittedItemFingerprints: Map<string, string>;
   readonly pendingSteers: Map<string, PendingOpenCodeSteer>;
@@ -944,8 +945,8 @@ export function extractApplyPatchChanges(
   const files = isRecord(metadata) && Array.isArray(metadata.files) ? metadata.files : [];
   for (const file of files) {
     if (!isRecord(file)) continue;
-    const operation = asString(file.type)?.trim();
-    const filePath = asString(file.filePath)?.trim();
+    const operation = (asString(file.type) ?? asString(file.status))?.trim();
+    const filePath = (asString(file.filePath) ?? asString(file.file))?.trim();
     if (!operation || !filePath) continue;
     const movePath = asString(file.movePath)?.trim();
     if (movePath) {
@@ -999,6 +1000,58 @@ export function extractApplyPatchChanges(
   return out;
 }
 
+export function extractOpenCodeFilePatches(metadata: unknown): {
+  readonly diffStr?: string;
+  readonly additions?: number;
+  readonly deletions?: number;
+} {
+  const files = isRecord(metadata) && Array.isArray(metadata.files) ? metadata.files : [];
+  const patches: string[] = [];
+  let additions: number | undefined;
+  let deletions: number | undefined;
+  const addCount = (total: number | undefined, value: unknown): number | undefined =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+      ? (total ?? 0) + value
+      : total;
+  for (const file of files) {
+    if (!isRecord(file)) continue;
+    const patch = asString(file.patch);
+    if (patch === undefined) continue;
+    patches.push(patch.endsWith("\n") ? patch : `${patch}\n`);
+    additions = addCount(additions, file.additions);
+    deletions = addCount(deletions, file.deletions);
+  }
+  return {
+    ...(patches.length > 0 ? { diffStr: patches.join("") } : {}),
+    ...(additions !== undefined ? { additions } : {}),
+    ...(deletions !== undefined ? { deletions } : {}),
+  };
+}
+
+/**
+ * ChatGPT-backed OpenAI models in OpenCode 2 put usage-limit reset timestamps in the
+ * HTTP 429 JSON response body as Unix seconds (`{ error: { resets_at } }`).
+ */
+export function extractOpenCodeUsageLimitResetAt(responseBody: unknown): string | undefined {
+  if (typeof responseBody !== "string" || !responseBody.trim()) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(responseBody);
+    if (!isRecord(parsed) || !isRecord(parsed.error)) {
+      return undefined;
+    }
+    const resetsAt = parsed.error.resets_at;
+    if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt) || resetsAt <= 0) {
+      return undefined;
+    }
+    const dt = new Date(resetsAt * 1000);
+    return Number.isNaN(dt.getTime()) ? undefined : dt.toISOString();
+  } catch {
+    return undefined;
+  }
+}
+
 function buildToolItemData(params: {
   readonly nativeItemId: string;
   readonly toolName: string;
@@ -1016,7 +1069,7 @@ function buildToolItemData(params: {
   readonly title: string;
   readonly payload: Record<string, unknown>;
 } {
-  if (params.toolName === "apply_patch") {
+  if (params.toolName === "apply_patch" || params.toolName === "patch") {
     const rawChanges = extractApplyPatchChanges(params.metadata, params.inputVal);
     const safeChanges = rawChanges.map((change) => ({
       operation: change.operation,
@@ -1026,17 +1079,20 @@ function buildToolItemData(params: {
     }));
     const files = safeChanges.map((c) => c.path);
     const firstPath = files[0];
-    const diffStr = isRecord(params.metadata)
-      ? (asString(params.metadata.diff) ?? asString(params.metadata.patch))
-      : undefined;
+    const singleOperation = safeChanges.length === 1 ? safeChanges[0]?.operation : undefined;
+    const filePatches = extractOpenCodeFilePatches(params.metadata);
+    const diffStr =
+      (isRecord(params.metadata)
+        ? (asString(params.metadata.diff) ?? asString(params.metadata.patch))
+        : undefined) ?? filePatches.diffStr;
     const rawTitle = params.rawTitle?.trim();
     const defaultTitle = firstPath
       ? files.length > 1
-        ? `apply_patch ${firstPath} (+${files.length - 1} more)`
-        : `apply_patch ${firstPath}`
-      : "apply_patch";
+        ? `${params.toolName} ${firstPath} (+${files.length - 1} more)`
+        : `${params.toolName} ${firstPath}`
+      : params.toolName;
     const safeTitle = redactSecrets(
-      rawTitle && rawTitle !== "apply_patch" ? rawTitle : defaultTitle,
+      rawTitle && rawTitle !== params.toolName ? rawTitle : defaultTitle,
     );
 
     return {
@@ -1045,11 +1101,50 @@ function buildToolItemData(params: {
       status: params.status,
       title: safeTitle,
       payload: {
-        tool_name: "apply_patch",
+        tool_name: params.toolName,
         ...(firstPath ? { path: firstPath } : {}),
+        ...(singleOperation ? { operation: singleOperation } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(safeChanges.length > 0 ? { changes: safeChanges } : {}),
         ...(diffStr !== undefined ? { diff: redactSecrets(diffStr) } : {}),
+        ...(filePatches.additions !== undefined ? { additions: filePatches.additions } : {}),
+        ...(filePatches.deletions !== undefined ? { deletions: filePatches.deletions } : {}),
+        ...(params.inputVal !== undefined ? { arguments: redactObject(params.inputVal) } : {}),
+        ...(params.isFailed
+          ? { error: redactObject(params.errorVal ?? "Tool failed") }
+          : params.outputVal !== undefined
+            ? { result: redactObject(params.outputVal) }
+            : {}),
+      },
+    };
+  }
+
+  if (params.toolName === "edit") {
+    const filePath = isRecord(params.inputVal)
+      ? (asString(params.inputVal.filePath) ?? asString(params.inputVal.path))
+      : undefined;
+    const safePath = filePath ? redactSecrets(filePath) : undefined;
+    const filePatches = extractOpenCodeFilePatches(params.metadata);
+    const diffStr =
+      (isRecord(params.metadata)
+        ? (asString(params.metadata.diff) ?? asString(params.metadata.patch))
+        : undefined) ?? filePatches.diffStr;
+    const rawTitle = params.rawTitle?.trim();
+    const safeTitle = redactSecrets(
+      rawTitle && rawTitle !== "edit" ? rawTitle : safePath ? `Edit ${safePath}` : "edit",
+    );
+    return {
+      native_item_id: params.nativeItemId,
+      kind: "file_change" satisfies AgentTurnItemKind,
+      status: params.status,
+      title: safeTitle,
+      payload: {
+        tool_name: "edit",
+        operation: "update",
+        ...(safePath ? { path: safePath } : {}),
+        ...(diffStr !== undefined ? { diff: redactSecrets(diffStr) } : {}),
+        ...(filePatches.additions !== undefined ? { additions: filePatches.additions } : {}),
+        ...(filePatches.deletions !== undefined ? { deletions: filePatches.deletions } : {}),
         ...(params.inputVal !== undefined ? { arguments: redactObject(params.inputVal) } : {}),
         ...(params.isFailed
           ? { error: redactObject(params.errorVal ?? "Tool failed") }
@@ -2532,6 +2627,7 @@ export class OpenCodeDriver implements HarnessDriver {
       completedReasoningParts: new Set(),
       v2ToolNames: new Map(),
       v2ToolInputs: new Map(),
+      v2BackgroundableToolIds: new Set(),
       completedV2ToolIds: new Set(),
       emittedItemFingerprints: new Map(),
       pendingSteers: new Map(),
@@ -2801,6 +2897,17 @@ export class OpenCodeDriver implements HarnessDriver {
             }
           } else {
             ctx.pendingSteers.set(steerId, entry);
+            // Admit the steer first so the step released by backgrounding can read it.
+            // A failed background move must never cause a retry or reject the accepted steer.
+            if (ctx.v2BackgroundableToolIds.size > 0) {
+              void conn.client.backgroundSession(ctx.nativeThreadId).catch((bgErr) => {
+                this.log?.("debug", "OpenCode backgroundSession after steer failed", {
+                  runId: ctx.runId,
+                  sessionId: ctx.nativeThreadId,
+                  error: redactSecrets(bgErr instanceof Error ? bgErr.message : String(bgErr)),
+                });
+              });
+            }
           }
         }
       }
@@ -4399,6 +4506,13 @@ export class OpenCodeDriver implements HarnessDriver {
           ctx.v2ToolInputs.set(toolId, props.input);
         }
         const args = ctx.v2ToolInputs.get(toolId);
+        if (event.type === "session.tool.called" && toolName === "shell") {
+          if (isRecord(args) && args.background === true) {
+            ctx.v2BackgroundableToolIds.delete(toolId);
+          } else {
+            ctx.v2BackgroundableToolIds.add(toolId);
+          }
+        }
         const itemData = buildToolItemData({
           nativeItemId: toolId,
           toolName,
@@ -4409,11 +4523,28 @@ export class OpenCodeDriver implements HarnessDriver {
         return;
       }
 
+      case "session.tool.progress": {
+        const toolId = asString(props.id);
+        if (!toolId) return;
+        const toolName = ctx.v2ToolNames.get(toolId);
+        const metadata = isRecord(props.metadata) ? props.metadata : undefined;
+        // Only Code Mode scripts running as jobs can move to the background.
+        if (toolName === "execute" && metadata) {
+          if (metadata.background === true) {
+            ctx.v2BackgroundableToolIds.add(toolId);
+          } else if (metadata.background === false) {
+            ctx.v2BackgroundableToolIds.delete(toolId);
+          }
+        }
+        return;
+      }
+
       case "session.tool.success":
       case "session.tool.failed": {
         ctx.turnActivityObserved = true;
         const toolId = asString(props.id);
         if (!toolId) return;
+        ctx.v2BackgroundableToolIds.delete(toolId);
         // Retain terminal state per call ID so repeated terminal events never rebuild/downgrade the item.
         if (ctx.completedV2ToolIds.has(toolId)) return;
         const toolName = ctx.v2ToolNames.get(toolId) ?? "tool";
@@ -4540,6 +4671,12 @@ export class OpenCodeDriver implements HarnessDriver {
         const errObj = isRecord(props.error) ? props.error : undefined;
         const errType = asString(errObj?.type) ?? "opencode_execution_failed";
         const errMessage = asString(errObj?.message) ?? "OpenCode execution failed";
+        const responseObj = isRecord(errObj?.response) ? errObj.response : undefined;
+        const errDataObj = isRecord(errObj?.data) ? errObj.data : undefined;
+        const resetAt = extractOpenCodeUsageLimitResetAt(
+          responseObj?.body ?? errDataObj?.responseBody,
+        );
+        const isUsageLimit = errType === "provider.rate-limit" || resetAt !== undefined;
         const usage = sumTurnUsage(ctx.usageByKey);
         this.finalizeTurn(ctx, {
           kind: "run.failed",
@@ -4549,6 +4686,8 @@ export class OpenCodeDriver implements HarnessDriver {
           data: {
             error_code: errType,
             error_message: redactSecrets(errMessage),
+            ...(isUsageLimit ? { error_class: "usage_limit" } : {}),
+            ...(resetAt ? { reset_at: resetAt } : {}),
             ...(usage ? { usage } : {}),
             ...(ctx.latestContextUsage ? { context_usage: ctx.latestContextUsage } : {}),
           },
