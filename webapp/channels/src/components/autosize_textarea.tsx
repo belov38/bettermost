@@ -72,7 +72,7 @@ const AutosizeTextarea = React.forwardRef<HTMLTextAreaElement, Props>(({
     const referenceRef = useRef<HTMLDivElement>(null);
     const [showScrollbar, setShowScrollbar] = useState(false);
 
-    const recalculateHeight = () => {
+    const recalculateHeight = useCallback(() => {
         if (!referenceRef.current || !textarea.current) {
             return;
         }
@@ -93,9 +93,9 @@ const AutosizeTextarea = React.forwardRef<HTMLTextAreaElement, Props>(({
 
             onHeightChange?.(scrollHeight, parseInt(style.maxHeight || '0', 10));
         }
-    };
+    }, [onHeightChange]);
 
-    const recalculateWidth = () => {
+    const recalculateWidth = useCallback(() => {
         if (!referenceRef.current) {
             return;
         }
@@ -106,7 +106,7 @@ const AutosizeTextarea = React.forwardRef<HTMLTextAreaElement, Props>(({
                 onWidthChange?.(width);
             });
         }
-    };
+    }, [onWidthChange]);
 
     const setTextareaRef = useCallback((textareaRef: HTMLTextAreaElement) => {
         if (ref) {
@@ -124,6 +124,23 @@ const AutosizeTextarea = React.forwardRef<HTMLTextAreaElement, Props>(({
         recalculateHeight();
         recalculateWidth();
     });
+
+    // Opening a side panel can resize the editor without changing its draft.
+    // Observe the zero-height measuring container so reflowing the textarea
+    // never feeds back into the observer.
+    useEffect(() => {
+        const container = referenceRef.current?.parentElement;
+        if (!container || !onWidthChange) {
+            return undefined;
+        }
+
+        const observer = new ResizeObserver(() => {
+            recalculateHeight();
+            recalculateWidth();
+        });
+        observer.observe(container);
+        return () => observer.disconnect();
+    }, [onWidthChange, recalculateHeight, recalculateWidth]);
 
     const heightProps = {
         rows: 0,
