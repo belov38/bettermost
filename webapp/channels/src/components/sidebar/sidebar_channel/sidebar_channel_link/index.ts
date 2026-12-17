@@ -9,13 +9,12 @@ import type {Channel} from '@mattermost/types/channels';
 
 import {fetchChannelRemotes} from 'mattermost-redux/actions/shared_channels';
 import {Preferences, Permissions} from 'mattermost-redux/constants';
-import {conversationPreview, hasConversationRows, readOptions, resolveSkin, writeOptions} from 'mattermost-redux/constants/skin_engine';
-import {createSelector} from 'mattermost-redux/selectors/create_selector';
+import {conversationPreview, hasConversationRows} from 'mattermost-redux/constants/skin_engine';
 import {makeGetChannelUnreadCount, getPendingJoinRequestsCount} from 'mattermost-redux/selectors/entities/channels';
 import {getCurrentUserId, getMyChannelMemberships} from 'mattermost-redux/selectors/entities/common';
 import {getConfig, isDiscoverableChannelsEnabled} from 'mattermost-redux/selectors/entities/general';
 import {getPost, getPostIdsInChannel} from 'mattermost-redux/selectors/entities/posts';
-import {getBool, getInt, getTheme} from 'mattermost-redux/selectors/entities/preferences';
+import {getBool, getInt, getSkinNavigation} from 'mattermost-redux/selectors/entities/preferences';
 import {haveIChannelPermission} from 'mattermost-redux/selectors/entities/roles';
 import {getRemoteNamesForChannel} from 'mattermost-redux/selectors/entities/shared_channels';
 import {getCurrentTeamId} from 'mattermost-redux/selectors/entities/teams';
@@ -46,20 +45,6 @@ import SidebarChannelLink from './sidebar_channel_link';
 type OwnProps = {
     channel: Channel;
 };
-
-const getNavigation = createSelector(
-    'getNavigation',
-    getTheme,
-    (state: GlobalState) => getConfig(state).AllowedThemes,
-    (theme, policy) => {
-        const allowed = policy?.split(',').map((id) => id.trim()).filter(Boolean);
-        if (allowed?.length && !allowed.includes(theme.type?.toLowerCase() || '')) {
-            return undefined;
-        }
-        const skin = writeOptions(theme, readOptions(theme, allowed));
-        return resolveSkin({...theme, skin})?.navigation;
-    },
-);
 
 function makeMapStateToProps() {
     const getUnreadCount = makeGetChannelUnreadCount();
@@ -97,7 +82,7 @@ function makeMapStateToProps() {
             getPendingJoinRequestsCount(state, channel.id) > 0,
         );
 
-        const style = getNavigation(state);
+        const style = getSkinNavigation(state);
         const navigation = style && getChannelKind(state, channel) === 'channel' ? style : undefined;
         const latest = hasConversationRows(navigation) && member && getPostIdsInChannel(state, channel.id)?.[0];
         const post = latest ? getPost(state, latest) : undefined;

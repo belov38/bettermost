@@ -7,6 +7,7 @@ import type {GlobalState} from '@mattermost/types/store';
 
 import {General, Preferences} from 'mattermost-redux/constants';
 import type chatSkins from 'mattermost-redux/constants/chat_skins.json';
+import {readOptions, resolveSkin, writeOptions} from 'mattermost-redux/constants/skin_engine';
 import {createSelector} from 'mattermost-redux/selectors/create_selector';
 import {getConfig, getFeatureFlagValue, getLicense} from 'mattermost-redux/selectors/entities/general';
 import {createIdsSelector, createShallowSelector} from 'mattermost-redux/utils/helpers';
@@ -196,6 +197,20 @@ export const getTheme: (state: GlobalState) => Theme = createShallowSelector(
         const theme: Theme = typeof themeValue === 'string' ? JSON.parse(themeValue) : themeValue;
 
         return setThemeDefaults(theme);
+    },
+);
+
+export const getSkinNavigation = createSelector(
+    'getSkinNavigation',
+    getTheme,
+    (state: GlobalState) => getConfig(state).AllowedThemes,
+    (theme, policy) => {
+        const allowed = policy?.split(',').map((id) => id.trim()).filter(Boolean);
+        if (allowed?.length && !allowed.includes(theme.type?.toLowerCase() || '')) {
+            return undefined;
+        }
+        const skin = writeOptions(theme, readOptions(theme, allowed));
+        return resolveSkin({...theme, skin})?.navigation;
     },
 );
 

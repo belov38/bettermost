@@ -242,6 +242,19 @@
 
 [data-navigation-skin='telegram'], [data-navigation-skin='whatsapp'] {
     --skin-row-height: 62px;
+    --skin-channel-icon: 38px;
+
+    .SkinChannelMark {
+        display: grid;
+        width: var(--skin-channel-icon);
+        height: var(--skin-channel-icon);
+        flex: 0 0 var(--skin-channel-icon);
+        border-radius: 50%;
+        color: white;
+        font-size: 17px;
+        font-weight: 600;
+        place-items: center;
+    }
 
     #SidebarContainer {
         .SidebarChannelNavigator_jumpToButton {
@@ -252,29 +265,21 @@
 
         .SidebarChannel .SidebarLink.SkinChannelRow {
             .SkinChannelMark {
-                display: grid;
-                height: 38px;
-                flex: 0 0 38px;
-                border-radius: 50%;
-                color: white;
-                font-size: 17px;
-                font-weight: 600;
                 margin-inline-end: 10px;
-                place-items: center;
             }
 
             .DirectChannel__profile-picture {
-                height: 38px;
-                flex: 0 0 38px;
+                height: var(--skin-channel-icon);
+                flex: 0 0 var(--skin-channel-icon);
 
                 img {
-                    width: 38px;
-                    height: 38px;
+                    width: var(--skin-channel-icon);
+                    height: var(--skin-channel-icon);
                 }
 
                 .DirectChannel__status-icon {
-                    top: 25px;
-                    left: 25px;
+                    top: calc(var(--skin-channel-icon) - 13px);
+                    left: calc(var(--skin-channel-icon) - 13px);
                 }
             }
 
@@ -312,19 +317,6 @@
                 display: none;
             }
         }
-    }
-}
-
-[data-navigation-skin='telegram'] #SidebarContainer .SidebarChannel.active .SidebarLink.SkinChannelRow:not(.selected) {
-    background: var(--button-bg);
-    color: var(--button-color);
-
-    .SidebarChannelLinkLabel, .SidebarMenu_menuButton, > i {
-        color: inherit;
-    }
-
-    .SkinChannelMark {
-        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5);
     }
 }
 

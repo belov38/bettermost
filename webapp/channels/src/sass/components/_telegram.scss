@@ -1,0 +1,314 @@
+// The channel list, header and composer share one surface. All colors come
+// from the active palette, including when the user mixes skin presets.
+[data-navigation-skin='telegram'] {
+    --skin-channel-icon: 42px;
+
+    .SkinChannelMark {
+        background-image: linear-gradient(150deg, #ffffff40, transparent 80%);
+        font-size: 18px;
+    }
+
+    #searchFormContainer {
+        border-radius: var(--chat-input);
+        padding-inline: 10px;
+    }
+
+    #SidebarContainer {
+        @media screen and (min-width: 1201px) {
+            width: var(--overrideLhsWidth, 304px);
+        }
+
+        .SidebarChannelGroupHeader_text {
+            color: rgba(var(--sidebar-text-rgb), 0.8);
+            font-size: 13px;
+            letter-spacing: normal;
+            text-transform: none;
+        }
+
+        .SidebarChannelNavigator__addChannelsCtaLhsButton,
+        .SidebarChannelNavigator__inviteMembersLhsButton {
+            color: var(--sidebar-text-active-color);
+            font-weight: 500;
+        }
+
+        .SidebarChannel .SidebarLink.SkinChannelRow {
+            width: calc(100% - 16px);
+            font-size: 15px;
+            margin-inline: 8px;
+            padding-inline: 10px;
+
+            .SidebarChannelLinkLabel_wrapper {
+                container-type: inline-size;
+            }
+
+            .SkinChannelTime {
+                font-size: 11px;
+
+                @container (max-width: 132px) {
+                    display: none;
+                }
+            }
+
+            .SkinChannelPreview {
+                font-size: 13px;
+            }
+        }
+
+        .SidebarChannel:not(.active, .muted) .SidebarLink.SkinChannelRow {
+            color: rgba(var(--sidebar-text-rgb), 0.78);
+        }
+
+        .SidebarChannel.active .SidebarLink.SkinChannelRow:not(.selected) {
+            background: color-mix(in srgb, var(--button-bg) 18%, var(--sidebar-bg));
+            color: var(--sidebar-text);
+
+            .SidebarChannelLinkLabel {
+                color: var(--sidebar-unread-text);
+            }
+
+            .SidebarMenu_menuButton, > i {
+                color: inherit;
+            }
+
+            .SkinChannelTime {
+                color: var(--sidebar-text-active-color);
+            }
+        }
+    }
+
+    // The medium layout normally overlays the last part of the channel.
+    // Reserve the visible panel's width so it cannot cover Send.
+    @media screen and (min-width: 901px) and (max-width: 1200px) {
+        #root.rhs-open .main-wrapper {
+            grid-template-columns: min-content minmax(0, 1fr) min-content;
+
+            #SidebarContainer {
+                max-width: clamp(200px, 100vw - 700px, 264px);
+            }
+
+            .sidebar--right:not(.expanded, .resize-disabled) {
+                max-width: clamp(304px, 100vw - 660px, 400px);
+            }
+        }
+    }
+
+    #channel-header .channel-header__title:has(> .SkinChannelMark) {
+        column-gap: 8px;
+
+        @media screen and (max-width: 768px) {
+            > .SkinChannelMark {
+                display: none;
+            }
+        }
+
+        @media screen and (min-width: 769px) {
+            .channel-header__favorites {
+                order: 1;
+            }
+
+            &:has(.header-description__text) {
+                display: grid;
+                height: 44px;
+                grid-template-columns: var(--skin-channel-icon) minmax(0, 1fr) fit-content(50%);
+                grid-template-rows: 24px 20px;
+                margin-block: -10px;
+
+                > .SkinChannelMark, .channel-header__icons {
+                    grid-row: 1 / -1;
+                }
+
+                .channel-header__top {
+                    max-width: 100%;
+                }
+
+                .channel-header__trigger {
+                    flex: 0 1 auto;
+                }
+
+                .channel-header__icons {
+                    grid-column: 3;
+                }
+
+                .channel-header__description {
+                    min-width: 0;
+                    color: rgba(var(--center-channel-color-rgb), 0.72);
+                    font-size: 13px;
+                    grid-column: 2;
+                    padding-inline-start: 4px;
+                }
+            }
+        }
+    }
+
+    // Anchor the wallpaper to the channel, so it never restarts below
+    // the scroll area when the composer expands.
+    #app-content:has(> #post-list) {
+        --telegram-column: 880px;
+
+        background: var(--chat-wallpaper, none), var(--chat-paper), var(--center-channel-bg);
+
+        #post-list .post-list-holder-by-time,
+        #postListContent,
+        #post-create {
+            background: transparent;
+        }
+
+        #channel-header {
+            background: var(--chat-input-bg);
+            box-shadow: 0 1px 4px #0a335314;
+        }
+    }
+
+    #post-create {
+        padding-top: 6px;
+
+        #create_post {
+            width: calc(100% - 32px);
+            max-width: var(--telegram-column);
+            margin-inline: auto;
+        }
+
+        .AdvancedTextEditor {
+            padding-inline: 0;
+        }
+
+        .AdvancedTextEditor__body {
+            border-color: transparent;
+            box-shadow: 0 1px 3px #0a33531a, 0 3px 12px #0a33530d;
+
+            &:focus-within {
+                box-shadow: 0 0 0 2px rgba(var(--button-bg-rgb), 0.32), 0 3px 12px #0a33531a;
+            }
+        }
+
+        .custom-textarea.textbox-edit-area, .WysiwygEditor .ProseMirror {
+            font-family: var(--chat-font);
+            font-size: var(--chat-composer);
+            line-height: 1.5;
+            padding-block: 11px;
+
+            &::placeholder {
+                color: rgba(var(--center-channel-color-rgb), 0.6);
+                opacity: 1;
+            }
+        }
+
+        .VoiceRecordButton:not(.holding, .disabled) {
+            width: 32px;
+            border-radius: 50%;
+            margin-left: 4px;
+            background: var(--button-bg);
+            color: var(--button-color);
+
+            &:hover {
+                background: color-mix(in srgb, var(--button-bg) 88%, #000);
+            }
+        }
+
+        .splitSendButton {
+            border-radius: var(--chat-input);
+
+            &:has(> .singleAction) {
+                width: 32px;
+                margin-left: 4px;
+            }
+
+            .singleAction {
+                border-radius: var(--chat-input);
+            }
+        }
+
+        .splitSendButton .SendMessageButton:not(.singleAction) {
+            border-radius: var(--chat-input) 0 0 var(--chat-input);
+        }
+
+        .splitSendButton .button_send_post_options {
+            border-radius: 0 var(--chat-input) var(--chat-input) 0;
+        }
+
+        .AdvancedTextEditor__footer {
+            padding-inline: 12px;
+
+            .post-error, .has-error, .msg-typing:not(:empty) {
+                padding: 2px 8px;
+                border-radius: var(--chat-radius);
+                background: var(--chat-input-bg);
+            }
+        }
+    }
+
+    &[data-chat-layout='bubbles'] #postListContent {
+        .channel-intro {
+            width: calc(100% - 32px);
+            padding: 24px;
+            border-radius: var(--chat-input);
+            background: rgba(var(--center-channel-bg-rgb), 0.94);
+            margin-block: 24px;
+
+            #introTextInvite, #introTextInvite > span {
+                height: auto;
+                white-space: normal;
+            }
+        }
+
+        .Separator:is(.NotificationSeparator, .BasicSeparator) {
+            height: 2em;
+            margin-block: 4px;
+        }
+
+        .post:not(.post--compact, .same--user) {
+            padding-top: var(--chat-gap);
+        }
+
+        .post:not(.post--compact) .post__content {
+            max-width: var(--telegram-column);
+            margin-inline: auto;
+        }
+
+        .post:not(.post--system, .post--compact) .post__content {
+            @media screen and (min-width: 769px) {
+                padding-inline: 0;
+            }
+
+            > .post__img {
+                align-self: flex-end;
+            }
+        }
+
+        .post--system:not(.post--compact) .post__content:has(> .post__img > .icon) {
+            display: block;
+            width: fit-content;
+            max-width: min(100%, var(--telegram-column));
+            padding: 5px 14px;
+            border-radius: var(--chat-input);
+            background: rgba(var(--center-channel-bg-rgb), 0.78);
+
+            > .post__img {
+                display: none;
+            }
+
+            .post__message-container {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: center;
+                column-gap: 10px;
+            }
+
+            .post__header, .post__body {
+                width: auto;
+                min-width: 0;
+                padding: 0;
+                margin: 0;
+            }
+
+            .post-message__text {
+                text-align: center;
+            }
+
+            .post__time, .post-message__text, .post-message__text p, .user-popover {
+                font-size: 13px;
+            }
+        }
+    }
+}

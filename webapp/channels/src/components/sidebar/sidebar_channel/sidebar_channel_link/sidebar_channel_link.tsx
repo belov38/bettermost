@@ -9,12 +9,13 @@ import {Link} from 'react-router-dom';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 import type {Channel} from '@mattermost/types/channels';
 
-import {channelMark, hasConversationRows, type NavigationStyle} from 'mattermost-redux/constants/skin_engine';
+import {hasConversationRows, type NavigationStyle} from 'mattermost-redux/constants/skin_engine';
 
 import {mark} from 'actions/telemetry_actions';
 
 import CustomStatusEmoji from 'components/custom_status/custom_status_emoji';
 import SharedChannelIndicator from 'components/shared_channel_indicator';
+import SkinChannelMark, {canShowChannelMark} from 'components/skin_channel_mark';
 import {ChannelsAndDirectMessagesTour} from 'components/tours/onboarding_tour';
 
 import Pluggable from 'plugins/pluggable';
@@ -260,20 +261,16 @@ export class SidebarChannelLink extends React.PureComponent<Props, State> {
 
         const {navigation, preview, intl} = this.props;
         const conversation = hasConversationRows(navigation);
-        const simple = channel.type === Constants.OPEN_CHANNEL && !channel.delete_at && !channel.shared;
-        const mark = simple && conversation ? channelMark(label, channel.id) : undefined;
         const subtitle = preview || channel.purpose || channel.header || this.props.ariaLabelPrefix;
-        const showMark = mark || (simple && navigation === 'discord');
+        const showMark = canShowChannelMark(channel) && (conversation || navigation === 'discord');
         const content = (
             <>
                 {showMark ? (
-                    <span
-                        aria-hidden='true'
-                        className='SkinChannelMark'
-                        style={{backgroundColor: mark?.color}}
-                    >
-                        {mark?.letter || '#'}
-                    </span>
+                    <SkinChannelMark
+                        channel={channel}
+                        label={label}
+                        hashtag={navigation === 'discord'}
+                    />
                 ) : (
                     <SidebarChannelIcon
                         channel={channel}

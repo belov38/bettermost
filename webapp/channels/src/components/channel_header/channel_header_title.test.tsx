@@ -17,11 +17,13 @@ jest.mock('utils/channel_utils', () => ({
     )),
 }));
 
+import {channelMark} from 'mattermost-redux/constants/skin_engine';
 import {getCurrentChannel} from 'mattermost-redux/selectors/entities/channels';
 
 import {compassIconForName} from 'components/channel_type_icon';
 
 import {renderWithContext, screen} from 'tests/react_testing_utils';
+import {boardChannelsState} from 'utils/channel_kind_test_utils';
 import {TestHelper} from 'utils/test_helper';
 
 import ChannelHeaderTitle from './channel_header_title';
@@ -70,6 +72,36 @@ jest.mock('mattermost-redux/selectors/entities/channels', () => ({
 }));
 
 describe('components/channel_header/ChannelHeaderTitle', () => {
+    test.each([
+        {theme: 'telegramlight', channelType: 'O', visible: true},
+        {theme: 'telegramdark', channelType: 'P', visible: false},
+        {theme: 'slacklight', channelType: 'O', visible: false},
+    ] as const)('matches the sidebar mark for $theme in $channelType', ({theme, channelType, visible}) => {
+        const channel = TestHelper.getChannelMock({id: 'design', display_name: 'дизайн', type: channelType});
+        (getCurrentChannel as jest.Mock).mockReturnValue(channel);
+        const {container} = renderWithContext(
+            <ChannelHeaderTitle/>,
+            {entities: {general: {config: {DefaultTheme: theme}}}},
+        );
+        const mark = container.querySelector('.SkinChannelMark');
+        if (visible) {
+            expect(mark).toHaveTextContent('Д');
+            expect(mark).toHaveStyle({backgroundColor: channelMark(channel.display_name, channel.id).color});
+        } else {
+            expect(mark).not.toBeInTheDocument();
+        }
+    });
+
+    test('preserves board icons instead of using a public channel initial', () => {
+        const channel = TestHelper.getChannelMock({id: 'board', type: 'O'});
+        (getCurrentChannel as jest.Mock).mockReturnValue(channel);
+        const {container} = renderWithContext(
+            <ChannelHeaderTitle/>,
+            {...boardChannelsState(channel.id), entities: {general: {config: {DefaultTheme: 'telegramlight'}}}},
+        );
+        expect(container.querySelector('.SkinChannelMark')).not.toBeInTheDocument();
+    });
+
     test('should return null when no channel', () => {
         (getCurrentChannel as jest.Mock).mockReturnValue(null);
 
