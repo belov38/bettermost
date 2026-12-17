@@ -196,7 +196,8 @@ jobs:
     name: iOS archive dry-run
     needs: resolve
     if: needs.resolve.outputs.due == 'true' && needs.resolve.outputs.upload == 'false'
-    runs-on: macos-latest
+    # Apple requires iOS 27 SDK (Xcode 27+) for App Store Connect uploads starting April 2027 (ITMS-90725).
+    runs-on: xcode-27
     timeout-minutes: 90
     concurrency:
       group: ios-testflight-archive-only-${{ needs.resolve.outputs.sha }}
@@ -229,9 +230,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/Library/Caches/bettermost-ios-xcode-cas
-          key: ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/ios/Podfile', 'mobile/ios/Podfile.properties.json') }}
+          key: ios-xcode-cas-xcode27-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/ios/Podfile', 'mobile/ios/Podfile.properties.json') }}
           restore-keys: |
-            ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-
+            ios-xcode-cas-xcode27-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install mobile JS and iOS dependencies
         run: |
@@ -266,7 +267,8 @@ jobs:
       version: ${{ steps.upload.outputs.version }}
     needs: resolve
     if: needs.resolve.outputs.due == 'true' && needs.resolve.outputs.upload == 'true'
-    runs-on: macos-latest
+    # Apple requires iOS 27 SDK (Xcode 27+) for App Store Connect uploads starting April 2027 (ITMS-90725).
+    runs-on: xcode-27
     timeout-minutes: 90
     concurrency:
       # Serialize TestFlight uploads so build numbers and upload records stay ordered.
@@ -364,9 +366,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/bettermost-ios-xcode-cas
-          key: ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/ios/Podfile', 'mobile/ios/Podfile.properties.json') }}
+          key: ios-xcode-cas-xcode27-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/ios/Podfile', 'mobile/ios/Podfile.properties.json') }}
           restore-keys: |
-            ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-
+            ios-xcode-cas-xcode27-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install mobile JS and iOS dependencies
         if: steps.shipped.outputs.unchanged != 'true'
