@@ -95,4 +95,22 @@ describe('components/post_list/MoreMessages', () => {
 
         expect(getByTestId(`${TEST_ID}.container`, {includeHiddenElements: true}).props.pointerEvents).toBe('none');
     });
+
+    it('should show the banner again in another channel with the same unread count after closing it', () => {
+        const props = makeProps();
+        const {getByTestId, rerender} = renderWithIntlAndTheme(<MoreMessages {...props}/>);
+
+        viewItems([1, 2]);
+        fireEvent.press(getByTestId(`${TEST_ID}.close`));
+
+        rerender(
+            <MoreMessages
+                {...props}
+                channelId='other-channel-id'
+            />,
+        );
+        viewItems([1, 2]);
+
+        expect(getByTestId(`${TEST_ID}.container`, {includeHiddenElements: true}).props.pointerEvents).toBe('box-none');
+    });
 });

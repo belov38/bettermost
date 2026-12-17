@@ -166,8 +166,10 @@ const MoreMessages = ({
     // If we don't maintain the local counter, in the case of a thread, the indicator will be shown again once we scroll down after we reach the top.
     const localUnreadCount = useRef(unreadCount);
     useEffect(() => {
+        // Also on channel change: closing the banner zeroes the local count, and the
+        // next channel may have the same unreadCount, so the effect would not rerun.
         localUnreadCount.current = unreadCount;
-    }, [unreadCount]);
+    }, [unreadCount, channelId]);
 
     const show = useCallback((count: number) => {
         setRemaining(count);
