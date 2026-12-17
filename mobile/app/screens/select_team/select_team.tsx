@@ -14,6 +14,7 @@ import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import useDidMount from '@hooks/did_mount';
 import {navigateToScreen} from '@screens/navigation';
+import {NavigationStore} from '@store/navigation_store';
 import {logDebug} from '@utils/log';
 import {alertTeamAddError} from '@utils/navigation';
 import {makeStyleSheetFromTheme} from '@utils/theme';
@@ -37,6 +38,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 type Props = {
     nTeams: number;
     firstTeamId?: string;
+    showToS?: boolean;
 }
 
 const safeAreaEdges = ['left' as const, 'right' as const];
@@ -45,6 +47,7 @@ const safeAreaStyle = {flex: 1};
 const SelectTeam = ({
     nTeams,
     firstTeamId,
+    showToS,
 }: Props) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
@@ -120,6 +123,12 @@ const SelectTeam = ({
     // We only want to run this effect when the shouldRedirectToHome value changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [shouldRedirectToHome]);
+
+    useEffect(() => {
+        if (showToS && !NavigationStore.isToSOpen()) {
+            navigateToScreen(Screens.TERMS_OF_SERVICE);
+        }
+    }, [showToS]);
 
     useDidMount(() => {
         loadTeams();

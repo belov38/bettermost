@@ -595,6 +595,9 @@ const Server = ({
                 await navigateToRoot();
             } else {
                 const targetScreen = await getAuthenticatedEntryScreen(existingServerUrl, Screens.HOME);
+                if (!isAttemptCurrent(switchAttemptId)) {
+                    return;
+                }
                 navigateToScreen(targetScreen, {launchType: Launch.Normal, serverUrl: existingServerUrl}, true);
             }
             return;
@@ -828,6 +831,9 @@ const Server = ({
                     await navigateToRoot();
                 } else {
                     const targetScreen = await getAuthenticatedEntryScreen(existingResolvedServerUrl, Screens.HOME);
+                    if (!isAttemptCurrent(attemptId)) {
+                        return;
+                    }
                     navigateToScreen(targetScreen, {launchType: Launch.Normal, serverUrl: existingResolvedServerUrl}, true);
                 }
                 return;

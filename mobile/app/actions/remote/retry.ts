@@ -11,7 +11,7 @@ import {prepareCategoriesAndCategoriesChannels} from '@queries/servers/categorie
 import {prepareMyChannelsForTeam} from '@queries/servers/channel';
 import {prepareMyPreferences, queryDisplayNamePreferences} from '@queries/servers/preference';
 import {prepareCommonSystemValues, getConfig, getLicense} from '@queries/servers/system';
-import {prepareMyTeams} from '@queries/servers/team';
+import {deleteMyTeams, prepareMyTeams, queryMyTeams} from '@queries/servers/team';
 import {getCurrentUser} from '@queries/servers/user';
 import {isDMorGM, selectDefaultChannelForTeam} from '@utils/channel';
 
@@ -72,14 +72,25 @@ export async function retryInitialTeamAndChannel(serverUrl: string) {
 
             const myTeams = (teamData.teams || []).filter((t) => teamMembers.has(t.id));
             if (myTeams.length === 0) {
+                const staleMyTeams = await queryMyTeams(database)?.fetch() ?? [];
+                if (staleMyTeams.length) {
+                    const {error: deleteError} = await deleteMyTeams(operator, staleMyTeams);
+                    if (deleteError) {
+                        return {error: true};
+                    }
+                }
                 const models: Model[] = (await Promise.all([
                     prepareMyPreferences(operator, prefData.preferences || []),
-                    storeConfig(serverUrl, clData.config, true),
-                    prepareCommonSystemValues(operator, {license: clData.license!}),
+                    prepareCommonSystemValues(operator, {
+                        license: clData.license!,
+                        currentTeamId: '',
+                        currentChannelId: '',
+                    }),
                 ])).flat();
                 if (models.length) {
                     await operator.batchRecords(models, 'retryInitialTeamAndChannel - no teams');
                 }
+                await storeConfig(serverUrl, clData.config, false);
                 return {error: false, noTeams: true};
             }
             initialTeam = selectDefaultTeam(myTeams, user.locale, teamOrderPreference, clData.config?.ExperimentalPrimaryTeam);

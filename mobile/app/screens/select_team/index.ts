@@ -3,9 +3,10 @@
 
 import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 import {of as of$} from 'rxjs';
-import {switchMap} from 'rxjs/operators';
+import {distinctUntilChanged, switchMap} from 'rxjs/operators';
 
 import {queryMyTeams} from '@queries/servers/team';
+import {observeShowToS} from '@queries/servers/terms_of_service';
 
 import SelectTeam from './select_team';
 
@@ -25,6 +26,7 @@ const enhanced = withObservables([], ({database}: WithDatabaseArgs) => {
     return {
         nTeams,
         firstTeamId,
+        showToS: observeShowToS(database).pipe(distinctUntilChanged()),
     };
 });
 
