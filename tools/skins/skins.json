@@ -2,6 +2,7 @@
   "whatsapp": {
     "name": "WhatsApp",
     "style": {
+      "navigation": "whatsapp",
       "font": "system",
       "radius": 12,
       "avatarRadius": 99,
@@ -98,6 +99,7 @@
   "telegram": {
     "name": "Telegram",
     "style": {
+      "navigation": "telegram",
       "font": "openSans",
       "radius": 12,
       "avatarRadius": 99,
@@ -196,6 +198,7 @@
   "discord": {
     "name": "Discord",
     "style": {
+      "navigation": "discord",
       "font": "openSans",
       "radius": 8,
       "avatarRadius": 99,
@@ -276,6 +279,7 @@
   "linear": {
     "name": "Linear",
     "style": {
+      "navigation": "linear",
       "font": "inter",
       "radius": 6,
       "avatarRadius": 9,

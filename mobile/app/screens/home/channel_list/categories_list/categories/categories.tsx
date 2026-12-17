@@ -11,6 +11,7 @@ import ChannelItem from '@components/channel_item';
 import FormattedText from '@components/formatted_text';
 import Loading from '@components/loading';
 import {Events, Screens} from '@constants';
+import {hasConversationRows, resolveSkin} from '@constants/skin_engine';
 import {BOTTOM_TAB_HEIGHT, HOME_PADDING} from '@constants/view';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
@@ -35,6 +36,8 @@ type Props = {
     onlyUnreads: boolean;
     isTablet: boolean;
     listHeight: number;
+    timezone?: string;
+    military?: boolean;
 };
 
 const ESTIMATED_ITEM_SIZE = 42;
@@ -62,9 +65,10 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
 }));
 
-const Categories = ({flattenedItems, unreadChannelIds, onlyUnreads, isTablet, listHeight}: Props) => {
+const Categories = ({flattenedItems, unreadChannelIds, onlyUnreads, isTablet, listHeight, timezone, military}: Props) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
+    const showPreview = hasConversationRows(resolveSkin(theme)?.navigation);
     const insets = useSafeAreaInsets();
     const listRef = useRef<FlashListRef<FlattenedItem> | null>(null);
     const serverUrl = useServerUrl();
@@ -137,9 +141,12 @@ const Categories = ({flattenedItems, unreadChannelIds, onlyUnreads, isTablet, li
                 shouldHighlightActive={isChannelScreenActive}
                 shouldHighlightState={true}
                 isOnHome={true}
+                showPreview={showPreview}
+                timezone={timezone}
+                military={military}
             />
         );
-    }, [styles, onChannelSwitch, isChannelScreenActive]);
+    }, [styles, onChannelSwitch, isChannelScreenActive, showPreview, timezone, military]);
 
     const onViewableItemsChanged = useCallback(({viewableItems}: {viewableItems: Array<ViewToken<FlattenedItem>>}) => {
         if (!viewableItems.length || !unreadChannelIds.size) {

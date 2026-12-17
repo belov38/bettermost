@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import palettes from './chat_skins.json';
-import {exportSkin, families, importSkin, onboardingChoices, onboardingPreferences, parseOptions, readOptions, resolvePalette, resolveSkin, systemBase, writeOptions} from './skin_engine';
+import {channelMark, conversationPreview, exportSkin, families, importSkin, onboardingChoices, onboardingPreferences, parseOptions, readOptions, resolvePalette, resolveSkin, systemBase, writeOptions} from './skin_engine';
 
 describe('Skin engine', () => {
     test.each(families)('pairs both modes for %s', (family) => {
@@ -70,5 +70,26 @@ describe('First sign-in appearance', () => {
         const done = {user_id: 'me', category: 'display_settings', name: 'skin_onboarding', value: 'done'};
         expect(onboardingPreferences('me')).toEqual([done]);
         expect(onboardingPreferences('me', palettes.telegramdark)).toEqual([done, {user_id: 'me', category: 'theme', name: '', value: JSON.stringify(palettes.telegramdark)}]);
+    });
+});
+
+describe('Skin navigation', () => {
+    test('the layout controls navigation independently of chat and palette', () => {
+        expect(resolveSkin({...palettes.telegramlight, skin: '{"layout":"discord","chat":"whatsapp"}'})).toMatchObject({navigation: 'discord', layout: 'bubbles'});
+        expect(resolveSkin(palettes.lineardark)?.navigation).toBe('linear');
+        expect(resolveSkin(palettes.nordlight)?.navigation).toBe('standard');
+    });
+
+    test('initials handle non-Latin names and preserve the color across renames', () => {
+        const mark = channelMark(' дизайн', 'id');
+        expect(mark.letter).toBe('Д');
+        expect(channelMark('🎨 Art', 'id')).toEqual({...mark, letter: '🎨'});
+    });
+
+    test('only shows current, regular, undeleted messages', () => {
+        expect(conversationPreview(3, 3, 0, '', 'Hello\n  team')).toBe('Hello team');
+        expect(conversationPreview(3, 2, 0, '', 'stale')).toBe('');
+        expect(conversationPreview(3, 3, 5, '', 'deleted')).toBe('');
+        expect(conversationPreview(3, 3, 0, 'burn_on_read', 'special')).toBe('');
     });
 });

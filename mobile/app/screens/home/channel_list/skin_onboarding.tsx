@@ -11,7 +11,7 @@ import {savePreference} from '@actions/remote/preference';
 import Button from '@components/button';
 import ChatWallpaper from '@components/post_list/chat_wallpaper';
 import {Preferences} from '@constants';
-import {onboardingChoices, onboardingPreferences, resolveSkin, type AppearanceMode} from '@constants/skin_engine';
+import {hasConversationRows, onboardingChoices, onboardingPreferences, resolveSkin, type AppearanceMode} from '@constants/skin_engine';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {queryPreferencesByCategoryAndName, queryThemePreferences} from '@queries/servers/preference';
@@ -50,7 +50,12 @@ const getStyles = makeStyleSheetFromTheme((theme) => ({
     card: {width: '48.5%', borderColor: changeOpacity(theme.centerChannelColor, 0.13), borderWidth: 2, borderRadius: 16, padding: 4, paddingBottom: 10, gap: 8, justifyContent: 'center'},
     selected: {borderColor: theme.buttonBg, backgroundColor: changeOpacity(theme.buttonBg, 0.09)},
     pressed: {opacity: 0.65},
-    sample: {minHeight: 114, gap: 5, padding: 8, overflow: 'hidden', borderRadius: 10, alignItems: 'flex-start'},
+    miniature: {position: 'absolute', left: 0, top: 0, bottom: 0, width: 28, paddingTop: 12, gap: 10, alignItems: 'center'},
+    miniRow: {flexDirection: 'row', gap: 2, alignItems: 'center'},
+    miniHash: {fontSize: 11, lineHeight: 12, fontWeight: '600', width: 8},
+    miniIcon: {width: 8, height: 8},
+    miniLine: {width: 10, height: 2, opacity: 0.6},
+    sample: {minHeight: 114, gap: 5, padding: 6, paddingLeft: 31, overflow: 'hidden', borderRadius: 10, alignItems: 'flex-start'},
     message: {paddingVertical: 4, paddingHorizontal: 6, fontSize: 13},
     author: {fontWeight: '600', fontSize: 13},
     own: {alignSelf: 'flex-end'},
@@ -135,8 +140,26 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
                                     onPress={() => setFamily(item.family)}
                                     style={({pressed}) => [styles.card, selected === item && styles.selected, pressed && styles.pressed]}
                                 >
-                                    <View style={[styles.sample, {backgroundColor: preset.centerChannelBg, borderLeftWidth: 9, borderLeftColor: preset.sidebarBg}]}>
+                                    <View style={[styles.sample, {backgroundColor: preset.centerChannelBg}]}>
                                         <ChatWallpaper theme={preset}/>
+                                        <View style={[styles.miniature, {backgroundColor: preset.sidebarBg}]}>
+                                            {[0, 1, 2].map((row) => {
+                                                const color = row === 0 ? preset.buttonBg : preset.sidebarText;
+                                                return (
+                                                    <View
+                                                        key={row}
+                                                        style={styles.miniRow}
+                                                    >
+                                                        {profile?.navigation === 'discord' ? (
+                                                            <Text style={[styles.miniHash, {color}]}>{'#'}</Text>
+                                                        ) : (
+                                                            <View style={[styles.miniIcon, {backgroundColor: color, borderRadius: hasConversationRows(profile?.navigation) ? 4 : 1}]}/>
+                                                        )}
+                                                        <View style={[styles.miniLine, {backgroundColor: color}]}/>
+                                                    </View>
+                                                );
+                                            })}
+                                        </View>
                                         <Text style={[styles.author, {...skinFont(profile, true), color: profile?.authors[0] || preset.linkColor}]}>{'Alex'}</Text>
                                         <Text style={[styles.message, message, {backgroundColor: profile?.received || undefined}]}>{t('sample')}</Text>
                                         <Text style={[styles.message, message, styles.own, {backgroundColor: profile?.own || undefined}]}>{t('reply')}</Text>

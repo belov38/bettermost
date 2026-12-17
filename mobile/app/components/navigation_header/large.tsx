@@ -5,7 +5,9 @@ import React, {useMemo} from 'react';
 import {Text} from 'react-native';
 import Animated, {useAnimatedStyle, type DerivedValue} from 'react-native-reanimated';
 
+import {resolveSkin} from '@constants/skin_engine';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 type Props = {
@@ -24,10 +26,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     heading: {
         ...typography('Heading', 800),
+        ...skinFont(resolveSkin(theme), true),
         color: theme.sidebarHeaderTextColor,
     },
     subHeading: {
         ...typography('Heading', 200, 'Regular'),
+        ...skinFont(resolveSkin(theme)),
         color: changeOpacity(theme.sidebarHeaderTextColor, 0.8),
     },
 }));

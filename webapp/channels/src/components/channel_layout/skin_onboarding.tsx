@@ -8,7 +8,7 @@ import {useDispatch, useSelector} from 'react-redux';
 import {PreferenceTypes} from 'mattermost-redux/action_types';
 import {Client4} from 'mattermost-redux/client';
 import {Preferences} from 'mattermost-redux/constants';
-import {onboardingChoices, onboardingPreferences, resolveSkin, type AppearanceMode} from 'mattermost-redux/constants/skin_engine';
+import {hasConversationRows, onboardingChoices, onboardingPreferences, resolveSkin, type AppearanceMode} from 'mattermost-redux/constants/skin_engine';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
 import {get, getThemePreferences} from 'mattermost-redux/selectors/entities/preferences';
 import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
@@ -142,8 +142,21 @@ function Picker({userId}: {userId: string}) {
                             >
                                 <span
                                     aria-hidden='true'
-                                    style={{backgroundColor: theme.centerChannelBg, color: theme.centerChannelColor, backgroundImage, borderInlineStart: `14px solid ${theme.sidebarBg}`, fontFamily: fonts[profile?.font || 'default']}}
+                                    style={{backgroundColor: theme.centerChannelBg, color: theme.centerChannelColor, backgroundImage, fontFamily: fonts[profile?.font || 'default']}}
                                 >
+                                    <i
+                                        className='SkinWelcome__sidebar'
+                                        style={{background: theme.sidebarBg}}
+                                    >
+                                        {[theme.buttonBg, theme.sidebarText, theme.sidebarText].map((color, i) => (
+                                            <i
+                                                key={i}
+                                                style={{color, borderRadius: hasConversationRows(profile?.navigation) ? '50%' : 2}}
+                                            >
+                                                {profile?.navigation === 'discord' ? '#' : ''}
+                                            </i>
+                                        ))}
+                                    </i>
                                     <b style={{color: profile?.authors[0] || theme.linkColor}}>{'Alex'}</b>
                                     <span style={{backgroundColor: profile?.received, borderRadius: profile?.bubbleRadius}}>{t('sample')}</span>
                                     <span style={{backgroundColor: profile?.own, borderRadius: profile?.bubbleRadius}}>{t('reply')}</span>

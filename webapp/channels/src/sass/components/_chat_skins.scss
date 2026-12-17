@@ -203,3 +203,195 @@
     border-radius: var(--chat-own-radius);
     background: var(--chat-own);
 }
+
+// Navigation follows the layout preset, independently of the message bubbles.
+[data-navigation-skin]:not([data-navigation-skin='standard']) {
+    #SidebarContainer {
+        .SidebarChannelNavigator_jumpToButton, .SidebarFilters_filterButton {
+            border-radius: var(--chat-input);
+            font-family: var(--chat-font);
+        }
+
+        .SidebarChannelGroupHeader_text {
+            font-family: var(--chat-font);
+            font-weight: 650;
+        }
+
+        .SidebarChannel:has(> .SidebarLink.SkinChannelRow):not(.hasChildren) {
+            height: var(--skin-row-height);
+        }
+
+        .SidebarChannel .SidebarLink.SkinChannelRow {
+            height: var(--skin-row-height);
+            border-radius: var(--chat-radius);
+            font-family: var(--chat-font);
+            padding-inline: 12px;
+        }
+    }
+
+    .channel-header :is(button, .channel-header__title, .channel-header__title-text),
+    .modal-content :is(label, .section-title, .section-describe, .nav-link),
+    .MenuItem {
+        font-family: var(--chat-font);
+    }
+
+    .channel-header .channel-header__icon {
+        border-radius: var(--chat-radius);
+    }
+}
+
+[data-navigation-skin='telegram'], [data-navigation-skin='whatsapp'] {
+    --skin-row-height: 62px;
+
+    #SidebarContainer {
+        .SidebarChannelNavigator_jumpToButton {
+            height: 34px;
+            border-radius: 20px;
+            padding-inline: 14px;
+        }
+
+        .SidebarChannel .SidebarLink.SkinChannelRow {
+            .SkinChannelMark {
+                display: grid;
+                height: 38px;
+                flex: 0 0 38px;
+                border-radius: 50%;
+                color: white;
+                font-size: 17px;
+                font-weight: 600;
+                margin-inline-end: 10px;
+                place-items: center;
+            }
+
+            .DirectChannel__profile-picture {
+                height: 38px;
+                flex: 0 0 38px;
+
+                img {
+                    width: 38px;
+                    height: 38px;
+                }
+
+                .DirectChannel__status-icon {
+                    top: 25px;
+                    left: 25px;
+                }
+            }
+
+            .SidebarChannelLinkLabel_wrapper {
+                min-width: 0;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 3px 4px;
+            }
+
+            .SidebarChannelLinkLabel {
+                min-width: 0;
+                flex: 1 1 0;
+                color: var(--sidebar-unread-text);
+                font-weight: 600;
+            }
+
+            .SkinChannelPreview {
+                overflow: hidden;
+                flex: 0 0 100%;
+                font-size: 12px;
+                font-weight: 400;
+                line-height: 17px;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            .SkinChannelTime {
+                font-size: 10px;
+                font-variant-numeric: tabular-nums;
+                font-weight: 400;
+            }
+
+            &::before {
+                display: none;
+            }
+        }
+    }
+}
+
+[data-navigation-skin='telegram'] #SidebarContainer .SidebarChannel.active .SidebarLink.SkinChannelRow:not(.selected) {
+    background: var(--button-bg);
+    color: var(--button-color);
+
+    .SidebarChannelLinkLabel, .SidebarMenu_menuButton, > i {
+        color: inherit;
+    }
+
+    .SkinChannelMark {
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5);
+    }
+}
+
+[data-navigation-skin='whatsapp'] #SidebarContainer {
+    .SidebarChannel .SidebarLink.SkinChannelRow .SidebarChannelLinkLabel_wrapper {
+        border-bottom: 1px solid rgba(var(--sidebar-text-rgb), 0.12);
+        padding-block: 9px;
+    }
+
+    .SidebarChannel.active .SidebarLink.SkinChannelRow:not(.selected) {
+        background: var(--sidebar-text-hover-bg);
+    }
+}
+
+[data-navigation-skin='discord'] {
+    --skin-row-height: 36px;
+
+    #SidebarContainer {
+        .SidebarChannelGroupHeader_text {
+            font-size: 11px;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+        }
+
+        .SkinChannelMark {
+            flex: 0 0 22px;
+            font-size: 21px;
+            font-weight: 500;
+        }
+
+        .SidebarChannel .SidebarLink.SkinChannelRow {
+            font-size: 15px;
+            font-weight: 500;
+        }
+
+        .SidebarChannel.active .SidebarLink.SkinChannelRow:not(.selected) {
+            background: rgba(var(--sidebar-text-rgb), 0.14);
+        }
+    }
+}
+
+[data-navigation-skin='linear'] {
+    --skin-row-height: 28px;
+
+    #SidebarContainer {
+        .SidebarChannelGroupHeader_text {
+            font-size: 12px;
+            letter-spacing: normal;
+            text-transform: none;
+        }
+
+        .SidebarChannel .SidebarLink.SkinChannelRow {
+            font-size: 13px;
+            font-weight: 500;
+
+            > i {
+                font-size: 15px;
+            }
+        }
+    }
+}
+
+[data-navigation-skin='discord'] .team-sidebar .team-container .team-btn {
+    border-radius: 50%;
+    transition: border-radius 120ms ease;
+
+    &:hover, &:focus-visible {
+        border-radius: 12px;
+    }
+}

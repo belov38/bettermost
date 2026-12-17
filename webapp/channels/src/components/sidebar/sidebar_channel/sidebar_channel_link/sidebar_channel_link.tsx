@@ -9,6 +9,8 @@ import {Link} from 'react-router-dom';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 import type {Channel} from '@mattermost/types/channels';
 
+import {channelMark, hasConversationRows, type NavigationStyle} from 'mattermost-redux/constants/skin_engine';
+
 import {mark} from 'actions/telemetry_actions';
 
 import CustomStatusEmoji from 'components/custom_status/custom_status_emoji';
@@ -40,6 +42,10 @@ type Props = WrappedComponentProps & {
     link: string;
     label: string;
     ariaLabelPrefix?: string;
+    timeZone?: string;
+    military?: boolean;
+    navigation?: NavigationStyle;
+    preview?: string;
     channelLeaveHandler?: (callback: () => void) => void;
     icon: JSX.Element | null;
 
@@ -252,12 +258,28 @@ export class SidebarChannelLink extends React.PureComponent<Props, State> {
             />
         ) : null;
 
+        const {navigation, preview, intl} = this.props;
+        const conversation = hasConversationRows(navigation);
+        const simple = channel.type === Constants.OPEN_CHANNEL && !channel.delete_at && !channel.shared;
+        const mark = simple && conversation ? channelMark(label, channel.id) : undefined;
+        const subtitle = preview || channel.purpose || channel.header || this.props.ariaLabelPrefix;
+        const showMark = mark || (simple && navigation === 'discord');
         const content = (
             <>
-                <SidebarChannelIcon
-                    channel={channel}
-                    icon={icon}
-                />
+                {showMark ? (
+                    <span
+                        aria-hidden='true'
+                        className='SkinChannelMark'
+                        style={{backgroundColor: mark?.color}}
+                    >
+                        {mark?.letter || '#'}
+                    </span>
+                ) : (
+                    <SidebarChannelIcon
+                        channel={channel}
+                        icon={icon}
+                    />
+                )}
                 <div
                     className='SidebarChannelLinkLabel_wrapper'
                 >
@@ -268,6 +290,12 @@ export class SidebarChannelLink extends React.PureComponent<Props, State> {
                         channel={this.props.channel}
                     />
                     {sharedChannelIcon}
+                    {conversation && Boolean(channel.last_post_at) && (
+                        <time className='SkinChannelTime'>
+                            {intl.formatTime(channel.last_post_at, {timeZone: this.props.timeZone || undefined, hour: 'numeric', minute: '2-digit', hour12: !this.props.military})}
+                        </time>
+                    )}
+                    {conversation && subtitle && <span className='SkinChannelPreview'>{subtitle}</span>}
                 </div>
                 <ChannelPencilIcon id={channel.id}/>
                 <ChannelMentionBadge
@@ -306,6 +334,7 @@ export class SidebarChannelLink extends React.PureComponent<Props, State> {
         // NOTE: class added to temporarily support the desktop app's at-mention DOM scraping of the old sidebar
         const className = classNames([
             'SidebarLink',
+            {SkinChannelRow: Boolean(navigation)},
             {
                 menuOpen: this.state.isMenuOpen,
                 muted: isMuted,

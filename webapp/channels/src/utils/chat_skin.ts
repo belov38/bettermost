@@ -25,6 +25,7 @@ export function applyChatSkin(base: Theme, refresh: () => void, allowed?: string
     properties = [];
     delete root.dataset.chatSkin;
     delete root.dataset.chatLayout;
+    delete root.dataset.navigationSkin;
     delete root.dataset.chatHideOwn;
     delete root.dataset.chatFont;
 
@@ -47,6 +48,7 @@ export function applyChatSkin(base: Theme, refresh: () => void, allowed?: string
     }
     root.dataset.chatSkin = key;
     root.dataset.chatLayout = skin.layout;
+    root.dataset.navigationSkin = skin.navigation;
     root.dataset.chatHideOwn = String(skin.hideOwnAvatar);
     root.dataset.chatFont = skin.font;
     const radius = skin.bubbleRadius + 'px';

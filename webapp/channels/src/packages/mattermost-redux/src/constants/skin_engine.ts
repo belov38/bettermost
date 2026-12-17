@@ -24,7 +24,31 @@ export type SkinOptions = {
     wallpaper?: boolean;
 };
 
+export type NavigationStyle = 'standard' | 'telegram' | 'whatsapp' | 'discord' | 'linear';
+
+export function hasConversationRows(style?: NavigationStyle) {
+    return style === 'telegram' || style === 'whatsapp';
+}
+
+export function channelMark(label: string, id: string) {
+    let hash = 0;
+    for (const char of id) {
+        hash = ((hash * 31) + char.charCodeAt(0)) >>> 0;
+    }
+    const colors = ['#2478af', '#148073', '#946031', '#8057b1', '#b74968', '#4865b5'];
+    return {letter: Array.from(label.trim())[0]?.toUpperCase() || '#', color: colors[hash % colors.length]};
+}
+
+// Never substitute an older cached message or expose a special post as plain text.
+export function conversationPreview(last: number, created: number, deleted: number, type: string, message: string) {
+    if (!last || last !== created || deleted || type) {
+        return '';
+    }
+    return message.slice(0, 160).replace(/\s+/g, ' ').trim();
+}
+
 export type Profile = {
+    navigation: NavigationStyle;
     font: Font;
     size: number;
     codeSize: number;
@@ -163,6 +187,7 @@ export function resolvePalette(theme: ThemeLike, dark: boolean, allowed?: string
 }
 
 const defaults: Profile = {
+    navigation: 'standard',
     font: 'default',
     size: 16,
     codeSize: 14,

@@ -4,9 +4,13 @@
 import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 import {switchMap, combineLatestWith, map} from 'rxjs/operators';
 
+import {Preferences} from '@constants';
+import {getDisplayNamePreferenceAsBool} from '@helpers/api/preference';
 import {DEFAULT_LOCALE} from '@i18n';
+import {queryDisplayNamePreferences} from '@queries/servers/preference';
 import {observeCurrentTeamId, observeOnlyUnreads} from '@queries/servers/system';
 import {observeCurrentUser} from '@queries/servers/user';
+import {getUserTimezone} from '@utils/user';
 
 import Categories from './categories';
 import {observeFlattenedCategories} from './helpers/observe_flattened_categories';
@@ -40,6 +44,10 @@ const enhanced = withObservables(['isTablet'], ({database, isTablet}: Props) => 
     const unreadChannelIds = categoriesData.pipe(map((data) => data.unreadChannelIds));
 
     return {
+        timezone: currentUser.pipe(map((user) => getUserTimezone(user))),
+        military: queryDisplayNamePreferences(database, Preferences.USE_MILITARY_TIME).observeWithColumns(['value']).pipe(
+            map((prefs) => getDisplayNamePreferenceAsBool(prefs, Preferences.USE_MILITARY_TIME)),
+        ),
         flattenedItems,
         unreadChannelIds,
         onlyUnreads,

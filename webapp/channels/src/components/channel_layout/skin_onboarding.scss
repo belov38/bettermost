@@ -63,11 +63,13 @@ dialog.SkinWelcome {
             }
 
             > span {
+                position: relative;
                 display: flex;
+                overflow: hidden;
                 min-height: 112px;
                 flex-direction: column;
                 align-items: flex-start;
-                padding: 10px;
+                padding: 10px 6px 10px 48px;
                 border-radius: 10px;
                 margin-bottom: 8px;
                 font-size: 13px;
@@ -89,6 +91,41 @@ dialog.SkinWelcome {
     .SkinWelcome__modes button[aria-pressed=true], .btn-primary {
         background: var(--button-bg);
         color: var(--button-color);
+    }
+
+    .SkinWelcome__sidebar {
+        position: absolute;
+        display: flex;
+        width: 42px;
+        flex-direction: column;
+        padding: 14px 4px;
+        gap: 10px;
+        inset: 0 auto 0 0;
+
+        i {
+            position: relative;
+            width: 13px;
+            height: 13px;
+            font-size: 14px;
+            font-style: normal;
+            line-height: 13px;
+
+            &:empty {
+                background: currentColor;
+            }
+
+            &::after {
+                position: absolute;
+                top: 5px;
+                left: 16px;
+                width: 16px;
+                height: 3px;
+                border-radius: 2px;
+                background: currentColor;
+                content: '';
+                opacity: 0.6;
+            }
+        }
     }
 
     footer {
