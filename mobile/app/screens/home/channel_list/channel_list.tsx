@@ -31,6 +31,7 @@ import {addSentryContext} from '@utils/sentry';
 import AdditionalTabletView from './additional_tablet_view';
 import CategoriesList from './categories_list';
 import Servers from './servers';
+import SkinOnboarding from './skin_onboarding';
 
 import type {LaunchType} from '@typings/launch';
 
@@ -200,6 +201,12 @@ const ChannelListScreen = (props: ChannelProps) => {
         >
             <Animated.View style={top}/>
             <ConnectionBanner/>
+            {isFocused && props.hasChannels && !props.showToS && props.currentUserId &&
+            <SkinOnboarding
+                key={props.currentUserId}
+                userId={props.currentUserId}
+            />
+            }
             {props.isLicensed &&
             <AnnouncementBanner/>
             }

@@ -1,0 +1,98 @@
+dialog.SkinWelcome {
+    position: fixed;
+    width: min(740px, 94vw);
+    max-height: 94dvh;
+    padding: clamp(16px, 4vw, 36px);
+    border: 0;
+    border-radius: 24px;
+    margin: auto;
+    background: var(--center-channel-bg);
+    color: var(--center-channel-color);
+    text-align: center;
+
+    &::backdrop {
+        backdrop-filter: blur(8px);
+        background: rgba(14, 12, 36, 0.58);
+    }
+
+    h1 {
+        margin: 0 0 8px;
+        font-size: 26px;
+        font-weight: 700;
+    }
+
+    p {
+        margin-bottom: 20px;
+        color: rgba(var(--center-channel-color-rgb), 0.75);
+    }
+
+    button {
+        min-height: 40px;
+        padding: 8px 16px;
+        border: 0;
+        border-radius: 10px;
+        background: transparent;
+        font-weight: 600;
+    }
+
+    .SkinWelcome__modes {
+        display: inline-flex;
+        padding: 4px;
+        border-radius: 14px;
+        background: rgba(var(--center-channel-color-rgb), 0.07);
+    }
+
+    .SkinWelcome__grid {
+        display: grid;
+        gap: 12px;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+        margin-block: 24px;
+
+        button {
+            padding: 4px 4px 10px;
+            border: 2px solid rgba(var(--center-channel-color-rgb), 0.12);
+            border-radius: 16px;
+
+            &:hover, &[aria-pressed=true] {
+                border-color: var(--button-bg);
+            }
+
+            &[aria-pressed=true] {
+                background: rgba(var(--button-bg-rgb), 0.09);
+                color: var(--button-bg);
+            }
+
+            > span {
+                display: flex;
+                min-height: 112px;
+                flex-direction: column;
+                align-items: flex-start;
+                padding: 10px;
+                border-radius: 10px;
+                margin-bottom: 8px;
+                font-size: 13px;
+                font-weight: 400;
+                gap: 4px;
+                text-align: left;
+
+                span {
+                    padding: 4px 8px;
+
+                    &:last-child {
+                        align-self: flex-end;
+                    }
+                }
+            }
+        }
+    }
+
+    .SkinWelcome__modes button[aria-pressed=true], .btn-primary {
+        background: var(--button-bg);
+        color: var(--button-color);
+    }
+
+    footer {
+        display: flex;
+        justify-content: space-between;
+    }
+}

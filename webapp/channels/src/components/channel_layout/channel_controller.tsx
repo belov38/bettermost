@@ -24,6 +24,8 @@ import UnreadsStatusHandler from 'components/unreads_status_handler';
 import Pluggable from 'plugins/pluggable';
 import {Constants} from 'utils/constants';
 
+import SkinOnboarding from './skin_onboarding';
+
 const ProductNoticesModal = makeAsyncComponent('ProductNoticesModal', () => import('components/product_notices_modal'));
 const ResetStatusModal = makeAsyncComponent('ResetStatusModal', () => import('components/reset_status_modal'));
 const MobileSidebarRight = makeAsyncComponent('MobileSidebarRight', () => import('components/mobile_sidebar_right'));
@@ -90,6 +92,7 @@ export default function ChannelController(props: Props) {
                     {props.shouldRenderCenterChannel ? <CenterChannel/> : <LoadingScreen centered={true}/>}
                     <Pluggable pluggableName='Root'/>
                     <ResetStatusModal/>
+                    {props.shouldRenderCenterChannel && <SkinOnboarding/>}
                 </div>
             </div>
             {isMobileView && <MobileSidebarRight/>}

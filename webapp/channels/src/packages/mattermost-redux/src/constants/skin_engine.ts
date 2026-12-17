@@ -238,3 +238,39 @@ export function authorIndex(userId = ''): number {
     }
     return hash % 3;
 }
+
+export type AppearanceMode = NonNullable<SkinOptions['mode']>;
+
+export function systemBase(theme: ThemeLike, dark: boolean, allowed?: string[]) {
+    if ((theme.type === 'Denim' || theme.type === 'Onyx') && readOptions(theme).mode === 'system' && (!allowed?.length || (allowed.includes('denim') && allowed.includes('onyx')))) {
+        return dark ? 'onyx' : 'denim';
+    }
+    return undefined;
+}
+
+export function onboardingChoices(allowed: string[], mode: AppearanceMode, dark: boolean, custom: boolean) {
+    const system = dark ? 'dark' : 'light';
+    const side = mode === 'system' ? system : mode;
+    const choices: Array<{family: string; key: Variant | 'denim' | 'onyx'; label: string; skin?: string}> = [];
+    const base = side === 'dark' ? 'onyx' : 'denim';
+    const skin = mode === 'system' ? JSON.stringify({mode}) : undefined;
+    if (allowed.includes(base) && (!skin || (custom && allowed.includes('denim') && allowed.includes('onyx')))) {
+        choices.push({family: 'default', key: base, label: 'Bettermost', skin});
+    }
+    const featured = ['telegram', 'whatsapp', 'discord', 'linear'];
+    for (const family of [...featured, ...families.filter((id) => !featured.includes(id))]) {
+        const key = family + side;
+        if (variant(key) && allowed.includes(key) && (mode !== 'system' || (custom && allowed.includes(family + 'light') && allowed.includes(family + 'dark')))) {
+            choices.push({family, key, label: skinLabel(family), skin});
+        }
+    }
+    return choices;
+}
+
+export function onboardingPreferences(userId: string, theme?: ThemeLike) {
+    const preferences = [{user_id: userId, category: 'display_settings', name: 'skin_onboarding', value: 'done'}];
+    if (theme) {
+        preferences.push({user_id: userId, category: 'theme', name: '', value: JSON.stringify(theme)});
+    }
+    return preferences;
+}

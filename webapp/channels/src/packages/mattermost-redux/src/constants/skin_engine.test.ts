@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import palettes from './chat_skins.json';
-import {exportSkin, families, importSkin, parseOptions, readOptions, resolvePalette, resolveSkin, writeOptions} from './skin_engine';
+import {exportSkin, families, importSkin, onboardingChoices, onboardingPreferences, parseOptions, readOptions, resolvePalette, resolveSkin, systemBase, writeOptions} from './skin_engine';
 
 describe('Skin engine', () => {
     test.each(families)('pairs both modes for %s', (family) => {
@@ -52,5 +52,23 @@ describe('Skin engine', () => {
     test('does not style legacy themes or accept unknown formats', () => {
         expect(resolveSkin({...palettes.telegramlight, type: 'custom'})).toBeUndefined();
         expect(() => importSkin('{"version":2,"type":"NordLight","options":{}}')).toThrow();
+    });
+});
+
+describe('First sign-in appearance', () => {
+    const allowed = ['denim', 'onyx', 'telegramlight', 'telegramdark', 'discorddark'];
+
+    test('system requires both variants and permission to customize', () => {
+        expect(onboardingChoices(allowed, 'system', true, true).map((choice) => choice.key)).toEqual(['onyx', 'telegramdark']);
+        expect(onboardingChoices(allowed, 'system', false, false)).toEqual([]);
+        expect(onboardingChoices(['discorddark'], 'dark', false, false)).toEqual([{key: 'discorddark', family: 'discord', label: 'Discord'}]);
+        expect(systemBase({type: 'Denim', skin: '{"mode":"system"}'}, true, allowed)).toBe('onyx');
+        expect(systemBase({type: 'Denim', skin: '{"mode":"system"}'}, true, ['denim'])).toBeUndefined();
+    });
+
+    test('skip only completes onboarding, selection saves a global preference in the same batch', () => {
+        const done = {user_id: 'me', category: 'display_settings', name: 'skin_onboarding', value: 'done'};
+        expect(onboardingPreferences('me')).toEqual([done]);
+        expect(onboardingPreferences('me', palettes.telegramdark)).toEqual([done, {user_id: 'me', category: 'theme', name: '', value: JSON.stringify(palettes.telegramdark)}]);
     });
 });

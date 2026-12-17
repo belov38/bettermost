@@ -152,7 +152,8 @@ export function setThemeDefaults(theme: Partial<Theme> | null): Theme {
             return theme.skin ? {...preset, skin: theme.skin} : preset;
         }
         if (Object.hasOwn(themeTypeMap, theme.type)) {
-            return Preferences.THEMES[themeTypeMap[theme.type as keyof ThemeTypeMap]];
+            const preset = Preferences.THEMES[themeTypeMap[theme.type as keyof ThemeTypeMap]];
+            return theme.skin && (theme.type === 'Denim' || theme.type === 'Onyx') ? {...preset, skin: theme.skin} : preset;
         }
     }
 

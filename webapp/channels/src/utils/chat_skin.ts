@@ -2,10 +2,10 @@
 // See LICENSE.txt for license information.
 
 import {Preferences} from 'mattermost-redux/constants';
-import {readOptions, resolvePalette, resolveSkin, writeOptions} from 'mattermost-redux/constants/skin_engine';
+import {readOptions, resolvePalette, resolveSkin, systemBase, writeOptions} from 'mattermost-redux/constants/skin_engine';
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
 
-const fonts = {
+export const fonts = {
     default: '"Open Sans", sans-serif',
     openSans: '"Open Sans", sans-serif',
     inter: 'Inter, "Open Sans", sans-serif',
@@ -29,6 +29,12 @@ export function applyChatSkin(base: Theme, refresh: () => void, allowed?: string
     delete root.dataset.chatFont;
 
     const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const classic = systemBase(base, Boolean(media?.matches), allowed);
+    if (classic) {
+        media?.addEventListener?.('change', refresh);
+        unsubscribe = () => media?.removeEventListener?.('change', refresh);
+        return Preferences.THEMES[classic];
+    }
     const key = resolvePalette(base, Boolean(media?.matches), allowed);
     if (!key) {
         return base;
