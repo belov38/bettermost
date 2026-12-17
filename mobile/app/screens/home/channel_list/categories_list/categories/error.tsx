@@ -6,7 +6,10 @@ import {useIntl} from 'react-intl';
 
 import {retryInitialTeamAndChannel} from '@actions/remote/retry';
 import LoadingError from '@components/loading_error';
+import {Screens} from '@constants';
 import {useServerDisplayName, useServerUrl} from '@context/server';
+import DatabaseManager from '@database/manager';
+import {navigateToScreen} from '@screens/navigation';
 import {setTeamLoading} from '@store/team_load_store';
 
 const LoadCategoriesError = () => {
@@ -19,8 +22,17 @@ const LoadCategoriesError = () => {
         setLoading(true);
 
         setTeamLoading(serverUrl, true);
-        const {error} = await retryInitialTeamAndChannel(serverUrl);
+        const {error, noTeams} = await retryInitialTeamAndChannel(serverUrl);
         setTeamLoading(serverUrl, false);
+
+        if (noTeams) {
+            const activeServerUrl = await DatabaseManager.getActiveServerUrl();
+            if (activeServerUrl === serverUrl && navigateToScreen(Screens.SELECT_TEAM, undefined, true)) {
+                return;
+            }
+            setLoading(false);
+            return;
+        }
 
         if (error) {
             setLoading(false);

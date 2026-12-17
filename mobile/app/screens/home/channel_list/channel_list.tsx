@@ -3,7 +3,7 @@
 
 import {useManagedConfig} from '@mattermost/react-native-emm';
 import {useIsFocused, useNavigation, useRoute} from '@react-navigation/native';
-import React, {useCallback, useEffect} from 'react';
+import React, {useCallback, useEffect, useRef} from 'react';
 import {useIntl} from 'react-intl';
 import {BackHandler, StyleSheet, ToastAndroid, View} from 'react-native';
 import Animated, {FadeIn, useAnimatedStyle, withTiming} from 'react-native-reanimated';
@@ -21,6 +21,7 @@ import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {useIsTablet} from '@hooks/device';
 import useDidUpdate from '@hooks/did_update';
+import {useTeamsLoading} from '@hooks/teams_loading';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
 import {navigateToScreen} from '@screens/navigation';
 import {NavigationStore, useCurrentScreen} from '@store/navigation_store';
@@ -38,6 +39,7 @@ type ChannelProps = {
     hasChannels: boolean;
     isCRTEnabled: boolean;
     hasTeams: boolean;
+    hasCompletedSync?: boolean;
     hasMoreThanOneTeam: boolean;
     isLicensed: boolean;
     showToS: boolean;
@@ -82,6 +84,8 @@ const ChannelListScreen = (props: ChannelProps) => {
     const currentScreen = useCurrentScreen();
     const insets = useSafeAreaInsets();
     const serverUrl = useServerUrl();
+    const isTeamLoading = useTeamsLoading(serverUrl);
+    const redirectingToSelectTeam = useRef(false);
     const params = route.params as {direction: string};
     const canAddOtherServers = managedConfig?.allowOtherServers !== 'false';
     const isTabScreen = currentScreen && HOME_TAB_SCREENS.has(currentScreen);
@@ -144,10 +148,25 @@ const ChannelListScreen = (props: ChannelProps) => {
     }, [props.currentTeamId]);
 
     useDidUpdate(() => {
-        if (!props.hasTeams) {
+        if (props.hasTeams) {
+            redirectingToSelectTeam.current = false;
+        } else {
+            redirectingToSelectTeam.current = true;
             navigateToScreen(Screens.SELECT_TEAM, undefined, true);
         }
     }, [props.hasTeams]);
+
+    useEffect(() => {
+        if (props.hasTeams) {
+            redirectingToSelectTeam.current = false;
+            return;
+        }
+
+        if (isFocused && props.hasCompletedSync && !isTeamLoading && !redirectingToSelectTeam.current) {
+            redirectingToSelectTeam.current = true;
+            navigateToScreen(Screens.SELECT_TEAM, undefined, true);
+        }
+    }, [isFocused, isTeamLoading, props.hasCompletedSync, props.hasTeams]);
 
     useEffect(() => {
         const back = BackHandler.addEventListener('hardwareBackPress', handleBackPress);

@@ -10,7 +10,7 @@ import {prepareCategoriesAndCategoriesChannels} from '@queries/servers/categorie
 import {prepareMyChannelsForTeam} from '@queries/servers/channel';
 import {prepareMyPreferences, queryDisplayNamePreferences} from '@queries/servers/preference';
 import {getConfig, getLicense, prepareCommonSystemValues} from '@queries/servers/system';
-import {prepareMyTeams} from '@queries/servers/team';
+import {deleteMyTeams, prepareMyTeams, queryMyTeams} from '@queries/servers/team';
 import {getCurrentUser} from '@queries/servers/user';
 import {isDMorGM, selectDefaultChannelForTeam} from '@utils/channel';
 
@@ -65,6 +65,8 @@ describe('retryInitialTeamAndChannel', () => {
         (prepareMyPreferences as jest.Mock).mockResolvedValue([]);
         (storeConfig as jest.Mock).mockResolvedValue([]);
         (prepareMyTeams as jest.Mock).mockReturnValue([]);
+        (queryMyTeams as jest.Mock).mockReturnValue({fetch: jest.fn().mockResolvedValue([])});
+        (deleteMyTeams as jest.Mock).mockResolvedValue({});
         (prepareMyChannelsForTeam as jest.Mock).mockResolvedValue([]);
         (prepareCategoriesAndCategoriesChannels as jest.Mock).mockResolvedValue([]);
         (prepareCommonSystemValues as jest.Mock).mockResolvedValue([]);
@@ -135,6 +137,31 @@ describe('retryInitialTeamAndChannel', () => {
         const result = await retryInitialTeamAndChannel(serverUrl);
         expect(fetchMyChannelsForTeam).not.toHaveBeenCalled();
         expect(result).toEqual({error: true});
+    });
+
+    it('should return noTeams when the server cleanly reports zero team memberships', async () => {
+        const staleTeam = {id: 'stale-team'};
+        (queryMyTeams as jest.Mock).mockReturnValue({fetch: jest.fn().mockResolvedValue([staleTeam])});
+        (fetchMyTeams as jest.Mock).mockResolvedValue({teams: [], memberships: []});
+        const result = await retryInitialTeamAndChannel(serverUrl);
+        expect(fetchMyChannelsForTeam).not.toHaveBeenCalled();
+        expect(deleteMyTeams).toHaveBeenCalledWith(mockOperator, [staleTeam]);
+        expect(prepareCommonSystemValues).toHaveBeenCalledWith(mockOperator, {
+            currentTeamId: '',
+            currentChannelId: '',
+        });
+        expect(storeConfig).not.toHaveBeenCalled();
+        expect(result).toEqual({error: false, noTeams: true});
+    });
+
+    it('should return noTeams when all team memberships are deleted', async () => {
+        (fetchMyTeams as jest.Mock).mockResolvedValue({
+            teams: [{id: 'team_id'}],
+            memberships: [{team_id: 'team_id', roles: 'team_user', delete_at: 1700000000000}],
+        });
+        const result = await retryInitialTeamAndChannel(serverUrl);
+        expect(fetchMyChannelsForTeam).not.toHaveBeenCalled();
+        expect(result).toEqual({error: false, noTeams: true});
     });
 
     it('should log direct channels when DM channels exist', async () => {

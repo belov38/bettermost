@@ -15,13 +15,13 @@ import {PostTypes} from '@constants/post';
 import {getDefaultThemeByAppearance} from '@context/theme';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE} from '@i18n';
+import {getAuthenticatedEntryScreen} from '@init/authenticated_route';
 import {getActiveServerUrl, getAllServerCredentials, getServerCredentials} from '@init/credentials';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
 import {getLastViewedChannelIdAndServer, getLastViewedTeamIdAndServer, getLastViewedThreadIdAndServer, getOnboardingViewed} from '@queries/app/global';
 import {getActiveServer, getAllServers, getServer} from '@queries/app/servers';
 import {queryPostsByType} from '@queries/servers/post';
 import {getThemeForCurrentTeam} from '@queries/servers/preference';
-import {queryMyTeams} from '@queries/servers/team';
 import {getExpoRouterPath} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
 import {handleDeepLink, getLaunchPropsFromDeepLink} from '@utils/deep_link';
@@ -373,16 +373,8 @@ async function determineAuthenticatedRoute(props: LaunchProps): Promise<ExpoRout
         return {route: '/(authenticated)/(home)', params: props};
     }
 
-    let nTeams = 0;
-    try {
-        const {database} = DatabaseManager.getServerDatabaseAndOperator(props.serverUrl!);
-        const myTeams = await queryMyTeams(database).fetch();
-        nTeams = myTeams.length;
-    } catch {
-        nTeams = 0;
-    }
-
-    if (nTeams === 0) {
+    const entryScreen = await getAuthenticatedEntryScreen(props.serverUrl!);
+    if (entryScreen === Screens.SELECT_TEAM) {
         logInfo('Route app to Teams screen');
         return {
             route: '/(authenticated)/select_team',

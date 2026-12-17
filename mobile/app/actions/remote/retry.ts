@@ -11,7 +11,7 @@ import {prepareCategoriesAndCategoriesChannels} from '@queries/servers/categorie
 import {prepareMyChannelsForTeam} from '@queries/servers/channel';
 import {prepareMyPreferences, queryDisplayNamePreferences} from '@queries/servers/preference';
 import {prepareCommonSystemValues, getConfig, getLicense} from '@queries/servers/system';
-import {prepareMyTeams} from '@queries/servers/team';
+import {deleteMyTeams, prepareMyTeams, queryMyTeams} from '@queries/servers/team';
 import {getCurrentUser} from '@queries/servers/user';
 import {isDMorGM, selectDefaultChannelForTeam} from '@utils/channel';
 
@@ -64,11 +64,30 @@ export async function retryInitialTeamAndChannel(serverUrl: string) {
             const teamMembers = new Set<string>();
 
             teamData.memberships?.forEach((tm) => {
-                teamRoles.push(...tm.roles.split(' '));
-                teamMembers.add(tm.team_id);
+                if (!tm.delete_at) {
+                    teamRoles.push(...tm.roles.split(' '));
+                    teamMembers.add(tm.team_id);
+                }
             });
 
-            const myTeams = teamData.teams!.filter((t) => teamMembers.has(t.id));
+            const myTeams = (teamData.teams || []).filter((t) => teamMembers.has(t.id));
+            if (myTeams.length === 0) {
+                const staleMyTeams = await queryMyTeams(database)?.fetch() ?? [];
+                if (staleMyTeams.length) {
+                    const {error: deleteError} = await deleteMyTeams(operator, staleMyTeams);
+                    if (deleteError) {
+                        return {error: true};
+                    }
+                    const models = await prepareCommonSystemValues(operator, {
+                        currentTeamId: '',
+                        currentChannelId: '',
+                    });
+                    if (models.length) {
+                        await operator.batchRecords(models, 'retryInitialTeamAndChannel - no teams');
+                    }
+                }
+                return {error: false, noTeams: true};
+            }
             initialTeam = selectDefaultTeam(myTeams, user.locale, teamOrderPreference, clData.config?.ExperimentalPrimaryTeam);
 
             if (initialTeam) {

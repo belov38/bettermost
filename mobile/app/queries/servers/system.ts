@@ -406,6 +406,14 @@ export const getLastFullSync = async (serverDatabase: Database) => {
     }
 };
 
+export const observeLastFullSync = (database: Database): Observable<number> => {
+    return querySystemValue(database, SYSTEM_IDENTIFIERS.WEBSOCKET).observe().pipe(
+        switchMap((result) => (result.length ? result[0].observe() : of$({value: 0}))),
+        switchMap((model) => of$(parseInt(model.value || 0, 10) || 0)),
+        distinctUntilChanged(),
+    );
+};
+
 export const setLastFullSync = async (operator: ServerDataOperator, value: number, prepareRecordsOnly = false) => {
     return operator.handleSystem({systems: [{
         id: SYSTEM_IDENTIFIERS.WEBSOCKET,

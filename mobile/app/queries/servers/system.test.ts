@@ -13,7 +13,7 @@ import {
     getCommonSystemValues, getConfig, getConfigValue, getConfigBooleanValue, getDisconnectedSince, getLastGlobalDataRetentionRun,
     getLastBoRPostCleanupRun, getGlobalDataRetentionPolicy, getGranularDataRetentionPolicies,
     getIsDataRetentionEnabled, getLicense, getRecentCustomStatuses, getExpandedLinks,
-    getRecentReactions, getLastFullSync, setLastFullSync, resetLastFullSync,
+    getRecentReactions, getLastFullSync, observeLastFullSync, setLastFullSync, resetLastFullSync,
     getTeamHistory, patchTeamHistory, prepareCommonSystemValues, setCurrentUserId,
     setCurrentChannelId, setCurrentTeamId, setCurrentTeamAndChannelId,
     getLastUnreadChannelId, getExpiredSession,
@@ -583,6 +583,18 @@ describe('system query functions', () => {
     it('setLastFullSync stores value and getLastFullSync retrieves it', async () => {
         await setLastFullSync(operator, 99999);
         expect(await getLastFullSync(database)).toBe(99999);
+    });
+
+    it('observeLastFullSync emits 0 when unset and updates after setLastFullSync', async () => {
+        const values: number[] = [];
+        const sub = observeLastFullSync(database).subscribe((v) => values.push(v));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(values[values.length - 1]).toBe(0);
+
+        await setLastFullSync(operator, 55555);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(values[values.length - 1]).toBe(55555);
+        sub.unsubscribe();
     });
 
     it('resetLastFullSync sets value to 0 when previously set', async () => {
