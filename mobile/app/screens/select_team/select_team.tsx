@@ -89,6 +89,12 @@ const SelectTeam = ({
     }, [loadTeams, loading]);
 
     const onTeamPressed = useCallback(async (teamId: string) => {
+        if (showToS) {
+            if (!NavigationStore.isToSOpen()) {
+                navigateToScreen(Screens.TERMS_OF_SERVICE);
+            }
+            return;
+        }
         setJoining(true);
         const {error} = await addCurrentUserToTeam(serverUrl, teamId);
         if (error) {
@@ -99,7 +105,7 @@ const SelectTeam = ({
         }
 
         // Back to home handled in an effect
-    }, [serverUrl, intl]);
+    }, [serverUrl, showToS, intl]);
 
     useEffect(() => {
         mounted.current = true;

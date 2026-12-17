@@ -147,11 +147,10 @@ describe('retryInitialTeamAndChannel', () => {
         expect(fetchMyChannelsForTeam).not.toHaveBeenCalled();
         expect(deleteMyTeams).toHaveBeenCalledWith(mockOperator, [staleTeam]);
         expect(prepareCommonSystemValues).toHaveBeenCalledWith(mockOperator, {
-            license: mockConfigAndLicense.license,
             currentTeamId: '',
             currentChannelId: '',
         });
-        expect(storeConfig).toHaveBeenCalledWith(serverUrl, mockConfigAndLicense.config, false);
+        expect(storeConfig).not.toHaveBeenCalled();
         expect(result).toEqual({error: false, noTeams: true});
     });
 

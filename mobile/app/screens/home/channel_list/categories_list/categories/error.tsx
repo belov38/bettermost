@@ -8,6 +8,7 @@ import {retryInitialTeamAndChannel} from '@actions/remote/retry';
 import LoadingError from '@components/loading_error';
 import {Screens} from '@constants';
 import {useServerDisplayName, useServerUrl} from '@context/server';
+import DatabaseManager from '@database/manager';
 import {navigateToScreen} from '@screens/navigation';
 import {setTeamLoading} from '@store/team_load_store';
 
@@ -25,7 +26,11 @@ const LoadCategoriesError = () => {
         setTeamLoading(serverUrl, false);
 
         if (noTeams) {
-            navigateToScreen(Screens.SELECT_TEAM, undefined, true);
+            const activeServerUrl = await DatabaseManager.getActiveServerUrl();
+            if (activeServerUrl === serverUrl && navigateToScreen(Screens.SELECT_TEAM, undefined, true)) {
+                return;
+            }
+            setLoading(false);
             return;
         }
 

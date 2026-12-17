@@ -78,19 +78,14 @@ export async function retryInitialTeamAndChannel(serverUrl: string) {
                     if (deleteError) {
                         return {error: true};
                     }
-                }
-                const models: Model[] = (await Promise.all([
-                    prepareMyPreferences(operator, prefData.preferences || []),
-                    prepareCommonSystemValues(operator, {
-                        license: clData.license!,
+                    const models = await prepareCommonSystemValues(operator, {
                         currentTeamId: '',
                         currentChannelId: '',
-                    }),
-                ])).flat();
-                if (models.length) {
-                    await operator.batchRecords(models, 'retryInitialTeamAndChannel - no teams');
+                    });
+                    if (models.length) {
+                        await operator.batchRecords(models, 'retryInitialTeamAndChannel - no teams');
+                    }
                 }
-                await storeConfig(serverUrl, clData.config, false);
                 return {error: false, noTeams: true};
             }
             initialTeam = selectDefaultTeam(myTeams, user.locale, teamOrderPreference, clData.config?.ExperimentalPrimaryTeam);
