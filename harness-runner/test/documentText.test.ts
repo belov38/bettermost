@@ -573,6 +573,304 @@ describe("documentTextWorker format extraction", () => {
     expect(extracted).toContain("Trace line");
     expect(extracted).not.toContain("\u001b[");
   });
+
+  it("extracts DOCX inline image alt text (skipping decorative/path/repeated captions) and Office Math fractions", async () => {
+    const docx = buildZip([
+      {
+        name: "_rels/.rels",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+      },
+      {
+        name: "word/document.xml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<w:document
+  xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+  xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative"
+  xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p>
+      <w:r><w:t>Chart:</w:t></w:r>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:docPr id="1" name="Picture 1" descr="Revenue growth curve"/>
+            <a:graphic><a:graphicData><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="p1"/></pic:nvPicPr></pic:pic></a:graphicData></a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:docPr id="2" name="Picture 2" descr="/tmp/diagram.png"/>
+            <a:graphic><a:graphicData><pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="p2"/></pic:nvPicPr></pic:pic></a:graphicData></a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:docPr id="3" name="Picture 3" descr="Should be skipped"><a:extLst><a:ext><adec:decorative val="1"/></a:ext></a:extLst></wp:docPr>
+            <a:graphic><a:graphicData><pic:pic><pic:nvPicPr><pic:cNvPr id="3" name="p3"/></pic:nvPicPr></pic:pic></a:graphicData></a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+    </w:p>
+    <w:p>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:docPr id="4" name="Picture 4" descr="Repeated caption"/>
+            <a:graphic><a:graphicData><pic:pic><pic:nvPicPr><pic:cNvPr id="4" name="p4"/></pic:nvPicPr></pic:pic></a:graphicData></a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Caption"/></w:pPr>
+      <w:r><w:t>Repeated caption</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Mixed 2</w:t></w:r>
+      <m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>
+      <w:r><w:t>and </w:t></w:r>
+      <m:f><m:fPr><m:type m:val="noBar"/></m:fPr><m:num><m:r><m:t>n</m:t></m:r></m:num><m:den><m:r><m:t>k</m:t></m:r></m:den></m:f>
+      <w:r><w:t> plus </w:t></w:r>
+      <m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>c</m:t></m:r></m:den></m:f>
+    </w:p>
+  </w:body>
+</w:document>`,
+      },
+    ]);
+    const file = path.join(tmpDir, "images-math.docx");
+    await fs.writeFile(file, docx);
+
+    const extracted = await extractDocumentText(file, ".docx");
+    expect(extracted).toContain("Chart: Revenue growth curve");
+    expect(extracted).not.toContain("/tmp/diagram.png");
+    expect(extracted).not.toContain("Should be skipped");
+    expect(extracted.match(/Repeated caption/g)).toHaveLength(1);
+    expect(extracted).toContain("Mixed 2 1/2 and (n, k) plus (a+b)/c");
+  });
+
+  it("preserves fractions in PPTX slides and keeps XLSX wrapped number formats on one line", async () => {
+    const pptx = buildZip([
+      {
+        name: "ppt/presentation.xml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+</p:presentation>`,
+      },
+      {
+        name: "ppt/_rels/presentation.xml.rels",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>`,
+      },
+      {
+        name: "ppt/slides/slide1.xml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <p:cSld><p:spTree><p:sp><p:txBody><a:p>
+    <a:r><a:t>Ratio </a:t></a:r>
+    <m:f><m:num><m:r><m:t>x</m:t></m:r></m:num><m:den><m:r><m:t>y</m:t></m:r></m:den></m:f>
+  </a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>`,
+      },
+    ]);
+    const pptxFile = path.join(tmpDir, "math.pptx");
+    await fs.writeFile(pptxFile, pptx);
+    expect(await extractDocumentText(pptxFile, ".pptx")).toContain("Ratio x/y");
+
+    const xlsx = buildZip([
+      {
+        name: "xl/workbook.xml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Rates" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`,
+      },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`,
+      },
+      {
+        name: "xl/styles.xml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1">
+    <numFmt numFmtId="164" formatCode="0.00&#9;USD&#10;net"/>
+  </numFmts>
+  <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs>
+</styleSheet>`,
+      },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" s="1"><v>12.5</v></c><c r="B1" t="inlineStr"><is><t>NextCol</t></is></c></row>
+  </sheetData>
+</worksheet>`,
+      },
+    ]);
+    const xlsxFile = path.join(tmpDir, "wrapped.xlsx");
+    await fs.writeFile(xlsxFile, xlsx);
+    const xlsxText = await extractDocumentText(xlsxFile, ".xlsx");
+    expect(xlsxText).toContain("12.5 [Excel numFmtId=164; format=0.00 USD net; date system 1900]\tNextCol");
+  });
+
+  it("resolves ODP slide names for titled and untitled slides", async () => {
+    const odp = buildZip([
+      {
+        name: "content.xml",
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?>' +
+          '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"' +
+          ' xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"' +
+          ' xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"' +
+          ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">' +
+          "<office:body><office:presentation>" +
+          '<draw:page draw:name="Architecture Overview">' +
+          "<draw:frame><draw:text-box><text:p><text:page-name>&lt;slide-name&gt;</text:page-name></text:p></draw:text-box></draw:frame>" +
+          "</draw:page>" +
+          '<draw:page draw:name="page2">' +
+          "<draw:frame><draw:text-box><text:p><loext:page-name>&lt;slide-name&gt;</loext:page-name></text:p></draw:text-box></draw:frame>" +
+          "</draw:page>" +
+          "</office:presentation></office:body></office:document-content>",
+      },
+    ]);
+    const file = path.join(tmpDir, "named.odp");
+    await fs.writeFile(file, odp);
+
+    const extracted = await extractDocumentText(file, ".odp");
+    expect(extracted).toContain("Architecture Overview");
+    expect(extracted).toContain("Slide 2");
+    expect(extracted).not.toContain("<slide-name>");
+  });
+
+  it("handles RTF ISO-8859 code pages, MACROBUTTON placeholders, empty first table cells, and in-cell tabs", async () => {
+    // ISO-8859-1 (28591): caf\xe9 -> café
+    const isoRtf = path.join(tmpDir, "iso.rtf");
+    await fs.writeFile(isoRtf, "{\\rtf1\\ansi\\ansicpg28591 caf\\'e9}", "latin1");
+    expect(await extractDocumentText(isoRtf, ".rtf")).toBe("café");
+
+    // MACROBUTTON placeholder with escaped braces and accents
+    const placeholderRtf = path.join(tmpDir, "placeholder.rtf");
+    await fs.writeFile(
+      placeholderRtf,
+      "{\\rtf1\\ansi\\ansicpg1252 {\\field{\\*\\fldinst MACROBUTTON NoMacro Resum\\'e9 \\{draft\\}}}}",
+      "latin1",
+    );
+    expect(await extractDocumentText(placeholderRtf, ".rtf")).toBe("Resumé {draft}");
+
+    // Table with empty first header cell and a tab inside a body cell
+    const tableRtf = path.join(tmpDir, "table.rtf");
+    await fs.writeFile(
+      tableRtf,
+      "{\\rtf1\\ansi \\trowd\\cellx1000\\cellx2000\\intbl \\cell Q1\\cell\\row\\trowd\\cellx1000\\cellx2000\\intbl A\\tab B\\cell 10\\cell\\row}",
+      "latin1",
+    );
+    const tableText = await extractDocumentText(tableRtf, ".rtf");
+    expect(tableText.split("\n")).toEqual(["\tQ1\t", "A B\t10"]);
+  });
+
+  it("preserves MathML fractions and internal blank lines inside EPUB code blocks", async () => {
+    const epub = buildZip([
+      {
+        name: "META-INF/container.xml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`,
+      },
+      {
+        name: "OEBPS/content.opf",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>`,
+      },
+      {
+        name: "OEBPS/ch1.xhtml",
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:m="http://www.w3.org/1998/Math/MathML">
+  <body>
+    <p>Slope <m:math><m:mfrac><m:mrow><m:mi>y</m:mi><m:mo>-</m:mo><m:mn>1</m:mn></m:mrow><m:mi>x</m:mi></m:mfrac></m:math> and binomial <m:math><m:mfrac linethickness="0"><m:mi>n</m:mi><m:mi>k</m:mi></m:mfrac></m:math></p>
+    <pre>line 1
+
+
+line 2</pre>
+    <p>After code</p>
+  </body>
+</html>`,
+      },
+    ]);
+    const file = path.join(tmpDir, "math-pre.epub");
+    await fs.writeFile(file, epub);
+
+    const extracted = await extractDocumentText(file, ".epub");
+    expect(extracted).toContain("Slope (y-1)/x and binomial n, k");
+    expect(extracted).toContain("line 1\n\n\nline 2");
+  });
+
+  it("extracts IPYNB Markdown/LaTeX display outputs instead of IPython labels and honors HPA/HPR cursor moves", async () => {
+    const file = path.join(tmpDir, "rich.ipynb");
+    const nb = {
+      cells: [
+        {
+          cell_type: "code",
+          source: ["display(Markdown('**Bold**')), display(Math('E = mc^2'))"],
+          outputs: [
+            {
+              output_type: "display_data",
+              data: {
+                "text/plain": ["<IPython.core.display.Markdown object>"],
+                "text/markdown": ["**Bold** summary"],
+              },
+            },
+            {
+              output_type: "display_data",
+              data: {
+                "text/plain": ["<IPython.core.display.Math object>"],
+                "text/latex": ["$$E = mc^2$$"],
+              },
+            },
+            {
+              output_type: "stream",
+              name: "stdout",
+              // HPA (CSI 4 `) moves to column 4 (1-based), HPR (CSI 2 a) advances by 2
+              text: ["abcdef\u001b[4`X\u001b[2aZ\n"],
+            },
+          ],
+        },
+      ],
+    };
+    await fs.writeFile(file, JSON.stringify(nb), "utf8");
+
+    const extracted = await extractDocumentText(file, ".ipynb");
+    expect(extracted).toContain("**Bold** summary");
+    expect(extracted).not.toContain("<IPython.core.display.Markdown object>");
+    expect(extracted).toContain("$$E = mc^2$$");
+    expect(extracted).not.toContain("<IPython.core.display.Math object>");
+    expect(extracted).toContain("abcXefZ");
+  });
 });
 
 describe("DocumentTextExtractor isolation, resource guards, and secret redaction", () => {
