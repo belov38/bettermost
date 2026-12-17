@@ -19,6 +19,7 @@ describe('Skin onboarding', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         jest.mocked(savePreference).mockResolvedValue({preferences: []});
+        jest.mocked(fetchMyPreferences).mockResolvedValue({preferences: [done]});
     });
 
     afterEach(() => {
@@ -67,6 +68,20 @@ describe('Skin onboarding', () => {
         fireEvent.press(screen.getByText('Continue'));
         await waitFor(() => expect(screen.queryByText('Continue')).toBeNull());
         expect(fetchMyPreferences).toHaveBeenCalledTimes(1);
+        expect(savePreference).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries only the reload if the connection drops after a conflict', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1000);
+        jest.mocked(savePreference).mockResolvedValueOnce({error: {status_code: 409}});
+        jest.mocked(fetchMyPreferences).mockResolvedValueOnce({error: new Error('offline')});
+        renderWithIntl(<SkinOnboarding {...props}/>);
+        fireEvent.press(screen.getByText('Continue'));
+        expect(await screen.findByText(/Could not load/)).toBeTruthy();
+        now.mockReturnValue(2000);
+        fireEvent.press(screen.getByText('Retry'));
+        await waitFor(() => expect(screen.queryByText('Choose your look')).toBeNull());
+        expect(fetchMyPreferences).toHaveBeenCalledTimes(2);
         expect(savePreference).toHaveBeenCalledTimes(1);
     });
 

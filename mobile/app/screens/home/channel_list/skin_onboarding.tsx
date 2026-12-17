@@ -36,6 +36,8 @@ const messages = defineMessages({
     sample: {id: 'skinOnboarding.sample', defaultMessage: 'Ready for the demo?'},
     reply: {id: 'skinOnboarding.reply', defaultMessage: 'Let’s go!'},
     error: {id: 'skinOnboarding.error', defaultMessage: 'Could not save. Try again or skip for now.'},
+    reloadError: {id: 'skinOnboarding.reloadError', defaultMessage: 'Could not load your saved appearance. Check your connection and try again.'},
+    retry: {id: 'loading_error.retry', defaultMessage: 'Retry'},
 });
 
 const getStyles = makeStyleSheetFromTheme((theme) => ({
@@ -78,22 +80,33 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
     const [family, setFamily] = useState('default');
     const [all, setAll] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [failed, setFailed] = useState(false);
+    const [failure, setFailure] = useState<'save' | 'reload'>();
     const [hidden, setHidden] = useState(false);
+    const reloadOnly = failure === 'reload';
     const submit = usePreventDoubleTap(async (prefs: PreferenceType[], skip: boolean) => {
         if (busy) {
             return;
         }
-        setBusy(true);
-        const result = await savePreference(server, prefs);
-        if (isErrorWithStatusCode(result.error) && result.error.status_code === 409) {
+        if (reloadOnly && skip) {
             setHidden(true);
-            await fetchMyPreferences(server);
             return;
         }
+        setBusy(true);
+        if (!reloadOnly) {
+            const {error} = await savePreference(server, prefs);
+            if (!isErrorWithStatusCode(error) || error.status_code !== 409) {
+                setBusy(false);
+                setFailure(error ? 'save' : undefined);
+                setHidden(skip || !error);
+                return;
+            }
+        }
+
+        // Another session already chose. Retry the read without resubmitting this choice.
+        const {error} = await fetchMyPreferences(server);
         setBusy(false);
-        setFailed(Boolean(result?.error));
-        setHidden(skip || !result?.error);
+        setFailure(error ? 'reload' : undefined);
+        setHidden(!error);
     });
 
     if (!pending || themes || hidden) {
@@ -128,7 +141,7 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
                                 key={side}
                                 accessibilityRole='radio'
                                 accessibilityState={{checked: active === side}}
-                                disabled={busy}
+                                disabled={busy || reloadOnly}
                                 onPress={() => setMode(side)}
                                 style={({pressed}) => [styles.mode, active === side && styles.active, pressed && styles.pressed]}
                             >
@@ -147,7 +160,7 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
                                     accessibilityRole='radio'
                                     accessibilityLabel={item.label}
                                     accessibilityState={{checked: selected === item}}
-                                    disabled={busy}
+                                    disabled={busy || reloadOnly}
                                     onPress={() => setFamily(item.family)}
                                     style={({pressed}) => [styles.card, selected === item && styles.selected, pressed && styles.pressed]}
                                 >
@@ -182,7 +195,7 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
                         {!all && items.length > 5 && (
                             <Pressable
                                 accessibilityRole='button'
-                                disabled={busy}
+                                disabled={busy || reloadOnly}
                                 onPress={() => setAll(true)}
                                 style={({pressed}) => [styles.card, pressed && styles.pressed]}
                             >
@@ -191,11 +204,11 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
                         )}
                     </View>
                 </ScrollView>
-                {failed && (
+                {failure && (
                     <Text
                         accessibilityRole='alert'
                         style={styles.hint}
-                    >{t('error')}</Text>
+                    >{t(reloadOnly ? 'reloadError' : 'error')}</Text>
                 )}
                 <View style={styles.footer}>
                     <Button
@@ -208,7 +221,7 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
                     <Button
                         theme={theme}
                         disabled={busy}
-                        text={t('next')}
+                        text={t(reloadOnly ? 'retry' : 'next')}
                         onPress={() => finish(false)}
                     />
                 </View>

@@ -49,7 +49,11 @@ Store the active preset in the existing theme preference. Its optional `skin`
 field holds the serialized options object. This keeps every value a string for
 legacy clients. When an original preset references a newer family, the stored
 options use `preset.` keys for those references. Older editors retain unknown
-keys during unrelated edits. The exported JSON still uses the normal option
-names. Deploy the updated server before enabling the editor, as older
+keys during unrelated edits. If a restricted palette causes the old web editor
+to insert its first permitted fallback, the updated client keeps the stored
+newer palette when it is still allowed. An intentional selection of that same
+fallback is indistinguishable in the old format. Use the updated editor to
+make that change. The exported JSON still uses the normal option names.
+Deploy the updated server before enabling the editor, as older
 servers sanitize unfamiliar fields as colors. System mode follows the local
 device and does not change the stored preset.

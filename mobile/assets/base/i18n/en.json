@@ -2250,6 +2250,7 @@
   "skinOnboarding.hint": "You can change this anytime in Settings → Display.",
   "skinOnboarding.light": "Light",
   "skinOnboarding.next": "Continue",
+  "skinOnboarding.reloadError": "Could not load your saved appearance. Check your connection and try again.",
   "skinOnboarding.reply": "Let’s go!",
   "skinOnboarding.sample": "Ready for the demo?",
   "skinOnboarding.skip": "Skip",

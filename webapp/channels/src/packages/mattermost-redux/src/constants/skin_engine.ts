@@ -113,13 +113,27 @@ export function parseOptions(json: string): SkinOptions {
 
 // The first skin editors preserve extra fields, but drop an unknown preset ID
 // in a known field. Store newer references separately when mixing with their
-// original presets. An explicit replacement from an older editor takes priority.
-const originalFamilies = new Set(['telegram', 'whatsapp', 'discord', 'linear', 'nord', 'dracula', 'glass', 'oled']);
+// original presets. Keep the original web editor's palette order.
+const originalFamilies = new Set(['whatsapp', 'telegram', 'discord', 'linear', 'nord', 'dracula', 'glass', 'oled']);
 const presetFields = ['layout', 'chat', 'lightPalette', 'darkPalette'] as const;
+
+// The old web editor fills in its first permitted palette on every edit when
+// the matching variant is blocked. Other explicit legacy edits still win.
+function isLegacyFallback(theme: ThemeLike, field: keyof SkinOptions, value: unknown, allowed: string[]) {
+    if (!theme.type || (field !== 'lightPalette' && field !== 'darkPalette')) {
+        return false;
+    }
+    const side = field === 'lightPalette' ? 'light' : 'dark';
+    if (allowed.includes(theme.type.toLowerCase().replace(/(light|dark)$/, side))) {
+        return false;
+    }
+    const fallback = Array.from(originalFamilies).find((family) => allowed.includes(family + side));
+    return Boolean(fallback && value === fallback + side);
+}
 
 // Saved preferences may contain fields written by a newer client. Only interpret
 // known values, but keep unknown fields when editing a different setting.
-function savedFields(theme: ThemeLike): Record<string, unknown> {
+function savedFields(theme: ThemeLike, allowed?: string[]): Record<string, unknown> {
     try {
         const data = theme.skin && JSON.parse(theme.skin);
         if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -128,7 +142,9 @@ function savedFields(theme: ThemeLike): Record<string, unknown> {
         for (const field of presetFields) {
             const key = 'preset.' + field;
             if (checks[field](data[key])) {
-                data[field] ??= data[key];
+                if (data[field] == null || (allowed?.includes(data[key]) && isLegacyFallback(theme, field, data[field], allowed))) {
+                    data[field] = data[key];
+                }
                 delete data[key];
             }
         }
@@ -139,7 +155,7 @@ function savedFields(theme: ThemeLike): Record<string, unknown> {
 }
 
 export function readOptions(theme: ThemeLike, allowed?: string[]): SkinOptions {
-    const options: SkinOptions = Object.fromEntries(Object.entries(savedFields(theme)).filter(([key, value]) => {
+    const options: SkinOptions = Object.fromEntries(Object.entries(savedFields(theme, allowed)).filter(([key, value]) => {
         return Object.prototype.hasOwnProperty.call(checks, key) && checks[key as keyof SkinOptions](value);
     }));
     if (allowed?.length) {
@@ -201,7 +217,7 @@ export function resolvePalette(theme: ThemeLike, dark: boolean, allowed?: string
     if (!variant(key) || (allowed?.length && !allowed.includes(key))) {
         return undefined;
     }
-    const config = readOptions(theme);
+    const config = readOptions(theme, allowed);
     const system = dark ? 'dark' : 'light';
     const original = key.endsWith('dark') ? 'dark' : 'light';
     const mode = config.mode === 'system' ? system : config.mode || original;

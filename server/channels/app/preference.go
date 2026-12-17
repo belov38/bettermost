@@ -68,6 +68,11 @@ func (a *App) UpdatePreferences(rctx request.CTX, userID string, preferences mod
 	var err error
 	if theme, ok := initialTheme(preferences); ok {
 		err = a.Srv().Store().Preference().SaveInitialTheme(theme)
+		if err == nil {
+			// Neither preference changes favorites. Publish immediately since
+			// the one-time write cannot be repeated if a sidebar update fails.
+			return a.publishPreferencesChanged(rctx, userID, preferences)
+		}
 		if _, conflict := errors.AsType[*store.ErrConflict](err); conflict {
 			return model.NewAppError("UpdatePreferences", "app.preference.save.updating.app_error", nil, "", http.StatusConflict).Wrap(err)
 		}

@@ -36859,9 +36859,17 @@
     "defaultMessage": "Continue",
     "description": "First sign-in theme picker, next."
   },
+  "skinOnboarding.reloadError": {
+    "defaultMessage": "Could not load your saved appearance. Check your connection and try again.",
+    "description": "Shown when the first sign-in picker cannot reload a choice made in another session."
+  },
   "skinOnboarding.reply": {
     "defaultMessage": "Let’s go!",
     "description": "First sign-in theme picker, reply."
+  },
+  "skinOnboarding.retry": {
+    "defaultMessage": "Retry",
+    "description": "Retry loading the saved theme after a conflict at first sign-in."
   },
   "skinOnboarding.sample": {
     "defaultMessage": "Ready for the demo?",

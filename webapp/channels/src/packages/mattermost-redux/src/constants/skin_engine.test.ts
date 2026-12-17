@@ -52,6 +52,20 @@ describe('Skin engine', () => {
         expect(importSkin(exportSkin(theme)).skin).toBe(theme.skin);
     });
 
+    test.each(['light', 'dark'] as const)('ignores an older editor’s automatic %s fallback when the matching base variant is restricted', (side) => {
+        const base = side === 'light' ? palettes.telegramdark : palettes.telegramlight;
+        const field = side === 'light' ? 'lightPalette' : 'darkPalette';
+        const allowed = [base.type.toLowerCase(), 'slack' + side, 'discord' + side, 'whatsapp' + side];
+        const saved = JSON.parse(writeOptions(base, {mode: 'system', [field]: 'slack' + side}));
+        const edited = {...base, skin: JSON.stringify({...saved, size: 18, [field]: 'whatsapp' + side})};
+        expect(readOptions(edited, allowed)).toMatchObject({[field]: 'slack' + side, size: 18});
+        expect(resolvePalette(edited, side === 'dark', allowed)).toBe('slack' + side);
+        expect(resolvePalette(edited, side === 'dark', allowed.filter((id) => !id.startsWith('slack')))).toBe('whatsapp' + side);
+
+        const explicit = {...base, skin: JSON.stringify({...saved, [field]: 'discord' + side})};
+        expect(resolvePalette(explicit, side === 'dark', allowed)).toBe('discord' + side);
+    });
+
     test('controls, fonts, wallpaper, chat and palette can be combined and exchanged', () => {
         const options = {mode: 'system', darkPalette: 'norddark', layout: 'linear', chat: 'telegram', font: 'inter', size: 18, radius: 0};
         const base = {...palettes.oledlight, skin: JSON.stringify(options)};

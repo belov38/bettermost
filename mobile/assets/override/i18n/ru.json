@@ -952,6 +952,7 @@
   "skinOnboarding.hint": "Тему можно сменить в разделе «Вид» в настройках.",
   "skinOnboarding.light": "Светлая",
   "skinOnboarding.next": "Продолжить",
+  "skinOnboarding.reloadError": "Не удалось загрузить сохранённую тему. Проверьте подключение и повторите попытку.",
   "skinOnboarding.reply": "Давай!",
   "skinOnboarding.sample": "Начнём демо?",
   "skinOnboarding.skip": "Пропустить",

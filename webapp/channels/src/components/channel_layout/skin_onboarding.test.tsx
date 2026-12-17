@@ -67,4 +67,18 @@ describe('Skin onboarding', () => {
         expect(save).toHaveBeenCalledTimes(1);
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
+
+    test('keeps a failed reload available without resubmitting the stale choice', async () => {
+        const save = jest.spyOn(Client4, 'savePreferences').mockRejectedValue({status_code: 409});
+        const refresh = jest.spyOn(Client4, 'getMyPreferences').mockImplementation(jest.fn().
+            mockRejectedValueOnce(new Error('offline')).
+            mockResolvedValue([{...marker, value: 'done'}]));
+        renderWithContext(<SkinOnboarding/>, initialState);
+        await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not load');
+        await userEvent.click(screen.getByRole('button', {name: 'Retry'}));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(refresh).toHaveBeenCalledTimes(2);
+        expect(save).toHaveBeenCalledTimes(1);
+    });
 });

@@ -1106,6 +1106,7 @@ func TestSkinOnboarding(t *testing.T) {
 	}
 
 	// Two open pickers must not overwrite each other.
+	ws := th.CreateConnectedWebSocketClient(t)
 	type result struct {
 		theme model.Preference
 		resp  *model.Response
@@ -1125,6 +1126,24 @@ func TestSkinOnboarding(t *testing.T) {
 	require.NoError(t, winner.err)
 	require.Error(t, other.err)
 	require.Equal(t, http.StatusConflict, other.resp.StatusCode)
+
+	// Other sessions should receive the committed choice directly, without an
+	// unrelated sidebar update between the commit and the preference event.
+	timeout := time.After(5 * time.Second)
+	var received model.Preferences
+	for received == nil {
+		select {
+		case event := <-ws.EventChannel:
+			require.NotNil(t, event)
+			require.NotEqual(t, model.WebsocketEventSidebarCategoryUpdated, event.EventType())
+			if event.EventType() == model.WebsocketEventPreferencesChanged {
+				require.NoError(t, json.Unmarshal([]byte(event.GetData()["preferences"].(string)), &received))
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for the onboarding preference update")
+		}
+	}
+	require.ElementsMatch(t, model.Preferences{done, winner.theme}, received)
 	stored, _, err := th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
 	require.NoError(t, err)
 	require.ElementsMatch(t, model.Preferences{winner.theme}, stored)

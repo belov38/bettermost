@@ -35,6 +35,8 @@ const messages = defineMessages({
     sample: {id: 'skinOnboarding.sample', defaultMessage: 'Ready for the demo?'},
     reply: {id: 'skinOnboarding.reply', defaultMessage: 'Let’s go!'},
     error: {id: 'skinOnboarding.error', defaultMessage: 'Could not save. Try again or skip for now.'},
+    reloadError: {id: 'skinOnboarding.reloadError', defaultMessage: 'Could not load your saved appearance. Check your connection and try again.'},
+    retry: {id: 'skinOnboarding.retry', defaultMessage: 'Retry'},
 });
 
 export default function SkinOnboarding() {
@@ -64,8 +66,10 @@ function Picker({userId}: {userId: string}) {
     const [family, setFamily] = useState('default');
     const [all, setAll] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [failed, setFailed] = useState(false);
+    const [failure, setFailure] = useState<'save' | 'reload'>();
     const [hidden, setHidden] = useState(false);
+    const reloadOnly = failure === 'reload';
+    const choicesDisabled = busy || reloadOnly;
     const allowed = config.AllowedThemes?.split(',').map((id) => id.trim()).filter(Boolean);
     const choices = (side: AppearanceMode) => onboardingChoices(allowed?.length ? allowed : Object.keys(Preferences.THEMES), side, dark, config.AllowCustomThemes !== 'false');
     const modes = (['system', 'light', 'dark'] as const).filter((side) => choices(side).length);
@@ -97,21 +101,32 @@ function Picker({userId}: {userId: string}) {
         if (busy) {
             return;
         }
-        setBusy(true);
-        const prefs = onboardingPreferences(userId, skip ? undefined : {...Preferences.THEMES[selected.key], skin: selected.skin});
-        try {
-            await Client4.savePreferences(userId, prefs);
-            dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: prefs});
-        } catch (error) {
-            if ((error as ClientError)?.status_code === 409) {
-                setHidden(true);
-                dispatch(getMyPreferences());
-                return;
-            }
-            setBusy(false);
-            setFailed(true);
-            setHidden(skip);
+        if (reloadOnly && skip) {
+            setHidden(true);
+            return;
         }
+        setBusy(true);
+        if (!reloadOnly) {
+            const prefs = onboardingPreferences(userId, skip ? undefined : {...Preferences.THEMES[selected.key], skin: selected.skin});
+            try {
+                await Client4.savePreferences(userId, prefs);
+                dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: prefs});
+                return;
+            } catch (error) {
+                if ((error as ClientError)?.status_code !== 409) {
+                    setBusy(false);
+                    setFailure('save');
+                    setHidden(skip);
+                    return;
+                }
+            }
+        }
+
+        // Another session already chose. Retry the read without resubmitting this choice.
+        const {error} = await dispatch(getMyPreferences());
+        setBusy(false);
+        setFailure(error ? 'reload' : undefined);
+        setHidden(!error);
     };
 
     return (
@@ -126,11 +141,16 @@ function Picker({userId}: {userId: string}) {
         >
             <h1 id='skin-title'>{t('title')}</h1>
             <p>{t('hint')}</p>
-            <fieldset disabled={busy}>
+            <div
+                className='SkinWelcome__choices'
+                role='group'
+                aria-labelledby='skin-title'
+            >
                 {modes.length > 1 && <div className='SkinWelcome__modes'>
                     {modes.map((side) => (
                         <Button
                             key={side}
+                            disabled={choicesDisabled}
                             emphasis={side === active ? 'primary' : 'quaternary'}
                             aria-pressed={side === active}
                             onClick={() => setMode(side)}
@@ -147,6 +167,7 @@ function Picker({userId}: {userId: string}) {
                         return (
                             <button
                                 key={item.family}
+                                disabled={choicesDisabled}
                                 className='SkinWelcome__card'
                                 aria-pressed={selected === item}
                                 onClick={() => setFamily(item.family)}
@@ -178,6 +199,7 @@ function Picker({userId}: {userId: string}) {
                     })}
                     {!all && items.length > 5 && (
                         <Button
+                            disabled={choicesDisabled}
                             emphasis='secondary'
                             onClick={() => setAll(true)}
                         >
@@ -185,19 +207,23 @@ function Picker({userId}: {userId: string}) {
                         </Button>
                     )}
                 </div>
-                {failed && <p role='alert'>{t('error')}</p>}
-                <footer>
-                    <Button
-                        emphasis='tertiary'
-                        onClick={() => finish(true)}
-                    >
-                        {t('skip')}
-                    </Button>
-                    <Button onClick={() => finish(false)}>
-                        {t('next')}
-                    </Button>
-                </footer>
-            </fieldset>
+            </div>
+            {failure && <p role='alert'>{t(reloadOnly ? 'reloadError' : 'error')}</p>}
+            <footer>
+                <Button
+                    disabled={busy}
+                    emphasis='tertiary'
+                    onClick={() => finish(true)}
+                >
+                    {t('skip')}
+                </Button>
+                <Button
+                    disabled={busy}
+                    onClick={() => finish(false)}
+                >
+                    {t(reloadOnly ? 'retry' : 'next')}
+                </Button>
+            </footer>
         </dialog>
     );
 }
