@@ -3,7 +3,7 @@
 
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ActivityIndicator, DeviceEventEmitter, View, type ViewToken} from 'react-native';
-import Animated, {interpolate, useAnimatedStyle, useSharedValue, withSpring} from 'react-native-reanimated';
+import Animated, {interpolate, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {resetMessageCount} from '@actions/local/channel';
@@ -123,6 +123,12 @@ const MoreMessages = ({
     const initialScroll = useRef(false);
     const [loading, setLoading] = useState(EphemeralStore.isLoadingMessagesForChannel(serverUrl, channelId));
     const [remaining, setRemaining] = useState(0);
+
+    // Whether the banner is shown. Translating it to HIDDEN_TOP is not enough to hide it:
+    // depending on the screen layout the header may not cover that area, leaving a
+    // stale "0 new messages" banner on screen that ignores taps (its close button only
+    // sets the already-hidden state again). Keep opacity and touches in sync with it.
+    const [visible, setVisible] = useState(false);
     const underlayColor = useMemo(() => `hsl(${hexToHue(theme.buttonBg)}, 50%, 38%)`, [theme]);
     const styles = getStyleSheet(theme);
     const top = useSharedValue(0);
@@ -134,6 +140,7 @@ const MoreMessages = ({
     const BARS_FACTOR = Math.abs((1) / (HIDDEN_TOP - SHOWN_TOP));
 
     const animatedStyle = useAnimatedStyle(() => ({
+        opacity: withTiming(top.value > 0.5 ? 1 : 0, {duration: 150}),
         transform: [{
             translateY: withSpring(interpolate(
                 top.value,
@@ -162,16 +169,28 @@ const MoreMessages = ({
         localUnreadCount.current = unreadCount;
     }, [unreadCount]);
 
+    const show = useCallback((count: number) => {
+        setRemaining(count);
+        setVisible(true);
+        top.value = 1;
+    }, [top]);
+
+    const hide = useCallback(() => {
+        setVisible(false);
+        top.value = 0;
+    }, [top]);
+
     const onScrollEndIndex = () => {
         pressed.current = false;
     };
 
     const onCancel = useCallback(() => {
         pressed.current = true;
-        top.value = 0;
+        localUnreadCount.current = 0;
+        hide();
         resetMessageCount(serverUrl, channelId);
         pressed.current = false;
-    }, [top, serverUrl, channelId]);
+    }, [hide, serverUrl, channelId]);
 
     const onPress = useCallback(() => {
         if (pressed.current) {
@@ -227,7 +246,7 @@ const MoreMessages = ({
                 // * the new message line will be the first next viewable item
                 scrollToIndex(newMessageLineIndex, true, false);
                 resetCount();
-                top.value = 0;
+                hide();
                 initialScroll.current = true;
                 return;
             }
@@ -236,25 +255,40 @@ const MoreMessages = ({
             const totalUnread = localUnreadCount.current - readCount;
             if (lastViewableIndex >= newMessageLineIndex) {
                 resetCount();
-                top.value = 0;
+                hide();
             } else if (totalUnread > 0) {
-                setRemaining(totalUnread);
-                top.value = 1;
+                show(totalUnread);
+            } else {
+                hide();
             }
         }
 
         const unregister = registerViewableItemsListener(onViewableItemsChanged);
 
         return () => unregister();
-    }, [channelId, unreadCount, newMessageLineIndex, posts, registerViewableItemsListener, isCRTEnabled, rootId, serverUrl, isManualUnread, scrollToIndex, top]);
+    }, [channelId, unreadCount, newMessageLineIndex, posts, registerViewableItemsListener, isCRTEnabled, rootId, serverUrl, isManualUnread, scrollToIndex, show, hide]);
 
     useEffect(() => {
         resetting.current = false;
         initialScroll.current = false;
-    }, [channelId]);
+        hide();
+    }, [channelId, hide]);
+
+    // Nothing left to read (e.g. the count was reset elsewhere): never keep a "0 new messages" banner.
+    useEffect(() => {
+        if (!unreadCount) {
+            hide();
+        }
+    }, [unreadCount, hide]);
 
     return (
-        <Animated.View style={[styles.animatedContainer, animatedStyle]}>
+        <Animated.View
+            style={[styles.animatedContainer, animatedStyle]}
+            pointerEvents={visible ? 'box-none' : 'none'}
+            accessibilityElementsHidden={!visible}
+            importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+            testID={`${testID}.container`}
+        >
             <View style={[styles.container]}>
                 <TouchableWithFeedback
                     type={'opacity'}
@@ -292,6 +326,7 @@ const MoreMessages = ({
                 <TouchableWithFeedback
                     type='opacity'
                     onPress={onCancel}
+                    testID={`${testID}.close`}
                 >
                     <View style={styles.cancelContainer}>
                         <CompassIcon
