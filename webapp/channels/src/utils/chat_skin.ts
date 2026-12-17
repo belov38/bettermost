@@ -41,10 +41,13 @@ export function applyChatSkin(base: Theme, refresh: () => void, allowed?: string
         return base;
     }
     const theme = {...Preferences.THEMES[key], type: base.type, skin: writeOptions(base, readOptions(base, allowed))};
-    const skin = resolveSkin(theme)!;
     if (media && readOptions(base).mode === 'system') {
         media.addEventListener?.('change', refresh);
         unsubscribe = () => media.removeEventListener?.('change', refresh);
+    }
+    const skin = resolveSkin(theme);
+    if (!skin) {
+        return theme;
     }
     root.dataset.chatSkin = key;
     root.dataset.chatLayout = skin.layout;

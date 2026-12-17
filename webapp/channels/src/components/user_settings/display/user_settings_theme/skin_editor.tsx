@@ -10,7 +10,7 @@ import {Select} from '@mattermost/compass-ui/components/select';
 import {TextArea} from '@mattermost/compass-ui/components/text-area';
 
 import {Preferences} from 'mattermost-redux/constants';
-import {exportSkin, families, importSkin, readOptions, resolvePalette, resolveSkin, skinLabel, writeOptions} from 'mattermost-redux/constants/skin_engine';
+import {exportSkin, families, importSkin, readOptions, resolvePalette, resolveSkinProfile, skinLabel, writeOptions} from 'mattermost-redux/constants/skin_engine';
 import type {SkinOptions} from 'mattermost-redux/constants/skin_engine';
 import type {Theme, ThemeKey} from 'mattermost-redux/selectors/entities/preferences';
 
@@ -61,7 +61,7 @@ export default function SkinEditor({theme, allowed, updateTheme}: Props) {
     }
     const family = theme.type!.toLowerCase().replace(/(light|dark)$/, '');
     const options = readOptions(theme, allowed);
-    const profile = resolveSkin({...Preferences.THEMES[key], type: theme.type, skin: writeOptions(theme, options)})!;
+    const profile = resolveSkinProfile({...Preferences.THEMES[key], type: theme.type, skin: writeOptions(theme, options)})!;
     const update = (patch: SkinOptions) => {
         const next = {...options, ...patch};
         for (const side of ['light', 'dark'] as const) {

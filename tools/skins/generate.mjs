@@ -7,7 +7,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file) => readFileSync(resolve(root, file), 'utf8');
 const source = JSON.parse(read('tools/skins/skins.json'));
 const colors = {};
-const styles = {};
+const webStyles = {};
+const mobileStyles = {};
 const web = 'webapp/channels/src/packages/mattermost-redux/src/constants';
 const mobile = 'mobile/app/constants';
 for (const [id, family] of Object.entries(source)) {
@@ -22,7 +23,8 @@ for (const [id, family] of Object.entries(source)) {
             throw new Error('Invalid color in ' + type);
         }
         colors[key] = {type, ...palette};
-        styles[key] = {...family.style, ...style};
+        webStyles[key] = {...family.style, ...style};
+        mobileStyles[key] = {...family.style, ...family.mobileStyle, ...style};
     }
 }
 function emit(file, data) {
@@ -34,7 +36,7 @@ function emit(file, data) {
         writeFileSync(resolve(root, file), data);
     }
 }
-for (const dir of [web, mobile]) {
+for (const [dir, styles] of [[web, webStyles], [mobile, mobileStyles]]) {
     emit(dir + '/chat_skins.json', JSON.stringify(colors, null, 4) + '\n');
     emit(dir + '/skin_styles.json', JSON.stringify(styles, null, 4) + '\n');
 }

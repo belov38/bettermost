@@ -1,4 +1,49 @@
 {
+    "mattermostlight": {
+        "native": true,
+        "font": "default",
+        "size": 16,
+        "codeSize": 14,
+        "composerSize": 15,
+        "radius": 4,
+        "avatarRadius": 99,
+        "inputRadius": 12,
+        "density": "normal"
+    },
+    "mattermostdark": {
+        "native": true,
+        "font": "default",
+        "size": 16,
+        "codeSize": 14,
+        "composerSize": 15,
+        "radius": 4,
+        "avatarRadius": 99,
+        "inputRadius": 12,
+        "density": "normal"
+    },
+    "slacklight": {
+        "font": "system",
+        "size": 15,
+        "codeSize": 13,
+        "composerSize": 15,
+        "radius": 6,
+        "avatarRadius": 6,
+        "inputRadius": 8,
+        "density": "compact",
+        "inputBorder": "#868686"
+    },
+    "slackdark": {
+        "font": "system",
+        "size": 15,
+        "codeSize": 13,
+        "composerSize": 15,
+        "radius": 6,
+        "avatarRadius": 6,
+        "inputRadius": 8,
+        "density": "compact",
+        "inputBg": "#222529",
+        "inputBorder": "#797c80"
+    },
     "whatsapplight": {
         "navigation": "whatsapp",
         "font": "system",

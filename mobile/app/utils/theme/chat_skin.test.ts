@@ -46,6 +46,20 @@ describe('chat skins', () => {
         expect(skinFont(undefined)).toEqual({});
     });
 
+    it('keeps old preferences separate from the original Mattermost skin and its system mode', () => {
+        expect(parseThemePreference('{"type":"Mattermost"}')).toBe(Preferences.THEMES.denim);
+        expect(parseThemePreference('{"type":"Mattermost Dark"}')).toBe(Preferences.THEMES.indigo);
+        const saved = JSON.stringify({type: 'MattermostLight', skin: '{"mode":"system"}'});
+        const night = parseThemePreference(saved, true)!;
+        expect(chatSkinKey(night)).toBe('mattermostlight');
+        expect(night.sidebarBg).toBe(Preferences.THEMES.mattermostdark.sidebarBg);
+        expect(resolveSkin(night)).toBeUndefined();
+        expect(resolveSkin({...night, skin: '{"size":16}'})).toBeUndefined();
+        expect(resolveSkin({...night, skin: '{"size":18}'})).toMatchObject({size: 18, composerSize: 15, inputRadius: 12});
+        expect(avatarRadius(night, 40)).toBe(20);
+        expect(avatarRadius(Preferences.THEMES.slackdark, 40)).toBe(6);
+    });
+
     it('does not activate a skin on a matching custom palette', () => {
         const custom: Theme = {...Preferences.THEMES.telegramdark, type: 'custom'};
         expect(chatSkinKey(custom)).toBeUndefined();

@@ -11,8 +11,30 @@ describe('Skin engine', () => {
             const preset = palettes[key as keyof typeof palettes];
             expect(resolvePalette(preset, !dark)).toBe(key);
             expect(resolvePalette({...preset, skin: '{"mode":"system"}'}, !dark)).not.toBe(key);
-            expect(resolveSkin(preset)).toBeDefined();
+            expect(Boolean(resolveSkin(preset))).toBe(family !== 'mattermost');
         }
+    });
+
+    test('Mattermost restores the original palettes and leaves the native layout intact', () => {
+        expect(palettes.mattermostlight).toMatchObject({type: 'MattermostLight', sidebarBg: '#1e325c', centerChannelBg: '#ffffff'});
+        expect(palettes.mattermostdark).toMatchObject({type: 'MattermostDark', sidebarBg: '#202228', centerChannelBg: '#191b1f'});
+        const theme = {...palettes.mattermostlight, skin: '{"mode":"system"}'};
+        expect(resolvePalette(theme, true)).toBe('mattermostdark');
+        expect(resolveSkin(theme)).toBeUndefined();
+        expect(resolveSkin({...theme, skin: '{"size":14,"radius":4}'})).toBeUndefined();
+        expect(resolveSkin({...theme, skin: '{"size":18}'})).toMatchObject({size: 18, composerSize: 14, inputRadius: 4});
+        expect(resolveSkin({...theme, skin: '{"size":18,"chat":"telegram"}'})).toMatchObject({size: 18, layout: 'bubbles'});
+    });
+
+    test('Slack uses flat messages with rounded square avatars in both modes', () => {
+        for (const preset of [palettes.slacklight, palettes.slackdark]) {
+            expect(resolveSkin(preset)).toMatchObject({layout: 'flat', avatarRadius: 6, density: 'compact', gradient: []});
+        }
+        const theme = {...palettes.slacklight, skin: '{"mode":"system","darkPalette":"mattermostdark"}'};
+        const imported = importSkin(exportSkin(theme));
+        expect(imported).toEqual({type: 'SlackLight', skin: theme.skin});
+        expect(resolvePalette(imported, true)).toBe('mattermostdark');
+        expect(resolvePalette(imported, true, ['slacklight', 'slackdark'])).toBe('slackdark');
     });
 
     test('controls, fonts, wallpaper, chat and palette can be combined and exchanged', () => {

@@ -445,6 +445,22 @@ describe('Utils.applyTheme code theme', () => {
         expect(root.dataset.chatSkin).toBeUndefined();
     });
 
+    test('switching from Slack to Mattermost restores native styles until the user customizes them', () => {
+        const root = document.documentElement;
+        applyTheme(Preferences.THEMES.slackdark);
+        expect(root.dataset.chatLayout).toBe('flat');
+        expect(root.style.getPropertyValue('--chat-avatar')).toBe('6px');
+
+        applyTheme(Preferences.THEMES.mattermostlight);
+        expect(root.dataset.chatSkin).toBeUndefined();
+        expect(root.style.getPropertyValue('--chat-avatar')).toBe('');
+        expect(root.style.getPropertyValue('--chat-font')).toBe('');
+
+        applyTheme({...Preferences.THEMES.mattermostlight, skin: '{"radius":0}'});
+        expect(root.style.getPropertyValue('--chat-radius')).toBe('0px');
+        applyTheme(Preferences.THEMES.denim);
+    });
+
     test('should keep the latest code theme when an earlier request finishes last', () => {
         applyTheme(githubTheme);
         applyTheme(monokaiTheme);

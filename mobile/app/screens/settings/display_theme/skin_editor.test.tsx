@@ -86,6 +86,26 @@ describe('SkinEditor', () => {
     });
 });
 
+it('previews the native message and composer sizes and can reset the Mattermost skin', () => {
+    const save = jest.fn().mockResolvedValue(true);
+    const theme = Preferences.THEMES.mattermostdark;
+    renderWithIntl(
+        <SkinEditor
+            theme={theme}
+            allowed={['mattermostlight', 'mattermostdark']}
+            save={save}
+        />,
+    );
+    fireEvent.press(screen.getByTestId('skin.toggle'));
+    expect(screen.getByText('How about this version?')).toHaveStyle({fontSize: 16});
+    fireEvent.press(screen.getByTestId('skin.size.plus'));
+    expect(screen.getByText('How about this version?')).toHaveStyle({fontSize: 17});
+    expect(screen.getByText('Write a message')).toHaveStyle({fontSize: 15});
+    fireEvent.press(screen.getByTestId('skin.reset'));
+    fireEvent.press(screen.getByTestId('skin.apply'));
+    expect(save).toHaveBeenCalledWith(theme);
+});
+
 it('preserves unknown options on Apply until the user explicitly resets the skin', () => {
     const save = jest.fn().mockResolvedValue(true);
     const theme = {...Preferences.THEMES.telegramlight, skin: '{"future":true}'};

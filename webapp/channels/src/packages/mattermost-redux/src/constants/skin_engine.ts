@@ -6,6 +6,7 @@ import styles from './skin_styles.json';
 
 type Variant = keyof typeof palettes;
 type ThemeLike = {type?: string; skin?: string};
+type SkinTheme = ThemeLike & {centerChannelBg: string; linkColor: string};
 type Font = 'default' | 'system' | 'inter' | 'openSans';
 type Density = 'compact' | 'normal' | 'relaxed';
 
@@ -69,6 +70,7 @@ export type Profile = {
     inputBg: string;
     inputBorder: string;
     imageBrightness: number;
+    native: boolean;
 };
 
 export const families = Object.keys(palettes).filter((key) => key.endsWith('light')).map((key) => key.slice(0, -5));
@@ -208,6 +210,7 @@ const defaults: Profile = {
     inputBg: '',
     inputBorder: '',
     imageBrightness: 1,
+    native: false,
 };
 
 function profile(id: string): Profile {
@@ -216,7 +219,7 @@ function profile(id: string): Profile {
 
 // Reuse computed styles across rows; callers pass immutable theme objects.
 const resolved = new WeakMap<ThemeLike, Profile>();
-export function resolveSkin(theme: ThemeLike & {centerChannelBg: string; linkColor: string}): Profile | undefined {
+export function resolveSkinProfile(theme: SkinTheme): Profile | undefined {
     const key = theme.type?.toLowerCase() || '';
     if (!variant(key)) {
         return undefined;
@@ -251,8 +254,17 @@ export function resolveSkin(theme: ThemeLike & {centerChannelBg: string; linkCol
         received: chat.received,
         authors: layout.authors.length === 1 ? [theme.linkColor] : layout.authors,
     };
+    result.native = base.native && layout.native && chat.layout === 'flat' &&
+        (['font', 'size', 'codeSize', 'composerSize', 'density', 'radius'] as const).every((field) => result[field] === base[field]);
     resolved.set(theme, result);
     return result;
+}
+
+// A palette-only preset keeps each client's original component styles. The
+// editors still need the full profile to let users customize those defaults.
+export function resolveSkin(theme: SkinTheme): Profile | undefined {
+    const skin = resolveSkinProfile(theme);
+    return skin?.native ? undefined : skin;
 }
 
 // Keep an author's color stable across devices, including when a thread is re-ordered.

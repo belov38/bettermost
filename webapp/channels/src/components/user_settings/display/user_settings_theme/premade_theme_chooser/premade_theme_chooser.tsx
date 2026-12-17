@@ -27,10 +27,7 @@ const PremadeThemeChooser = ({theme, updateTheme, allowedThemes = []}: Props) =>
 
             const premadeTheme: Theme = Object.assign({}, Preferences.THEMES[k as ThemeKey]);
 
-            let activeClass = '';
-            if (premadeTheme.type === theme.type) {
-                activeClass = 'active';
-            }
+            const isActive = premadeTheme.type === theme.type;
 
             premadeThemes.push(
                 <div
@@ -39,13 +36,12 @@ const PremadeThemeChooser = ({theme, updateTheme, allowedThemes = []}: Props) =>
                 >
                     <button
                         id={`premadeTheme${premadeTheme.type?.replace(' ', '')}`}
-                        className={`premadeThemeButton ${activeClass}`}
+                        className={`premadeThemeButton ${isActive ? 'active' : ''}`}
+                        aria-pressed={isActive}
                         onClick={() => updateTheme(premadeTheme)}
                     >
                         <label>
                             <ThemeThumbnail
-                                themeKey={k}
-                                themeName={premadeTheme.type}
                                 sidebarBg={premadeTheme.sidebarBg}
                                 sidebarText={changeOpacity(premadeTheme.sidebarText, 0.48)}
                                 sidebarUnreadText={premadeTheme.sidebarUnreadText}

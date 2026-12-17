@@ -10,6 +10,11 @@ dark variants each provide a complete Bettermost palette and optional style
 overrides. Use a neighboring family as a template. The versioned client options
 refer to these IDs, so keep published IDs stable.
 
+A family with `native: true` keeps each client's built-in component styles
+until the user changes the layout or typography. Its style values also seed
+the editor. Use `mobileStyle` for defaults that differ on mobile, so editing
+one value keeps the others at that client's usual sizes.
+
 The shared resolver lives in
 `webapp/channels/src/packages/mattermost-redux/src/constants/skin_engine.ts`.
 The generator copies it to the mobile app. Standard palettes, geometry,

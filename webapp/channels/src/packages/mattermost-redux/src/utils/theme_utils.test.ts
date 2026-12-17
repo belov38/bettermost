@@ -11,6 +11,11 @@ describe('ThemeUtils', () => {
         expect(ThemeUtils.setThemeDefaults(JSON.parse(json))).toBe(Preferences.THEMES.denim);
     });
 
+    test('keeps the legacy Mattermost Dark mapping separate from the new skin', () => {
+        expect(ThemeUtils.setThemeDefaults({type: 'Mattermost Dark'})).toBe(Preferences.THEMES.indigo);
+        expect(ThemeUtils.setThemeDefaults({type: 'MattermostDark'})).toBe(Preferences.THEMES.mattermostdark);
+    });
+
     test('resolves saved skins by type while preserving custom palettes', () => {
         for (const theme of Object.values(Preferences.THEMES)) {
             expect(ThemeUtils.setThemeDefaults({type: theme.type})).toEqual(theme);
