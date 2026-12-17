@@ -214,6 +214,15 @@ func TestPluginAPIGetUserPreference(t *testing.T) {
 	})
 }
 
+func expectedInitialUserPreferences(userID string) []model.Preference {
+	return []model.Preference{
+		{UserId: userID, Category: model.PreferenceCategoryTutorialSteps, Name: userID, Value: "0"},
+		{UserId: userID, Category: model.PreferenceCategoryRecommendedNextSteps, Name: model.PreferenceNameRecommendedNextStepsHide, Value: "false"},
+		{UserId: userID, Category: model.PreferenceCategorySystemNotice, Name: "GMasDM", Value: "true"},
+		{UserId: userID, Category: model.PreferenceCategoryDisplaySettings, Name: "skin_onboarding", Value: "pending"},
+	}
+}
+
 func TestPluginAPIGetUserPreferences(t *testing.T) {
 	mainHelper.Parallel(t)
 	th := Setup(t)
@@ -233,28 +242,7 @@ func TestPluginAPIGetUserPreferences(t *testing.T) {
 
 	preferences, err := api.GetPreferencesForUser(user1.Id)
 	require.Nil(t, err)
-	require.Len(t, preferences, 3)
-
-	prefByCategory := make(map[string]model.Preference, len(preferences))
-	for _, p := range preferences {
-		prefByCategory[p.Category] = p
-	}
-	require.Len(t, prefByCategory, 3, "default user preferences should use distinct categories")
-
-	nextSteps, ok := prefByCategory[model.PreferenceRecommendedNextSteps]
-	require.True(t, ok, "expected default preference for category %q", model.PreferenceRecommendedNextSteps)
-	assert.Equal(t, user1.Id, nextSteps.UserId)
-	assert.Equal(t, "hide", nextSteps.Name)
-	assert.Equal(t, "false", nextSteps.Value)
-
-	_, ok = prefByCategory[model.PreferenceCategorySystemNotice]
-	require.True(t, ok, "expected default preference for category %q", model.PreferenceCategorySystemNotice)
-
-	tutorial, ok := prefByCategory[model.PreferenceCategoryTutorialSteps]
-	require.True(t, ok, "expected default preference for category %q", model.PreferenceCategoryTutorialSteps)
-	assert.Equal(t, user1.Id, tutorial.UserId)
-	assert.Equal(t, user1.Id, tutorial.Name)
-	assert.Equal(t, "0", tutorial.Value)
+	require.ElementsMatch(t, expectedInitialUserPreferences(user1.Id), preferences)
 }
 
 func TestPluginAPIDeleteUserPreferences(t *testing.T) {
@@ -276,13 +264,13 @@ func TestPluginAPIDeleteUserPreferences(t *testing.T) {
 
 	preferences, err := api.GetPreferencesForUser(user1.Id)
 	require.Nil(t, err)
-	assert.Equal(t, 3, len(preferences))
+	require.ElementsMatch(t, expectedInitialUserPreferences(user1.Id), preferences)
 
 	err = api.DeletePreferencesForUser(user1.Id, preferences)
 	require.Nil(t, err)
 	preferences, err = api.GetPreferencesForUser(user1.Id)
 	require.Nil(t, err)
-	assert.Equal(t, 0, len(preferences))
+	assert.Empty(t, preferences)
 
 	user2, err := th.App.CreateUser(th.Context, &model.User{
 		Email:    strings.ToLower(model.NewId()) + "success+test@example.com",
@@ -306,17 +294,13 @@ func TestPluginAPIDeleteUserPreferences(t *testing.T) {
 
 	preferences, err = api.GetPreferencesForUser(user2.Id)
 	require.Nil(t, err)
-	assert.Equal(t, 4, len(preferences))
+	require.Len(t, preferences, len(expectedInitialUserPreferences(user2.Id))+1)
 
 	err = api.DeletePreferencesForUser(user2.Id, []model.Preference{preference})
 	require.Nil(t, err)
 	preferences, err = api.GetPreferencesForUser(user2.Id)
 	require.Nil(t, err)
-	assert.Equal(t, 3, len(preferences))
-	assert.ElementsMatch(t,
-		[]string{model.PreferenceRecommendedNextSteps, model.PreferenceCategoryTutorialSteps, model.PreferenceCategorySystemNotice},
-		[]string{preferences[0].Category, preferences[1].Category, preferences[2].Category},
-	)
+	assert.ElementsMatch(t, expectedInitialUserPreferences(user2.Id), preferences)
 }
 
 func TestPluginAPIUpdateUserPreferences(t *testing.T) {
@@ -338,28 +322,7 @@ func TestPluginAPIUpdateUserPreferences(t *testing.T) {
 
 	preferences, err := api.GetPreferencesForUser(user1.Id)
 	require.Nil(t, err)
-	require.Len(t, preferences, 3)
-
-	prefByCategory := make(map[string]model.Preference, len(preferences))
-	for _, p := range preferences {
-		prefByCategory[p.Category] = p
-	}
-	require.Len(t, prefByCategory, 3, "default user preferences should use distinct categories")
-
-	nextSteps, ok := prefByCategory[model.PreferenceRecommendedNextSteps]
-	require.True(t, ok, "expected default preference for category %q", model.PreferenceRecommendedNextSteps)
-	assert.Equal(t, user1.Id, nextSteps.UserId)
-	assert.Equal(t, "hide", nextSteps.Name)
-	assert.Equal(t, "false", nextSteps.Value)
-
-	_, ok = prefByCategory[model.PreferenceCategorySystemNotice]
-	require.True(t, ok, "expected default preference for category %q", model.PreferenceCategorySystemNotice)
-
-	tutorial, ok := prefByCategory[model.PreferenceCategoryTutorialSteps]
-	require.True(t, ok, "expected default preference for category %q", model.PreferenceCategoryTutorialSteps)
-	assert.Equal(t, user1.Id, tutorial.UserId)
-	assert.Equal(t, user1.Id, tutorial.Name)
-	assert.Equal(t, "0", tutorial.Value)
+	require.ElementsMatch(t, expectedInitialUserPreferences(user1.Id), preferences)
 
 	preference := model.Preference{
 		Name:     user1.Id,
@@ -374,12 +337,11 @@ func TestPluginAPIUpdateUserPreferences(t *testing.T) {
 	preferences, err = api.GetPreferencesForUser(user1.Id)
 	require.Nil(t, err)
 
-	assert.Equal(t, 4, len(preferences))
-	expectedCategories := []string{model.PreferenceCategoryTutorialSteps, model.PreferenceCategoryTheme, model.PreferenceRecommendedNextSteps, model.PreferenceCategorySystemNotice}
-	for _, pref := range preferences {
-		assert.Contains(t, expectedCategories, pref.Category)
-		assert.Equal(t, user1.Id, pref.UserId)
-	}
+	theme, err := api.GetPreferenceForUser(user1.Id, preference.Category, preference.Name)
+	require.Nil(t, err)
+	assert.Equal(t, preference.UserId, theme.UserId)
+	assert.JSONEq(t, preference.Value, theme.Value)
+	assert.ElementsMatch(t, append(expectedInitialUserPreferences(user1.Id), theme), preferences)
 }
 
 func TestPluginAPIGetUsers(t *testing.T) {
