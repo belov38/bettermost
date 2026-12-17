@@ -7,6 +7,7 @@ import Animated, {useAnimatedStyle, withTiming} from 'react-native-reanimated';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 
 import {Events, Navigation as NavigationConstants, Screens, View as ViewConstants} from '@constants';
+import {hasConversationRows, resolveSkin} from '@constants/skin_engine';
 import {useWindowDimensions} from '@hooks/device';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 
@@ -69,6 +70,8 @@ function TabBar({state, descriptors, navigation, theme}: BottomTabBarProps & {th
     const tabs = useMemo(() => state.routes.filter((route) => route.name !== 'index'), [state.routes]);
     const tabWidth = width / tabs.length;
     const style = getStyleSheet(theme);
+    const navigationSkin = resolveSkin(theme)?.navigation;
+    const pill = hasConversationRows(navigationSkin) || navigationSkin === 'discord';
     const safeareaInsets = useSafeAreaInsets();
 
     useEffect(() => {
@@ -140,7 +143,7 @@ function TabBar({state, descriptors, navigation, theme}: BottomTabBarProps & {th
                             transform,
                         ]}
                     >
-                        <View style={style.slider}/>
+                        {!pill && <View style={style.slider}/>}
                     </Animated.View>
                     {tabs.map((route, index) => {
                         const {options} = descriptors[route.key];
@@ -192,6 +195,12 @@ function TabBar({state, descriptors, navigation, theme}: BottomTabBarProps & {th
                                 onLongPress={onLongPress}
                                 style={style.item}
                             >
+                                {pill && isFocused && (
+                                    <View
+                                        pointerEvents='none'
+                                        style={{position: 'absolute', width: 52, height: 34, borderRadius: navigationSkin === 'discord' ? 9 : 18, backgroundColor: changeOpacity(theme.buttonBg, 0.14)}}
+                                    />
+                                )}
                                 {renderOption()}
                             </TouchableOpacity>
                         );

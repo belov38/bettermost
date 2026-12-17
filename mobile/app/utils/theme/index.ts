@@ -6,7 +6,7 @@ import {Appearance, StyleSheet} from 'react-native';
 import tinyColor from 'tinycolor2';
 
 import {Preferences} from '@constants';
-import {readOptions, resolvePalette, writeOptions} from '@constants/skin_engine';
+import {readOptions, resolvePalette, systemBase, writeOptions} from '@constants/skin_engine';
 import EphemeralStore from '@store/ephemeral_store';
 import {chatSkinKey} from '@utils/theme/chat_skin';
 
@@ -200,6 +200,10 @@ export function parseThemePreference(value: string, dark = Appearance.getColorSc
     try {
         const theme = JSON.parse(value);
         if (theme && typeof theme === 'object' && !Array.isArray(theme)) {
+            const classic = systemBase(theme, dark, allowed);
+            if (classic && allowed?.length !== 0) {
+                return Preferences.THEMES[classic];
+            }
             const base = setThemeDefaults(theme);
             if (chatSkinKey(base)) {
                 // Mobile expands an unrestricted policy to the full preset list.

@@ -44,6 +44,7 @@ const (
 	PreferenceCategorySidebarSettings = "sidebar_settings"
 	// PreferenceCategoryDisplaySettings is used to store the user's various display settings.
 	// The possible Name fields are:
+	// - PreferenceNameSkinOnboarding
 	// - PreferenceNameUseMilitaryTime
 	// - PreferenceNameCollapseSetting
 	// - PreferenceNameMessageDisplay
@@ -86,6 +87,7 @@ const (
 	PreferenceNameCollapseConsecutive     = "collapse_consecutive_messages"
 	PreferenceNameColorizeUsernames       = "colorize_usernames"
 	PreferenceNameNameFormat              = "name_format"
+	PreferenceNameSkinOnboarding          = "skin_onboarding"
 	PreferenceNameUseMilitaryTime         = "use_military_time"
 
 	PreferenceNameShowUnreadSection = "show_unread_section"

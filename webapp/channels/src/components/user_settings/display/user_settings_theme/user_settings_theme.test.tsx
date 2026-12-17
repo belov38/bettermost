@@ -48,6 +48,26 @@ describe('components/user_settings/display/user_settings_theme/user_settings_the
         expect(props.setRequireConfirm).toHaveBeenLastCalledWith(true);
     });
 
+    it('shows the native Mattermost sizes and updates the editor when switching to Slack', async () => {
+        renderWithContext(
+            <UserSettingsTheme
+                {...requiredProps}
+                selected={true}
+                theme={Preferences.THEMES.mattermostlight}
+            />,
+        );
+
+        expect(screen.getByRole('button', {name: 'Mattermost Light', pressed: true})).toBeVisible();
+        await userEvent.click(screen.getByText('Customize skin · Mattermost'));
+        expect(screen.getByRole('slider', {name: /Message text/})).toHaveValue('14');
+        expect(screen.getByRole('slider', {name: /Composer text/})).toHaveValue('14');
+
+        await userEvent.click(screen.getByRole('button', {name: 'Slack Dark'}));
+        expect(screen.getByRole('button', {name: 'Slack Dark', pressed: true})).toBeVisible();
+        expect(screen.getByText('Customize skin · Slack')).toBeVisible();
+        expect(screen.getByRole('slider', {name: /Message text/})).toHaveValue('15');
+    });
+
     it('keeps team overrides and the editor open if the global write fails', async () => {
         const actions = {
             ...requiredProps.actions,

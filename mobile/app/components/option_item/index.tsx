@@ -7,8 +7,10 @@ import {type LayoutChangeEvent, Platform, Switch, Text, TouchableOpacity, View} 
 import UserChip from '@components/chips/user_chip';
 import CompassIcon, {type CompassIconName} from '@components/compass_icon';
 import TouchableWithFeedback from '@components/touchable_with_feedback';
+import {resolveSkin} from '@constants/skin_engine';
 import {useTheme} from '@context/theme';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 import OptionIcon from './option_icon';
@@ -68,6 +70,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
         description: {
             color: changeOpacity(theme.centerChannelColor, 0.64),
             ...typography('Body', 75),
+            ...skinFont(resolveSkin(theme)),
             marginTop: DESCRIPTION_MARGIN_TOP,
         },
         iconContainer: {marginRight: 16},
@@ -75,6 +78,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             textAlign: 'right',
             color: changeOpacity(theme.centerChannelColor, 0.56),
             ...typography('Body', 100),
+            ...skinFont(resolveSkin(theme)),
         },
         inlineLabel: {
             flexDirection: 'row',
@@ -84,10 +88,12 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
         inlineLabelText: {
             color: theme.centerChannelColor,
             ...typography('Body', 200, 'SemiBold'),
+            ...skinFont(resolveSkin(theme), true),
         },
         inlineDescription: {
             color: theme.centerChannelColor,
             ...typography('Body', 200),
+            ...skinFont(resolveSkin(theme)),
         },
         label: {
             flexShrink: 1,
@@ -101,6 +107,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
         labelText: {
             color: theme.centerChannelColor,
             ...typography('Body', 200),
+            ...skinFont(resolveSkin(theme)),
         },
         shrink: {
             flexShrink: 1,

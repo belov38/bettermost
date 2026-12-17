@@ -12817,6 +12817,27 @@ func (s *RetryLayerPreferenceStore) SaveGlobalTheme(theme model.Preference, snap
 
 }
 
+func (s *RetryLayerPreferenceStore) SaveInitialTheme(theme model.Preference) error {
+
+	tries := 0
+	for {
+		err := s.PreferenceStore.SaveInitialTheme(theme)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerProductNoticesStore) Clear(notices []string) error {
 
 	tries := 0

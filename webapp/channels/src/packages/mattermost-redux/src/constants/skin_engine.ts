@@ -6,6 +6,7 @@ import styles from './skin_styles.json';
 
 type Variant = keyof typeof palettes;
 type ThemeLike = {type?: string; skin?: string};
+type SkinTheme = ThemeLike & {centerChannelBg: string; linkColor: string};
 type Font = 'default' | 'system' | 'inter' | 'openSans';
 type Density = 'compact' | 'normal' | 'relaxed';
 
@@ -24,7 +25,31 @@ export type SkinOptions = {
     wallpaper?: boolean;
 };
 
+export type NavigationStyle = 'standard' | 'telegram' | 'whatsapp' | 'discord' | 'linear';
+
+export function hasConversationRows(style?: NavigationStyle) {
+    return style === 'telegram' || style === 'whatsapp';
+}
+
+export function channelMark(label: string, id: string) {
+    let hash = 0;
+    for (const char of id) {
+        hash = ((hash * 31) + char.charCodeAt(0)) >>> 0;
+    }
+    const colors = ['#2478af', '#148073', '#946031', '#8057b1', '#b74968', '#4865b5'];
+    return {letter: Array.from(label.trim())[0]?.toUpperCase() || '#', color: colors[hash % colors.length]};
+}
+
+// Never substitute an older cached message or expose a special post as plain text.
+export function conversationPreview(last: number, created: number, deleted: number, type: string, message: string) {
+    if (!last || last !== created || deleted || type) {
+        return '';
+    }
+    return message.slice(0, 160).replace(/\s+/g, ' ').trim();
+}
+
 export type Profile = {
+    navigation: NavigationStyle;
     font: Font;
     size: number;
     codeSize: number;
@@ -45,6 +70,7 @@ export type Profile = {
     inputBg: string;
     inputBorder: string;
     imageBrightness: number;
+    native: boolean;
 };
 
 export const families = Object.keys(palettes).filter((key) => key.endsWith('light')).map((key) => key.slice(0, -5));
@@ -85,19 +111,51 @@ export function parseOptions(json: string): SkinOptions {
     return data;
 }
 
+// The first skin editors preserve extra fields, but drop an unknown preset ID
+// in a known field. Store newer references separately when mixing with their
+// original presets. Keep the original web editor's palette order.
+const originalFamilies = new Set(['whatsapp', 'telegram', 'discord', 'linear', 'nord', 'dracula', 'glass', 'oled']);
+const presetFields = ['layout', 'chat', 'lightPalette', 'darkPalette'] as const;
+
+// The old web editor fills in its first permitted palette on every edit when
+// the matching variant is blocked. Other explicit legacy edits still win.
+function isLegacyFallback(theme: ThemeLike, field: keyof SkinOptions, value: unknown, allowed: string[]) {
+    if (!theme.type || (field !== 'lightPalette' && field !== 'darkPalette')) {
+        return false;
+    }
+    const side = field === 'lightPalette' ? 'light' : 'dark';
+    if (allowed.includes(theme.type.toLowerCase().replace(/(light|dark)$/, side))) {
+        return false;
+    }
+    const fallback = Array.from(originalFamilies).find((family) => allowed.includes(family + side));
+    return Boolean(fallback && value === fallback + side);
+}
+
 // Saved preferences may contain fields written by a newer client. Only interpret
 // known values, but keep unknown fields when editing a different setting.
-function savedFields(theme: ThemeLike): Record<string, unknown> {
+function savedFields(theme: ThemeLike, allowed?: string[]): Record<string, unknown> {
     try {
         const data = theme.skin && JSON.parse(theme.skin);
-        return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            return {};
+        }
+        for (const field of presetFields) {
+            const key = 'preset.' + field;
+            if (checks[field](data[key])) {
+                if (data[field] == null || (allowed?.includes(data[key]) && isLegacyFallback(theme, field, data[field], allowed))) {
+                    data[field] = data[key];
+                }
+                delete data[key];
+            }
+        }
+        return data;
     } catch {
         return {};
     }
 }
 
 export function readOptions(theme: ThemeLike, allowed?: string[]): SkinOptions {
-    const options: SkinOptions = Object.fromEntries(Object.entries(savedFields(theme)).filter(([key, value]) => {
+    const options: SkinOptions = Object.fromEntries(Object.entries(savedFields(theme, allowed)).filter(([key, value]) => {
         return Object.prototype.hasOwnProperty.call(checks, key) && checks[key as keyof SkinOptions](value);
     }));
     if (allowed?.length) {
@@ -119,7 +177,18 @@ export function readOptions(theme: ThemeLike, allowed?: string[]): SkinOptions {
 
 export function writeOptions(theme: ThemeLike, options: SkinOptions): string {
     const extra = Object.entries(savedFields(theme)).filter(([key]) => !Object.prototype.hasOwnProperty.call(checks, key));
-    return JSON.stringify({...Object.fromEntries(extra), ...options});
+    const data: Record<string, unknown> = {...Object.fromEntries(extra), ...options};
+    const family = theme.type?.toLowerCase().replace(/(light|dark)$/, '');
+    if (family && originalFamilies.has(family)) {
+        for (const field of presetFields) {
+            const value = options[field];
+            if (value && !originalFamilies.has(value.replace(/(light|dark)$/, ''))) {
+                data['preset.' + field] = value;
+                delete data[field];
+            }
+        }
+    }
+    return JSON.stringify(data);
 }
 
 export function exportSkin(theme: ThemeLike): string {
@@ -139,7 +208,7 @@ export function importSkin(json: string, allowed?: string[]): {type: string; ski
     if (allowed?.length && [options.chat, options.layout].some((id) => id && !allowed.includes(id + 'light') && !allowed.includes(id + 'dark'))) {
         throw new Error('Unavailable style');
     }
-    return {type: palettes[key].type, skin: JSON.stringify(options)};
+    return {type: palettes[key].type, skin: writeOptions(palettes[key], options)};
 }
 
 // The stored type identifies the base preset. Do not overwrite it when the OS changes.
@@ -148,7 +217,7 @@ export function resolvePalette(theme: ThemeLike, dark: boolean, allowed?: string
     if (!variant(key) || (allowed?.length && !allowed.includes(key))) {
         return undefined;
     }
-    const config = readOptions(theme);
+    const config = readOptions(theme, allowed);
     const system = dark ? 'dark' : 'light';
     const original = key.endsWith('dark') ? 'dark' : 'light';
     const mode = config.mode === 'system' ? system : config.mode || original;
@@ -163,6 +232,7 @@ export function resolvePalette(theme: ThemeLike, dark: boolean, allowed?: string
 }
 
 const defaults: Profile = {
+    navigation: 'standard',
     font: 'default',
     size: 16,
     codeSize: 14,
@@ -183,6 +253,7 @@ const defaults: Profile = {
     inputBg: '',
     inputBorder: '',
     imageBrightness: 1,
+    native: false,
 };
 
 function profile(id: string): Profile {
@@ -191,7 +262,7 @@ function profile(id: string): Profile {
 
 // Reuse computed styles across rows; callers pass immutable theme objects.
 const resolved = new WeakMap<ThemeLike, Profile>();
-export function resolveSkin(theme: ThemeLike & {centerChannelBg: string; linkColor: string}): Profile | undefined {
+export function resolveSkinProfile(theme: SkinTheme): Profile | undefined {
     const key = theme.type?.toLowerCase() || '';
     if (!variant(key)) {
         return undefined;
@@ -226,8 +297,17 @@ export function resolveSkin(theme: ThemeLike & {centerChannelBg: string; linkCol
         received: chat.received,
         authors: layout.authors.length === 1 ? [theme.linkColor] : layout.authors,
     };
+    result.native = base.native && layout.native && chat.layout === 'flat' &&
+        (['font', 'size', 'codeSize', 'composerSize', 'density', 'radius', 'inputRadius'] as const).every((field) => result[field] === base[field]);
     resolved.set(theme, result);
     return result;
+}
+
+// A palette-only preset keeps each client's original component styles. The
+// editors still need the full profile to let users customize those defaults.
+export function resolveSkin(theme: SkinTheme): Profile | undefined {
+    const skin = resolveSkinProfile(theme);
+    return skin?.native ? undefined : skin;
 }
 
 // Keep an author's color stable across devices, including when a thread is re-ordered.
@@ -237,4 +317,40 @@ export function authorIndex(userId = ''): number {
         hash = ((hash * 31) + char.charCodeAt(0)) >>> 0;
     }
     return hash % 3;
+}
+
+export type AppearanceMode = NonNullable<SkinOptions['mode']>;
+
+export function systemBase(theme: ThemeLike, dark: boolean, allowed?: string[]) {
+    if ((theme.type === 'Denim' || theme.type === 'Onyx') && readOptions(theme).mode === 'system' && (!allowed?.length || (allowed.includes('denim') && allowed.includes('onyx')))) {
+        return dark ? 'onyx' : 'denim';
+    }
+    return undefined;
+}
+
+export function onboardingChoices(allowed: string[], mode: AppearanceMode, dark: boolean, custom: boolean) {
+    const system = dark ? 'dark' : 'light';
+    const side = mode === 'system' ? system : mode;
+    const choices: Array<{family: string; key: Variant | 'denim' | 'onyx'; label: string; skin?: string}> = [];
+    const base = side === 'dark' ? 'onyx' : 'denim';
+    const skin = mode === 'system' ? JSON.stringify({mode}) : undefined;
+    if (allowed.includes(base) && (!skin || (custom && allowed.includes('denim') && allowed.includes('onyx')))) {
+        choices.push({family: 'default', key: base, label: 'Bettermost', skin});
+    }
+    const featured = ['telegram', 'whatsapp', 'discord', 'linear'];
+    for (const family of [...featured, ...families.filter((id) => !featured.includes(id))]) {
+        const key = family + side;
+        if (variant(key) && allowed.includes(key) && (mode !== 'system' || (custom && allowed.includes(family + 'light') && allowed.includes(family + 'dark')))) {
+            choices.push({family, key, label: skinLabel(family), skin});
+        }
+    }
+    return choices;
+}
+
+export function onboardingPreferences(userId: string, theme?: ThemeLike) {
+    const preferences = [{user_id: userId, category: 'display_settings', name: 'skin_onboarding', value: 'done'}];
+    if (theme) {
+        preferences.push({user_id: userId, category: 'theme', name: '', value: JSON.stringify(theme)});
+    }
+    return preferences;
 }

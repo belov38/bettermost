@@ -7,6 +7,7 @@ import {View, Text, type StyleProp, type TextStyle} from 'react-native';
 import {buildAbsoluteUrl} from '@actions/remote/file';
 import {buildTeamIconUrl} from '@actions/remote/team';
 import ExpoImage from '@components/expo_image';
+import {resolveSkin} from '@constants/skin_engine';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import NetworkManager from '@managers/network_manager';
@@ -14,6 +15,7 @@ import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const radius = resolveSkin(theme)?.navigation === 'discord' ? 24 : 8;
     return {
         container: {
             width: '100%',
@@ -21,7 +23,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             alignItems: 'center',
             justifyContent: 'center',
             backgroundColor: theme.sidebarBg,
-            borderRadius: 8,
+            borderRadius: radius,
         },
         containerSelected: {
             width: '100%',
@@ -36,7 +38,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             textTransform: 'uppercase',
         },
         image: {
-            borderRadius: 8,
+            borderRadius: radius,
             position: 'absolute',
             top: 0,
             bottom: 0,

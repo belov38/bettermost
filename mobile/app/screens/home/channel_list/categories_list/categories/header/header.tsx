@@ -9,9 +9,11 @@ import Animated, {cancelAnimation, Easing, useAnimatedStyle, useSharedValue, wit
 import {toggleCollapseCategory} from '@actions/local/category';
 import CompassIcon from '@components/compass_icon';
 import {CHANNELS_CATEGORY, FAVORITES_CATEGORY, DMS_CATEGORY} from '@constants/categories';
+import {resolveSkin} from '@constants/skin_engine';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 import type CategoryModel from '@typings/database/models/servers/category';
@@ -27,8 +29,9 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     heading: {
         color: changeOpacity(theme.sidebarText, 0.64),
-        textTransform: 'uppercase',
+        textTransform: resolveSkin(theme)?.navigation === 'linear' ? 'none' : 'uppercase',
         ...typography('Heading', 75),
+        ...skinFont(resolveSkin(theme), true),
     },
     chevron: {
         marginTop: -2,

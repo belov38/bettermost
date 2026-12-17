@@ -9,9 +9,11 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import CompassIcon from '@components/compass_icon';
 import NavigationButton, {type NavigationButtonProps} from '@components/navigation_button';
 import TouchableWithFeedback from '@components/touchable_with_feedback';
+import {resolveSkin} from '@constants/skin_engine';
 import ViewConstants from '@constants/view';
 import {useIsTablet} from '@hooks/device';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 type Props = {
@@ -62,6 +64,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     subtitle: {
         color: changeOpacity(theme.sidebarHeaderTextColor, 0.72),
         ...typography('Body', 75),
+        ...skinFont(resolveSkin(theme)),
         lineHeight: 12,
         marginBottom: 8,
         marginTop: 2,
@@ -121,6 +124,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     title: {
         color: theme.sidebarHeaderTextColor,
         ...typography('Heading', 300),
+        ...skinFont(resolveSkin(theme), true),
     },
     titleRow: {
         flexDirection: 'row',

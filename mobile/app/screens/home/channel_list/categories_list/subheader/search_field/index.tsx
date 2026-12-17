@@ -7,10 +7,12 @@ import {TouchableHighlight, View} from 'react-native';
 import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
 import {Screens} from '@constants';
+import {resolveSkin} from '@constants/skin_engine';
 import {useTheme} from '@context/theme';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {navigateToScreen} from '@screens/navigation';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
@@ -18,7 +20,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         justifyContent: 'flex-start',
         flex: 1,
         backgroundColor: changeOpacity(theme.sidebarText, 0.12),
-        borderRadius: 8,
+        borderRadius: resolveSkin(theme)?.inputRadius ?? 8,
         padding: 8,
         marginVertical: 20,
         height: 40,
@@ -34,6 +36,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         marginLeft: 5,
         marginTop: 1,
         ...typography('Body', 200),
+        ...skinFont(resolveSkin(theme)),
     },
 }));
 

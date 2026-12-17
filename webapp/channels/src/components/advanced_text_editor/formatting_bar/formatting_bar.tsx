@@ -33,7 +33,8 @@ export const FormattingBarSpacer = styled.div`
     height: 48px;
     transition: height 0.25s ease;
     align-items: end;
-    background: var(--center-channel-bg);
+    border-radius: 0 0 var(--chat-input, 0) var(--chat-input, 0);
+    background: var(--chat-input-bg, var(--center-channel-bg));
 `;
 
 const FormattingBarContainer = styled.div`

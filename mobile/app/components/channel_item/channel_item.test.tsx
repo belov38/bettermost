@@ -122,3 +122,47 @@ describe('components/channel_list/categories/body/channel_item', () => {
         expect(badgeStyle.color).toBe(theme.buttonColor);
     });
 });
+
+describe('Skin navigation', () => {
+    const props = {
+        channel: {id: 'ideas', displayName: 'Ideas', type: 'O', shared: false, name: 'ideas', deleteAt: 0} as ChannelModel,
+        hasDraft: false,
+        isActive: false,
+        membersCount: 0,
+        isMuted: false,
+        currentUserId: 'me',
+        onPress: jest.fn(),
+        isUnread: false,
+        mentionsCount: 0,
+        hasCall: false,
+        activity: {at: Date.UTC(2026, 11, 17, 0, 39), message: 'Hello team'},
+        timezone: 'Pacific/Auckland',
+        military: true,
+    };
+
+    it('shows the local clock and cached preview for a conversation', () => {
+        const {getByText} = renderWithIntlAndTheme(
+            <ThemeContext.Provider value={Preferences.THEMES.telegramlight}>
+                <ChannelItem
+                    {...props}
+                    isOnHome={true}
+                />
+            </ThemeContext.Provider>,
+        );
+        expect(getByText('Hello team')).toBeTruthy();
+        expect(getByText('13:39')).toBeTruthy();
+    });
+
+    it('keeps public channel hashes in Discord navigation only', () => {
+        const {getByText, queryByText} = renderWithIntlAndTheme(
+            <ThemeContext.Provider value={Preferences.THEMES.discorddark}>
+                <ChannelItem
+                    {...props}
+                    isOnHome={true}
+                />
+            </ThemeContext.Provider>,
+        );
+        expect(getByText('#')).toBeTruthy();
+        expect(queryByText('Hello team')).toBeNull();
+    });
+});

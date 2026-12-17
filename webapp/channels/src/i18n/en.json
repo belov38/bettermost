@@ -36835,6 +36835,58 @@
     "defaultMessage": "Download",
     "description": "Tooltip on the download button overlaid on an image or media attachment; verb."
   },
+  "skinOnboarding.all": {
+    "defaultMessage": "All themes",
+    "description": "First sign-in theme picker, all."
+  },
+  "skinOnboarding.dark": {
+    "defaultMessage": "Dark",
+    "description": "First sign-in theme picker, dark."
+  },
+  "skinOnboarding.error": {
+    "defaultMessage": "Could not save. Try again or skip for now.",
+    "description": "First sign-in theme picker, error."
+  },
+  "skinOnboarding.hint": {
+    "defaultMessage": "You can change this anytime in Settings → Display.",
+    "description": "First sign-in theme picker, hint."
+  },
+  "skinOnboarding.light": {
+    "defaultMessage": "Light",
+    "description": "First sign-in theme picker, light."
+  },
+  "skinOnboarding.next": {
+    "defaultMessage": "Continue",
+    "description": "First sign-in theme picker, next."
+  },
+  "skinOnboarding.reloadError": {
+    "defaultMessage": "Could not load your saved appearance. Check your connection and try again.",
+    "description": "Shown when the first sign-in picker cannot reload a choice made in another session."
+  },
+  "skinOnboarding.reply": {
+    "defaultMessage": "Let’s go!",
+    "description": "First sign-in theme picker, reply."
+  },
+  "skinOnboarding.retry": {
+    "defaultMessage": "Retry",
+    "description": "Retry loading the saved theme after a conflict at first sign-in."
+  },
+  "skinOnboarding.sample": {
+    "defaultMessage": "Ready for the demo?",
+    "description": "First sign-in theme picker, sample."
+  },
+  "skinOnboarding.skip": {
+    "defaultMessage": "Skip",
+    "description": "First sign-in theme picker, skip."
+  },
+  "skinOnboarding.system": {
+    "defaultMessage": "System",
+    "description": "First sign-in theme picker, system."
+  },
+  "skinOnboarding.title": {
+    "defaultMessage": "Choose your look",
+    "description": "First sign-in theme picker, title."
+  },
   "slash_commands.header": {
     "defaultMessage": "Slash Commands",
     "description": "Breadcrumb link on the slash command setup confirmation page; navigates back to the Slash Commands list."

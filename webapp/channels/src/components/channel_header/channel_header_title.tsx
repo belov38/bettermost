@@ -9,14 +9,19 @@ import type {UserProfile} from '@mattermost/types/users';
 
 import {Client4} from 'mattermost-redux/client';
 import {getCurrentChannel} from 'mattermost-redux/selectors/entities/channels';
+import {getSkinNavigation} from 'mattermost-redux/selectors/entities/preferences';
 
 import {compassIconForName, useChannelIconOverrideName} from 'components/channel_type_icon';
 import ProfilePicture from 'components/profile_picture';
 import SharedChannelIndicator from 'components/shared_channel_indicator';
+import SkinChannelMark, {canShowChannelMark} from 'components/skin_channel_mark';
 import BotTag from 'components/widgets/tag/bot_tag';
 
+import {getChannelKind} from 'utils/channel_kind';
 import {getArchiveIconComponent} from 'utils/channel_utils';
 import {Constants} from 'utils/constants';
+
+import type {GlobalState} from 'types/store';
 
 import ChannelHeaderTitleDirect from './channel_header_title_direct';
 import ChannelHeaderTitleFavorite from './channel_header_title_favorite';
@@ -36,6 +41,7 @@ const ChannelHeaderTitle = ({
     remoteNames,
 }: Props) => {
     const channel = useSelector(getCurrentChannel);
+    const showMark = useSelector((state: GlobalState) => getSkinNavigation(state) === 'telegram' && getChannelKind(state, channel) === 'channel');
     const overrideName = useChannelIconOverrideName(channel ?? undefined);
 
     if (!channel) {
@@ -103,22 +109,27 @@ const ChannelHeaderTitle = ({
     }
 
     return (
-        <div className='channel-header__top'>
-            <ChannelHeaderTitleFavorite/>
-            {isDirect && dmUser && ( // Check if it's a DM and dmUser is provided
-                <ProfilePicture
-                    src={Client4.getProfilePictureUrl(dmUser.id, dmUser.last_picture_update)}
-                    size='sm'
-                    status={channel.status}
-                />
+        <>
+            {showMark && canShowChannelMark(channel) && !overrideName && (
+                <SkinChannelMark channel={channel}/>
             )}
-            <ChannelHeaderMenu
-                dmUser={dmUser}
-                gmMembers={gmMembers}
-                sharedIcon={sharedIcon}
-                archivedIcon={archivedIcon}
-            />
-        </div>
+            <div className='channel-header__top'>
+                <ChannelHeaderTitleFavorite/>
+                {isDirect && dmUser && ( // Check if it's a DM and dmUser is provided
+                    <ProfilePicture
+                        src={Client4.getProfilePictureUrl(dmUser.id, dmUser.last_picture_update)}
+                        size='sm'
+                        status={channel.status}
+                    />
+                )}
+                <ChannelHeaderMenu
+                    dmUser={dmUser}
+                    gmMembers={gmMembers}
+                    sharedIcon={sharedIcon}
+                    archivedIcon={archivedIcon}
+                />
+            </div>
+        </>
     );
 };
 

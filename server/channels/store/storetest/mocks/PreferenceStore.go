@@ -347,6 +347,24 @@ func (_m *PreferenceStore) SaveGlobalTheme(theme model.Preference, snapshot mode
 	return r0, r1, r2
 }
 
+// SaveInitialTheme provides a mock function with given fields: theme
+func (_m *PreferenceStore) SaveInitialTheme(theme model.Preference) error {
+	ret := _m.Called(theme)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveInitialTheme")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(model.Preference) error); ok {
+		r0 = rf(theme)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
 // NewPreferenceStore creates a new instance of PreferenceStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewPreferenceStore(t interface {

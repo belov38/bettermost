@@ -1,15 +1,17 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {Q} from '@nozbe/watermelondb';
 import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 import React from 'react';
 import {of as of$} from 'rxjs';
-import {switchMap, distinctUntilChanged} from 'rxjs/operators';
+import {switchMap, distinctUntilChanged, map} from 'rxjs/operators';
 
 import {observeChannelsWithCalls} from '@calls/state';
 import {General} from '@constants';
+import {conversationPreview} from '@constants/skin_engine';
 import {withServerUrl} from '@context/server';
-import {observeIsMutedSetting, observeMyChannel, queryChannelMembers} from '@queries/servers/channel';
+import {observeChannelInfo, observeIsMutedSetting, observeMyChannel, queryChannelMembers} from '@queries/servers/channel';
 import {queryDraft} from '@queries/servers/drafts';
 import {observeCurrentChannelId, observeCurrentUserId} from '@queries/servers/system';
 import {observeTeam} from '@queries/servers/team';
@@ -19,24 +21,45 @@ import ChannelItem from './channel_item';
 import type {WithDatabaseArgs} from '@typings/database/database';
 import type ChannelModel from '@typings/database/models/servers/channel';
 
+function observeActivity(channel: ChannelModel, at: number) {
+    if (!at) {
+        return of$(undefined);
+    }
+    return channel.posts.extend(Q.where('create_at', at), Q.take(1)).observeWithColumns(['message', 'delete_at', 'type']).pipe(
+        map(([post]) => ({
+            at,
+            message: post ? conversationPreview(at, post.createAt, post.deleteAt, post.type, post.message) : '',
+        })),
+    );
+}
+
 type EnhanceProps = WithDatabaseArgs & {
     channel: ChannelModel | Channel;
     showTeamName?: boolean;
+    showPreview?: boolean;
     serverUrl?: string;
     shouldHighlightActive?: boolean;
     shouldHighlightState?: boolean;
 }
 
-const enhance = withObservables(['channel', 'showTeamName', 'shouldHighlightActive', 'shouldHighlightState'], ({
+const enhance = withObservables(['channel', 'showPreview', 'showTeamName', 'shouldHighlightActive', 'shouldHighlightState'], ({
     channel,
     database,
     serverUrl,
     showTeamName = false,
+    showPreview = false,
     shouldHighlightActive = false,
     shouldHighlightState = false,
 }: EnhanceProps) => {
     const currentUserId = observeCurrentUserId(database);
     const myChannel = observeMyChannel(database, channel.id);
+
+    // Only watch the exact last post for mounted conversation rows. No history fetches.
+    const activity = showPreview && 'posts' in channel ? myChannel.pipe(
+        map((mc) => mc?.lastPostAt || 0),
+        distinctUntilChanged(),
+        switchMap((at) => observeActivity(channel, at)),
+    ) : of$(undefined);
 
     const hasDraft = shouldHighlightState ? queryDraft(database, channel.id).observeWithColumns(['message', 'files', 'metadata']).pipe(
         switchMap((drafts) => {
@@ -109,6 +132,11 @@ const enhance = withObservables(['channel', 'showTeamName', 'shouldHighlightActi
     return {
         channel: 'observe' in channel ? channel.observe() : of$(channel),
         currentUserId,
+        activity,
+        description: showPreview ? observeChannelInfo(database, channel.id).pipe(
+            map((info) => info?.purpose || info?.header || ''),
+            distinctUntilChanged(),
+        ) : of$(''),
         hasDraft,
         isActive,
         isMuted,

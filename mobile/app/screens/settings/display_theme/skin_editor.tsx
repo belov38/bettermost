@@ -10,7 +10,7 @@ import Button from '@components/button';
 import ChatWallpaper from '@components/post_list/chat_wallpaper';
 import SettingOption from '@components/settings/option';
 import {Preferences} from '@constants';
-import {exportSkin, families, importSkin, readOptions, resolveSkin, skinLabel, type SkinOptions, writeOptions} from '@constants/skin_engine';
+import {exportSkin, families, importSkin, readOptions, resolveSkinProfile, skinLabel, type SkinOptions, writeOptions} from '@constants/skin_engine';
 import {useTheme} from '@context/theme';
 import {changeOpacity, makeStyleSheetFromTheme, parseThemePreference} from '@utils/theme';
 import {chatSkinKey, skinFont} from '@utils/theme/chat_skin';
@@ -121,7 +121,7 @@ export default function SkinEditor({theme, allowed, save}: Props) {
         return skin === '{}' ? base : {...base, skin};
     };
     const preview = parseThemePreference(JSON.stringify(draft(options)), dark, allowed)!;
-    const profile = resolveSkin(preview)!;
+    const profile = resolveSkinProfile(preview)!;
     const mode = options.mode ?? (key.endsWith('dark') ? 'dark' : 'light');
     const family = key.replace(/(light|dark)$/, '');
     const update = (patch: SkinOptions) => setOptions({...options, ...patch});

@@ -11,6 +11,7 @@ import CompassIcon from '@components/compass_icon';
 import {ITEM_HEIGHT} from '@components/slide_up_panel_item';
 import TouchableWithFeedback from '@components/touchable_with_feedback';
 import {PUSH_PROXY_STATUS_NOT_AVAILABLE, PUSH_PROXY_STATUS_VERIFIED} from '@constants/push_proxy';
+import {resolveSkin} from '@constants/skin_engine';
 import {SNACK_BAR_TYPE} from '@constants/snack_bar';
 import {HOME_PADDING} from '@constants/view';
 import {useServerDisplayName, useServerUrl} from '@context/server';
@@ -22,6 +23,7 @@ import {alertPushProxyError, alertPushProxyUnknown} from '@utils/push_proxy';
 import {alertServerLogout} from '@utils/server';
 import {showSnackBar} from '@utils/snack_bar';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
 
 import LoadingUnreads from './loading_unreads';
@@ -52,10 +54,12 @@ const getStyles = makeStyleSheetFromTheme((theme: Theme) => ({
     headingStyles: {
         color: theme.sidebarText,
         ...typography('Heading', 700),
+        ...skinFont(resolveSkin(theme), true),
     },
     subHeadingStyles: {
         color: changeOpacity(theme.sidebarText, 0.64),
         ...typography('Heading', 50),
+        ...skinFont(resolveSkin(theme), true),
     },
     headerRow: {
         flexDirection: 'row',
@@ -118,6 +122,7 @@ const getStyles = makeStyleSheetFromTheme((theme: Theme) => ({
     noTeamHeadingStyles: {
         color: changeOpacity(theme.sidebarText, 0.64),
         ...typography('Body', 100, 'SemiBold'),
+        ...skinFont(resolveSkin(theme), true),
     },
     noTeamHeaderRow: {
         flexDirection: 'row',

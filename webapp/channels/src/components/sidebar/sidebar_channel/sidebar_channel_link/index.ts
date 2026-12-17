@@ -8,14 +8,17 @@ import type {Dispatch} from 'redux';
 import type {Channel} from '@mattermost/types/channels';
 
 import {fetchChannelRemotes} from 'mattermost-redux/actions/shared_channels';
-import {Permissions} from 'mattermost-redux/constants';
+import {Preferences, Permissions} from 'mattermost-redux/constants';
+import {conversationPreview, hasConversationRows} from 'mattermost-redux/constants/skin_engine';
 import {makeGetChannelUnreadCount, getPendingJoinRequestsCount} from 'mattermost-redux/selectors/entities/channels';
 import {getCurrentUserId, getMyChannelMemberships} from 'mattermost-redux/selectors/entities/common';
 import {getConfig, isDiscoverableChannelsEnabled} from 'mattermost-redux/selectors/entities/general';
-import {getInt} from 'mattermost-redux/selectors/entities/preferences';
+import {getPost, getPostIdsInChannel} from 'mattermost-redux/selectors/entities/posts';
+import {getBool, getInt, getSkinNavigation} from 'mattermost-redux/selectors/entities/preferences';
 import {haveIChannelPermission} from 'mattermost-redux/selectors/entities/roles';
 import {getRemoteNamesForChannel} from 'mattermost-redux/selectors/entities/shared_channels';
 import {getCurrentTeamId} from 'mattermost-redux/selectors/entities/teams';
+import {getCurrentTimezone} from 'mattermost-redux/selectors/entities/timezone';
 import {isChannelMuted} from 'mattermost-redux/utils/channel_utils';
 
 import {markMostRecentPostInChannelAsUnread, unsetEditingPost} from 'actions/post_actions';
@@ -32,6 +35,7 @@ import {
 } from 'components/onboarding_tasks';
 import {FINISHED, OnboardingTourSteps, TutorialTourName} from 'components/tours';
 
+import {getChannelKind} from 'utils/channel_kind';
 import Constants from 'utils/constants';
 
 import type {GlobalState} from 'types/store';
@@ -78,7 +82,17 @@ function makeMapStateToProps() {
             getPendingJoinRequestsCount(state, channel.id) > 0,
         );
 
+        const style = getSkinNavigation(state);
+        const navigation = style && getChannelKind(state, channel) === 'channel' ? style : undefined;
+        const latest = hasConversationRows(navigation) && member && getPostIdsInChannel(state, channel.id)?.[0];
+        const post = latest ? getPost(state, latest) : undefined;
+        const preview = post && post.channel_id === channel.id ? conversationPreview(channel.last_post_at, post.create_at, post.delete_at, post.type, post.message) : '';
+
         return {
+            timeZone: hasConversationRows(navigation) ? getCurrentTimezone(state) : undefined,
+            military: hasConversationRows(navigation) && getBool(state, Preferences.CATEGORY_DISPLAY_SETTINGS, Preferences.USE_MILITARY_TIME, false),
+            navigation,
+            preview,
             unreadMentions: unreadCount.mentions,
             unreadMsgs: unreadCount.messages,
             isUnread: unreadCount.showUnread,

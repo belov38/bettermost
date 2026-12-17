@@ -21,7 +21,7 @@ import type Textbox from 'components/textbox/textbox';
 
 import mergeObjects from 'packages/mattermost-redux/test/merge_objects';
 import {renderWithContext, userEvent, screen, act, createEvent, fireEvent, waitFor} from 'tests/react_testing_utils';
-import Constants, {Locations, PostTypes, Preferences, StoragePrefixes} from 'utils/constants';
+import Constants, {AdvancedTextEditor as EditorPreference, Locations, PostTypes, Preferences, StoragePrefixes} from 'utils/constants';
 import {TestHelper} from 'utils/test_helper';
 
 import type {PostDraft} from 'types/store/draft';
@@ -213,6 +213,30 @@ const baseProps = {
 describe('components/avanced_text_editor/advanced_text_editor', () => {
     afterEach(() => {
         jest.useRealTimers();
+    });
+
+    test.each([
+        {theme: 'telegramlight', saved: undefined, visible: false},
+        {theme: 'telegramdark', saved: 'false', visible: true},
+        {theme: 'slacklight', saved: undefined, visible: true},
+        {theme: 'slacklight', saved: 'true', visible: false},
+    ])('formatting toolbar for $theme with hidden preference $saved', ({theme, saved, visible}) => {
+        const category = Preferences.ADVANCED_TEXT_EDITOR;
+        const name = EditorPreference.POST;
+        const myPreferences = saved === undefined ? {} : {
+            [`${category}--${name}`]: {category, name, user_id: currentUserId, value: saved},
+        };
+        const {container} = renderWithContext(
+            <AdvancedTextEditor {...baseProps}/>,
+            mergeObjects(initialState, {
+                entities: {
+                    general: {config: {DefaultTheme: theme}},
+                    preferences: {myPreferences},
+                },
+            }),
+        );
+        expect(container.querySelector('.AdvancedTextEditor')?.classList.contains('formatting-bar')).toBe(visible);
+        expect(screen.getByRole('button', {name: 'formatting'})).toBeEnabled();
     });
 
     describe('keyDown behavior', () => {
