@@ -902,6 +902,7 @@ type CommandWebhookStore interface {
 }
 
 type PreferenceStore interface {
+	SaveInitialTheme(theme model.Preference) error
 	SaveGlobalTheme(theme model.Preference, snapshot model.Preferences) (remaining model.Preferences, deleted model.Preferences, err error)
 	Save(preferences model.Preferences) error
 	GetCategory(userID string, category string) (model.Preferences, error)

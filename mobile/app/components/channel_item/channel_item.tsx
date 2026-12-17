@@ -58,11 +58,11 @@ export const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     selectedLabel: {color: theme.buttonColor},
     detail: {flex: 1, gap: 2},
     heading: {flexDirection: 'row', alignItems: 'center'},
-    summary: {fontSize: 14, color: changeOpacity(theme.sidebarText, 0.78)},
-    time: {fontSize: 11, marginLeft: 'auto', paddingLeft: 5, color: changeOpacity(theme.sidebarText, 0.76)},
+    summary: {...typography('Body', 100), color: changeOpacity(theme.sidebarText, 0.78)},
+    time: {...typography('Body', 50), marginLeft: 'auto', paddingLeft: 5, color: changeOpacity(theme.sidebarText, 0.76)},
     mark: {width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center'},
-    initial: {fontSize: 20, fontWeight: '600', color: '#ffffff'},
-    hash: {fontSize: 24, width: 24, textAlign: 'center', color: theme.sidebarText},
+    initial: {...typography('Body', 400, 'SemiBold'), color: '#ffffff'},
+    hash: {...typography('Body', 500), width: 24, textAlign: 'center', color: theme.sidebarText},
     divider: {borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: changeOpacity(theme.sidebarText, 0.18)},
     icon: {
         marginRight: 12,
@@ -194,8 +194,8 @@ const ChannelItem = ({
         isOnCenterBg ? styles.textOnCenterBg : null,
         isMuted && styles.muted,
         isMuted && isOnCenterBg && styles.mutedOnCenterBg,
-        ...(skin ? [skinFont(skin, conversation || (isBolded && !isMuted)), linear && {fontSize: 14}, selectedText] : []),
-    ], [isBolded, styles, isMuted, showActive, isOnCenterBg, skin, conversation, linear, selectedText]);
+        ...(skin ? [linear && typography('Body', 100, isBolded && !isMuted ? 'SemiBold' : 'Regular'), skinFont(skin, isBolded && !isMuted), selectedText] : []),
+    ], [isBolded, styles, isMuted, showActive, isOnCenterBg, skin, linear, selectedText]);
 
     const containerStyle = useMemo(() => [
         styles.container,
@@ -215,7 +215,7 @@ const ChannelItem = ({
     ], [height, showActive, styles, isOnHome, skin, conversation, navigation, selected, theme, discord, linear]);
 
     const icon = simple && discord ? (
-        <Text style={[styles.hash, styles.icon]}>{'#'}</Text>
+        <Text style={[styles.hash, skinFont(skin), styles.icon]}>{'#'}</Text>
     ) : (
         <ChannelIcon
             hasDraft={hasDraft}
@@ -258,7 +258,7 @@ const ChannelItem = ({
             >
                 {mark ? (
                     <View style={[styles.mark, styles.icon, {backgroundColor: mark.color}]}>
-                        <Text style={styles.initial}>{mark.letter}</Text>
+                        <Text style={[styles.initial, skinFont(skin, true)]}>{mark.letter}</Text>
                     </View>
                 ) : icon}
                 {conversation ? (
@@ -266,7 +266,7 @@ const ChannelItem = ({
                         <View style={styles.heading}>
                             {body}
                             {activity && (
-                                <Text style={[styles.time, selectedText]}>{getFormattedTime(military, timezone, activity.at)}</Text>
+                                <Text style={[styles.time, skinFont(skin), selectedText]}>{getFormattedTime(military, timezone, activity.at)}</Text>
                             )}
                         </View>
                         {Boolean(summary) && (

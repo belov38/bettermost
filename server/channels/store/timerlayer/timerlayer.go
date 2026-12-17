@@ -10219,6 +10219,22 @@ func (s *TimerLayerPreferenceStore) SaveGlobalTheme(theme model.Preference, snap
 	return result, resultVar1, err
 }
 
+func (s *TimerLayerPreferenceStore) SaveInitialTheme(theme model.Preference) error {
+	start := time.Now()
+
+	err := s.PreferenceStore.SaveInitialTheme(theme)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("PreferenceStore.SaveInitialTheme", success, elapsed)
+	}
+	return err
+}
+
 func (s *TimerLayerProductNoticesStore) Clear(notices []string) error {
 	start := time.Now()
 

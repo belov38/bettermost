@@ -55,6 +55,7 @@ describe('chat skins', () => {
         expect(night.sidebarBg).toBe(Preferences.THEMES.mattermostdark.sidebarBg);
         expect(resolveSkin(night)).toBeUndefined();
         expect(resolveSkin({...night, skin: '{"size":16}'})).toBeUndefined();
+        expect(resolveSkin({...night, skin: '{"radius":4}'})).toMatchObject({radius: 4, inputRadius: 4});
         expect(resolveSkin({...night, skin: '{"size":18}'})).toMatchObject({size: 18, composerSize: 15, inputRadius: 12});
         expect(avatarRadius(night, 40)).toBe(20);
         expect(avatarRadius(Preferences.THEMES.slackdark, 40)).toBe(6);

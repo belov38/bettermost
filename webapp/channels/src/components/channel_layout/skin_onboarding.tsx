@@ -5,7 +5,11 @@ import React, {useEffect, useRef, useState} from 'react';
 import {defineMessages, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
+import type {ClientError} from '@mattermost/client';
+import {Button} from '@mattermost/compass-ui/components/button';
+
 import {PreferenceTypes} from 'mattermost-redux/action_types';
+import {getMyPreferences} from 'mattermost-redux/actions/preferences';
 import {Client4} from 'mattermost-redux/client';
 import {Preferences} from 'mattermost-redux/constants';
 import {hasConversationRows, onboardingChoices, onboardingPreferences, resolveSkin, type AppearanceMode} from 'mattermost-redux/constants/skin_engine';
@@ -98,7 +102,12 @@ function Picker({userId}: {userId: string}) {
         try {
             await Client4.savePreferences(userId, prefs);
             dispatch({type: PreferenceTypes.RECEIVED_PREFERENCES, data: prefs});
-        } catch {
+        } catch (error) {
+            if ((error as ClientError)?.status_code === 409) {
+                setHidden(true);
+                dispatch(getMyPreferences());
+                return;
+            }
             setBusy(false);
             setFailed(true);
             setHidden(skip);
@@ -120,13 +129,14 @@ function Picker({userId}: {userId: string}) {
             <fieldset disabled={busy}>
                 {modes.length > 1 && <div className='SkinWelcome__modes'>
                     {modes.map((side) => (
-                        <button
+                        <Button
                             key={side}
+                            emphasis={side === active ? 'primary' : 'quaternary'}
                             aria-pressed={side === active}
                             onClick={() => setMode(side)}
                         >
                             {t(side)}
-                        </button>
+                        </Button>
                     ))}
                 </div>}
                 <div className='SkinWelcome__grid'>
@@ -137,6 +147,7 @@ function Picker({userId}: {userId: string}) {
                         return (
                             <button
                                 key={item.family}
+                                className='SkinWelcome__card'
                                 aria-pressed={selected === item}
                                 onClick={() => setFamily(item.family)}
                             >
@@ -165,15 +176,26 @@ function Picker({userId}: {userId: string}) {
                             </button>
                         );
                     })}
-                    {!all && items.length > 5 && <button onClick={() => setAll(true)}>{t('all')}</button>}
+                    {!all && items.length > 5 && (
+                        <Button
+                            emphasis='secondary'
+                            onClick={() => setAll(true)}
+                        >
+                            {t('all')}
+                        </Button>
+                    )}
                 </div>
                 {failed && <p role='alert'>{t('error')}</p>}
                 <footer>
-                    <button onClick={() => finish(true)}>{t('skip')}</button>
-                    <button
-                        className='btn btn-primary'
-                        onClick={() => finish(false)}
-                    >{t('next')}</button>
+                    <Button
+                        emphasis='tertiary'
+                        onClick={() => finish(true)}
+                    >
+                        {t('skip')}
+                    </Button>
+                    <Button onClick={() => finish(false)}>
+                        {t('next')}
+                    </Button>
                 </footer>
             </fieldset>
         </dialog>

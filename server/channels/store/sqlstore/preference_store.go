@@ -42,6 +42,46 @@ func (s SqlPreferenceStore) deleteUnusedFeatures() {
 	}
 }
 
+// SaveInitialTheme claims the pending picker and creates the default together.
+// A concurrent Settings save wins even if it inserts the default after the
+// statement snapshot. A concurrent picker or Skip competes for the marker.
+func (s SqlPreferenceStore) SaveInitialTheme(theme model.Preference) (err error) {
+	if err := theme.IsValid(); err != nil {
+		return err
+	}
+	theme.PreUpdate()
+
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return err
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	result, err := tx.Exec(`
+		WITH claimed AS (
+			UPDATE Preferences SET Value = 'done'
+			WHERE UserId = $1 AND Category = $2 AND Name = $3 AND Value = 'pending'
+			RETURNING UserId
+		)
+		INSERT INTO Preferences (UserId, Category, Name, Value)
+		SELECT UserId, $4::text, '', $5 FROM claimed
+		WHERE NOT EXISTS (SELECT 1 FROM Preferences WHERE UserId = $1 AND Category = $4)
+		ON CONFLICT (UserId, Category, Name) DO NOTHING`,
+		theme.UserId, model.PreferenceCategoryDisplaySettings, model.PreferenceNameSkinOnboarding,
+		model.PreferenceCategoryTheme, theme.Value)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return store.NewErrConflict("skin onboarding", nil, "choice no longer pending")
+	}
+	return tx.Commit()
+}
+
 // SaveGlobalTheme locks only submitted overrides and removes only versions the user
 // saw at submission. A concurrent writer either wins before the lock or writes
 // after the transaction commits. The first remaining preference is the default.

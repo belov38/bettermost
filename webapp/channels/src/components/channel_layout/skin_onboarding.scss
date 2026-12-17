@@ -26,15 +26,6 @@ dialog.SkinWelcome {
         color: rgba(var(--center-channel-color-rgb), 0.75);
     }
 
-    button {
-        min-height: 40px;
-        padding: 8px 16px;
-        border: 0;
-        border-radius: 10px;
-        background: transparent;
-        font-weight: 600;
-    }
-
     .SkinWelcome__modes {
         display: inline-flex;
         padding: 4px;
@@ -48,10 +39,17 @@ dialog.SkinWelcome {
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
         margin-block: 24px;
 
-        button {
+        > button {
+            height: auto;
+            min-height: 80px;
+            border-radius: 16px;
+        }
+
+        .SkinWelcome__card {
             padding: 4px 4px 10px;
             border: 2px solid rgba(var(--center-channel-color-rgb), 0.12);
-            border-radius: 16px;
+            background: transparent;
+            font-weight: 600;
 
             &:hover, &[aria-pressed=true] {
                 border-color: var(--button-bg);
@@ -86,11 +84,6 @@ dialog.SkinWelcome {
                 }
             }
         }
-    }
-
-    .SkinWelcome__modes button[aria-pressed=true], .btn-primary {
-        background: var(--button-bg);
-        color: var(--button-color);
     }
 
     .SkinWelcome__sidebar {

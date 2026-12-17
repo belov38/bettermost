@@ -7,15 +7,17 @@ import {defineMessages, useIntl} from 'react-intl';
 import {Modal, Pressable, ScrollView, Text, useColorScheme, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
-import {savePreference} from '@actions/remote/preference';
+import {fetchMyPreferences, savePreference} from '@actions/remote/preference';
 import Button from '@components/button';
 import ChatWallpaper from '@components/post_list/chat_wallpaper';
 import {Preferences} from '@constants';
 import {hasConversationRows, onboardingChoices, onboardingPreferences, resolveSkin, type AppearanceMode} from '@constants/skin_engine';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
+import {usePreventDoubleTap} from '@hooks/utils';
 import {queryPreferencesByCategoryAndName, queryThemePreferences} from '@queries/servers/preference';
 import {observeAllowedThemesKeys, observeConfigBooleanValue} from '@queries/servers/system';
+import {isErrorWithStatusCode} from '@utils/errors';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {skinFont} from '@utils/theme/chat_skin';
 import {typography} from '@utils/typography';
@@ -78,6 +80,22 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
     const [hidden, setHidden] = useState(false);
+    const submit = usePreventDoubleTap(async (prefs: PreferenceType[], skip: boolean) => {
+        if (busy) {
+            return;
+        }
+        setBusy(true);
+        const result = await savePreference(server, prefs);
+        if (isErrorWithStatusCode(result.error) && result.error.status_code === 409) {
+            setHidden(true);
+            await fetchMyPreferences(server);
+            return;
+        }
+        setBusy(false);
+        setFailed(Boolean(result?.error));
+        setHidden(skip || !result?.error);
+    });
+
     if (!pending || themes || hidden) {
         return null;
     }
@@ -90,16 +108,9 @@ export function SkinOnboarding({userId, pending, themes, allowed, custom}: Props
         return null;
     }
 
-    const finish = async (skip: boolean) => {
-        if (busy) {
-            return;
-        }
-        setBusy(true);
+    const finish = (skip: boolean) => {
         const prefs = onboardingPreferences(userId, skip ? undefined : {...Preferences.THEMES[selected.key], skin: selected.skin});
-        const result = await savePreference(server, prefs);
-        setBusy(false);
-        setFailed(Boolean(result?.error));
-        setHidden(skip || !result?.error);
+        submit(prefs, skip);
     };
 
     return (

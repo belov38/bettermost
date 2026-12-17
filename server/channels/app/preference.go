@@ -11,6 +11,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 func (a *App) GetPreferencesForUser(rctx request.CTX, userID string) (model.Preferences, *model.AppError) {
@@ -41,6 +42,21 @@ func (a *App) GetPreferenceByCategoryAndNameForUser(rctx request.CTX, userID str
 	return res, nil
 }
 
+// Only the picker sends completion and a global theme together. A standalone
+// completion is a skip, and normal changes from Settings remain unconditional.
+func initialTheme(prefs model.Preferences) (model.Preference, bool) {
+	if len(prefs) != 2 {
+		return model.Preference{}, false
+	}
+	marker, theme := prefs[0], prefs[1]
+	if marker.Category == model.PreferenceCategoryTheme {
+		marker, theme = theme, marker
+	}
+	return theme, marker.Category == model.PreferenceCategoryDisplaySettings &&
+		marker.Name == model.PreferenceNameSkinOnboarding && marker.Value == "done" &&
+		theme.Category == model.PreferenceCategoryTheme && theme.Name == ""
+}
+
 func (a *App) UpdatePreferences(rctx request.CTX, userID string, preferences model.Preferences) *model.AppError {
 	for _, preference := range preferences {
 		if userID != preference.UserId {
@@ -49,7 +65,16 @@ func (a *App) UpdatePreferences(rctx request.CTX, userID string, preferences mod
 		}
 	}
 
-	if err := a.Srv().Store().Preference().Save(preferences); err != nil {
+	var err error
+	if theme, ok := initialTheme(preferences); ok {
+		err = a.Srv().Store().Preference().SaveInitialTheme(theme)
+		if _, conflict := errors.AsType[*store.ErrConflict](err); conflict {
+			return model.NewAppError("UpdatePreferences", "app.preference.save.updating.app_error", nil, "", http.StatusConflict).Wrap(err)
+		}
+	} else {
+		err = a.Srv().Store().Preference().Save(preferences)
+	}
+	if err != nil {
 		if appErr, ok := errors.AsType[*model.AppError](err); ok {
 			return appErr
 		}

@@ -293,8 +293,8 @@
             .SidebarChannelLinkLabel {
                 min-width: 0;
                 flex: 1 1 0;
-                color: var(--sidebar-unread-text);
-                font-weight: 600;
+                color: var(--sidebar-text);
+                font-weight: 500;
             }
 
             .SkinChannelPreview {
@@ -316,6 +316,11 @@
             &::before {
                 display: none;
             }
+        }
+
+        .SidebarChannel.unread .SidebarLink.SkinChannelRow .SidebarChannelLinkLabel {
+            color: var(--sidebar-unread-text);
+            font-weight: 700;
         }
     }
 }

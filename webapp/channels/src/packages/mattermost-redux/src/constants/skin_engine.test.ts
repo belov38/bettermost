@@ -37,6 +37,21 @@ describe('Skin engine', () => {
         expect(resolvePalette(imported, true, ['slacklight', 'slackdark'])).toBe('slackdark');
     });
 
+    test('preserves newer mix-ins when an older editor replaces only the fields it understands', () => {
+        const options = {layout: 'slack', chat: 'mattermost', lightPalette: 'slacklight', darkPalette: 'mattermostdark'};
+        const theme = {...palettes.telegramlight, skin: writeOptions(palettes.telegramlight, options)};
+        const saved = JSON.parse(theme.skin);
+        for (const field of Object.keys(options)) {
+            delete saved[field];
+        }
+        const edited = {...theme, skin: JSON.stringify({...saved, size: 18, chat: 'discord'})};
+        expect(readOptions(edited)).toEqual({...options, size: 18, chat: 'discord'});
+        expect(readOptions(edited, ['telegramlight'])).toEqual({size: 18});
+        expect(writeOptions(edited, {size: 18})).toBe('{"size":18}');
+        expect(JSON.parse(exportSkin(theme)).options).toEqual(options);
+        expect(importSkin(exportSkin(theme)).skin).toBe(theme.skin);
+    });
+
     test('controls, fonts, wallpaper, chat and palette can be combined and exchanged', () => {
         const options = {mode: 'system', darkPalette: 'norddark', layout: 'linear', chat: 'telegram', font: 'inter', size: 18, radius: 0};
         const base = {...palettes.oledlight, skin: JSON.stringify(options)};

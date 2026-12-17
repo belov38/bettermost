@@ -111,12 +111,28 @@ export function parseOptions(json: string): SkinOptions {
     return data;
 }
 
+// The first skin editors preserve extra fields, but drop an unknown preset ID
+// in a known field. Store newer references separately when mixing with their
+// original presets. An explicit replacement from an older editor takes priority.
+const originalFamilies = new Set(['telegram', 'whatsapp', 'discord', 'linear', 'nord', 'dracula', 'glass', 'oled']);
+const presetFields = ['layout', 'chat', 'lightPalette', 'darkPalette'] as const;
+
 // Saved preferences may contain fields written by a newer client. Only interpret
 // known values, but keep unknown fields when editing a different setting.
 function savedFields(theme: ThemeLike): Record<string, unknown> {
     try {
         const data = theme.skin && JSON.parse(theme.skin);
-        return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            return {};
+        }
+        for (const field of presetFields) {
+            const key = 'preset.' + field;
+            if (checks[field](data[key])) {
+                data[field] ??= data[key];
+                delete data[key];
+            }
+        }
+        return data;
     } catch {
         return {};
     }
@@ -145,7 +161,18 @@ export function readOptions(theme: ThemeLike, allowed?: string[]): SkinOptions {
 
 export function writeOptions(theme: ThemeLike, options: SkinOptions): string {
     const extra = Object.entries(savedFields(theme)).filter(([key]) => !Object.prototype.hasOwnProperty.call(checks, key));
-    return JSON.stringify({...Object.fromEntries(extra), ...options});
+    const data: Record<string, unknown> = {...Object.fromEntries(extra), ...options};
+    const family = theme.type?.toLowerCase().replace(/(light|dark)$/, '');
+    if (family && originalFamilies.has(family)) {
+        for (const field of presetFields) {
+            const value = options[field];
+            if (value && !originalFamilies.has(value.replace(/(light|dark)$/, ''))) {
+                data['preset.' + field] = value;
+                delete data[field];
+            }
+        }
+    }
+    return JSON.stringify(data);
 }
 
 export function exportSkin(theme: ThemeLike): string {
@@ -165,7 +192,7 @@ export function importSkin(json: string, allowed?: string[]): {type: string; ski
     if (allowed?.length && [options.chat, options.layout].some((id) => id && !allowed.includes(id + 'light') && !allowed.includes(id + 'dark'))) {
         throw new Error('Unavailable style');
     }
-    return {type: palettes[key].type, skin: JSON.stringify(options)};
+    return {type: palettes[key].type, skin: writeOptions(palettes[key], options)};
 }
 
 // The stored type identifies the base preset. Do not overwrite it when the OS changes.
@@ -255,7 +282,7 @@ export function resolveSkinProfile(theme: SkinTheme): Profile | undefined {
         authors: layout.authors.length === 1 ? [theme.linkColor] : layout.authors,
     };
     result.native = base.native && layout.native && chat.layout === 'flat' &&
-        (['font', 'size', 'codeSize', 'composerSize', 'density', 'radius'] as const).every((field) => result[field] === base[field]);
+        (['font', 'size', 'codeSize', 'composerSize', 'density', 'radius', 'inputRadius'] as const).every((field) => result[field] === base[field]);
     resolved.set(theme, result);
     return result;
 }

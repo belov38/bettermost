@@ -426,7 +426,7 @@ func (a *App) createUserOrGuest(rctx request.CTX, user *model.User, guest bool) 
 
 	preferences := model.Preferences{recommendedNextStepsPref, tutorialStepPref, gmASdmPref}
 	if !ruser.IsBot {
-		preferences = append(preferences, model.Preference{UserId: ruser.Id, Category: model.PreferenceCategoryDisplaySettings, Name: "skin_onboarding", Value: "pending"})
+		preferences = append(preferences, model.Preference{UserId: ruser.Id, Category: model.PreferenceCategoryDisplaySettings, Name: model.PreferenceNameSkinOnboarding, Value: "pending"})
 	}
 	if err := a.Srv().Store().Preference().Save(preferences); err != nil {
 		rctx.Logger().Warn("Encountered error saving user preferences", mlog.Err(err))

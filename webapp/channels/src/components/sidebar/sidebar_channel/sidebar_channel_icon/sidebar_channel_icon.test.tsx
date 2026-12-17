@@ -9,6 +9,8 @@ import {renderWithContext} from 'tests/react_testing_utils';
 
 import SidebarChannelIcon from './sidebar_channel_icon';
 
+import SidebarBaseChannelIcon from '../sidebar_base_channel/sidebar_base_channel_icon';
+
 function makeChannel(partial: Partial<Channel> = {}): Channel {
     return {
         id: 'channel-1',
@@ -36,6 +38,23 @@ describe('components/sidebar/sidebar_channel/sidebar_channel_icon', () => {
         expect(container.querySelector('.icon-globe')).toBeInTheDocument();
         expect(container.querySelector('.icon-archive-outline')).not.toBeInTheDocument();
         expect(container.querySelector('.icon-archive-lock-outline')).not.toBeInTheDocument();
+    });
+
+    test.each(['telegram', 'whatsapp', 'discord'] as const)('respects plugin icon overrides with %s navigation', (navigation) => {
+        const channel = makeChannel({display_name: 'News'});
+        const row = (
+            <SidebarChannelIcon
+                channel={channel}
+                icon={<SidebarBaseChannelIcon channel={channel}/>}
+                navigation={navigation}
+            />
+        );
+        const {container, replaceStoreState} = renderWithContext(row, makeState());
+        expect(container.querySelector('.SkinChannelMark')).toHaveTextContent(navigation === 'discord' ? '#' : 'N');
+
+        replaceStoreState(makeState([{id: '1', pluginId: 'mbe', matcher: () => true, iconName: 'shield-outline'}]));
+        expect(container.querySelector('.icon-shield-outline')).toBeInTheDocument();
+        expect(container.querySelector('.SkinChannelMark')).not.toBeInTheDocument();
     });
 
     test('should render archive icon for deleted public channel', () => {

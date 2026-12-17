@@ -15,7 +15,6 @@ import {mark} from 'actions/telemetry_actions';
 
 import CustomStatusEmoji from 'components/custom_status/custom_status_emoji';
 import SharedChannelIndicator from 'components/shared_channel_indicator';
-import SkinChannelMark, {canShowChannelMark} from 'components/skin_channel_mark';
 import {ChannelsAndDirectMessagesTour} from 'components/tours/onboarding_tour';
 
 import Pluggable from 'plugins/pluggable';
@@ -262,21 +261,14 @@ export class SidebarChannelLink extends React.PureComponent<Props, State> {
         const {navigation, preview, intl} = this.props;
         const conversation = hasConversationRows(navigation);
         const subtitle = preview || channel.purpose || channel.header || this.props.ariaLabelPrefix;
-        const showMark = canShowChannelMark(channel) && (conversation || navigation === 'discord');
         const content = (
             <>
-                {showMark ? (
-                    <SkinChannelMark
-                        channel={channel}
-                        label={label}
-                        hashtag={navigation === 'discord'}
-                    />
-                ) : (
-                    <SidebarChannelIcon
-                        channel={channel}
-                        icon={icon}
-                    />
-                )}
+                <SidebarChannelIcon
+                    channel={channel}
+                    icon={icon}
+                    navigation={navigation}
+                    label={label}
+                />
                 <div
                     className='SidebarChannelLinkLabel_wrapper'
                 >

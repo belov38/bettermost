@@ -6,6 +6,7 @@ package api4
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -1070,6 +1071,86 @@ func TestUpdateLimitVisibleDMsGMs(t *testing.T) {
 		require.Error(t, err)
 		CheckBadRequestStatus(t, resp)
 	})
+}
+
+func TestSkinOnboarding(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := Setup(t)
+	th.LoginBasic(t)
+	ctx := context.Background()
+	id := th.BasicUser.Id
+	pending := model.Preference{UserId: id, Category: model.PreferenceCategoryDisplaySettings, Name: model.PreferenceNameSkinOnboarding, Value: "pending"}
+	done := pending
+	done.Value = "done"
+	slack := model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Value: `{"type":"SlackDark"}`}
+	telegram := model.Preference{UserId: id, Category: model.PreferenceCategoryTheme, Value: `{"type":"TelegramLight"}`}
+
+	save := func(prefs ...model.Preference) {
+		t.Helper()
+		_, err := th.Client.UpdatePreferences(ctx, id, prefs)
+		require.NoError(t, err)
+	}
+	conflict := func(prefs ...model.Preference) {
+		t.Helper()
+		resp, err := th.Client.UpdatePreferences(ctx, id, prefs)
+		require.Error(t, err)
+		require.Equal(t, http.StatusConflict, resp.StatusCode)
+	}
+	save(pending)
+	for _, value := range []string{`{"skin":"invalid"}`, "invalid"} {
+		bad := slack
+		bad.Value = value
+		resp, err := th.Client.UpdatePreferences(ctx, id, model.Preferences{done, bad})
+		require.Error(t, err)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	}
+
+	// Two open pickers must not overwrite each other.
+	type result struct {
+		theme model.Preference
+		resp  *model.Response
+		err   error
+	}
+	results := make(chan result, 2)
+	for _, theme := range []model.Preference{slack, telegram} {
+		go func() {
+			resp, err := th.Client.UpdatePreferences(ctx, id, model.Preferences{done, theme})
+			results <- result{theme, resp, err}
+		}()
+	}
+	winner, other := <-results, <-results
+	if winner.err != nil {
+		winner, other = other, winner
+	}
+	require.NoError(t, winner.err)
+	require.Error(t, other.err)
+	require.Equal(t, http.StatusConflict, other.resp.StatusCode)
+	stored, _, err := th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	require.ElementsMatch(t, model.Preferences{winner.theme}, stored)
+
+	// A stale picker cannot undo a skip or a choice made in Settings.
+	_, err = th.Client.DeletePreferences(ctx, id, model.Preferences{winner.theme})
+	require.NoError(t, err)
+	conflict(done, other.theme)
+	save(pending)
+	team := telegram
+	team.Name = model.NewId()
+	save(team)
+	conflict(done, slack)
+	_, err = th.Client.DeletePreferences(ctx, id, model.Preferences{team})
+	require.NoError(t, err)
+	save(slack)
+	conflict(telegram, done)
+	stored, _, err = th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	require.ElementsMatch(t, model.Preferences{slack}, stored)
+
+	// An ordinary save from Settings can still change the theme.
+	save(telegram)
+	stored, _, err = th.Client.GetPreferencesByCategory(ctx, id, model.PreferenceCategoryTheme)
+	require.NoError(t, err)
+	require.ElementsMatch(t, model.Preferences{telegram}, stored)
 }
 
 func TestSaveGlobalTheme(t *testing.T) {

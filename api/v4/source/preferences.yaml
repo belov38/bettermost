@@ -39,6 +39,12 @@
       description: >
         Save a list of the user's preferences.
 
+        Sending the display_settings preference skin_onboarding=done together
+        with a global theme completes the first sign-in picker. This pair is
+        saved only while onboarding is pending and no theme exists. On conflict,
+        reload the user's preferences. Sending the completion marker alone
+        skips the picker without changing the theme.
+
         ##### Permissions
 
         Must be logged in as the user being updated or have the `edit_other_users` permission.
@@ -82,6 +88,8 @@
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   "/api/v4/users/{user_id}/preferences/theme":
     put:
       tags:
