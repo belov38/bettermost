@@ -16,6 +16,7 @@ import {Screens} from '@constants';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {useScreenTransitionAnimation} from '@hooks/screen_transition_animation';
 import {usePreventDoubleTap} from '@hooks/utils';
+import {getAuthenticatedEntryScreen} from '@init/authenticated_route';
 import Background from '@screens/background';
 import {navigateBack, navigateToScreen} from '@screens/navigation';
 import {getErrorMessage} from '@utils/errors';
@@ -98,9 +99,10 @@ const MFA = ({config, extra, launchError, launchType, license, loginId, password
         setError('');
     }, []);
 
-    const goToHome = useCallback((loginError?: unknown) => {
+    const goToHome = useCallback(async (loginError?: unknown) => {
         const hasError = launchError || Boolean(loginError);
-        navigateToScreen(Screens.HOME, {extra, launchError: hasError, launchType, serverUrl}, true);
+        const targetScreen = loginError ? Screens.HOME : await getAuthenticatedEntryScreen(serverUrl, Screens.HOME);
+        navigateToScreen(targetScreen, {extra, launchError: hasError, launchType, serverUrl}, true);
     }, [extra, launchError, launchType, serverUrl]);
 
     const submit = usePreventDoubleTap(useCallback(async () => {
@@ -121,7 +123,7 @@ const MFA = ({config, extra, launchError, launchType, license, loginId, password
             setError(getErrorMessage(result.error, intl));
             return;
         }
-        goToHome(result.error);
+        await goToHome(result.error);
     }, [config, formatMessage, goToHome, intl, license, loginId, password, serverDisplayName, serverUrl, token]));
 
     const animatedStyles = useScreenTransitionAnimation();

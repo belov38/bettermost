@@ -8,13 +8,15 @@ import {Linking} from 'react-native';
 
 import LocalConfig from '@assets/config.json';
 import ClientError from '@client/rest/error';
-import {Sso} from '@constants';
+import {Screens, Sso} from '@constants';
 import LaunchType from '@constants/launch';
 import Preferences from '@constants/preferences';
 import DatabaseManager from '@database/manager';
+import {getAuthenticatedEntryScreen} from '@init/authenticated_route';
 import NetworkManager from '@managers/network_manager';
 import {navigateToScreen} from '@screens/navigation';
 import {renderWithIntl} from '@test/intl-test-helper';
+import TestHelper from '@test/test_helper';
 import {advanceTimers, disableFakeTimers, enableFakeTimers} from '@test/timer_helpers';
 
 import SSOAuthentication from './sso_authentication';
@@ -30,6 +32,13 @@ jest.mock('@utils/url', () => {
 });
 jest.mock('@hooks/android_back_handler', () => jest.fn());
 jest.mock('@hooks/screen_transition_animation', () => ({useScreenTransitionAnimation: jest.fn(() => ({}))}));
+jest.mock('@actions/remote/entry', () => ({
+    ...jest.requireActual('@actions/remote/entry'),
+    loginEntry: jest.fn().mockResolvedValue({}),
+}));
+jest.mock('@init/authenticated_route', () => ({
+    getAuthenticatedEntryScreen: jest.fn().mockResolvedValue('select_team'),
+}));
 jest.mock('@init/credentials', () => ({getPreauthSecret: jest.fn()}));
 jest.mock('@screens/background', () => ({__esModule: true, default: () => null}));
 jest.mock('@screens/navigation', () => ({navigateBack: jest.fn(), navigateToScreen: jest.fn()}));
@@ -172,6 +181,53 @@ describe('SSO sign-in failures after the callback', () => {
         expect(queryByTestId('mobile.oauth.success.title')).toBeNull();
         expect(mockClient.getMe).not.toHaveBeenCalled();
         expect(navigateToScreen).not.toHaveBeenCalled();
+    });
+
+    it('should route to SELECT_TEAM after SSO login when the user has zero teams', async () => {
+        mockClient.getMe.mockResolvedValueOnce(TestHelper.fakeUser({id: 'user-1', username: 'sso-user'}));
+        jest.mocked(getAuthenticatedEntryScreen).mockResolvedValueOnce(Screens.SELECT_TEAM);
+        jest.mocked(openAuthSessionAsync).mockResolvedValueOnce({type: 'success', url: `${callbackUrl}?MMAUTHTOKEN=token&MMCSRF=csrf`});
+
+        renderWithIntl(
+            <SsoScreen
+                {...baseProps}
+                config={{DiagnosticId: 'diag-1'}}
+            />,
+        );
+        await openBrowserAndReturn();
+
+        await waitFor(() => {
+            expect(getAuthenticatedEntryScreen).toHaveBeenCalledWith(serverUrl, Screens.HOME);
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.SELECT_TEAM, {
+                extra: undefined,
+                launchError: false,
+                launchType: LaunchType.AddServer,
+                serverUrl,
+            }, true);
+        });
+    });
+
+    it('should route to HOME after SSO login when the user belongs to a team', async () => {
+        mockClient.getMe.mockResolvedValueOnce(TestHelper.fakeUser({id: 'user-1', username: 'sso-user'}));
+        jest.mocked(getAuthenticatedEntryScreen).mockResolvedValueOnce(Screens.HOME);
+        jest.mocked(openAuthSessionAsync).mockResolvedValueOnce({type: 'success', url: `${callbackUrl}?MMAUTHTOKEN=token&MMCSRF=csrf`});
+
+        renderWithIntl(
+            <SsoScreen
+                {...baseProps}
+                config={{DiagnosticId: 'diag-1'}}
+            />,
+        );
+        await openBrowserAndReturn();
+
+        await waitFor(() => {
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.HOME, {
+                extra: undefined,
+                launchError: false,
+                launchType: LaunchType.AddServer,
+                serverUrl,
+            }, true);
+        });
     });
 });
 

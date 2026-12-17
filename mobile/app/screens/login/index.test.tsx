@@ -3,13 +3,17 @@
 
 import React from 'react';
 
+import {login} from '@actions/remote/session';
 import {Launch, Preferences, Screens, Sso} from '@constants';
+import {getAuthenticatedEntryScreen} from '@init/authenticated_route';
 import {navigateToScreen} from '@screens/navigation';
-import {fireEvent, renderWithIntlAndTheme} from '@test/intl-test-helper';
+import {act, fireEvent, renderWithIntlAndTheme, waitFor} from '@test/intl-test-helper';
 import {golosFonts} from '@utils/golos_typography';
 
 import LoginOptions, {type LoginOptionsProps} from './index';
 
+jest.mock('@actions/remote/session', () => ({getUserLoginType: jest.fn(), login: jest.fn()}));
+jest.mock('@init/authenticated_route', () => ({getAuthenticatedEntryScreen: jest.fn()}));
 jest.mock('@screens/navigation', () => ({navigateToScreen: jest.fn(), navigateBack: jest.fn()}));
 jest.mock('@hooks/android_back_handler', () => jest.fn());
 jest.mock('@hooks/screen_transition_animation', () => ({useScreenTransitionAnimation: () => ({})}));
@@ -114,5 +118,48 @@ describe('account sign-in', () => {
         expect(getByTestId('login_options.server_address')).toHaveTextContent('https://hr.example.invalid:8443/acme');
         expect(getByTestId('login_options.description.select_option')).toBeVisible();
         expect(queryByTestId('login_form.password.input')).toBeNull();
+    });
+
+    it('routes to SELECT_TEAM after password sign-in when the user belongs to zero teams', async () => {
+        jest.mocked(login).mockResolvedValueOnce({failed: false});
+        jest.mocked(getAuthenticatedEntryScreen).mockResolvedValueOnce(Screens.SELECT_TEAM);
+
+        const {getByTestId} = render({serverUrl: 'https://chat.example.com'}, 'en');
+        fireEvent.changeText(getByTestId('login_form.username.input'), 'noteam');
+        fireEvent.changeText(getByTestId('login_form.password.input'), 'Password123!');
+        await act(async () => {
+            fireEvent.press(getByTestId('login_form.signin.button'));
+        });
+
+        await waitFor(() => {
+            expect(getAuthenticatedEntryScreen).toHaveBeenCalledWith('https://chat.example.com', Screens.HOME);
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.SELECT_TEAM, {
+                extra: undefined,
+                launchError: false,
+                launchType: Launch.Normal,
+                serverUrl: 'https://chat.example.com',
+            }, true);
+        });
+    });
+
+    it('routes to HOME with launchError when password sign-in sync fails', async () => {
+        jest.mocked(login).mockResolvedValueOnce({failed: false, error: new Error('sync failed')});
+
+        const {getByTestId} = render({serverUrl: 'https://chat.example.com'}, 'en');
+        fireEvent.changeText(getByTestId('login_form.username.input'), 'noteam');
+        fireEvent.changeText(getByTestId('login_form.password.input'), 'Password123!');
+        await act(async () => {
+            fireEvent.press(getByTestId('login_form.signin.button'));
+        });
+
+        await waitFor(() => {
+            expect(getAuthenticatedEntryScreen).not.toHaveBeenCalled();
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.HOME, {
+                extra: undefined,
+                launchError: true,
+                launchType: Launch.Normal,
+                serverUrl: 'https://chat.example.com',
+            }, true);
+        });
     });
 });

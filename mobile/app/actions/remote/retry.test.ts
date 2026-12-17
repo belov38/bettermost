@@ -137,6 +137,23 @@ describe('retryInitialTeamAndChannel', () => {
         expect(result).toEqual({error: true});
     });
 
+    it('should return noTeams when the server cleanly reports zero team memberships', async () => {
+        (fetchMyTeams as jest.Mock).mockResolvedValue({teams: [], memberships: []});
+        const result = await retryInitialTeamAndChannel(serverUrl);
+        expect(fetchMyChannelsForTeam).not.toHaveBeenCalled();
+        expect(result).toEqual({error: false, noTeams: true});
+    });
+
+    it('should return noTeams when all team memberships are deleted', async () => {
+        (fetchMyTeams as jest.Mock).mockResolvedValue({
+            teams: [{id: 'team_id'}],
+            memberships: [{team_id: 'team_id', roles: 'team_user', delete_at: 1700000000000}],
+        });
+        const result = await retryInitialTeamAndChannel(serverUrl);
+        expect(fetchMyChannelsForTeam).not.toHaveBeenCalled();
+        expect(result).toEqual({error: false, noTeams: true});
+    });
+
     it('should log direct channels when DM channels exist', async () => {
         (isDMorGM as jest.Mock).mockReturnValue(true);
         await retryInitialTeamAndChannel(serverUrl);

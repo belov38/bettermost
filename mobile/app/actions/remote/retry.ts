@@ -64,11 +64,24 @@ export async function retryInitialTeamAndChannel(serverUrl: string) {
             const teamMembers = new Set<string>();
 
             teamData.memberships?.forEach((tm) => {
-                teamRoles.push(...tm.roles.split(' '));
-                teamMembers.add(tm.team_id);
+                if (!tm.delete_at) {
+                    teamRoles.push(...tm.roles.split(' '));
+                    teamMembers.add(tm.team_id);
+                }
             });
 
-            const myTeams = teamData.teams!.filter((t) => teamMembers.has(t.id));
+            const myTeams = (teamData.teams || []).filter((t) => teamMembers.has(t.id));
+            if (myTeams.length === 0) {
+                const models: Model[] = (await Promise.all([
+                    prepareMyPreferences(operator, prefData.preferences || []),
+                    storeConfig(serverUrl, clData.config, true),
+                    prepareCommonSystemValues(operator, {license: clData.license!}),
+                ])).flat();
+                if (models.length) {
+                    await operator.batchRecords(models, 'retryInitialTeamAndChannel - no teams');
+                }
+                return {error: false, noTeams: true};
+            }
             initialTeam = selectDefaultTeam(myTeams, user.locale, teamOrderPreference, clData.config?.ExperimentalPrimaryTeam);
 
             if (initialTeam) {

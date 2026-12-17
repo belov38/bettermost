@@ -19,6 +19,7 @@ import {Launch, DeepLink, Screens} from '@constants';
 import DatabaseManager from '@database/manager';
 import useDidMount from '@hooks/did_mount';
 import {useScreenTransitionAnimation} from '@hooks/screen_transition_animation';
+import {getAuthenticatedEntryScreen} from '@init/authenticated_route';
 import {getServerCredentials} from '@init/credentials';
 import PushNotifications from '@init/push_notifications';
 import NetworkManager from '@managers/network_manager';
@@ -593,7 +594,8 @@ const Server = ({
             if (isModal) {
                 await navigateToRoot();
             } else {
-                navigateToScreen(Screens.HOME, {launchType: Launch.Normal, serverUrl: existingServerUrl}, true);
+                const targetScreen = await getAuthenticatedEntryScreen(existingServerUrl, Screens.HOME);
+                navigateToScreen(targetScreen, {launchType: Launch.Normal, serverUrl: existingServerUrl}, true);
             }
             return;
         }
@@ -825,7 +827,8 @@ const Server = ({
                 if (isModal) {
                     await navigateToRoot();
                 } else {
-                    navigateToScreen(Screens.HOME, {launchType: Launch.Normal, serverUrl: existingResolvedServerUrl}, true);
+                    const targetScreen = await getAuthenticatedEntryScreen(existingResolvedServerUrl, Screens.HOME);
+                    navigateToScreen(targetScreen, {launchType: Launch.Normal, serverUrl: existingResolvedServerUrl}, true);
                 }
                 return;
             }

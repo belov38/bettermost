@@ -15,6 +15,7 @@ import FormattedText from '@components/formatted_text';
 import {Screens} from '@constants';
 import {LOGIN_TYPE} from '@constants/sso';
 import {usePreventDoubleTap} from '@hooks/utils';
+import {getAuthenticatedEntryScreen} from '@init/authenticated_route';
 import {navigateToScreen} from '@screens/navigation';
 import {getFullErrorMessage, getServerError, isErrorWithMessage, isServerError} from '@utils/errors';
 import {golosFonts} from '@utils/golos_typography';
@@ -133,9 +134,10 @@ const LoginForm = ({
     const [userLoginType, setUserLoginType] = useState<LoginType | undefined>(undefined);
     const magicLinkEnabled = config.EnableGuestMagicLink === 'true';
 
-    const goToHome = useCallback((loginError?: unknown) => {
+    const goToHome = useCallback(async (loginError?: unknown) => {
         const hasError = launchError || Boolean(loginError);
-        navigateToScreen(Screens.HOME, {extra, launchError: hasError, launchType, serverUrl}, true);
+        const targetScreen = (loginError || !serverUrl) ? Screens.HOME : await getAuthenticatedEntryScreen(serverUrl, Screens.HOME);
+        navigateToScreen(targetScreen, {extra, launchError: hasError, launchType, serverUrl}, true);
     }, [extra, launchError, launchType, serverUrl]);
 
     const goToMfa = useCallback(() => {
@@ -196,7 +198,7 @@ const LoginForm = ({
     const signIn = useCallback(async () => {
         const result: LoginActionResponse = await login(serverUrl!, {serverDisplayName, loginId: loginId.toLowerCase(), password, config, license});
         if (checkLoginResponse(result)) {
-            goToHome(result.error);
+            await goToHome(result.error);
         }
     }, [checkLoginResponse, config, goToHome, license, loginId, password, serverDisplayName, serverUrl]);
 

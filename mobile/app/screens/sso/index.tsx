@@ -12,6 +12,7 @@ import {Screens, Sso} from '@constants';
 import License from '@constants/license';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {useScreenTransitionAnimation} from '@hooks/screen_transition_animation';
+import {getAuthenticatedEntryScreen} from '@init/authenticated_route';
 import {getPreauthSecret} from '@init/credentials';
 import Background from '@screens/background';
 import {navigateBack, navigateToScreen} from '@screens/navigation';
@@ -113,9 +114,10 @@ const SSO = ({
         setLoginError(errorMessage);
     }, [intl]);
 
-    const goToHome = useCallback((error?: unknown) => {
+    const goToHome = useCallback(async (error?: unknown) => {
         const hasError = launchError || Boolean(error);
-        navigateToScreen(Screens.HOME, {extra, launchError: hasError, launchType, serverUrl}, true);
+        const targetScreen = error ? Screens.HOME : await getAuthenticatedEntryScreen(serverUrl, Screens.HOME);
+        navigateToScreen(targetScreen, {extra, launchError: hasError, launchType, serverUrl}, true);
     }, [extra, launchError, launchType, serverUrl]);
 
     const doEntraLogin = useCallback(async () => {
@@ -130,7 +132,7 @@ const SSO = ({
             onLoadEndError(result.error, true);
             return false;
         }
-        goToHome();
+        await goToHome(result?.error);
         return true;
     }, [serverUrl, serverDisplayName, config.DiagnosticId, config.IntuneScope, goToHome, onLoadEndError]);
 
@@ -144,7 +146,7 @@ const SSO = ({
             return;
         }
         EphemeralStore.clearPendingPreauthSecret(serverUrl);
-        goToHome(result.error);
+        await goToHome(result.error);
     }, [config.DiagnosticId, goToHome, onLoadEndError, serverDisplayName, serverUrl]);
 
     const doSSOCodeExchange = useCallback(async (loginCode: string, samlChallenge: {codeVerifier: string; state: string}) => {
@@ -155,7 +157,7 @@ const SSO = ({
             return;
         }
         EphemeralStore.clearPendingPreauthSecret(serverUrl);
-        goToHome(result.error);
+        await goToHome(result.error);
     }, [config.DiagnosticId, goToHome, onLoadEndError, serverDisplayName, serverUrl]);
 
     const animatedStyles = useScreenTransitionAnimation(!isModal);
