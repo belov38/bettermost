@@ -46,6 +46,8 @@ services:
       MM_SQLSETTINGS_DATASOURCE: postgres://${POSTGRES_USER:-bettermost}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
       # Store System Console configuration in PostgreSQL alongside data.
       MM_CONFIG: postgres://${POSTGRES_USER:-bettermost}@postgres:5432/${POSTGRES_DB:-bettermost}?sslmode=disable&connect_timeout=10
+      # Email notifications about new messages; off unless BETTERMOST_SEND_EMAIL=true.
+      MM_EMAILSETTINGS_SENDEMAILNOTIFICATIONS: ${BETTERMOST_SEND_EMAIL:-false}
       # Optional: stateless mobile push relay in ID-Only privacy mode.
       MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS: ${BETTERMOST_SEND_PUSH:-true}
       MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER: ${BETTERMOST_PUSH_SERVER:-https://push.bettermost.org}

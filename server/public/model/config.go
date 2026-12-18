@@ -2330,7 +2330,8 @@ func (s *EmailSettings) SetDefaults(isUpdate bool) {
 	}
 
 	if s.SendEmailNotifications == nil {
-		s.SendEmailNotifications = new(true)
+		// Bettermost: off by default; mobile push and the unread badge already cover new messages.
+		s.SendEmailNotifications = new(false)
 	}
 
 	if s.UseChannelInEmailNotifications == nil {
