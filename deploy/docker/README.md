@@ -29,6 +29,7 @@ In production, put a TLS-terminating reverse proxy (Caddy, Traefik, or nginx) in
 ## Optional components
 
 - **Mobile push notifications** — Compose enables `https://push.bettermost.org` by default. The standard server falls back from `id_loaded` to generic notifications. These omit message text but can include sender and channel names. Set `BETTERMOST_SEND_PUSH=false` to disable external push, or point `BETTERMOST_PUSH_SERVER` at your own `bettermost-push-proxy` instance (see `push-proxy/Dockerfile`).
+- **Email notifications** — off: new messages do not send email. Set `BETTERMOST_SEND_EMAIL=true` (and configure SMTP in the System Console) to turn them on.
 - **Voice & video calls (Calls v2 + LiveKit):** The Calls v2 plugin is prepackaged in the server image. Pair it with a LiveKit server using [`plugins/calls/deploy/compose/`](../../plugins/calls/deploy/compose/README.md) or LiveKit Cloud.
 - **Native AI Agents (single-host Docker provisioner):** Bettermost supports a Docker provisioner (`HarnessSettings.ProvisionerMode = "docker"`) that runs per-user sandboxes from `harness-runner/Dockerfile`. See [`docs/agents-architecture.md`](../../docs/agents-architecture.md#62-docker-provisioner-provisionermode-docker) for configuration and security requirements.
 

@@ -31,6 +31,9 @@ database:
 
 server:
   replicas: 1
+  # Email notifications about new messages (EmailSettings.SendEmailNotifications).
+  # Set via env, so the System Console cannot turn them back on.
+  emailNotifications: false
   # Extra env vars appended to the server container, e.g.
   # - name: MM_EMAILSETTINGS_SMTPSERVER
   #   value: smtp.example.com
