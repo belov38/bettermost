@@ -57,6 +57,13 @@
       android:usesCleartextTraffic="true"
     >
         <meta-data android:name="firebase_analytics_collection_deactivated" android:value="true" />
+        <!-- OTA JS updates (expo-updates). Downloaded in the background and applied on the next launch. -->
+        <meta-data android:name="expo.modules.updates.ENABLED" android:value="${expoUpdatesEnabled}" />
+        <meta-data android:name="expo.modules.updates.EXPO_UPDATE_URL" android:value="https://u.expo.dev/975c7c31-efdf-49dd-b62d-305610e13b11" />
+        <meta-data android:name="expo.modules.updates.EXPO_RUNTIME_VERSION" android:value="file:fingerprint" />
+        <meta-data android:name="expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH" android:value="ALWAYS" />
+        <meta-data android:name="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" android:value="0" />
+        <meta-data android:name="expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY" android:value="{&quot;expo-channel-name&quot;:&quot;nightly&quot;}" />
         <meta-data android:name="android.content.APP_RESTRICTIONS"
                    android:resource="@xml/app_restrictions" />
         <provider

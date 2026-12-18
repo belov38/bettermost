@@ -3,7 +3,8 @@
 [[ -s $HOME/.nvm/nvm.sh ]] && . $HOME/.nvm/nvm.sh
 
 export NODE_OPTIONS=--max_old_space_size=12000
-export BUNDLE_COMMAND="bundle"
+export CLI_PATH="$PROJECT_DIR/../node_modules/@expo/cli/build/bin/cli"
+export BUNDLE_COMMAND="export:embed"
 export ENTRY_FILE="index.tsx"
 
 set -e

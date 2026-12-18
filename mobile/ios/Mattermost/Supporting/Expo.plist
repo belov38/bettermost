@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EXUpdatesEnabled</key>
+	<false/>
+	<key>EXUpdatesURL</key>
+	<string>https://u.expo.dev/975c7c31-efdf-49dd-b62d-305610e13b11</string>
+	<key>EXUpdatesRuntimeVersion</key>
+	<string>file:fingerprint</string>
+	<key>EXUpdatesCheckOnLaunch</key>
+	<string>ALWAYS</string>
+	<key>EXUpdatesLaunchWaitMs</key>
+	<integer>0</integer>
+	<key>EXUpdatesRequestHeaders</key>
+	<dict>
+		<key>expo-channel-name</key>
+		<string>nightly</string>
+	</dict>
+</dict>
+</plist>

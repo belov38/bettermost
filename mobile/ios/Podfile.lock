@@ -36,9 +36,14 @@ PODS:
     - SocketRocket
     - Yoga
   - DoubleConversion (1.1.6)
+  - EASClient (55.0.5):
+    - ExpoModulesCore
   - EXApplication (55.0.14):
     - ExpoModulesCore
   - EXConstants (55.0.16):
+    - ExpoModulesCore
+  - EXJSONUtils (55.0.2)
+  - EXManifests (55.0.21):
     - ExpoModulesCore
   - Expo (55.0.23):
     - boost
@@ -150,6 +155,43 @@ PODS:
   - ExpoVideoThumbnails (55.0.14):
     - ExpoModulesCore
   - ExpoWebBrowser (55.0.15):
+    - ExpoModulesCore
+  - EXStructuredHeaders (55.0.2)
+  - EXUpdates (55.0.33):
+    - boost
+    - DoubleConversion
+    - EASClient
+    - EXManifests
+    - ExpoModulesCore
+    - EXStructuredHeaders
+    - EXUpdatesInterface
+    - fast_float
+    - fmt
+    - glog
+    - hermes-engine
+    - RCT-Folly
+    - RCT-Folly/Fabric
+    - RCTRequired
+    - RCTTypeSafety
+    - ReachabilitySwift
+    - React-Core
+    - React-debug
+    - React-Fabric
+    - React-featureflags
+    - React-graphics
+    - React-ImageManager
+    - React-jsi
+    - React-NativeModulesApple
+    - React-RCTFabric
+    - React-renderercss
+    - React-rendererdebug
+    - React-utils
+    - ReactCodegen
+    - ReactCommon/turbomodule/bridging
+    - ReactCommon/turbomodule/core
+    - SocketRocket
+    - Yoga
+  - EXUpdatesInterface (55.1.6):
     - ExpoModulesCore
   - fast_float (8.0.0)
   - FBLazyVector (0.83.9)
@@ -442,6 +484,7 @@ PODS:
     - FBLazyVector (= 0.83.9)
     - RCTRequired (= 0.83.9)
     - React-Core (= 0.83.9)
+  - ReachabilitySwift (5.2.4)
   - React (0.83.9):
     - React-Core (= 0.83.9)
     - React-Core/DevSupport (= 0.83.9)
@@ -4046,8 +4089,11 @@ DEPENDENCIES:
   - CocoaLumberjack
   - "CookieManager (from `../node_modules/@preeternal/react-native-cookie-manager`)"
   - DoubleConversion (from `../node_modules/react-native/third-party-podspecs/DoubleConversion.podspec`)
+  - EASClient (from `../node_modules/expo-eas-client/ios`)
   - EXApplication (from `../node_modules/expo-application/ios`)
   - EXConstants (from `../node_modules/expo-constants/ios`)
+  - EXJSONUtils (from `../node_modules/expo-json-utils/ios`)
+  - EXManifests (from `../node_modules/expo-manifests/ios`)
   - Expo (from `../node_modules/expo`)
   - ExpoAsset (from `../node_modules/expo-asset/ios`)
   - ExpoAudio (from `../node_modules/expo-audio/ios`)
@@ -4070,6 +4116,9 @@ DEPENDENCIES:
   - ExpoSymbols (from `../node_modules/expo-symbols/ios`)
   - ExpoVideoThumbnails (from `../node_modules/expo-video-thumbnails/ios`)
   - ExpoWebBrowser (from `../node_modules/expo-web-browser/ios`)
+  - EXStructuredHeaders (from `../node_modules/expo-structured-headers/ios`)
+  - EXUpdates (from `../node_modules/expo-updates/ios`)
+  - EXUpdatesInterface (from `../node_modules/expo-updates-interface/ios`)
   - fast_float (from `../node_modules/react-native/third-party-podspecs/fast_float.podspec`)
   - FBLazyVector (from `../node_modules/react-native/Libraries/FBLazyVector`)
   - fmt (from `../node_modules/react-native/third-party-podspecs/fmt.podspec`)
@@ -4205,6 +4254,7 @@ SPEC REPOS:
     - LoggerAPI
     - Logging
     - OpenGraph
+    - ReachabilitySwift
     - SDWebImage
     - SDWebImageSVGCoder
     - SDWebImageWebPCoder
@@ -4224,10 +4274,16 @@ EXTERNAL SOURCES:
     :path: "../node_modules/@preeternal/react-native-cookie-manager"
   DoubleConversion:
     :podspec: "../node_modules/react-native/third-party-podspecs/DoubleConversion.podspec"
+  EASClient:
+    :path: "../node_modules/expo-eas-client/ios"
   EXApplication:
     :path: "../node_modules/expo-application/ios"
   EXConstants:
     :path: "../node_modules/expo-constants/ios"
+  EXJSONUtils:
+    :path: "../node_modules/expo-json-utils/ios"
+  EXManifests:
+    :path: "../node_modules/expo-manifests/ios"
   Expo:
     :path: "../node_modules/expo"
   ExpoAsset:
@@ -4272,6 +4328,12 @@ EXTERNAL SOURCES:
     :path: "../node_modules/expo-video-thumbnails/ios"
   ExpoWebBrowser:
     :path: "../node_modules/expo-web-browser/ios"
+  EXStructuredHeaders:
+    :path: "../node_modules/expo-structured-headers/ios"
+  EXUpdates:
+    :path: "../node_modules/expo-updates/ios"
+  EXUpdatesInterface:
+    :path: "../node_modules/expo-updates-interface/ios"
   fast_float:
     :podspec: "../node_modules/react-native/third-party-podspecs/fast_float.podspec"
   FBLazyVector:
@@ -4524,8 +4586,11 @@ SPEC CHECKSUMS:
   CocoaLumberjack: 6a459bc897d6d80bd1b8c78482ec7ad05dffc3f0
   CookieManager: bcf2b410368cc3d392279e7d67dfff0295755162
   DoubleConversion: cb417026b2400c8f53ae97020b2be961b59470cb
+  EASClient: 8077eb9af46cc7ad3ad216cec12d2bf5763cca13
   EXApplication: ab5a9ca485adce8be81309a5172d1565e9d7467f
   EXConstants: dadbeba983acc30f855a919658a2b34fbd86615d
+  EXJSONUtils: 04bc3807d351331a5fe154ce1da596ec15d99169
+  EXManifests: 27858813d89bcbd8a13c93170a2aa784f3f6b2f5
   Expo: 564250e74ccdb0eb68bc3a073caa3721af924038
   ExpoAsset: 7721c5c4ae2a7c3c8147a046727ac6c020b05648
   ExpoAudio: 507b44eb640d1e0e49d55f38d0b153d3b1fd0f2b
@@ -4548,12 +4613,15 @@ SPEC CHECKSUMS:
   ExpoSymbols: 446a0835f3fb505214891d72baf5edf1de2ee4e7
   ExpoVideoThumbnails: 4e7d245fc770bcf831dd954ec68977aaf480d98f
   ExpoWebBrowser: 231c91ddd1e445d81d4a4cac364360354200c32f
+  EXStructuredHeaders: 93ad4f31a2eec124428675e28aca11de243ee1e4
+  EXUpdates: 7fd895dab64cdefe43265385f4e6a3e80a34b108
+  EXUpdatesInterface: 4c11f4d1594526258f14d09817dc407acbf24e3b
   fast_float: b32c788ed9c6a8c584d114d0047beda9664e7cc6
   FBLazyVector: 3bcb3055086e5d90a12f0fe1668e79f6eceabc17
   fmt: 530618a01105dae0fa3a2f27c81ae11fa8f67eac
-  Gekidou: 9ac6db6670ad1377704998069c8a2f9e1a0ee2b4
+  Gekidou: 150b67f85709d9b48dd4531ee0a69fbd3f193afa
   glog: 5683914934d5b6e4240e497e0f4a3b42d1854183
-  hermes-engine: 8b1007cf139b69f554fde5bdd380487de6493724
+  hermes-engine: c3ce209a115cf3a8db72a49b8ee183a19046a128
   KituraContracts: e845e60dc8627ad0a76fa55ef20a45451d8f830b
   libwebp: 02b23773aedb6ff1fd38cec7a77b81414c6842a8
   livekit-react-native: fdecaea86ea91c7943c56ada4ab4bf9f22ee6ff3
@@ -4574,6 +4642,7 @@ SPEC CHECKSUMS:
   RCTSwiftUI: cef2010e1e5e699600b2064d3aa702e53c35816c
   RCTSwiftUIWrapper: 18f0f0601b556e27593928c36697d5f651db760f
   RCTTypeSafety: c5fd6a8092bee25eaa31d4cca03794e902b5fdfd
+  ReachabilitySwift: 32793e867593cfc1177f5d16491e3a197d2fccda
   React: 6c36d83b2afecc1d45ec2a637158750edad20d87
   React-callinvoker: 813372c3165324939d57b849f2db0c99390b9aac
   React-Core: b2a189a7e16fc88a768908152201f14379708ac0

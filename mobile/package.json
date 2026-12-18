@@ -71,6 +71,7 @@
     "expo-router": "55.0.14",
     "expo-splash-screen": "55.0.20",
     "expo-store-review": "55.0.13",
+    "expo-updates": "55.0.33",
     "expo-video-thumbnails": "55.0.14",
     "expo-web-browser": "55.0.15",
     "fflate": "0.8.2",

@@ -243,6 +243,7 @@ jobs:
       - name: Archive iOS app (no upload)
         env:
           VERSION: dev
+          UPDATES_CHANNEL: nightly
           SKIP_SETUP: "1"
           UPLOAD: "0"
           BUILD_NUMBER: ${{ inputs.build_number }}
@@ -395,6 +396,7 @@ jobs:
         if: steps.shipped.outputs.unchanged != 'true'
         env:
           VERSION: dev
+          UPDATES_CHANNEL: nightly
           SKIP_SETUP: "1"
           UPLOAD: "1"
           BUILD_NUMBER: ${{ steps.build_number.outputs.value }}

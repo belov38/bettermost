@@ -5,6 +5,24 @@
     "scheme": "bettermost",
     "plugins": [
       "expo-router"
+    ],
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "name": "Bettermost",
+    "slug": "bettermost",
+    "owner": "belov38",
+    "extra": {
+      "eas": {
+        "projectId": "975c7c31-efdf-49dd-b62d-305610e13b11"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/975c7c31-efdf-49dd-b62d-305610e13b11"
+    },
+    "platforms": [
+      "ios",
+      "android"
     ]
   }
 }

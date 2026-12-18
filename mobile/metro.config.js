@@ -3,7 +3,8 @@
 
 const path = require('path');
 
-const {getDefaultConfig, mergeConfig} = require('@react-native/metro-config');
+const {getDefaultConfig} = require('expo/metro-config');
+const {mergeConfig} = require('metro-config');
 
 const defaultConfig = getDefaultConfig(__dirname);
 
