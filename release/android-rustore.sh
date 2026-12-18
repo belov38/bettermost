@@ -49,6 +49,15 @@ verify_apk() {
   [[ $manifest == *'org.bettermost.mobile.push.RuStorePushMessagingService'* ]] ||
     die "RuStorePushMessagingService is missing from the APK"
 
+  if [[ ${RUSTORE_ALPHA:-false} == true ]]; then
+    # Check the packaged Android boolean, not just the Gradle input.
+    grep -F -A1 '="expo.modules.updates.ENABLED"' <<< "$manifest" | grep -Eq 'android:value.*\(type 0x12\)0xffffffff' ||
+      die "Expo updates are disabled in the Alpha APK"
+    local runtime
+    runtime=$(unzip -p "$apk" assets/fingerprint)
+    [[ $runtime =~ ^[0-9a-f]{40}$ ]] || die "Missing Expo runtime fingerprint"
+    printf 'expoChannel=nightly\nandroidRuntime=%s\n' "$runtime"
+  fi
   printf 'versionCode=%s\nsigningSha256=%s\n' "$code" "$signer"
 }
 

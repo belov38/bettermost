@@ -10,6 +10,7 @@ name: RuStore
 # - Manual run (Actions -> RuStore -> Run workflow):
 #     check   authenticate and list RuStore versions (no build)
 #     build   build and verify the APK, keep it as a workflow artifact
+#     alpha   sign a nightly-channel APK for manual submission in Testing → Alpha
 #     draft   build, then upload a RuStore draft without sending it to moderation
 #     submit  build, upload and send to moderation
 #   With `tag`, the manual run builds that tag's commit instead of the branch it was started
@@ -35,14 +36,14 @@ on:
       action:
         description: What to do
         type: choice
-        options: [check, build, draft, submit]
+        options: [check, build, alpha, draft, submit]
         default: check
       version_code:
         description: Optional versionCode (blank = one above every version RuStore has)
         type: string
         default: ""
       tag:
-        description: Optional release tag to build (blank = the selected branch)
+        description: Optional tag (nightly for alpha, stable otherwise)
         type: string
         default: ""
       whats_new:
@@ -54,7 +55,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: rustore
+  # An Alpha artifact build must never displace a queued stable submission.
+  group: ${{ inputs.action == 'alpha' && 'rustore-alpha' || 'rustore' }}
   cancel-in-progress: false
 
 env:
@@ -125,8 +127,15 @@ jobs:
           else
             action=$INPUT_ACTION
             sha=$GITHUB_SHA
-            if [[ -n $INPUT_TAG ]]; then
+            if [[ $action == alpha ]]; then
+              [[ $GITHUB_REF == refs/heads/main ]] || { echo "::error::Alpha must run from main"; exit 1; }
+              if [[ -n $INPUT_TAG && ! $INPUT_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]]; then
+                echo "::error::Alpha accepts only a nightly tag or no tag"; exit 1
+              fi
+            elif [[ -n $INPUT_TAG ]]; then
               [[ $INPUT_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must be a stable vX.Y.Z tag"; exit 1; }
+            fi
+            if [[ -n $INPUT_TAG ]]; then
               # The tag itself (not a branch of the same name), dereferenced to its commit.
               read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$INPUT_TAG" --jq '.object | "\(.type) \(.sha)"') ||
                 { echo "::error::tag $INPUT_TAG is not on GitHub"; exit 1; }
@@ -238,12 +247,16 @@ jobs:
           RUSTORE_PROJECT_ID: ${{ vars.RUSTORE_PROJECT_ID }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           CODE: ${{ steps.code.outputs.code }}
+          RUSTORE_ALPHA: ${{ steps.target.outputs.action == 'alpha' }}
           # Blank for a build of a branch: build.gradle's versionName.
           APP_VERSION: ${{ steps.target.outputs.app_version }}
         run: |
           set -euo pipefail
           release/android-rustore.sh build "$CODE"
           apk="release/out/rustore/$CODE/bettermost-rustore-$CODE.apk"
+          if [[ $RUSTORE_ALPHA == true ]]; then
+            echo '### Closed Alpha only — upload this APK in RuStore Console → Testing → Alpha testing. Check versionCode is still available.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           test -f "$apk"
           echo "apk=$apk" >> "$GITHUB_OUTPUT"
           {
@@ -256,13 +269,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.target.outputs.skip != 'true'
         with:
-          name: bettermost-rustore-${{ steps.code.outputs.code }}
+          name: bettermost-rustore-${{ steps.target.outputs.action == 'alpha' && 'alpha-' || '' }}${{ steps.code.outputs.code }}
           path: release/out/rustore/${{ steps.code.outputs.code }}/
           if-no-files-found: error
           retention-days: 30
 
       - name: Upload to RuStore
-        if: steps.target.outputs.skip != 'true' && steps.target.outputs.action != 'build'
+        if: steps.target.outputs.skip != 'true' && (steps.target.outputs.action == 'draft' || steps.target.outputs.action == 'submit')
         env:
           RUSTORE_KEY_ID: ${{ secrets.RUSTORE_KEY_ID }}
           RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}

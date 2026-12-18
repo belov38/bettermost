@@ -11,16 +11,25 @@ pass_file=$ANDROID_KEYSTORE_PASS_FILE
 cd "$ROOT"
 make setup-mobile setup-android
 cd mobile
-cd android
 log "android: assembleRelease"
 if [[ -n $APP_VERSION ]]; then export ORG_GRADLE_PROJECT_BETTERMOST_ANDROID_VERSION_NAME=$APP_VERSION; fi
 log "android: versionName ${APP_VERSION:-from build.gradle}"
 # Keep stable APKs, including RuStore, on their embedded bundle.
-if [[ $VERSION == *-nightly.* ]]; then
+if [[ $VERSION == *-nightly.* || ${RUSTORE_ALPHA:-false} == true ]]; then
+  # Gradle writes build outputs into node_modules/expo-updates. Resolve the
+  # runtime first, while the native inputs still match the Expo publisher.
+  EXPO_UPDATES_FINGERPRINT_OVERRIDE=$(
+    $MISE npx --no-install expo-updates runtimeversion:resolve --platform android |
+      $MISE node -p "JSON.parse(require('fs').readFileSync(0)).runtimeVersion"
+  )
+  [[ $EXPO_UPDATES_FINGERPRINT_OVERRIDE =~ ^[0-9a-f]{40}$ ]] || { echo "invalid Android OTA runtime" >&2; exit 1; }
+  export EXPO_UPDATES_FINGERPRINT_OVERRIDE
+  log "android: nightly OTA runtime $EXPO_UPDATES_FINGERPRINT_OVERRIDE"
   export ORG_GRADLE_PROJECT_BETTERMOST_UPDATES_CHANNEL=nightly
 else
   export ORG_GRADLE_PROJECT_BETTERMOST_UPDATES_CHANNEL=disabled
 fi
+cd android
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_STORE_FILE="$ks" \
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS" \
 ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_PASSWORD="$(cat "$pass_file")" \

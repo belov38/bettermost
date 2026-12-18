@@ -1,0 +1,116 @@
+name: Expo nightly
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read
+
+jobs:
+  resolve:
+    if: >-
+      github.repository == 'belov38/bettermost' && github.ref == 'refs/heads/main' &&
+      vars.PAUSE_EXPO_NIGHTLY != 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      tree: ${{ steps.target.outputs.tree }}
+    steps:
+      - id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          gate=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=CI%20Gate" --jq '.check_runs[0].conclusion')
+          [[ $gate == success ]] || { echo "::error::CI Gate is $gate for $SHA"; exit 1; }
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$SHA" --jq '.tree[] | select(.path=="mobile") | .sha')
+          [[ $tree =~ ^[0-9a-f]{40}$ ]]
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-latest
+            disable: ruby
+          - platform: ios
+            runner: xcode-27
+            disable: java
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    concurrency:
+      group: expo-nightly-${{ matrix.platform }}
+      cancel-in-progress: false
+    env:
+      MISE_DISABLE_TOOLS: ${{ matrix.disable }}
+      PLATFORM: ${{ matrix.platform }}
+      TREE: ${{ needs.resolve.outputs.tree }}
+      SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      # Remember only successful publishes. A revert must supersede the latest
+      # update even if the same mobile tree shipped before.
+      - uses: actions/cache/restore@v4
+        with:
+          path: .expo-last-tree
+          key: expo-nightly-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: expo-nightly-${{ matrix.platform }}-
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ $EVENT == workflow_dispatch || ! -f .expo-last-tree || $(cat .expo-last-tree) != "$TREE" ]]; then
+            echo "due=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.decide.outputs.due == 'true'
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v2
+        if: steps.decide.outputs.due == 'true'
+        with:
+          working_directory: mobile
+      - name: Match native build inputs
+        if: steps.decide.outputs.due == 'true'
+        run: |
+          make setup-mobile
+          if [[ $PLATFORM == ios ]]; then make setup-ios; fi
+          cd mobile
+          npx --yes eas-cli@28.5.0 --version
+          npx --no-install expo export --platform "$PLATFORM" --max-workers 4
+      - name: Skip superseded mobile commits
+        id: current
+        if: steps.decide.outputs.due == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/main" --jq '.tree[] | select(.path=="mobile") | .sha')
+          if [[ $latest == "$TREE" ]]; then echo "publish=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Publish to Expo nightly
+        if: steps.current.outputs.publish == 'true'
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx --offline eas-cli@28.5.0 update --non-interactive --skip-bundler --environment preview \
+            --channel nightly --platform "$PLATFORM" --message "Bettermost $SHA"
+          echo "$TREE" > ../.expo-last-tree
+      - uses: actions/cache/save@v4
+        if: steps.current.outputs.publish == 'true'
+        with:
+          path: .expo-last-tree
+          key: expo-nightly-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}

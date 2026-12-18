@@ -217,3 +217,17 @@ jobs:
               echo "delete $tag"
               gh release delete "$tag" --yes --cleanup-tag
             done
+
+  alpha:
+    name: Request signed RuStore Alpha artifact
+    needs: [resolve, publish]
+    if: vars.PAUSE_RUSTORE_ALPHA != 'true' && vars.PAUSE_RUSTORE != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: gh workflow run rustore.yml --repo "$GITHUB_REPOSITORY" --ref main -f action=alpha -f tag="$VERSION"
