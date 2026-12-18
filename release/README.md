@@ -132,15 +132,49 @@ the tag (`lib.sh` refuses a tree that differs from the tag outside `release/`).
 | `notes.py` | release notes from PR `release-note` blocks | — |
 | `publish.sh` | uploads `release/out/<v>/*` + `SHA256SUMS` to the GitHub release | — |
 
+## Expo nightly
+
+After successful push CI on main, **Expo nightly** publishes new mobile
+revisions to the Expo `nightly` channel for Android nightly, RuStore Alpha and
+TestFlight. Each platform gets its own native fingerprint. A new fingerprint
+requires installing a new native build. Compare the Alpha artifact’s
+`androidRuntime` in `build-info.txt` with the Expo update runtime before testing.
+Launch online, then fully restart the app to load the downloaded update.
+
+Set `PAUSE_EXPO_NIGHTLY=true` to block new runs. This leaves downloaded
+updates intact. Record the affected platform and runtime from Expo. Submit a
+fix or revert via PR and check that its runtime matches the affected build.
+If the fingerprints differ, ship a replacement native build to those testers
+or publish a compatible fix for the affected runtime. A forced run on main
+only republishes the runtimes computed from main.
+
+Clear the pause after CI passes and run **Expo nightly** manually to force
+publication for both platforms. Verify the runtime and update in Expo and
+on an affected device after restart.
+
 ## RuStore alpha
+
+Each published nightly requests a **RuStore** Actions run on the same tag.
+Download `bettermost-rustore-alpha-<code>` from that run. To rebuild on green
+`main` without waiting for a nightly, run `gh workflow run rustore.yml --ref main -f action=alpha`.
+To retry the original nightly, add `-f tag="$nightly_tag"` to that command.
+Set `PAUSE_RUSTORE_ALPHA=true` to stop automatic requests.
+
+Only upload the APK through **Testing → Alpha testing** in the
+[RuStore Console](https://console.rustore.ru/). The [draft API](https://www.rustore.ru/help/work-with-rustore-api/api-upload-publication-app/create-draft-version)
+supports release and beta. Neither is a closed alpha. Invite testers by VK ID.
+The artifact does not reserve its versionCode. If another upload used it,
+rebuild before submitting. Never promote an OTA-enabled binary to production.
+
+### Local build
 
 Build the signed APK from a clean checkout of a commit on `main` that passed CI.
 Use the existing Android release keystore and a version code higher than any
 build already uploaded to RuStore.
 
 ```bash
-RUSTORE_PROJECT_ID=<project-id> release/android-rustore.sh build 846
-release/android-rustore.sh verify 846 release/out/rustore/846/bettermost-rustore-846.apk
+RUSTORE_ALPHA=true RUSTORE_PROJECT_ID="$project_id" release/android-rustore.sh build "$code"
+RUSTORE_ALPHA=true release/android-rustore.sh verify "$code" "release/out/rustore/$code/bettermost-rustore-$code.apk"
 ```
 
 The build checks the signing certificate, application ID, version code and
@@ -149,9 +183,9 @@ to `release/out/rustore/<versionCode>/`. Set the Android signing paths and alias
 as described below. Upload the APK under **Testing → Alpha testing** in the
 [RuStore Console](https://console.rustore.ru/) and submit it for moderation.
 
-### From CI
+### Stable releases from CI
 
-`.github/workflows/rustore.yml` builds the same APK on GitHub Actions and publishes it
+`.github/workflows/rustore.yml` builds a separate APK with OTA disabled and publishes it
 through the RuStore Public API (`release/rustore-publish.mjs`). Each published stable GitHub
 release uploads a new RuStore version and sends it to moderation with publishType `INSTANTLY`:
 it goes live as soon as moderation passes. Set `gh variable set RUSTORE_PUBLISH_TYPE -b MANUAL`
