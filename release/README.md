@@ -10,6 +10,9 @@
   website images, see [Component images](#component-images)), and
   publishes a GitHub prerelease. Nightlies are not uploaded to RuStore. Keeps the 10 newest. Pause: `gh variable set PAUSE_NIGHTLY -b true`.
 - **iOS TestFlight** — `.github/workflows/ios-testflight.yml`, runs after `CI` passes on `main` when `mobile/**` or the iOS release scripts change (or on demand; `upload=false` archives any ref with no Apple secrets). Uses Apple Cloud-Managed Distribution signing via App Store Connect API key (no `.p12` or keychain setup), auto-increments `CFBundleVersion` via `release/asc-next-build-number.mjs`, and uploads directly to TestFlight. Skips automatic runs until the four Apple credentials are configured. Pause: `gh variable set PAUSE_IOS_TESTFLIGHT -b true`.
+  - Automatic uploads use the highest iOS marketing version from Info.plist, App Store Connect and the last cached upload. Use the manual `marketing_version` input to start a new version.
+  - Internal and external distribution run independently after upload. Set the repository variable `IOS_INTERNAL_GROUP_ID` to select an internal group when there is more than one. The workflow detects a sole internal group automatically. Groups with automatic distribution are verified without adding the build manually.
+  - External builds go to `irk` and may require Apple review. Set `PAUSE_IOS_EXTERNAL=true` to pause only this job. Each job reports the Apple state after checking group membership. A pending review means testers may still be waiting.
 - **stable** — promotes a nightly's commit, never `main` HEAD:
 
 ```
