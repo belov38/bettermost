@@ -3,7 +3,7 @@
 
 import React, {memo, useCallback, useMemo} from 'react';
 import {useIntl} from 'react-intl';
-import {type AccessibilityActionEvent, View} from 'react-native';
+import {type AccessibilityActionEvent, Platform, View} from 'react-native';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
 import Animated, {
     useAnimatedStyle,
@@ -105,7 +105,13 @@ const VoiceRecordButton = ({
     const axisLock = useSharedValue(0); // 0 = none, 1 = horizontal (cancel), 2 = vertical (lock)
 
     const panGesture = useMemo(() => {
-        return Gesture.Pan().
+        const pan = Gesture.Pan();
+        if (Platform.OS === 'ios') {
+            // UIKit only checks minDistance on movement. Activate on touch-down
+            // so releasing a stationary hold ends the pan successfully.
+            pan.activateAfterLongPress(0);
+        }
+        return pan.
             enabled(!disabled && (phase === 'idle' || phase === 'holding')).
             minDistance(0).
             shouldCancelWhenOutside(false).
