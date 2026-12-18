@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { distribute } from "./asc-distribute.mjs";
+import { distribute, marketingVersion } from "./asc-distribute.mjs";
 
 function result(externalBuildState, autoNotifyEnabled = true) {
   return {
@@ -21,6 +21,10 @@ test("wait for the exact upload, enable notifications and submit it to irk", asy
     assert.equal(params.get("filter[version]"), "860");
     assert.equal(params.get("filter[preReleaseVersion.version]"), "0.3.3");
     assert.equal(params.get("filter[app]"), "6844403728");
+    if (params.has("filter[betaGroups]")) {
+      assert.equal(params.get("filter[betaGroups]"), "dc44644b-7b01-4a60-bd72-68dd7506a085");
+      return writes.length === 3 ? result("WAITING_FOR_BETA_REVIEW") : { data: [] };
+    }
     return reads.shift();
   }, async () => {});
   assert.deepEqual(writes.map(([path]) => path), [
@@ -35,7 +39,8 @@ test("wait for the exact upload, enable notifications and submit it to irk", asy
 test("retry after submission only assigns the group", async () => {
   const writes = [];
   await distribute("0.3.3", "860", async (path, method) =>
-    method ? writes.push(path) : result("WAITING_FOR_BETA_REVIEW"));
+    method ? writes.push(path) : decodeURIComponent(path).includes("filter[betaGroups]") && !writes.length ?
+      { data: [] } : result("WAITING_FOR_BETA_REVIEW"));
   assert.equal(writes.length, 1);
   assert.match(writes[0], /relationships\/builds$/);
 });
@@ -51,4 +56,62 @@ test("blocked or missing uploads never trigger writes", async () => {
       return response;
     }, async () => {}), error);
   }
+});
+
+test("internal distribution runs independently of external review and verifies membership", async () => {
+  const writes = [];
+  const build = result("BETA_REJECTED");
+  build.included[0].attributes.internalBuildState = "IN_BETA_TESTING";
+  const api = async (path, method) => {
+    if (method) return writes.push(path);
+    if (path.startsWith("apps/")) return { data: [{ id: "staff", attributes: { isInternalGroup: true } }] };
+    if (decodeURIComponent(path).includes("filter[betaGroups]=staff") && !writes.length) return { data: [] };
+    return build;
+  };
+  assert.equal(await distribute("0.3.7", "877", api, async () => {}, "internal"), "IN_BETA_TESTING");
+  await distribute("0.3.7", "877", api, async () => {}, "internal");
+  assert.deepEqual(writes, ["betaGroups/staff/relationships/builds"]);
+});
+
+test("never guess between internal groups or accept an external group as internal", async () => {
+  const api = async () => ({ data: ["first", "second", "irk"].map(id => ({
+    id, attributes: { isInternalGroup: id !== "irk" },
+  })) });
+  for (const id of ["", "irk"]) {
+    await assert.rejects(distribute("0.3.7", "877", api, async () => {}, "internal", id), /IOS_INTERNAL_GROUP_ID/);
+  }
+});
+
+test("automatic uploads preserve the highest iOS version across pages and cached uploads", async () => {
+  const pages = [
+    { data: [{ attributes: { version: "0.3.7" } }], links: { next: "https://api.appstoreconnect.apple.com/v1/preReleaseVersions?cursor=x" } },
+    { data: [{ attributes: { version: "0.3.10" } }] },
+  ];
+  assert.equal(await marketingVersion("0.2.1", "", async () => pages.shift()), "0.3.10");
+  assert.equal(await marketingVersion("0.2.1", "0.4.0", async () => ({ data: [] })), "0.4.0");
+});
+
+test("automatic internal distribution waits for Apple without writing", async () => {
+  const response = result("PROCESSING");
+  response.included[0].attributes.internalBuildState = "IN_BETA_TESTING";
+  let checks = 0;
+  const api = async (path, method) => {
+    assert.equal(method, undefined);
+    if (path.startsWith("apps/")) return { data: [
+      { id: "staff", attributes: { isInternalGroup: true, hasAccessToAllBuilds: true } },
+      { id: "other", attributes: { isInternalGroup: true } },
+    ] };
+    if (decodeURIComponent(path).includes("filter[betaGroups]=staff") && ++checks === 1) return { data: [] };
+    return response;
+  };
+  await distribute("0.3.7", "877", api, async () => {}, "internal", "staff");
+  assert.equal(checks, 2);
+});
+
+test("assignment without confirmed membership fails even when Apple accepted the write", async () => {
+  const api = async (path, method) => {
+    if (method) return;
+    return decodeURIComponent(path).includes("filter[betaGroups]") ? { data: [] } : result("IN_BETA_REVIEW");
+  };
+  await assert.rejects(distribute("0.3.7", "877", api, async () => {}), /verify build membership/);
 });
