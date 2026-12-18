@@ -1,0 +1,7 @@
+# Files generated or injected at build time (scripts/postinstall.sh, Makefile
+# setup-android, CI secrets). They must not change the OTA runtime version, or
+# `eas update` on a clean checkout would never match a CI-built binary.
+android/app/google-services.json
+android/app/src/main/assets/fonts/compass-icons.ttf
+android/app/src/main/res/raw/**/*
+android/app/agconnect-services.json

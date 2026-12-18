@@ -1,4 +1,5 @@
 {
+    "expo.jsEngine": "hermes",
     "buildReactNativeFromSource": "true",
     "buildExpoModulesFromSource": "true",
     "deploymentTarget": "18.0",

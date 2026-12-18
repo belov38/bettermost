@@ -16,6 +16,7 @@
 #   SKIP_SETUP=1              skip `make setup-mobile setup-ios` (e.g. when CI already ran cached setup)
 #   ARCHIVE_PATH              output .xcarchive path (defaults to temp dir, cleaned on exit)
 #   XCODE_CAS_PATH            optional Xcode compilation cache path
+#   UPDATES_CHANNEL           set to nightly for TestFlight (default: disabled)
 . "$(dirname "$0")/lib.sh"
 
 UPLOAD=${UPLOAD:-1}
@@ -38,11 +39,14 @@ plists=(
   "$ROOT/mobile/ios/MattermostShare/Info.plist"
 )
 
+expo_plist="$ROOT/mobile/ios/Mattermost/Supporting/Expo.plist"
+
 cleanup() {
   if [[ -d $plist_backup ]]; then
     for i in "${!plists[@]}"; do
       [[ -f "$plist_backup/$i.plist" ]] && cp "$plist_backup/$i.plist" "${plists[$i]}"
     done
+    [[ -f "$plist_backup/Expo.plist" ]] && cp "$plist_backup/Expo.plist" "$expo_plist"
   fi
   rm -rf "$work_dir"
 }
@@ -103,6 +107,20 @@ fi
 # so pass the parent app's short version to xcodebuild so extensions match the parent app.
 effective_marketing_version=${marketing_version:-$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ROOT/mobile/ios/Mattermost/Info.plist")}
 
+# The OTA runtime version is a fingerprint of the native project. Take it before the plists
+# below are stamped, so the binary matches what `eas update` computes on a clean checkout.
+UPDATES_CHANNEL=${UPDATES_CHANNEL:-disabled}
+if [[ $UPDATES_CHANNEL == nightly ]]; then
+  EXPO_UPDATES_FINGERPRINT_OVERRIDE=$(
+    cd "$ROOT/mobile"
+    MISE_DISABLE_TOOLS=java $MISE npx --no-install expo-updates runtimeversion:resolve --platform ios |
+      MISE_DISABLE_TOOLS=java $MISE node -p "JSON.parse(require('fs').readFileSync(0)).runtimeVersion"
+  )
+  [[ $EXPO_UPDATES_FINGERPRINT_OVERRIDE =~ ^[0-9a-f]{40}$ ]] || { echo "invalid OTA runtime" >&2; exit 1; }
+  export EXPO_UPDATES_FINGERPRINT_OVERRIDE
+  log "ios: OTA runtime $EXPO_UPDATES_FINGERPRINT_OVERRIDE, channel $UPDATES_CHANNEL"
+fi
+
 log "ios: stamping CFBundleVersion=$build_number${marketing_version:+ CFBundleShortVersionString=$marketing_version}"
 mkdir -p "$plist_backup"
 for i in "${!plists[@]}"; do
@@ -112,6 +130,10 @@ for i in "${!plists[@]}"; do
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $marketing_version" "${plists[$i]}"
   fi
 done
+cp "$expo_plist" "$plist_backup/Expo.plist"
+if [[ $UPDATES_CHANNEL == nightly ]]; then
+  /usr/libexec/PlistBuddy -c "Set :EXUpdatesEnabled true" "$expo_plist"
+fi
 
 default_archive="$work_dir/Bettermost.xcarchive"
 [[ $UPLOAD != 1 ]] && default_archive="$OUT/Bettermost-$VERSION.xcarchive"

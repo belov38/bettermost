@@ -27,7 +27,8 @@ apply plugin: "com.facebook.react"
     // nodeExecutableAndArgs = ["node"]
     //
     //   The command to run when bundling. By default is 'bundle'
-    // bundleCommand = "ram-bundle"
+    cliFile = file("../../node_modules/@expo/cli/build/bin/cli")
+    bundleCommand = "export:embed"
     //
     //   The path to the CLI configuration file. Default is empty.
     // bundleConfig = file(../rn-cli.config.js)
@@ -129,6 +130,9 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
         buildConfigField "String", "RUSTORE_PROJECT_ID", "\"${rustoreProjectId.replace('\\', '\\\\').replace('"', '\\"')}\""
+        // OTA update channel (expo-updates). release/*.sh pass "nightly" for nightly builds.
+        // A Gradle property, not a file edit, so it does not change the runtime fingerprint.
+        manifestPlaceholders.expoUpdatesEnabled = findProperty('BETTERMOST_UPDATES_CHANNEL') == 'nightly'
 
         // Detox is included as a source subproject (see android/settings.gradle).
         // Its build.gradle declares product flavors `full` and `coreNative` on a
