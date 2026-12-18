@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.target.outputs.sha }}
-      tree: ${{ steps.target.outputs.tree }}
+      revision: ${{ steps.target.outputs.revision }}
     steps:
       - id: target
         env:
@@ -33,9 +33,10 @@ jobs:
           set -euo pipefail
           gate=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=CI%20Gate" --jq '.check_runs[0].conclusion')
           [[ $gate == success ]] || { echo "::error::CI Gate is $gate for $SHA"; exit 1; }
-          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$SHA" --jq '.tree[] | select(.path=="mobile") | .sha')
-          [[ $tree =~ ^[0-9a-f]{40}$ ]]
-          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          # A revert has a new revision even when its files match an older cached publish.
+          revision=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$SHA&path=mobile&per_page=1" --jq '.[0].sha')
+          [[ $revision =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
   publish:
@@ -58,21 +59,21 @@ jobs:
     env:
       MISE_DISABLE_TOOLS: ${{ matrix.disable }}
       PLATFORM: ${{ matrix.platform }}
-      TREE: ${{ needs.resolve.outputs.tree }}
+      REVISION: ${{ needs.resolve.outputs.revision }}
       SHA: ${{ needs.resolve.outputs.sha }}
     steps:
       # Remember only successful publishes. A revert must supersede the latest
       # update even if the same mobile tree shipped before.
       - uses: actions/cache/restore@v4
         with:
-          path: .expo-last-tree
-          key: expo-nightly-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: expo-nightly-${{ matrix.platform }}-
+          path: .expo-last-revision
+          key: expo-nightly-revision-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: expo-nightly-revision-${{ matrix.platform }}-
       - id: decide
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          if [[ $EVENT == workflow_dispatch || ! -f .expo-last-tree || $(cat .expo-last-tree) != "$TREE" ]]; then
+          if [[ $EVENT == workflow_dispatch || ! -f .expo-last-revision || $(cat .expo-last-revision) != "$REVISION" ]]; then
             echo "due=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v4
@@ -98,8 +99,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/main" --jq '.tree[] | select(.path=="mobile") | .sha')
-          if [[ $latest == "$TREE" ]]; then echo "publish=true" >> "$GITHUB_OUTPUT"; fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&path=mobile&per_page=1" --jq '.[0].sha')
+          if [[ $latest == "$REVISION" ]]; then echo "publish=true" >> "$GITHUB_OUTPUT"; fi
       - name: Publish to Expo nightly
         if: steps.current.outputs.publish == 'true'
         working-directory: mobile
@@ -108,9 +109,9 @@ jobs:
         run: |
           npx --offline eas-cli@28.5.0 update --non-interactive --skip-bundler --environment preview \
             --channel nightly --platform "$PLATFORM" --message "Bettermost $SHA"
-          echo "$TREE" > ../.expo-last-tree
+          echo "$REVISION" > ../.expo-last-revision
       - uses: actions/cache/save@v4
         if: steps.current.outputs.publish == 'true'
         with:
-          path: .expo-last-tree
-          key: expo-nightly-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .expo-last-revision
+          key: expo-nightly-revision-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}

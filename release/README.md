@@ -134,24 +134,30 @@ the tag (`lib.sh` refuses a tree that differs from the tag outside `release/`).
 
 ## Expo nightly
 
-After successful push CI on main, **Expo nightly** publishes changed mobile
-trees to the Expo `nightly` channel for Android nightly, RuStore Alpha and
+After successful push CI on main, **Expo nightly** publishes new mobile
+revisions to the Expo `nightly` channel for Android nightly, RuStore Alpha and
 TestFlight. Each platform gets its own native fingerprint. A new fingerprint
 requires installing a new native build. Compare the Alpha artifact’s
 `androidRuntime` in `build-info.txt` with the Expo update runtime before testing.
 Launch online, then fully restart the app to load the downloaded update.
 
 Set `PAUSE_EXPO_NIGHTLY=true` to block new runs. This leaves downloaded
-updates intact. To recover, revert the faulty change via PR and publish the
-fixed tree after CI. A manual **Expo nightly** run on green main forces a
-republish on both platforms. Native builds and TestFlight uploads still run
-on their existing schedules.
+updates intact. Record the affected platform and runtime from Expo. Submit a
+fix or revert via PR and check that its runtime matches the affected build.
+If the fingerprints differ, ship a replacement native build to those testers
+or publish a compatible fix for the affected runtime. A forced run on main
+only republishes the runtimes computed from main.
+
+Clear the pause after CI passes and run **Expo nightly** manually to force
+publication for both platforms. Verify the runtime and update in Expo and
+on an affected device after restart.
 
 ## RuStore alpha
 
 Each published nightly requests a **RuStore** Actions run on the same tag.
 Download `bettermost-rustore-alpha-<code>` from that run. To rebuild on green
 `main` without waiting for a nightly, run `gh workflow run rustore.yml --ref main -f action=alpha`.
+To retry the original nightly, add `-f tag="$nightly_tag"` to that command.
 Set `PAUSE_RUSTORE_ALPHA=true` to stop automatic requests.
 
 Only upload the APK through **Testing → Alpha testing** in the
