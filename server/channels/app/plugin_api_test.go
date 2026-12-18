@@ -2083,6 +2083,10 @@ func TestBasicAPIPlugins(t *testing.T) {
 				th := Setup(t).InitBasic(t).DeleteBots(t)
 
 				setDefaultPluginConfig(th, dir.Name())
+				if d == "test_send_mail_plugin" {
+					// SendMail is a no-op unless email notifications are on, which is no longer the default.
+					th.App.UpdateConfig(func(cfg *model.Config) { *cfg.EmailSettings.SendEmailNotifications = true })
+				}
 				err = pluginAPIHookTest(t, th, mainPath, dir.Name(), defaultSchema)
 				require.NoError(t, err)
 			})
