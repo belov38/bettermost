@@ -25,7 +25,7 @@ import PushNotifications from '@init/push_notifications';
 import NetworkManager from '@managers/network_manager';
 import SecurityManager from '@managers/security_manager';
 import WebsocketManager from '@managers/websocket_manager';
-import {getActiveServerUrl, getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
+import {getActiveServerUrl, getAllServers, getServerByIdentifier} from '@queries/app/servers';
 import Background from '@screens/background';
 import {navigateBack, navigateToRoot, navigateToScreen} from '@screens/navigation';
 import ScanServerQr, {type ValidScannedQrResult} from '@screens/scan_server_qr';
@@ -33,6 +33,7 @@ import {completeMobileQrSignInNavigation} from '@screens/scan_server_qr/helpers'
 import EphemeralStore from '@store/ephemeral_store';
 import {alertInvalidDeepLink, handleDeepLink} from '@utils/deep_link';
 import {getErrorMessage, preauthSecretInvalidMessage} from '@utils/errors';
+import {isPreauthRejection} from '@utils/headers';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {getLoginScreen, loginOptions} from '@utils/server';
 import {
@@ -49,6 +50,7 @@ import {getServerUrlAfterRedirect, isValidUrl, removeProtocol, sanitizeUrl, stri
 import ServerForm from './form';
 import ServerHeader from './header';
 
+import type ClientError from '@client/rest/error';
 import type {DeepLinkWithData, LaunchProps} from '@typings/launch';
 
 interface ServerProps extends LaunchProps {
@@ -59,7 +61,6 @@ interface ServerProps extends LaunchProps {
 
 type ConnectOptions = {
     displayName?: string;
-    autoDeriveDisplayName?: boolean;
     preauthSecret?: string;
     disableBaseUrlRetry?: boolean;
     switchIfAlreadyConnected?: boolean;
@@ -146,10 +147,9 @@ const Server = ({
     const [buttonDisabled, setButtonDisabled] = useState(true);
     const [preauthSecret, setPreauthSecret] = useState<string>('');
     const [url, setUrl] = useState<string>('');
-    const [displayNameError, setDisplayNameError] = useState<string | undefined>();
     const [urlError, setUrlError] = useState<string | undefined>();
     const [preauthSecretError, setPreauthSecretError] = useState<string | undefined>();
-    const [showAdvancedOptions, setShowAdvancedOptions] = useState<boolean>(false);
+    const [requiresPreauth, setRequiresPreauth] = useState<boolean>(false);
     const [scannerVisible, setScannerVisible] = useState<boolean>(false);
     const [isScannedServer, setIsScannedServer] = useState<boolean>(false);
     const styles = getStyleSheet(theme);
@@ -259,8 +259,7 @@ const Server = ({
             if (targetChanged || isDeepLinkTarget) {
                 // Never carry a preauth secret (or stale form state) across a new deep-link target.
                 setPreauthSecret('');
-                setShowAdvancedOptions(false);
-                setDisplayNameError(undefined);
+                setRequiresPreauth(false);
                 if (!serverName) {
                     setDisplayName('');
                 }
@@ -289,7 +288,6 @@ const Server = ({
                 lastAutoConnectUrlRef.current = autoConnectKey;
                 handleConnect(serverUrl, {
                     displayName: serverName || undefined,
-                    autoDeriveDisplayName: isServerDeepLink && !serverName,
                     preauthSecret: '',
                     disableBaseUrlRetry: isServerDeepLink,
                 });
@@ -301,8 +299,8 @@ const Server = ({
     }, [managedConfig?.allowOtherServers, managedConfig?.serverUrl, managedConfig?.serverName, defaultServerUrl, deepLinkServerUrl, launchType, launchError, isServerDeepLink]);
 
     useEffect(() => {
-        setButtonDisabled(!url?.trim() || Boolean(displayNameError || urlError || preauthSecretError));
-    }, [url, displayNameError, urlError, preauthSecretError]);
+        setButtonDisabled(!url?.trim() || Boolean(urlError || preauthSecretError) || (requiresPreauth && !preauthSecret.trim()));
+    }, [url, urlError, preauthSecretError, requiresPreauth, preauthSecret]);
 
     useEffect(() => {
         if (disableServerUrl && scannerVisible) {
@@ -410,9 +408,6 @@ const Server = ({
         setConnecting(false);
         setButtonDisabled(false);
         setUrl(serverUrl);
-        if (resolvedDisplayName) {
-            setDisplayName(resolvedDisplayName);
-        }
     };
 
     const handleConnect = async (manualUrl?: string, options?: ConnectOptions) => {
@@ -436,10 +431,6 @@ const Server = ({
             return;
         }
 
-        if (displayNameError) {
-            setDisplayNameError(undefined);
-        }
-
         if (urlError) {
             setUrlError(undefined);
         }
@@ -450,32 +441,10 @@ const Server = ({
         setConnecting(true);
 
         const effectiveDisplayName = options?.displayName ?? displayName;
-        const autoDeriveDisplayName = Boolean(options?.autoDeriveDisplayName || !effectiveDisplayName.trim());
         const attemptPreauthSecret = (options?.preauthSecret === undefined ? preauthSecret : options.preauthSecret).trim();
-
-        if (!autoDeriveDisplayName) {
-            const server = await getServerByDisplayName(effectiveDisplayName);
-            if (!isAttemptCurrent(attemptId)) {
-                return;
-            }
-            const credentials = await getServerCredentials(serverUrl);
-            if (!isAttemptCurrent(attemptId)) {
-                return;
-            }
-            if (server && server.lastActiveAt > 0 && credentials?.token) {
-                setButtonDisabled(true);
-                setDisplayNameError(formatMessage({
-                    id: 'mobile.server_name.exists',
-                    defaultMessage: 'You are using this name for another server.',
-                }));
-                setConnecting(false);
-                return;
-            }
-        }
 
         pingServer(serverUrl, true, {
             displayName: effectiveDisplayName || undefined,
-            autoDeriveDisplayName,
             preauthSecret: attemptPreauthSecret,
             disableBaseUrlRetry: options?.disableBaseUrlRetry ?? isAutoDisplayNameEligible,
             switchIfAlreadyConnected: options?.switchIfAlreadyConnected ?? isAutoDisplayNameEligible,
@@ -609,15 +578,13 @@ const Server = ({
         setUrl(scanned.serverUrl);
         setDisplayName('');
         setPreauthSecret('');
-        setShowAdvancedOptions(false);
+        setRequiresPreauth(false);
         setUrlError(undefined);
-        setDisplayNameError(undefined);
         setPreauthSecretError(undefined);
         lastTargetUrlRef.current = getServerAttemptKey(scanned.serverUrl, currentManagedConfig);
 
         handleConnect(scanned.serverUrl, {
-            displayName: undefined,
-            autoDeriveDisplayName: true,
+            displayName: '',
             preauthSecret: '',
             disableBaseUrlRetry: true,
             switchIfAlreadyConnected: true,
@@ -648,17 +615,16 @@ const Server = ({
         });
     }, [scheduleAfterScannerDismiss]);
 
-    const handleDisplayNameTextChanged = useCallback((text: string) => {
-        setDisplayName(text);
-        setDisplayNameError(undefined);
-    }, []);
-
     const handleUrlTextChanged = useCallback((text: string) => {
-        if (activeScannedUrlRef.current || isScannedServer) {
-            cancelActiveAttempt();
+        cancelActiveAttempt();
+        if (isScannedServer) {
             setIsScannedServer(false);
         }
         setUrlError(undefined);
+        setDisplayName('');
+        setPreauthSecret('');
+        setPreauthSecretError(undefined);
+        setRequiresPreauth(false);
         setUrl(text);
     }, [cancelActiveAttempt, isScannedServer]);
 
@@ -697,6 +663,13 @@ const Server = ({
         return true;
     };
 
+    const requestPreauthSecret = (attemptedSecret: string) => {
+        setPreauthSecretError(attemptedSecret ? intl.formatMessage(preauthSecretInvalidMessage) : undefined);
+        setRequiresPreauth(true);
+        setButtonDisabled(true);
+        setConnecting(false);
+    };
+
     const pingServer = async (pingUrl: string, retryWithHttp = true, connectOptions?: ConnectOptions, attemptId = attemptIdRef.current) => {
         if (!isAttemptCurrent(attemptId)) {
             return;
@@ -729,6 +702,12 @@ const Server = ({
         }
 
         if (!headRequest.url) {
+            const error = headRequest.error as ClientError | undefined;
+            if (isPreauthRejection(error?.status_code, error?.headers)) {
+                requestPreauthSecret(attemptPreauthSecret);
+                return;
+            }
+
             if (retryWithHttp && !isManagedHttpsServer(liveManagedConfig)) {
                 const nurl = normalizedPingUrl.replace(/^https:/i, 'http:');
                 pingServer(nurl, false, connectOptions, attemptId);
@@ -860,11 +839,10 @@ const Server = ({
 
         if (result.error) {
             if (result.isPreauthError) {
-                setPreauthSecretError(intl.formatMessage(preauthSecretInvalidMessage));
-                setShowAdvancedOptions(true);
-            } else {
-                setUrlError(getErrorMessage(result.error, intl));
+                requestPreauthSecret(attemptPreauthSecret);
+                return;
             }
+            setUrlError(getErrorMessage(result.error, intl));
             setButtonDisabled(true);
             setConnecting(false);
             return;
@@ -949,7 +927,7 @@ const Server = ({
             return;
         }
 
-        const resolvedDisplayName = connectOptions?.autoDeriveDisplayName ? await resolveAutoDisplayName(headRequest.url, data.config.SiteName) : (connectOptions?.displayName || displayName);
+        const resolvedDisplayName = await resolveAutoDisplayName(headRequest.url, connectOptions?.displayName || data.config.SiteName);
         if (!isAttemptCurrent(attemptId)) {
             return;
         }
@@ -1024,19 +1002,15 @@ const Server = ({
                         autoFocus={additionalServer && Boolean(url)}
                         buttonDisabled={buttonDisabled}
                         connecting={connecting}
-                        displayName={displayName}
-                        displayNameError={displayNameError}
                         disableServerUrl={disableServerUrl}
                         handleConnect={handleConnect}
-                        handleDisplayNameTextChanged={handleDisplayNameTextChanged}
                         handlePreauthSecretTextChanged={handlePreauthSecretTextChanged}
                         handleUrlTextChanged={handleUrlTextChanged}
                         onScanQr={handleOpenScanner}
                         scannedServer={isScannedServer}
                         preauthSecret={preauthSecret}
                         preauthSecretError={preauthSecretError}
-                        setShowAdvancedOptions={setShowAdvancedOptions}
-                        showAdvancedOptions={showAdvancedOptions}
+                        requiresPreauth={requiresPreauth}
                         theme={theme}
                         url={url}
                         urlError={urlError}

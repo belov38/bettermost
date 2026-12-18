@@ -4,7 +4,7 @@
 # Requires: SITE_1_URL env var
 appId: ${MAESTRO_APP_ID}
 ---
-# # Fill the server URL and display name.
+# # Fill the server URL.
 # iOS FloatingTextInput exposes label text to accessibility, not testID.
 - runFlow:
     when:
@@ -14,10 +14,6 @@ appId: ${MAESTRO_APP_ID}
           text: "Enter Server URL"
       - eraseText: 50
       - inputText: ${SITE_1_URL}
-      - tapOn:
-          text: "Display Name"
-      - eraseText: 50
-      - inputText: "Server 1"
 
 - runFlow:
     when:
@@ -37,27 +33,6 @@ appId: ${MAESTRO_APP_ID}
           id: "server_form.server_url.input"
       - eraseText: 50
       - inputText: ${SITE_1_URL}
-      # # Android FloatingTextInput is queryable by testID, not the floated
-      # label. `text: Display Name` fails on API 35 (CI 33915931136, 10/10
-      # flows). Do not hideKeyboard before this field — on headless API 35
-      # that can leave the next TextInput undiscoverable (CI 30216081940).
-      # IME next focuses display name (returnKeyType=next); scroll/wait/tap
-      # by id as fallback.
-      - pressKey: Enter
-      - scrollUntilVisible:
-          element:
-            id: "server_form.server_display_name.input"
-          direction: DOWN
-          timeout: 10000
-          optional: true
-      - extendedWaitUntil:
-          visible:
-            id: "server_form.server_display_name.input"
-          timeout: 15000
-      - tapOn:
-          id: "server_form.server_display_name.input"
-      - eraseText: 50
-      - inputText: "Server 1"
       - hideKeyboard
 
 # # Tap Connect
@@ -100,11 +75,11 @@ appId: ${MAESTRO_APP_ID}
 - runFlow: ../waits/wait_for_server_connect_complete.yml
 
 # # Retry Connect once when validation is slow or the first tap did not register.
-# (display_help — not server_url.input — is the iOS-accessible server-form anchor.)
+# (server_header.description — not server_url.input — is the iOS-accessible server-form anchor.)
 - runFlow:
     when:
       visible:
-        id: "server_form.display_help"
+        id: "server_header.description"
     commands:
       - runFlow:
           when:

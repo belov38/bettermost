@@ -32,11 +32,12 @@ describe('Server Login - Login by Email', () => {
         titleLoginToAccount,
         usernameInput,
     } = LoginScreen;
-    const serverOneDisplayName = 'Server 1';
+    let serverOneDisplayName: string;
 
     beforeAll(async () => {
         // # Connect to server
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
     });
 
     beforeEach(async () => {

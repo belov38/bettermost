@@ -23,7 +23,7 @@ import {expectVisible} from '@support/utils';
 import {expect} from 'detox';
 
 describe('Channels - Channel List', () => {
-    const serverOneDisplayName = 'Server 1';
+    let serverOneDisplayName: string;
     const directMessagesCategory = 'direct_messages';
     const offTopicChannelName = 'off-topic';
     const townSquareChannelName = 'town-square';
@@ -39,7 +39,8 @@ describe('Channels - Channel List', () => {
         testUser = user;
 
         // # Log in to server
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
         await LoginScreen.login(testUser);
     });
 

@@ -23,7 +23,7 @@ import {timeouts, wait} from '@support/utils';
 import {expect, waitFor} from 'detox';
 
 describe('Teams - Invite', () => {
-    const serverOneDisplayName = 'Server 1';
+    let serverOneDisplayName: string;
 
     let testTeam: any;
     let testUser: any;
@@ -45,7 +45,8 @@ describe('Teams - Invite', () => {
         await Team.apiAddUserToTeam(siteOneUrl, testUser2.id, testTeam.id);
 
         // # Log in to server
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
         await LoginScreen.login(testUser);
     });
 

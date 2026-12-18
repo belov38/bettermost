@@ -78,7 +78,7 @@ import {device, expect, waitFor} from 'detox';
         // * Verify the server form is pre-filled from the managed configuration
         await ServerScreen.toBeVisible();
         await expect(ServerScreen.serverUrlInput).toHaveText(serverOneUrl);
-        await expect(ServerScreen.serverDisplayNameInput).toHaveText(managedServerName);
+        await expect(ServerScreen.serverDisplayNameInput).not.toExist();
 
         // # Connect with the pre-filled values
         await ServerScreen.tapConnectButton();

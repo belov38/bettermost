@@ -40,7 +40,7 @@ describe('Server Login - Login with MFA', () => {
         signinButton,
         usernameInput,
     } = LoginScreen;
-    const serverDisplayName = 'Server 1';
+    let serverDisplayName: string;
     let testUser: any;
     let mfaSecret = '';
 
@@ -95,7 +95,8 @@ describe('Server Login - Login with MFA', () => {
         }
         mfaSecret = mfaResult.secret;
 
-        await ServerScreen.connectToServer(serverOneUrl, serverDisplayName);
+        serverDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
     });
 
     afterAll(async () => {

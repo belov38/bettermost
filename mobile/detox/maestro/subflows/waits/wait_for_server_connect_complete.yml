@@ -14,7 +14,7 @@ appId: ${MAESTRO_APP_ID}
 # * Verify the server form was left, so a failed connect is reported as a connect error
 - extendedWaitUntil:
     notVisible:
-      id: "server_form.display_help"
+      id: "server_header.description"
     timeout: 120000
 
 # * Verify we landed on the login form (fresh server) or the home tab (reused session)

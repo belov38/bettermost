@@ -20,10 +20,8 @@ describe('Server Login - Connect to Server', () => {
     const {
         connectButton,
         connectButtonDisabled,
-        displayHelp,
         headerDescription,
         headerTitleConnectToServer,
-        serverDisplayNameInput,
         serverUrlInput,
         serverUrlInputError,
     } = ServerScreen;
@@ -34,43 +32,29 @@ describe('Server Login - Connect to Server', () => {
 
         // # Clear fields
         await expect(serverUrlInput).toBeVisible();
-        await expect(serverDisplayNameInput).toBeVisible();
         await serverUrlInput.clearText();
-        await serverDisplayNameInput.clearText();
     });
 
     it('MM-T4676_1 - should match elements on server screen', async () => {
         // * Verify basic elements on server screen
-        await expect(headerTitleConnectToServer).toHaveText('Connect to your server');
-        await expect(headerDescription).toHaveText('A server is your team\'s communication hub accessed using a unique URL');
+        await expect(headerTitleConnectToServer).toHaveText('Sign in to Bettermost');
+        await expect(headerDescription).toBeVisible();
+        await expect(ServerScreen.serverDisplayNameInput).not.toExist();
         await expect(serverUrlInput).toBeVisible();
-        await expect(serverDisplayNameInput).toBeVisible();
-        await expect(displayHelp).toHaveText('Choose a display name for your server');
         await expect(connectButtonDisabled).toBeVisible();
     });
 
-    it('MM-T4676_2 - should show disabled connect button on empty server url or server display name', async () => {
-        // # Attempt to connect with empty server url and non-empty server display name
-        await serverUrlInput.replaceText('');
-        await serverDisplayNameInput.replaceText('Server 1');
-
-        // * Verify connect button is disabled
+    it('MM-T4676_2 - enables Connect with just a server URL', async () => {
         await expect(connectButtonDisabled).toBeVisible();
-
-        // # Attempt to connect with valid server url and empty server display name
         await serverUrlInput.replaceText(serverOneUrl);
-        await serverDisplayNameInput.replaceText('');
-
-        // * Verify connect button is disabled
-        await expect(connectButtonDisabled).toBeVisible();
+        await expect(connectButton).toBeVisible();
     });
 
     it('MM-T4676_3 - should show invalid url error on invalid server url', async () => {
-        // # Connect with invalid server url and non-empty server display name
+        // # Connect with invalid server url
         const invalidServerUrl = 'invalid';
         await device.setURLBlacklist([invalidServerUrl]);
         await serverUrlInput.replaceText(invalidServerUrl);
-        await serverDisplayNameInput.replaceText('Server 1');
         await connectButton.tap();
         await wait(timeouts.ONE_SEC);
 
@@ -89,7 +73,6 @@ describe('Server Login - Connect to Server', () => {
         const expiredServerUrl = 'expired.badssl.com';
 
         await serverUrlInput.replaceText(expiredServerUrl);
-        await serverDisplayNameInput.replaceText('Server 1');
         await connectButton.tap();
         await wait(timeouts.ONE_SEC);
 
@@ -99,9 +82,8 @@ describe('Server Login - Connect to Server', () => {
     });
 
     it('MM-T4676_5 - should show login screen on successful connection to server', async () => {
-        // # Connect to server with valid server url and non-empty server display name
+        // # Connect to server with valid server url
         await serverUrlInput.replaceText(serverOneUrl);
-        await serverDisplayNameInput.replaceText('Server 1');
         await connectButton.tap();
         await wait(timeouts.ONE_SEC);
 

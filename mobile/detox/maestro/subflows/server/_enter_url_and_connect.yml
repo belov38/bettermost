@@ -1,4 +1,4 @@
-# Sub-flow (iOS): enter SITE_1_URL + display name and submit the server form ONCE.
+# Sub-flow (iOS): enter SITE_1_URL and submit the server form ONCE.
 # Underscore prefix: not a test case, so no Zephyr header (see validate-flow-headers.sh).
 #
 # Callers must invoke this only when the form has not been submitted or has definitively
@@ -16,7 +16,7 @@ appId: ${MAESTRO_APP_ID}
     timeout: 10000
     optional: true
 
-# # Re-enter URL and display name. Tap the label, not the input id: it puts the caret at the end so
+# # Re-enter URL. Tap the label, not the input id: it puts the caret at the end so
 # eraseText clears the old URL. After a failed connect iOS merges label and error, hence the prefix.
 - tapOn:
     text: "Enter Server URL(, .*)?"
@@ -31,10 +31,6 @@ appId: ${MAESTRO_APP_ID}
           optional: true
 - eraseText: 120
 - inputText: ${SITE_1_URL}
-- tapOn:
-    text: "Display Name(, .*)?"
-- eraseText: 120
-- inputText: "Server 1"
 
 # # Reveal Connect in either state before checking whether it is disabled; it can sit below the fold.
 - scrollUntilVisible:
@@ -60,10 +56,6 @@ appId: ${MAESTRO_APP_ID}
           text: "Enter Server URL(, .*)?"
       - eraseText: 120
       - inputText: ${SITE_1_URL}
-      - tapOn:
-          text: "Display Name(, .*)?"
-      - eraseText: 120
-      - inputText: "Server 1"
 
 # # Submit the form
 - scrollUntilVisible:
@@ -115,6 +107,6 @@ appId: ${MAESTRO_APP_ID}
       # so a slow-but-working connect is never cut short and retried.
       - extendedWaitUntil:
           notVisible:
-            id: "server_form.display_help"
+            id: "server_header.description"
           timeout: 120000
           optional: true

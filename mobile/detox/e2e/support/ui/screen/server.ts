@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {apiGetClientConfigOld} from '@support/server_api/system';
 import {Alert} from '@support/ui/component';
 import {isAndroid, isIos, timeouts, wait, waitForElementToExist} from '@support/utils';
 import {expect, waitFor} from 'detox';
@@ -15,11 +16,8 @@ class ServerScreen {
         serverUrlInput: 'server_form.server_url.input',
         serverUrlInputError: 'server_form.server_url.input.error',
         serverDisplayNameInput: 'server_form.server_display_name.input',
-        serverDisplayNameInputError: 'server_form.server_display_name.input.error',
-        displayHelp: 'server_form.display_help',
         connectButton: 'server_form.connect.button',
         connectButtonDisabled: 'server_form.connect.button.disabled',
-        advancedOptionsToggle: 'server_form.advanced_options.toggle',
         preauthSecretInput: 'server_form.preauth_secret.input',
         preauthSecretHelp: 'server_form.preauth_secret_help',
         usernameInput: 'login_form.username.input',
@@ -35,11 +33,8 @@ class ServerScreen {
     serverUrlInput = element(by.id(this.testID.serverUrlInput));
     serverUrlInputError = element(by.id(this.testID.serverUrlInputError));
     serverDisplayNameInput = element(by.id(this.testID.serverDisplayNameInput));
-    serverDisplayNameInputError = element(by.id(this.testID.serverDisplayNameInputError));
-    displayHelp = element(by.id(this.testID.displayHelp));
     connectButton = element(by.id(this.testID.connectButton));
     connectButtonDisabled = element(by.id(this.testID.connectButtonDisabled));
-    advancedOptionsToggle = element(by.id(this.testID.advancedOptionsToggle));
     preauthSecretInput = element(by.id(this.testID.preauthSecretInput));
     preauthSecretHelp = element(by.id(this.testID.preauthSecretHelp));
     usernameInput = element(by.id(this.testID.usernameInput));
@@ -53,10 +48,32 @@ class ServerScreen {
         return this.serverScreen;
     };
 
-    connectToServer = async (serverUrl: string, serverDisplayName: string) => {
+    expectedDisplayName = async (siteUrl: string, serverUrl: string, existing: string[] = []) => {
+        const {config, error} = await apiGetClientConfigOld(siteUrl);
+        if (error) {
+            throw error;
+        }
+        const host = new URL(serverUrl).hostname;
+        const name = config.SiteName?.trim() || host;
+        const taken = new Set(existing.map((value) => value.toLowerCase()));
+        if (!taken.has(name.toLowerCase())) {
+            return name;
+        }
+        const qualified = `${name} (${host})`;
+        if (host !== name.toLowerCase() && !taken.has(qualified.toLowerCase())) {
+            return qualified;
+        }
+        let suffix = 2;
+        while (taken.has(`${name} (${suffix})`.toLowerCase())) {
+            suffix++;
+        }
+        return `${name} (${suffix})`;
+    };
+
+    // Legacy callers still pass a name. The app now selects it from the server configuration.
+    connectToServer: (serverUrl: string, legacyName?: string) => Promise<void> = async (serverUrl) => {
         await this.toBeVisible();
         await this.serverUrlInput.replaceText(serverUrl);
-        await this.serverDisplayNameInput.replaceText(serverDisplayName);
         await this.tapConnectButton();
 
         if (isAndroid()) {
@@ -222,11 +239,6 @@ class ServerScreen {
         await wait(timeouts.ONE_SEC);
     };
 
-    toggleAdvancedOptions = async () => {
-        await this.advancedOptionsToggle.tap();
-        await wait(timeouts.ONE_SEC);
-    };
-
     enterPreauthSecret = async (secret: string) => {
         // On Android, secureTextEntry={true} causes Espresso to match two native
         // views under the same testID (the ReactEditText wrapper + the inner EditText).
@@ -237,13 +249,11 @@ class ServerScreen {
         await input.replaceText(secret);
     };
 
-    connectToServerWithPreauthSecret = async (serverUrl: string, serverDisplayName: string, preauthSecret: string) => {
+    connectToServerWithPreauthSecret = async (serverUrl: string, preauthSecret: string) => {
         await this.toBeVisible();
         await this.serverUrlInput.replaceText(serverUrl);
-        await this.serverDisplayNameInput.replaceText(serverDisplayName);
 
-        // Toggle advanced options to show preauth secret field
-        await this.toggleAdvancedOptions();
+        await this.tapConnectButton();
 
         // Enter preauth secret
         await this.enterPreauthSecret(preauthSecret);

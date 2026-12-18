@@ -34,13 +34,14 @@ import {expect, waitFor} from 'detox';
 const itWithSecondServer = hasSecondServer ? it : it.skip;
 
 describe('Smoke Test - Server Login', () => {
-    const serverOneDisplayName = 'Server 1';
-    const serverTwoDisplayName = 'Server 2';
+    let serverOneDisplayName: string;
+    let serverTwoDisplayName: string;
 
     beforeAll(async () => {
         // # Connect and log in to the first server
         await ServerScreen.toBeVisible();
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
         await LoginScreen.toBeVisible();
         const {user} = await Setup.apiInit(siteOneUrl);
         await LoginScreen.login(user);
@@ -72,7 +73,8 @@ describe('Smoke Test - Server Login', () => {
         await ServerListScreen.tapAddServerButton();
         await wait(timeouts.TWO_SEC);
         await waitFor(ServerScreen.headerTitleAddServer).toExist().withTimeout(timeouts.HALF_MIN);
-        await ServerScreen.connectToServer(serverTwoUrl, serverTwoDisplayName);
+        serverTwoDisplayName = await ServerScreen.expectedDisplayName(siteTwoUrl, serverTwoUrl, [serverOneDisplayName]);
+        await ServerScreen.connectToServer(serverTwoUrl);
 
         // login() retries via reload + reconnect to Server 1, which overruns the
         // 300s Jest timeout on this add-server path. Stay on the current form.
