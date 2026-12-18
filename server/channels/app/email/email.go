@@ -685,10 +685,6 @@ func (es *Service) SendGuestInviteEmails(
 				data.Props["ButtonURL"] = fmt.Sprintf("%s/signup_user_complete/?d=%s&t=%s&sbr=%s", siteURL, url.QueryEscape(tokenData), url.QueryEscape(token.Token), es.GetTrackFlowStartedByRole(isFirstAdmin, isSystemAdmin))
 			}
 
-			if !*es.config().EmailSettings.SendEmailNotifications {
-				rctx.Logger().Info("sending invitation ", mlog.String("to", invite), mlog.String("link", data.Props["ButtonURL"].(string)))
-			}
-
 			senderPhoto := ""
 			embeddedFiles := make(map[string]io.Reader)
 			if message != "" {
@@ -782,10 +778,6 @@ func (es *Service) SendMagicLinkEmailSelfService(
 
 	// Guest magic link uses SSO-style authentication - clicking the link sends them to the landing page and logs them in directly
 	data.Props["ButtonURL"] = fmt.Sprintf(magicLinkURL, siteURL, url.QueryEscape(token.Token))
-
-	if !*es.config().EmailSettings.SendEmailNotifications {
-		rctx.Logger().Info("sending guest magic link", mlog.String("to", invite))
-	}
 
 	body, err := es.templatesContainer.RenderToString("invite_body", data)
 	if err != nil {
