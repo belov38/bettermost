@@ -1,0 +1,20 @@
+# Use an empty test channel, English locale and pre-granted microphone access.
+# A stationary press must post without any movement to activate the pan.
+appId: ${MAESTRO_APP_ID}
+---
+- runFlow: ../../subflows/auth/login.yml
+- runFlow: ../../subflows/navigation/navigate_to_channel.yml
+- assertNotVisible: "Play voice message"
+- longPressOn: "Hold to record a voice message, slide up to lock"
+- extendedWaitUntil:
+    visible: "Play voice message"
+    timeout: 15000
+- swipe:
+    from:
+      text: "Hold to record a voice message, slide up to lock"
+    direction: UP
+    duration: 1200
+- assertVisible: "Send voice message"
+- tapOn: "Delete voice recording"
+- assertNotVisible: "Send voice message"
+- assertVisible: "Hold to record a voice message, slide up to lock"

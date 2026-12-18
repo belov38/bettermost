@@ -50,8 +50,7 @@ type FailedVoiceRecording = {uri: string; durationMs: number; waveform: number[]
 const POLL_INTERVAL_MS = 80;
 const LIVE_WAVEFORM_BARS = 28;
 
-// Note: Intentionally omit sampleRate on iOS so AVAudioRecorder uses the hardware native rate
-// (hardcoding 44100 Hz can crash on 192 kHz iOS hardware in Release builds).
+// Expo maps an omitted iOS sample rate to 0 Hz and passes it to AVAudioRecorder.
 const RECORDING_OPTIONS: RecordingOptions = {
     extension: `.${VOICE_NOTE_EXTENSION}`,
     sampleRate: 44100,
@@ -87,7 +86,7 @@ const IDLE_AUDIO_MODE: AudioMode = {
 };
 
 const createFreshRecorder = (): AudioRecorder => {
-    const {android, ios, web, sampleRate, ...common} = RECORDING_OPTIONS;
+    const {android, ios, web, ...common} = RECORDING_OPTIONS;
     if (Platform.OS === 'ios') {
         return new AudioModule.AudioRecorder({
             ...common,
@@ -96,7 +95,6 @@ const createFreshRecorder = (): AudioRecorder => {
     }
     return new AudioModule.AudioRecorder({
         ...common,
-        sampleRate,
         ...(Platform.OS === 'android' ? android : web),
     } as unknown as RecordingOptions);
 };
