@@ -25,7 +25,7 @@ import {isOptionalElementPresent, timeouts} from '@support/utils';
 import {by, element, expect, waitFor} from 'detox';
 
 describe('Account - Set User Status (Other User)', () => {
-    const serverOneDisplayName = 'Server 1';
+    let serverOneDisplayName: string;
     const channelsCategory = 'channels';
     let testChannel: any;
     let testTeam: any;
@@ -47,7 +47,8 @@ describe('Account - Set User Status (Other User)', () => {
         // UI — the manual release-test step this suite exists to cover (the
         // self-view of the status is covered by set_status.e2e.ts; the assertion
         // here is only what the OTHER user sees).
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
         await LoginScreen.login(testUser);
         await AccountScreen.open();
         await AccountScreen.toBeVisible();

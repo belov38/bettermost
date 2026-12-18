@@ -27,14 +27,15 @@ import {expect} from 'detox';
 const itWithThreeServers = hasThreeDistinctServers ? it : it.skip;
 
 describe('Server Login - Server List', () => {
-    const serverOneDisplayName = 'Server 1';
+    let serverOneDisplayName: string;
     let serverOneUser: any;
 
     beforeAll(async () => {
         // # Log in to the first server
         ({user: serverOneUser} = await Setup.apiInit(siteOneUrl));
         await waitForElementToBeVisible(ServerScreen.headerTitleConnectToServer, timeouts.HALF_MIN);
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
         await LoginScreen.login(serverOneUser);
     });
 

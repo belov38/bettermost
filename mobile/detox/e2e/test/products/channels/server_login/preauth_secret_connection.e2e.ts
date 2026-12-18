@@ -18,7 +18,6 @@ describe('Server Login - Preauth Secret Connection', () => {
     const {
         serverUrlInput,
         serverDisplayNameInput,
-        advancedOptionsToggle,
         preauthSecretInput,
         preauthSecretHelp,
     } = ServerScreen;
@@ -27,19 +26,7 @@ describe('Server Login - Preauth Secret Connection', () => {
         // * Verify on server screen
         await ServerScreen.toBeVisible();
 
-        // # FORCE advanced options to be CLOSED (clean state)
-        try {
-            await waitFor(preauthSecretInput).toBeVisible().withTimeout(500);
-            await ServerScreen.toggleAdvancedOptions(); // Close them
-        } catch (error) {
-            // Preauth field not visible, advanced options already closed - good!
-        }
-
-        // # Clear all fields
-        await expect(serverUrlInput).toBeVisible();
-        await expect(serverDisplayNameInput).toBeVisible();
         await serverUrlInput.clearText();
-        await serverDisplayNameInput.clearText();
     });
 
     afterEach(async () => {
@@ -53,51 +40,22 @@ describe('Server Login - Preauth Secret Connection', () => {
         }
     });
 
-    it('MM-T5000_1 - should toggle advanced options and verify preauth secret field styling', async () => {
-        // * Verify advanced options toggle is visible with correct text
-        await expect(advancedOptionsToggle).toBeVisible();
-        await expect(element(by.text('Advanced Options'))).toBeVisible();
-
-        // * Verify preauth secret field is initially hidden
-        await expect(preauthSecretInput).not.toBeVisible();
-        await expect(preauthSecretHelp).not.toBeVisible();
-
-        // # Toggle advanced options to show fields
-        await ServerScreen.toggleAdvancedOptions();
-
-        // * Verify preauth secret field is now visible with correct text and styling
-        await expect(preauthSecretInput).toBeVisible();
-        await expect(preauthSecretHelp).toBeVisible();
-        await expect(element(by.text('Authentication secret'))).toBeVisible();
-        await expect(preauthSecretHelp).toHaveText('The authentication secret shared by the administrator');
-
-        // # Toggle advanced options again to hide
-        await ServerScreen.toggleAdvancedOptions();
-
-        // * Verify preauth secret field is hidden again
-        await expect(preauthSecretInput).not.toBeVisible();
-        await expect(preauthSecretHelp).not.toBeVisible();
+    it('MM-T5000_1 - only asks for the address before connecting', async () => {
+        await expect(serverUrlInput).toBeVisible();
+        await expect(serverDisplayNameInput).not.toExist();
+        await expect(preauthSecretInput).not.toExist();
+        await expect(preauthSecretHelp).not.toExist();
     });
 
-    it('MM-T5000_2 - should connect to server with preauth secret and verify storage', async () => {
-        const testPreauthSecret = 'test-secret-123';
-        const serverDisplayName = 'Test Server with Preauth';
-
-        // # Connect to server using the dedicated method with preauth secret
-        await ServerScreen.connectToServerWithPreauthSecret(serverOneUrl, serverDisplayName, testPreauthSecret);
-
-        // * Verify successful connection to login screen
+    const protectedServerTest = process.env.PREAUTH_SERVER_URL && process.env.PREAUTH_SERVER_SECRET ? it : it.skip;
+    protectedServerTest('MM-T5000_2 - requests a secret when the server requires it', async () => {
+        await ServerScreen.connectToServerWithPreauthSecret(process.env.PREAUTH_SERVER_URL!, process.env.PREAUTH_SERVER_SECRET!);
         await LoginScreen.toBeVisible();
-
-        // TODO: Add verification that preauth secret is stored in keychain
-        // This would require keychain testing utilities or verification through subsequent network requests
     });
 
     it('MM-T5000_3 - should connect to server without preauth secret', async () => {
-        const serverDisplayName = 'Server without Preauth';
-
         // # Connect to server using the standard method (no preauth secret)
-        await ServerScreen.connectToServer(serverOneUrl, serverDisplayName);
+        await ServerScreen.connectToServer(serverOneUrl);
 
         // * Verify successful connection to login screen
         await LoginScreen.toBeVisible();

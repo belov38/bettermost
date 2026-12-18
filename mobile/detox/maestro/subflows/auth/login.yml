@@ -53,11 +53,11 @@ appId: ${MAESTRO_APP_ID}
           optional: true
       # * Verify the fresh install shows the server form once the JS bundle loads.
       # iOS: FloatingTextInput testID (server_url.input) is NOT exposed to the
-      # native accessibility tree that Maestro queries — use display_help
+      # native accessibility tree that Maestro queries — use server_header.description
       # (a FormattedText) as the anchor instead. See connect_server.yml note.
       - extendedWaitUntil:
           visible:
-            id: "server_form.display_help"
+            id: "server_header.description"
           timeout: 180000
 - runFlow:
     when:
@@ -151,7 +151,7 @@ appId: ${MAESTRO_APP_ID}
       - runFlow:
           when:
             notVisible:
-              id: "server_form.display_help"
+              id: "server_header.description"
           commands:
             - runFlow:
                 when:
@@ -187,13 +187,13 @@ appId: ${MAESTRO_APP_ID}
     when:
       platform: iOS
       visible:
-        id: "server_form.display_help"
+        id: "server_header.description"
     file: ../server/connect_server_ios.yml
 - runFlow:
     when:
       platform: Android
       visible:
-        id: "server_form.display_help"
+        id: "server_header.description"
     file: ../server/connect_server.yml
 
 # # If connect_server navigated to an already-logged-in home screen (server was

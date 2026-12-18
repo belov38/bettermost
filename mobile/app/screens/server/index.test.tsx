@@ -13,7 +13,7 @@ import DatabaseManager from '@database/manager';
 import {getServerCredentials} from '@init/credentials';
 import SecurityManager from '@managers/security_manager';
 import WebsocketManager from '@managers/websocket_manager';
-import {getActiveServerUrl, getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
+import {getActiveServerUrl, getAllServers, getServerByIdentifier} from '@queries/app/servers';
 import {navigateToRoot, navigateToScreen} from '@screens/navigation';
 import {completeMobileQrSignInNavigation} from '@screens/scan_server_qr/helpers';
 import {act, fireEvent, renderWithIntl, waitFor} from '@test/intl-test-helper';
@@ -68,7 +68,6 @@ jest.mock('@managers/websocket_manager', () => ({
 jest.mock('@queries/app/servers', () => ({
     getActiveServerUrl: jest.fn(),
     getAllServers: jest.fn(),
-    getServerByDisplayName: jest.fn(),
     getServerByIdentifier: jest.fn(),
 }));
 
@@ -195,7 +194,6 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         jest.mocked(fetchConfigAndLicense).mockResolvedValue({config: baseConfig, license: baseLicense});
         jest.mocked(getActiveServerUrl).mockResolvedValue('https://other.example.com');
         jest.mocked(getAllServers).mockResolvedValue([]);
-        jest.mocked(getServerByDisplayName).mockResolvedValue(undefined);
         jest.mocked(getServerByIdentifier).mockResolvedValue(undefined);
         jest.mocked(getServerCredentials).mockResolvedValue(null);
     });
@@ -705,38 +703,42 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         expect(alertSpy).not.toHaveBeenCalled();
     });
 
-    it('cancels an in-flight displayName lookup when unmounted so stale lookups never ping or navigate', async () => {
-        let resolveDisplayNameLookup!: (value: ServersModel | undefined) => void;
-        jest.mocked(getServerByDisplayName).mockImplementationOnce(() => new Promise((resolve) => {
-            resolveDisplayNameLookup = resolve;
-        }));
-
-        const {getByTestId, unmount} = renderWithIntl(
+    it('asks for the secret on a pre-auth challenge before ping without retrying over HTTP', async () => {
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({error: {status_code: 403, headers: {'X-Reject-Reason': 'pre-auth'}}});
+        const {getByTestId, findByTestId} = renderWithIntl(
             <Server
-                coldStart={true}
                 launchType={Launch.Normal}
                 theme={Preferences.THEMES.denim}
             />,
         );
 
-        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://stale.example.com');
-        fireEvent.press(getByTestId('server_form.advanced_options.toggle'));
-        fireEvent.changeText(getByTestId('server_form.server_display_name.input'), 'Stale Server');
-        await waitFor(() => {
-            expect(getByTestId('server_form.connect.button')).toBeTruthy();
-        });
-
+        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://first.example.com');
         fireEvent.press(getByTestId('server_form.connect.button'));
-        unmount();
-
-        await act(async () => {
-            resolveDisplayNameLookup(undefined);
-            await Promise.resolve();
-        });
-
-        expect(getServerUrlAfterRedirect).not.toHaveBeenCalled();
+        expect(await findByTestId('server_form.preauth_secret.input')).toBeTruthy();
+        expect(getByTestId('server_form.connect.button.disabled')).toBeDisabled();
+        expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
         expect(doPing).not.toHaveBeenCalled();
-        expect(navigateToScreen).not.toHaveBeenCalled();
+    });
+
+    it('clears the server secret when the address changes', async () => {
+        jest.mocked(getServerUrlAfterRedirect).mockImplementation(async (url) => ({url}));
+        jest.mocked(doPing).mockResolvedValueOnce({error: {intl: {id: 'preauth', defaultMessage: 'preauth'}}, isPreauthError: true});
+        const {getByTestId, findByTestId, queryByTestId} = renderWithIntl(
+            <Server
+                launchType={Launch.Normal}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://first.example.com');
+        fireEvent.press(getByTestId('server_form.connect.button'));
+        fireEvent.changeText(await findByTestId('server_form.preauth_secret.input'), 'first-secret');
+        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://second.example.com');
+        expect(queryByTestId('server_form.preauth_secret.input')).toBeNull();
+        fireEvent.press(getByTestId('server_form.connect.button'));
+        await waitFor(() => {
+            expect(doPing).toHaveBeenLastCalledWith('https://second.example.com', true, undefined, undefined);
+        });
     });
 
     it('rejects an HTTPS-to-HTTP redirect downgrade to the same host/path using real getServerUrlAfterRedirect', async () => {
@@ -1074,7 +1076,6 @@ describe('Server screen in-app QR scanner', () => {
         jest.mocked(fetchConfigAndLicense).mockResolvedValue({config: baseConfig, license: baseLicense});
         jest.mocked(getActiveServerUrl).mockResolvedValue('https://other.example.com');
         jest.mocked(getAllServers).mockResolvedValue([]);
-        jest.mocked(getServerByDisplayName).mockResolvedValue(undefined);
         jest.mocked(getServerByIdentifier).mockResolvedValue(undefined);
         jest.mocked(getServerCredentials).mockResolvedValue(null);
         jest.mocked(handleDeepLink).mockResolvedValue({error: false, signedIn: false});
@@ -1124,14 +1125,17 @@ describe('Server screen in-app QR scanner', () => {
         expect(queryByTestId('server_form.address_hint')).toBeNull();
     });
 
-    it('uses the server name for manual connections when the local name is empty', async () => {
-        const {getByTestId} = renderWithIntl(
+    it('asks only for the address and uses the server name for manual connections', async () => {
+        const {getByTestId, queryByTestId} = renderWithIntl(
             <Server
                 launchType={Launch.Normal}
                 theme={Preferences.THEMES.denim}
             />,
         );
 
+        expect(queryByTestId('server_form.advanced_options.toggle')).toBeNull();
+        expect(queryByTestId('server_form.server_display_name.input')).toBeNull();
+        expect(queryByTestId('server_form.preauth_secret.input')).toBeNull();
         expect(getByTestId('server_form.connect.button.disabled')).toBeDisabled();
         fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://chat.example.com');
         fireEvent.press(getByTestId('server_form.connect.button'));
@@ -1155,8 +1159,6 @@ describe('Server screen in-app QR scanner', () => {
         );
 
         fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://chat.example.com');
-        fireEvent.press(getByTestId('server_form.advanced_options.toggle'));
-        fireEvent.changeText(getByTestId('server_form.server_display_name.input'), 'Acme');
         await act(async () => {
             fireEvent.press(getByTestId('server_form.connect.button'));
             await Promise.resolve();
@@ -1175,8 +1177,12 @@ describe('Server screen in-app QR scanner', () => {
             />,
         );
 
-        // Pre-populate stale preauth secret to verify QR scan clears it.
-        fireEvent.press(getByTestId('server_form.advanced_options.toggle'));
+        jest.mocked(doPing).mockResolvedValueOnce({error: {intl: {id: 'preauth', defaultMessage: 'preauth'}}, isPreauthError: true});
+        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://first.example.com');
+        fireEvent.press(getByTestId('server_form.connect.button'));
+        await waitFor(() => {
+            expect(getByTestId('server_form.preauth_secret.input')).toBeTruthy();
+        });
         fireEvent.changeText(getByTestId('server_form.preauth_secret.input'), 'stale-secret');
 
         fireEvent.press(getByTestId('server_form.scan_qr.button'));

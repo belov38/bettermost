@@ -20,7 +20,6 @@ import {expect} from 'detox';
 describe('Server Login - Server URL Path Fallback', () => {
     const {
         connectButton,
-        serverDisplayNameInput,
         serverUrlInput,
     } = ServerScreen;
 
@@ -30,9 +29,7 @@ describe('Server Login - Server URL Path Fallback', () => {
 
         // # Clear fields
         await expect(serverUrlInput).toBeVisible();
-        await expect(serverDisplayNameInput).toBeVisible();
         await serverUrlInput.clearText();
-        await serverDisplayNameInput.clearText();
     });
 
     afterEach(async () => {
@@ -55,7 +52,6 @@ describe('Server Login - Server URL Path Fallback', () => {
         const {team, channel} = await Setup.apiInit(siteOneUrl);
         const fullPathUrl = `${serverOneUrl}/${team.name}/channels/${channel.name}`;
         await serverUrlInput.replaceText(fullPathUrl);
-        await serverDisplayNameInput.replaceText('Server 1');
         await connectButton.tap();
         await wait(timeouts.ONE_SEC);
 

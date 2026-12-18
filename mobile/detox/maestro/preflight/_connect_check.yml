@@ -31,7 +31,7 @@ appId: ${MAESTRO_APP_ID}
 # * Verify the server form is shown — a fresh install always shows it once the JS bundle loads.
 - extendedWaitUntil:
     visible:
-      id: "server_form.display_help"
+      id: "server_header.description"
     timeout: 180000
 
 # # Register the server

@@ -32,15 +32,15 @@ import {
     ServerScreen,
     ServerListScreen,
 } from '@support/ui/screen';
-import {isAndroid, isIos, timeouts, wait, waitForElementToBeVisible, waitForElementToExist} from '@support/utils';
+import {timeouts, wait, waitForElementToBeVisible, waitForElementToExist} from '@support/utils';
 import {expect} from 'detox';
 
 const itWithThreeServers = hasThreeDistinctServers ? it : it.skip;
 
 describe('Server Login - Server List', () => {
-    const serverOneDisplayName = 'Server 1';
-    const serverTwoDisplayName = 'Server 2';
-    const serverThreeDisplayName = 'Server 3';
+    let serverOneDisplayName: string;
+    let serverTwoDisplayName: string;
+    let serverThreeDisplayName: string;
     let serverOneUser: any;
     let serverTwoUser: any;
     let serverThreeUser: any;
@@ -49,7 +49,8 @@ describe('Server Login - Server List', () => {
         // # Log in to the first server
         ({user: serverOneUser} = await Setup.apiInit(siteOneUrl));
         await waitForElementToBeVisible(ServerScreen.headerTitleConnectToServer, timeouts.HALF_MIN);
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
         await LoginScreen.login(serverOneUser);
 
         // # Dismiss the swipe-left tutorial the server list shows on its first open
@@ -85,7 +86,8 @@ describe('Server Login - Server List', () => {
         await wait(timeouts.TWO_SEC);
         await ServerListScreen.tapAddServerButton();
         await waitForElementToExist(ServerScreen.headerTitleAddServer, timeouts.TEN_SEC);
-        await ServerScreen.connectToServer(serverTwoUrl, serverTwoDisplayName);
+        serverTwoDisplayName = await ServerScreen.expectedDisplayName(siteTwoUrl, serverTwoUrl, [serverOneDisplayName]);
+        await ServerScreen.connectToServer(serverTwoUrl);
         await LoginScreen.login(serverTwoUser);
 
         // * Verify on channel list screen of the second server
@@ -106,7 +108,8 @@ describe('Server Login - Server List', () => {
         await wait(timeouts.TWO_SEC);
         await ServerListScreen.tapAddServerButton();
         await waitForElementToExist(ServerScreen.headerTitleAddServer, timeouts.TEN_SEC);
-        await ServerScreen.connectToServer(serverThreeUrl, serverThreeDisplayName);
+        serverThreeDisplayName = await ServerScreen.expectedDisplayName(siteThreeUrl, serverThreeUrl, [serverOneDisplayName, serverTwoDisplayName]);
+        await ServerScreen.connectToServer(serverThreeUrl);
         await LoginScreen.login(serverThreeUser);
 
         // * Verify on channel list screen of the third server
@@ -179,7 +182,8 @@ describe('Server Login - Server List', () => {
         // # Add first server back to the list and log in to the first server
         await ServerListScreen.tapAddServerButton();
         await waitForElementToExist(ServerScreen.headerTitleAddServer, timeouts.TEN_SEC);
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
         await LoginScreen.login(serverOneUser);
     });
 
@@ -231,39 +235,13 @@ describe('Server Login - Server List', () => {
         await ServerListScreen.scrollServerListIntoView();
         await ServerListScreen.tapAddServerButton();
         await waitForElementToExist(ServerScreen.headerTitleAddServer, timeouts.TEN_SEC);
-        await ServerScreen.serverUrlInput.replaceText(serverTwoUrl);
-        if (isAndroid()) {
-            await ServerScreen.serverUrlInput.tapReturnKey();
-        }
-        await ServerScreen.serverDisplayNameInput.replaceText(serverTwoDisplayName);
-        if (isAndroid()) {
-            await ServerScreen.serverDisplayNameInput.tapReturnKey();
-        }
-
-        if (isIos()) {
+        const expectAlreadyConnected = async (url: string) => {
+            await ServerScreen.serverUrlInput.replaceText(url);
             await ServerScreen.tapConnectButton();
-        }
-
-        // * Verify same name server error
-        const sameNameServerError = 'You are using this name for another server.';
-        await expect(ServerScreen.serverDisplayNameInputError).toHaveText(sameNameServerError);
-
-        // # Attempt to add a server already logged in and with active session, with the same server display name
-        await ServerScreen.serverUrlInput.replaceText(serverOneUrl);
-        if (isAndroid()) {
-            await ServerScreen.serverUrlInput.tapReturnKey();
-        }
-        await ServerScreen.serverDisplayNameInput.replaceText(serverOneDisplayName);
-        if (isAndroid()) {
-            await ServerScreen.serverDisplayNameInput.tapReturnKey();
-        }
-
-        if (isIos()) {
-            await ServerScreen.tapConnectButton();
-        }
-
-        // * Verify same name server error
-        await expect(ServerScreen.serverDisplayNameInputError).toHaveText(sameNameServerError);
+            await waitFor(ServerScreen.serverUrlInputError).toHaveText('You are already connected to this server.').withTimeout(timeouts.TEN_SEC);
+        };
+        await expectAlreadyConnected(serverTwoUrl);
+        await expectAlreadyConnected(serverOneUrl);
 
         // # Close server screen, open server list screen, log out of second server, and go back to first server
         await ServerScreen.close();

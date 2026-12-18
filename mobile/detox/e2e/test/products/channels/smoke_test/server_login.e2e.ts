@@ -23,7 +23,7 @@ import {
 import {expect} from 'detox';
 
 describe('Smoke Test - Server Login', () => {
-    const serverOneDisplayName = 'Server 1';
+    let serverOneDisplayName: string;
 
     afterAll(async () => {
         // # Log out
@@ -35,7 +35,8 @@ describe('Smoke Test - Server Login', () => {
         await ServerScreen.toBeVisible();
 
         // # Connect to server with valid server url and non-empty server display name
-        await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
+        serverOneDisplayName = await ServerScreen.expectedDisplayName(siteOneUrl, serverOneUrl);
+        await ServerScreen.connectToServer(serverOneUrl);
 
         // * Verify on login screen
         await LoginScreen.toBeVisible();
