@@ -5,3 +5,6 @@ android/app/google-services.json
 android/app/src/main/assets/fonts/compass-icons.ttf
 android/app/src/main/res/raw/**/*
 android/app/agconnect-services.json
+# Rebuilt from RaTeX.xcframework during `pod install` (scripts/ratex-dynamic-ios.sh)
+# with a fresh Mach-O LC_UUID on every run.
+node_modules/ratex-react-native/ios/RaTeXFFI.xcframework/**/*

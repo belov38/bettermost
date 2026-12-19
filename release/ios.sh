@@ -205,11 +205,21 @@ cat > "$export_plist" <<EOF
 EOF
 
 log "ios: export + upload to TestFlight ($IOS_BUNDLE_ID build $build_number)"
-xcodebuild -exportArchive \
-  -archivePath "$archive_path" \
-  -exportPath "$work_dir/export" \
-  -exportOptionsPlist "$export_plist" \
-  -allowProvisioningUpdates \
-  -authenticationKeyPath "$key_path" \
-  -authenticationKeyID "$APPLE_API_KEY_ID" \
-  -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+for attempt in 1 2; do
+  rm -rf "$work_dir/export"
+  if xcodebuild -exportArchive \
+    -archivePath "$archive_path" \
+    -exportPath "$work_dir/export" \
+    -exportOptionsPlist "$export_plist" \
+    -allowProvisioningUpdates \
+    -authenticationKeyPath "$key_path" \
+    -authenticationKeyID "$APPLE_API_KEY_ID" \
+    -authenticationKeyIssuerID "$APPLE_API_ISSUER"; then
+    break
+  fi
+  if (( attempt == 2 )); then
+    exit 1
+  fi
+  log "ios: exportArchive failed (attempt $attempt/2); retrying in 15s"
+  sleep 15
+done
