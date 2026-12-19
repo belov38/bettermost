@@ -1,8 +1,9 @@
 name: iOS TestFlight
 
 # Uploads mobile/ (org.bettermost.mobile) to Apple TestFlight after CI passes on main
-# whenever mobile/ or these release scripts change, using Apple Cloud-Managed Distribution
-# signing (only an App Store Connect API key is needed; no .p12 certificate or keychain).
+# whenever native iOS inputs or iOS release scripts change (pure JS/TS changes ship via
+# Expo nightly OTA), using Apple Cloud-Managed Distribution signing (only an App Store
+# Connect API key is needed; no .p12 certificate or keychain).
 #
 # Required repository secrets (and APPLE_TEAM_ID as a secret or variable):
 #   APPLE_API_KEY      contents of AuthKey_<ID>.p8
@@ -155,7 +156,7 @@ jobs:
           SHA: ${{ steps.target.outputs.sha }}
           EVENT_NAME: ${{ github.event_name }}
           MARKETING_VERSION: ${{ inputs.marketing_version }}
-          SCRIPTS_HASH: ${{ hashFiles('release/ios.sh', 'release/asc-next-build-number.mjs', 'release/asc-distribute.mjs', '.github/workflows/ios-testflight.yml') }}
+          SCRIPTS_HASH: ${{ hashFiles('release/ios.sh', 'release/asc-next-build-number.mjs', 'release/asc-distribute.mjs') }}
         run: |
           set -euo pipefail
           if [[ $SKIP == true ]]; then
@@ -163,20 +164,41 @@ jobs:
             exit 0
           fi
 
-          mobile_tree=$(git rev-parse HEAD:mobile)
-          identity="${mobile_tree}-${SCRIPTS_HASH:0:16}-${MARKETING_VERSION:-default}"
+          # Hash only inputs that affect the native iOS binary or its Expo runtime fingerprint.
+          # Pure JS/TS/i18n/Android/test changes ship to TestFlight via Expo nightly OTA.
+          native_hash=$(
+            git ls-tree -r HEAD -- \
+              mobile/ios \
+              mobile/libraries \
+              mobile/patches \
+              mobile/app.json \
+              mobile/package.json \
+              mobile/package-lock.json \
+              mobile/Gemfile \
+              mobile/Gemfile.lock \
+              mobile/mise.toml \
+              mobile/.fingerprintignore \
+              mobile/react-native.config.js \
+              mobile/sentry.options.json \
+              mobile/assets/certs \
+              mobile/assets/fonts \
+              mobile/assets/sounds \
+              mobile/scripts/ratex-dynamic-ios.sh \
+            | sha256sum | awk '{print $1}'
+          )
+          identity="native-${native_hash:0:32}-${SCRIPTS_HASH:0:16}-${MARKETING_VERSION:-default}"
 
-          # On automatic runs, skip launching a macOS runner if mobile/ and the release scripts
-          # match the newest recorded upload (within 30 days; TestFlight builds expire at 90).
+          # On automatic runs, skip launching a macOS runner if native iOS inputs and the
+          # release scripts match the newest recorded upload (within 30 days; TestFlight builds expire at 90).
           if [[ $EVENT_NAME == workflow_run ]]; then
             record="release/out/ios-testflight-upload"
             last_identity="$(cat "$record/identity" 2>/dev/null || true)"
             uploaded_at="$(cat "$record/uploaded-at" 2>/dev/null || echo 0)"
             if [[ $last_identity == "$identity" ]] && (( $(date +%s) - uploaded_at <= 30 * 24 * 3600 )); then
-              echo "iOS inputs unchanged since last upload; nothing to build."
+              echo "iOS native inputs unchanged since last upload; JS changes ship via Expo nightly OTA."
               {
                 echo "### iOS TestFlight: nothing to upload"
-                echo "Mobile sources and release scripts match the latest recorded upload:"
+                echo "Native iOS inputs and release scripts match the latest recorded upload (JS changes ship via Expo nightly OTA):"
                 cat "$record/summary.md" 2>/dev/null || true
               } >> "$GITHUB_STEP_SUMMARY"
               echo "due=false" >> "$GITHUB_OUTPUT"
