@@ -3,7 +3,8 @@
 
 import Clipboard from '@react-native-clipboard/clipboard';
 import {applicationId, nativeApplicationVersion, nativeBuildVersion} from 'expo-application';
-import React, {useCallback, useEffect, useState} from 'react';
+import * as Updates from 'expo-updates';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {useIntl} from 'react-intl';
 import {Text, View} from 'react-native';
 
@@ -21,7 +22,9 @@ import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {useIsTablet} from '@hooks/device';
 import {usePreventDoubleTap} from '@hooks/utils';
+import OtaUpdates, {type OtaCheckStatus} from '@init/ota_updates';
 import {navigateBack} from '@screens/navigation';
+import {logWarning} from '@utils/log';
 import {showSnackBar} from '@utils/snack_bar';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
@@ -109,6 +112,17 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
             maxWidth: '100%',
             marginTop: 10,
         },
+        actionButtonsRow: {
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginTop: 10,
+        },
+        otaStatusText: {
+            color: changeOpacity(theme.centerChannelColor, 0.72),
+            ...typography('Body', 75, 'Regular'),
+            marginTop: 8,
+        },
         thinLine: {
             height: 0.5,
             backgroundColor: changeOpacity(theme.centerChannelColor, 0.2),
@@ -129,6 +143,61 @@ const About = ({config, license}: AboutProps) => {
     const isTablet = useIsTablet();
     const serverUrl = useServerUrl();
     const [loadMetric, setLoadMetric] = useState<number | null>(null);
+    const otaEnabled = Boolean(Updates.isEnabled);
+    const updatesState = Updates.useUpdates();
+    const [otaCheckBusy, setOtaCheckBusy] = useState(false);
+    const [otaCheckStatus, setOtaCheckStatus] = useState<OtaCheckStatus | null>(null);
+
+    const otaUpdateValue = useMemo(() => {
+        if (!otaEnabled) {
+            return '';
+        }
+        const channel = updatesState.currentlyRunning.channel ?? Updates.channel;
+        const updateId = updatesState.currentlyRunning.updateId ?? Updates.updateId;
+        const isEmbedded = updatesState.currentlyRunning.isEmbeddedLaunch ?? Updates.isEmbeddedLaunch;
+        const label = !isEmbedded && updateId ? updateId.slice(0, 8) : intl.formatMessage({id: 'settings.about.ota_update.embedded', defaultMessage: 'Embedded'});
+        return channel ? `${channel} · ${label}` : label;
+    }, [intl, otaEnabled, updatesState.currentlyRunning.channel, updatesState.currentlyRunning.isEmbeddedLaunch, updatesState.currentlyRunning.updateId]);
+
+    const otaUpdateReady = otaEnabled && (updatesState.isUpdatePending || otaCheckStatus === 'downloaded');
+    const otaBusy = otaCheckBusy || updatesState.isChecking || updatesState.isDownloading;
+
+    let otaCheckButtonText = intl.formatMessage({id: 'settings.about.ota_update.check', defaultMessage: 'Check for updates'});
+    if (updatesState.isDownloading) {
+        otaCheckButtonText = intl.formatMessage({id: 'settings.about.ota_update.downloading', defaultMessage: 'Downloading update...'});
+    } else if (otaBusy) {
+        otaCheckButtonText = intl.formatMessage({id: 'settings.about.ota_update.checking', defaultMessage: 'Checking for updates...'});
+    }
+
+    let otaStatusMessage = '';
+    if (otaCheckStatus === 'up-to-date') {
+        otaStatusMessage = intl.formatMessage({id: 'settings.about.ota_update.up_to_date', defaultMessage: "You're on the latest update."});
+    } else if (otaCheckStatus === 'error') {
+        otaStatusMessage = intl.formatMessage({id: 'settings.about.ota_update.error', defaultMessage: "Couldn't check for updates."});
+    }
+
+    const handleCheckOtaUpdate = useCallback(async () => {
+        if (otaBusy) {
+            return;
+        }
+        setOtaCheckBusy(true);
+        setOtaCheckStatus(null);
+        try {
+            const result = await OtaUpdates.checkAndFetchUpdate();
+            setOtaCheckStatus(result);
+        } finally {
+            setOtaCheckBusy(false);
+        }
+    }, [otaBusy]);
+
+    const handleRestartForUpdate = useCallback(async () => {
+        try {
+            await Updates.reloadAsync();
+        } catch (error) {
+            logWarning('[OTA] Failed to reload for update', error);
+            setOtaCheckStatus('error');
+        }
+    }, []);
 
     useEffect(() => {
         const fetchLoadMetric = async () => {
@@ -192,10 +261,15 @@ const About = ({config, license}: AboutProps) => {
                 copiedString += `\n${loadMetricStr}`;
             }
 
+            if (otaEnabled && otaUpdateValue) {
+                const otaStr = intl.formatMessage({id: 'settings.about.ota_update', defaultMessage: 'OTA Update: {value}'}, {value: otaUpdateValue});
+                copiedString += `\n${otaStr}`;
+            }
+
             Clipboard.setString(copiedString);
             showSnackBar({barType: SNACK_BAR_TYPE.INFO_COPIED, sourceScreen: Screens.ABOUT});
         },
-        [intl, showBuild, buildNumber, version, config.SQLDriverName, config.SchemaVersion, loadMetric],
+        [intl, showBuild, buildNumber, version, config.SQLDriverName, config.SchemaVersion, loadMetric, otaEnabled, otaUpdateValue],
     );
 
     return (
@@ -234,6 +308,22 @@ const About = ({config, license}: AboutProps) => {
                                 {version: nativeApplicationVersion, number: nativeBuildVersion})}
                         </Text>
                     </View>
+                    {otaEnabled && (
+                        <View style={styles.group}>
+                            <Text
+                                style={styles.leftHeading}
+                                testID='about.ota_update.title'
+                            >
+                                {intl.formatMessage({id: 'settings.about.ota_update.title', defaultMessage: 'OTA Update:'})}
+                            </Text>
+                            <Text
+                                style={styles.rightHeading}
+                                testID='about.ota_update.value'
+                            >
+                                {otaUpdateValue}
+                            </Text>
+                        </View>
+                    )}
                     <View style={styles.group}>
                         <Text
                             style={styles.leftHeading}
@@ -292,7 +382,7 @@ const About = ({config, license}: AboutProps) => {
                             {config.SchemaVersion}
                         </Text>
                     </View>
-                    <View style={styles.copyInfoButtonContainer}>
+                    <View style={otaEnabled ? styles.actionButtonsRow : styles.copyInfoButtonContainer}>
                         <Button
                             theme={theme}
                             onPress={copyToClipboard}
@@ -302,7 +392,37 @@ const About = ({config, license}: AboutProps) => {
                             emphasis='tertiary'
                             size='m'
                         />
+                        {otaEnabled && (otaUpdateReady ? (
+                            <Button
+                                theme={theme}
+                                onPress={handleRestartForUpdate}
+                                text={intl.formatMessage({id: 'settings.about.ota_update.restart', defaultMessage: 'Restart to apply update'})}
+                                testID={'about.ota_restart'}
+                                iconName='refresh'
+                                emphasis='primary'
+                                size='m'
+                            />
+                        ) : (
+                            <Button
+                                theme={theme}
+                                onPress={handleCheckOtaUpdate}
+                                text={otaCheckButtonText}
+                                testID={'about.ota_check'}
+                                iconName='refresh'
+                                emphasis='tertiary'
+                                size='m'
+                                disabled={otaBusy}
+                            />
+                        ))}
                     </View>
+                    {otaEnabled && !otaUpdateReady && Boolean(otaStatusMessage) && (
+                        <Text
+                            style={styles.otaStatusText}
+                            testID='about.ota_status'
+                        >
+                            {otaStatusMessage}
+                        </Text>
+                    )}
                     {license?.IsLicensed === 'true' && (
                         <View style={styles.licenseContainer}>
                             <FormattedText

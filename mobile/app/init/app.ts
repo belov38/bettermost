@@ -8,6 +8,7 @@ import CallsNative from '@init/calls_native';
 import {getAllServerCredentials} from '@init/credentials';
 import {migrateLegacyPreauthSecret} from '@init/credentials_migration';
 import ManagedApp from '@init/managed_app';
+import OtaUpdates from '@init/ota_updates';
 import PushNotifications from '@init/push_notifications';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import GlobalEventHandler from '@managers/global_event_handler';
@@ -82,6 +83,7 @@ export async function initialize() {
 
     GlobalEventHandler.init();
     ManagedApp.init();
+    OtaUpdates.init();
     SessionManager.init();
     CallsManager.initialize();
     CallsNative.init();
@@ -91,6 +93,7 @@ export async function initialize() {
 
 export function cleanup() {
     ManagedApp.cleanup();
+    OtaUpdates.cleanup();
     GlobalEventHandler.cleanup();
     SecurityManager.cleanup();
     SessionManager.cleanup();

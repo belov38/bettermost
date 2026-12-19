@@ -31,8 +31,9 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           set -euo pipefail
-          gate=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=CI%20Gate" --jq '.check_runs[0].conclusion')
-          [[ $gate == success ]] || { echo "::error::CI Gate is $gate for $SHA"; exit 1; }
+          gate=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=CI%20Gate" \
+            --jq '[.check_runs | sort_by(.id) | last | .conclusion] | first // ""')
+          [[ $gate == success ]] || { echo "::error::CI Gate is ${gate:-missing} for $SHA"; exit 1; }
           # A revert has a new revision even when its files match an older cached publish.
           revision=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$SHA&path=mobile&per_page=1" --jq '.[0].sha')
           [[ $revision =~ ^[0-9a-f]{40}$ ]]
@@ -85,14 +86,34 @@ jobs:
         if: steps.decide.outputs.due == 'true'
         with:
           working_directory: mobile
+      - uses: actions/cache@v4
+        if: steps.decide.outputs.due == 'true'
+        with:
+          path: ~/.npm
+          key: expo-nightly-npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: |
+            expo-nightly-npm-v1-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@v4
+        if: steps.decide.outputs.due == 'true' && matrix.platform == 'ios'
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ios-cocoapods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/ios/Podfile.lock') }}
+          restore-keys: |
+            ios-cocoapods-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Match native build inputs
         if: steps.decide.outputs.due == 'true'
         run: |
+          set -euo pipefail
           make setup-mobile
           if [[ $PLATFORM == ios ]]; then make setup-ios; fi
           cd mobile
           npx --yes eas-cli@28.5.0 --version
-          npx --no-install expo export --platform "$PLATFORM" --max-workers 4
+          export_dir="$RUNNER_TEMP/expo-export"
+          rm -rf "$export_dir"
+          # Export outside mobile/dist: scripts/postinstall.sh writes mobile/dist/assets/*
+          # (config.json, i18n, glyph map) imported via @assets, and expo export clears its
+          # output dir before bundling. Using RUNNER_TEMP also keeps it out of @expo/fingerprint.
+          npx --no-install expo export --platform "$PLATFORM" --output-dir "$export_dir" --dump-assetmap --max-workers 4
       - name: Skip superseded mobile commits
         id: current
         if: steps.decide.outputs.due == 'true'
@@ -107,9 +128,31 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          npx --offline eas-cli@28.5.0 update --non-interactive --skip-bundler --environment preview \
-            --channel nightly --platform "$PLATFORM" --message "Bettermost $SHA"
+          set -euo pipefail
+          [[ -n $EXPO_TOKEN ]] || { echo "::error::EXPO_TOKEN secret is not set"; exit 1; }
+          export_dir="$RUNNER_TEMP/expo-export"
+          runtime=$(npx --no-install expo-updates runtimeversion:resolve --platform "$PLATFORM" |
+            node -p "JSON.parse(require('fs').readFileSync(0)).runtimeVersion")
+          [[ $runtime =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid $PLATFORM OTA runtime: $runtime"; exit 1; }
+          echo "Publishing $PLATFORM OTA update for runtime $runtime (commit $SHA)"
+          output=$(npx --offline eas-cli@28.5.0 update --non-interactive --skip-bundler \
+            --input-dir "$export_dir" --environment preview \
+            --channel nightly --platform "$PLATFORM" --message "Bettermost $SHA" 2>&1) || {
+              printf '%s\n' "$output"
+              exit 1
+            }
+          printf '%s\n' "$output"
           echo "$REVISION" > ../.expo-last-revision
+          {
+            echo "### Expo nightly ($PLATFORM)"
+            echo "- Channel: \`nightly\`"
+            echo "- Runtime fingerprint: \`$runtime\`"
+            echo "- Commit: \`$SHA\`"
+            echo "- Mobile revision: \`$REVISION\`"
+            echo '```'
+            printf '%s\n' "$output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/cache/save@v4
         if: steps.current.outputs.publish == 'true'
         with:
