@@ -2196,6 +2196,7 @@
   "settings.about.ota_update.downloading": "Downloading update...",
   "settings.about.ota_update.embedded": "Embedded",
   "settings.about.ota_update.error": "Couldn't check for updates.",
+  "settings.about.ota_update.reload_error": "Couldn't restart automatically. Please close and reopen the app.",
   "settings.about.ota_update.restart": "Restart to apply update",
   "settings.about.ota_update.title": "OTA Update:",
   "settings.about.ota_update.up_to_date": "You're on the latest update.",

@@ -147,6 +147,7 @@ const About = ({config, license}: AboutProps) => {
     const updatesState = Updates.useUpdates();
     const [otaCheckBusy, setOtaCheckBusy] = useState(false);
     const [otaCheckStatus, setOtaCheckStatus] = useState<OtaCheckStatus | null>(null);
+    const [otaReloadError, setOtaReloadError] = useState(false);
 
     const otaUpdateValue = useMemo(() => {
         if (!otaEnabled) {
@@ -170,9 +171,11 @@ const About = ({config, license}: AboutProps) => {
     }
 
     let otaStatusMessage = '';
-    if (otaCheckStatus === 'up-to-date') {
+    if (otaReloadError) {
+        otaStatusMessage = intl.formatMessage({id: 'settings.about.ota_update.reload_error', defaultMessage: "Couldn't restart automatically. Please close and reopen the app."});
+    } else if (!otaUpdateReady && otaCheckStatus === 'up-to-date') {
         otaStatusMessage = intl.formatMessage({id: 'settings.about.ota_update.up_to_date', defaultMessage: "You're on the latest update."});
-    } else if (otaCheckStatus === 'error') {
+    } else if (!otaUpdateReady && otaCheckStatus === 'error') {
         otaStatusMessage = intl.formatMessage({id: 'settings.about.ota_update.error', defaultMessage: "Couldn't check for updates."});
     }
 
@@ -182,6 +185,7 @@ const About = ({config, license}: AboutProps) => {
         }
         setOtaCheckBusy(true);
         setOtaCheckStatus(null);
+        setOtaReloadError(false);
         try {
             const result = await OtaUpdates.checkAndFetchUpdate();
             setOtaCheckStatus(result);
@@ -191,11 +195,12 @@ const About = ({config, license}: AboutProps) => {
     }, [otaBusy]);
 
     const handleRestartForUpdate = useCallback(async () => {
+        setOtaReloadError(false);
         try {
             await Updates.reloadAsync();
         } catch (error) {
             logWarning('[OTA] Failed to reload for update', error);
-            setOtaCheckStatus('error');
+            setOtaReloadError(true);
         }
     }, []);
 
@@ -415,7 +420,7 @@ const About = ({config, license}: AboutProps) => {
                             />
                         ))}
                     </View>
-                    {otaEnabled && !otaUpdateReady && Boolean(otaStatusMessage) && (
+                    {otaEnabled && Boolean(otaStatusMessage) && (
                         <Text
                             style={styles.otaStatusText}
                             testID='about.ota_status'

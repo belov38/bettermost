@@ -93,4 +93,30 @@ describe('About OTA updates', () => {
         fireEvent.press(getByTestId('about.ota_restart'));
         expect(Updates.reloadAsync).toHaveBeenCalledTimes(1);
     });
+
+    it('shows restart error message if reloadAsync rejects while an update is pending', async () => {
+        Object.defineProperty(Updates, 'isEnabled', {value: true, configurable: true});
+        jest.mocked(Updates.useUpdates).mockReturnValue({
+            currentlyRunning: {
+                updateId: undefined,
+                channel: 'nightly',
+                createdAt: undefined,
+                isEmbeddedLaunch: true,
+                isEmergencyLaunch: false,
+                runtimeVersion: '1234567890',
+            },
+            isUpdateAvailable: false,
+            isUpdatePending: true,
+            isChecking: false,
+            isDownloading: false,
+        } as ReturnType<typeof Updates.useUpdates>);
+        jest.mocked(Updates.reloadAsync).mockRejectedValueOnce(new Error('reload failed'));
+
+        const {getByTestId} = renderWithIntlAndTheme(<About config={config}/>, {locale: 'en'});
+
+        fireEvent.press(getByTestId('about.ota_restart'));
+        await waitFor(() => {
+            expect(getByTestId('about.ota_status')).toHaveTextContent("Couldn't restart automatically. Please close and reopen the app.");
+        });
+    });
 });

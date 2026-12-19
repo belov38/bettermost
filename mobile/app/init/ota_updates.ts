@@ -65,28 +65,32 @@ class OtaUpdatesSingleton {
             return this.inFlight;
         }
         this.lastCheckAt = Date.now();
-        const run = (async (): Promise<OtaCheckStatus> => {
-            try {
-                const check = await Updates.checkForUpdateAsync();
-                if (!check.isAvailable) {
-                    return 'up-to-date';
-                }
-                const fetched = await Updates.fetchUpdateAsync();
-                if (fetched.isNew) {
-                    logInfo('[OTA] Downloaded update; ready to apply on restart', fetched.manifest?.id ?? '');
-                    return 'downloaded';
-                }
-                return 'up-to-date';
-            } catch (error) {
-                logWarning('[OTA] Update check failed', error);
-                return 'error';
-            } finally {
+        const run = this.performCheck().finally(() => {
+            if (this.inFlight === run) {
                 this.inFlight = null;
             }
-        })();
+        });
         this.inFlight = run;
         return run;
     };
+
+    private async performCheck(): Promise<OtaCheckStatus> {
+        try {
+            const check = await Updates.checkForUpdateAsync();
+            if (!check.isAvailable) {
+                return 'up-to-date';
+            }
+            const fetched = await Updates.fetchUpdateAsync();
+            if (fetched.isNew) {
+                logInfo('[OTA] Downloaded update; ready to apply on restart', fetched.manifest?.id ?? '');
+                return 'downloaded';
+            }
+            return 'up-to-date';
+        } catch (error) {
+            logWarning('[OTA] Update check failed', error);
+            return 'error';
+        }
+    }
 }
 
 export default new OtaUpdatesSingleton();

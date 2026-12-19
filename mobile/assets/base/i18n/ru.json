@@ -1547,6 +1547,7 @@
   "settings.about.ota_update.downloading": "Загрузка обновления...",
   "settings.about.ota_update.embedded": "встроенное",
   "settings.about.ota_update.error": "Не удалось проверить обновления.",
+  "settings.about.ota_update.reload_error": "Не удалось перезапустить автоматически. Закройте и откройте приложение заново.",
   "settings.about.ota_update.restart": "Перезапустить для обновления",
   "settings.about.ota_update.title": "OTA-обновление:",
   "settings.about.ota_update.up_to_date": "Установлено последнее обновление.",
