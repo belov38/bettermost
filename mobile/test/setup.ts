@@ -50,6 +50,34 @@ jest.mock('expo-device', () => {
     };
 });
 
+jest.mock('expo-updates', () => {
+    return {
+        isEnabled: false,
+        channel: null,
+        updateId: null,
+        runtimeVersion: null,
+        isEmbeddedLaunch: true,
+        createdAt: null,
+        checkForUpdateAsync: jest.fn().mockResolvedValue({isAvailable: false}),
+        fetchUpdateAsync: jest.fn().mockResolvedValue({isNew: false, isRollBackToEmbedded: false}),
+        reloadAsync: jest.fn().mockResolvedValue(undefined),
+        useUpdates: jest.fn(() => ({
+            currentlyRunning: {
+                updateId: undefined,
+                channel: undefined,
+                createdAt: undefined,
+                isEmbeddedLaunch: true,
+                isEmergencyLaunch: false,
+                runtimeVersion: undefined,
+            },
+            isUpdateAvailable: false,
+            isUpdatePending: false,
+            isChecking: false,
+            isDownloading: false,
+        })),
+    };
+});
+
 jest.mock('expo-file-system', () => {
     const mockInfo = {exists: true, uri: 'file:///mock', size: 0, modificationTime: 0};
 
