@@ -44,18 +44,25 @@ module.exports = {
                 '@websocket': './app/client/websocket',
             },
         }],
-        ['module:react-native-dotenv', {
-            moduleName: '@env',
-            path: '.env',
-            blacklist: null,
-            whitelist: null,
-            safe: false,
-            allowUndefined: true,
-        }],
         'react-native-worklets/plugin',
     ],
     exclude: ['**/*.png', '**/*.jpg', '**/*.gif'],
     overrides: [
+        {
+
+            // Metro workers set JEST_WORKER_ID. Inlining it in Reanimated selects its Jest implementation on devices.
+            include: ['./index.tsx', './app/**', './test/**', './share_extension/**'],
+            plugins: [
+                ['module:react-native-dotenv', {
+                    moduleName: '@env',
+                    path: '.env',
+                    blacklist: null,
+                    whitelist: null,
+                    safe: false,
+                    allowUndefined: true,
+                }],
+            ],
+        },
         {
             include: ['./app/**', './test/**', './share_extension/**'],
 
