@@ -344,6 +344,59 @@ describe("antigravity turnOutcome (SQLite trajectory diagnostics)", () => {
     }
   });
 
+  it("marks saved invalid or oversized media as a broken session (T3 Code #62364, #57144)", () => {
+    const json = JSON.stringify({
+      error: {
+        code: 400,
+        message: "Media input rejected.",
+        status: "INVALID_ARGUMENT",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            reason: "INVALID_MEDIA",
+            domain: "cloudcode-pa.googleapis.com",
+          },
+        ],
+      },
+    });
+    const broken: Array<[string, string]> = [
+      [
+        `Agent execution terminated due to error. INVALID_ARGUMENT (code 400): Request failed. HTTP 400 Bad Request\n\n${json}`,
+        "INVALID_MEDIA",
+      ],
+      [
+        "Error 400, Message: Media input rejected., Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com metadata:map[error_number:2011] reason:INVALID_MEDIA]]",
+        "INVALID_MEDIA",
+      ],
+      [
+        "INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.",
+        "INVALID_MEDIA",
+      ],
+      [
+        "Error 400, Message: mediaresolve: request inline media budget exceeded, Status: INVALID_ARGUMENT",
+        "INLINE_MEDIA_BUDGET_EXCEEDED",
+      ],
+    ];
+    for (const [text, providerCode] of broken) {
+      expect(classifyAntigravityErrorText(text, { fromErrorStep: true }), text).toMatchObject({
+        providerCode,
+        errorClass: "provider_error",
+        retryable: true,
+        threadDisposition: "broken",
+      });
+    }
+    // Other 400s, including ones that only quote INVALID_MEDIA, stay reusable.
+    for (const text of [
+      "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      "Error 400, Message: Unknown field reason:INVALID_MEDIA, Status: INVALID_ARGUMENT, Details: []",
+    ]) {
+      expect(classifyAntigravityErrorText(text, { fromErrorStep: true }), text).toMatchObject({
+        providerCode: "INVALID_ARGUMENT",
+        threadDisposition: "reusable",
+      });
+    }
+  });
+
   it("surfaces trusted Google verification URLs and drops untrusted or malformed ones", () => {
     const validUrl = "https://accounts.google.com/v3/signin/continue?plt=fixture";
     const ok = classifyAntigravityErrorText(verificationError(validUrl, false).toString("utf8"), {

@@ -26,6 +26,15 @@ const ERROR_JSON_START = /\{\s*"error"\s*:/g;
 const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
 // Claude rejects a saved thinking block without a valid signature. It sits in the native
 // history, so every later prompt to that session fails the same way.
+// The harness refuses a history whose inline media outgrew its request budget, before any model
+// call. The media sits in the native history, so every later prompt fails the same way.
+const INLINE_MEDIA_BUDGET_EXCEEDED = /\bmediaresolve: request inline media budget exceeded\b/;
+// Gemini rejects a saved empty, corrupted, or malformed media item with 400 INVALID_ARGUMENT and
+// `reason: INVALID_MEDIA`. It sits in the native history, so every later prompt fails the same way.
+const INVALID_MEDIA_MESSAGE =
+  /^Unable to process input: the file or media data is empty, corrupted, or malformed\./;
+const INVALID_MEDIA_GO_DETAILS =
+  /Status: INVALID_ARGUMENT, Details: \[map\[[^\n]*\breason:INVALID_MEDIA\b/;
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
@@ -297,6 +306,43 @@ function sanitizeGoogleVerificationUrl(raw: unknown): string | undefined {
   }
 }
 
+function isInvalidMediaJson(text: string): boolean {
+  for (const match of text.matchAll(ERROR_JSON_START)) {
+    const json = balancedJsonObject(text, match.index);
+    if (json === undefined) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(json);
+    } catch {
+      continue;
+    }
+    const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : undefined;
+    if (
+      error?.code === 400 &&
+      error.status === "INVALID_ARGUMENT" &&
+      Array.isArray(error.details) &&
+      error.details.some(
+        (detail) =>
+          isRecord(detail) &&
+          detail["@type"] === "type.googleapis.com/google.rpc.ErrorInfo" &&
+          detail.reason === "INVALID_MEDIA",
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInvalidMedia(text: string, httpStatus: string, message: string, status: string): boolean {
+  if (httpStatus !== "400" || status !== "INVALID_ARGUMENT") return false;
+  return (
+    INVALID_MEDIA_MESSAGE.test(message.trim()) ||
+    INVALID_MEDIA_GO_DETAILS.test(text) ||
+    isInvalidMediaJson(text)
+  );
+}
+
 function extractVerificationError(text: string): { readonly verificationUrl?: string } | undefined {
   for (const match of text.matchAll(ERROR_JSON_START)) {
     const json = balancedJsonObject(text, match.index);
@@ -393,6 +439,18 @@ export function classifyAntigravityErrorText(
     };
   }
 
+  if (INLINE_MEDIA_BUDGET_EXCEEDED.test(text)) {
+    return {
+      errorCode: "antigravity_inline_media_budget_exceeded",
+      providerCode: "INLINE_MEDIA_BUDGET_EXCEEDED",
+      errorClass: "provider_error",
+      message:
+        "Antigravity's saved conversation holds more images, audio or video than it can send to the model. The next message starts a fresh Antigravity session with this thread's context.",
+      retryable: true,
+      threadDisposition: "broken",
+    };
+  }
+
   const verification = extractVerificationError(text);
   if (verification !== undefined) {
     return {
@@ -436,6 +494,17 @@ export function classifyAntigravityErrorText(
   }
 
   const [, httpStatus, rawMessage, status] = apiError;
+  if (isInvalidMedia(text, httpStatus ?? "", rawMessage ?? "", status ?? "")) {
+    return {
+      errorCode: "antigravity_invalid_media",
+      providerCode: "INVALID_MEDIA",
+      errorClass: "provider_error",
+      message:
+        "Antigravity's saved conversation contains empty or corrupted media and can no longer be sent to the model. The next message starts a fresh Antigravity session with this thread's context.",
+      retryable: true,
+      threadDisposition: "broken",
+    };
+  }
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && reachedModel;
