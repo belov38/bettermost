@@ -2188,6 +2188,11 @@ export class ClaudeDriver implements HarnessDriver {
         onChild: (child) => {
           attemptChild = child;
           ctx.activeChild = child;
+          // A CLI that never started emits "error" and no "exit"; tracking it would make every
+          // later resume of the session wait out the timeout.
+          if (child.pid === undefined) {
+            return;
+          }
           const entry = {
             sessionId: () => ctx.nativeThreadId ?? resumedSessionId,
             exited: new Promise<void>((resolve) => {
