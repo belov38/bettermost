@@ -13,8 +13,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --exclude 'test/e2e/**' && npm run test:e2e",
-    "test:e2e": "vitest run test/e2e",
+    "test": "vitest run && npm run test:e2e",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "start": "node dist/index.js"
   },
   "dependencies": {
