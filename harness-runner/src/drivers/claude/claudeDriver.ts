@@ -111,6 +111,7 @@ export const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
 export const PROVIDER_RETRY_BUDGET_MS = 10 * 60 * 1_000;
 
 const SHUTDOWN_KILL_GRACE_MS = 2_000;
+const CLAUDE_PREVIOUS_EXIT_TIMEOUT_MS = 10_000;
 const MAX_STDERR_TAIL_CHARS = 8_192;
 
 const FOREGROUND_BACKGROUNDABLE_TOOLS = new Set<string>([
@@ -1054,6 +1055,14 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly adoptedCompactions = new Map<string, { inputTokens?: number }>();
   private readonly compactionClaimByHandle = new WeakMap<ClaudeQueryHandle, Promise<boolean>>();
   private readonly activeCompactionHandles = new Set<ClaudeQueryHandle>();
+  /**
+   * Claude CLIs that were spawned but have not exited yet. Until it has exited, a CLI can still
+   * write the transcript a new turn resumes (adapted from T3 Code #62600).
+   */
+  private readonly runningClaudeProcesses = new Set<{
+    readonly sessionId: () => string | undefined;
+    readonly exited: Promise<void>;
+  }>();
   private readonly activeProbeChildren = new Set<ClaudeGroupChildProcess>();
 
   constructor(options: ClaudeDriverOptions) {
@@ -2167,17 +2176,32 @@ export class ClaudeDriver implements HarnessDriver {
         makeUserMessage(userContent, attemptResume ? params.nativeThreadId : "", initialUuid),
       );
 
+      if (attemptResume && params.nativeThreadId) {
+        await this.awaitPreviousClaudeExit(params.nativeThreadId);
+      }
+
       let attemptChild: ClaudeGroupChildProcess | undefined;
       let attemptStderrTail = "";
+      let resolveAttemptExit: (() => void) | undefined;
+      const resumedSessionId = attemptResume ? params.nativeThreadId : undefined;
       const spawnProcess = this.createSpawnClaudeCodeProcess({
         onChild: (child) => {
           attemptChild = child;
           ctx.activeChild = child;
+          const entry = {
+            sessionId: () => ctx.nativeThreadId ?? resumedSessionId,
+            exited: new Promise<void>((resolve) => {
+              resolveAttemptExit = resolve;
+            }),
+          };
+          this.runningClaudeProcesses.add(entry);
+          void entry.exited.then(() => this.runningClaudeProcesses.delete(entry));
         },
         onStderr: (chunk) => {
           attemptStderrTail = appendBoundedStderr(attemptStderrTail, chunk);
         },
         onExit: () => {
+          resolveAttemptExit?.();
           if (ctx.activeChild === attemptChild) {
             ctx.activeChild = undefined;
           }
@@ -3376,6 +3400,28 @@ export class ClaudeDriver implements HarnessDriver {
     this.expirePendingRequestsForRun(ctx.runId, "turn_ended");
     this.activeTurnsByRunId.delete(ctx.runId);
     this.emit(terminalEvent);
+  }
+
+  /** Waits up to 10 seconds for an earlier CLI of `sessionId` to exit before resuming it. */
+  private async awaitPreviousClaudeExit(sessionId: string): Promise<void> {
+    const pending = [...this.runningClaudeProcesses]
+      .filter((entry) => entry.sessionId() === sessionId)
+      .map((entry) => entry.exited);
+    if (pending.length === 0) {
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = await Promise.race([
+      Promise.all(pending).then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), CLAUDE_PREVIOUS_EXIT_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut) {
+      this.log?.("warn", "Claude CLI of the resumed session did not exit in time", { sessionId });
+    }
   }
 
   private createSpawnClaudeCodeProcess(hooks: {
