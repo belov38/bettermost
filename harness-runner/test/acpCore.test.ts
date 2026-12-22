@@ -36,6 +36,34 @@ async function waitForEvent(
 }
 
 describe("parseAcpSessionConfig", () => {
+  it("keeps every model an agent advertises, including a current model past the 256th (T3 Code #60243)", () => {
+    const options = Array.from({ length: 300 }, (_, i) => ({ value: `m-${i}`, name: `Model ${i}` }));
+    const parsed = parseAcpSessionConfig({
+      sessionId: "s-many",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "m-299",
+          options,
+        },
+      ],
+    });
+    expect(parsed.models).toHaveLength(300);
+    expect(parsed.models.find((m) => m.is_default)?.id).toBe("m-299");
+
+    const legacy = parseAcpSessionConfig({
+      sessionId: "s-many-legacy",
+      models: {
+        currentModelId: "m-280",
+        availableModels: options.map((o) => ({ modelId: o.value, name: o.name })),
+      },
+    });
+    expect(legacy.models).toHaveLength(300);
+  });
+
   it("parses standard configOptions including thought_level and Mistral Vibe thinking category", () => {
     const parsed = parseAcpSessionConfig({
       sessionId: "s1",
