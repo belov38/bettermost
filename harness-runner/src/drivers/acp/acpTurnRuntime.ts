@@ -28,6 +28,7 @@ import type { ProcessLedger } from "../../core/processLedger.js";
 import { redactObject, redactSecrets, registerKnownSecret } from "../../core/redact.js";
 import type {
   AgentRuntimeMode,
+  AgentTokenUsage,
   ContextHandoff,
   RunnerEventPayload,
   TurnAttachment,
@@ -157,7 +158,90 @@ export interface AcpTurnRuntimeOptions {
   readonly interruptGraceMs?: number;
   readonly unrequestedCancelGraceMs?: number;
   readonly titleTimeoutMs?: number;
+  /**
+   * Antigravity 1.5+ `PromptResponse.usage`: `inputTokens` leaves out `cachedReadTokens`, while
+   * `outputTokens` already includes `thoughtTokens`.
+   */
+  readonly geminiPromptUsage?: boolean;
   readonly log?: AcpLogFn;
+}
+
+/** ACP `PromptResponse.usage` (unstable in the spec, so absent from the typed SDK response). */
+interface AcpPromptUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly totalTokens?: number;
+  readonly thoughtTokens?: number;
+  readonly cachedReadTokens?: number;
+  readonly cachedWriteTokens?: number;
+}
+
+function finiteCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Reads `PromptResponse.usage` when the agent reports it. */
+export function readAcpPromptUsage(response: unknown): AcpPromptUsage | undefined {
+  const usage = isRecord(response) && isRecord(response.usage) ? response.usage : undefined;
+  if (!usage) return undefined;
+  const inputTokens = finiteCount(usage.inputTokens);
+  const outputTokens = finiteCount(usage.outputTokens);
+  if (inputTokens === undefined || outputTokens === undefined) return undefined;
+  const optional = (key: string) => {
+    const value = finiteCount(usage[key]);
+    return value === undefined ? {} : { [key]: value };
+  };
+  return {
+    inputTokens,
+    outputTokens,
+    ...optional("totalTokens"),
+    ...optional("thoughtTokens"),
+    ...optional("cachedReadTokens"),
+    ...optional("cachedWriteTokens"),
+  };
+}
+
+/** A steered turn spans several prompts, each reporting its own usage (adapted from T3 Code #61253). */
+export function addAcpPromptUsage(
+  total: AcpPromptUsage | undefined,
+  usage: AcpPromptUsage | undefined,
+): AcpPromptUsage | undefined {
+  if (!usage) return total;
+  if (!total) return usage;
+  const optional = (key: "totalTokens" | "thoughtTokens" | "cachedReadTokens" | "cachedWriteTokens") =>
+    total[key] === undefined && usage[key] === undefined
+      ? {}
+      : { [key]: (total[key] ?? 0) + (usage[key] ?? 0) };
+  return {
+    inputTokens: total.inputTokens + usage.inputTokens,
+    outputTokens: total.outputTokens + usage.outputTokens,
+    ...optional("totalTokens"),
+    ...optional("thoughtTokens"),
+    ...optional("cachedReadTokens"),
+    ...optional("cachedWriteTokens"),
+  };
+}
+
+/**
+ * Maps a turn's ACP prompt usage onto the runner's usage shape: input includes cache reads, and
+ * cached input and reasoning are clamped to their parent counters.
+ */
+export function acpPromptUsageToTokenUsage(
+  usage: AcpPromptUsage,
+  geminiUsage = false,
+): AgentTokenUsage {
+  const inputTokens = geminiUsage ? usage.inputTokens + (usage.cachedReadTokens ?? 0) : usage.inputTokens;
+  const cached =
+    usage.cachedReadTokens === undefined ? undefined : Math.min(usage.cachedReadTokens, inputTokens);
+  const reasoning =
+    usage.thoughtTokens === undefined ? undefined : Math.min(usage.thoughtTokens, usage.outputTokens);
+  return {
+    input_tokens: inputTokens,
+    output_tokens: usage.outputTokens,
+    ...(cached !== undefined ? { cached_input_tokens: cached } : {}),
+    ...(reasoning !== undefined ? { reasoning_tokens: reasoning } : {}),
+    total_tokens: inputTokens + usage.outputTokens,
+  };
 }
 
 interface PendingAcpRequest {
@@ -172,6 +256,8 @@ interface PendingAcpRequest {
 
 interface ActiveAcpTurn {
   readonly runId: string;
+  /** Sum of the turn's `PromptResponse.usage` samples, when the agent reports them. */
+  promptUsage?: AcpPromptUsage;
   readonly threadId: string;
   readonly instanceKey?: string;
   readonly cwd: string;
@@ -419,6 +505,7 @@ export class AcpTurnRuntime {
   private readonly interruptGraceMs: number;
   private readonly unrequestedCancelGraceMs: number;
   private readonly titleTimeoutMs: number;
+  private readonly geminiPromptUsage: boolean;
   private readonly log?: AcpLogFn;
 
   private listener: DriverEventListener | undefined;
@@ -442,6 +529,7 @@ export class AcpTurnRuntime {
       options.unrequestedCancelGraceMs ?? DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
     );
     this.titleTimeoutMs = Math.max(50, options.titleTimeoutMs ?? DEFAULT_TITLE_TIMEOUT_MS);
+    this.geminiPromptUsage = options.geminiPromptUsage === true;
     this.log = options.log;
   }
 
@@ -1425,6 +1513,7 @@ export class AcpTurnRuntime {
         async (res) => {
           ctx.pendingPrompts = Math.max(0, ctx.pendingPrompts - 1);
           if (ctx.settled) return;
+          ctx.promptUsage = addAcpPromptUsage(ctx.promptUsage, readAcpPromptUsage(res));
           if (res.stopReason === "cancelled") {
             if (!ctx.interruptRequested && (ctx.pendingPrompts > 0 || ctx.pendingSteerStarts > 0)) {
               // Superseded by an in-flight steer prompt; let the steer prompt complete the turn.
@@ -1867,6 +1956,15 @@ export class AcpTurnRuntime {
   private finalizeTurn(ctx: ActiveAcpTurn, terminalEvent: RunnerEventPayload): void {
     if (ctx.settled) return;
     ctx.settled = true;
+    if (ctx.promptUsage && terminalEvent.data.usage === undefined) {
+      terminalEvent = {
+        ...terminalEvent,
+        data: {
+          ...terminalEvent.data,
+          usage: acpPromptUsageToTokenUsage(ctx.promptUsage, this.geminiPromptUsage),
+        },
+      };
+    }
     ctx.resolveInitialPrompt();
     ctx.acceptingUpdates = false;
     ctx.awaitingUnrequestedCancelExit = false;

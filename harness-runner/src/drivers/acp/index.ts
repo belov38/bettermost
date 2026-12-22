@@ -7,6 +7,8 @@ export {
 } from "./acpConnection.js";
 export {
   AcpTurnRuntime,
+  acpPromptUsageToTokenUsage,
+  addAcpPromptUsage,
   fallbackTitleFromPrompt,
   formatHandoffPromptPrefix,
   getJsonRpcErrorCode,
@@ -16,6 +18,7 @@ export {
   isUnauthenticatedAcpError,
   mapAcpPermissionMode,
   raceWithAbort,
+  readAcpPromptUsage,
   selectAcpPermissionOutcome,
   type AcpApprovalDecision,
   type AcpLogFn,

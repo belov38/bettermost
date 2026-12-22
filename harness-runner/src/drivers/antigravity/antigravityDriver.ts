@@ -313,6 +313,7 @@ export class AntigravityDriver implements HarnessDriver {
     this.runtime = new AcpTurnRuntime({
       label: "Antigravity",
       errorCodePrefix: "antigravity",
+      geminiPromptUsage: true,
       processLedger: options.processLedger,
       ...(options.clientVersion ? { clientVersion: options.clientVersion } : {}),
       ...(options.interruptGraceMs !== undefined
