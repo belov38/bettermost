@@ -434,6 +434,33 @@ rl.on("line", (line) => {
       setImmediate(async () => {
         send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
 
+        if (promptText.includes("[SCENARIO:CRASH_MID_TURN]")) {
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_crash", delta: "partial " },
+          });
+          setTimeout(() => process.exit(1), 20);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:AUDIO_TOO_LONG]")) {
+          send({
+            method: "turn/completed",
+            params: {
+              threadId,
+              turn: {
+                id: turnId,
+                status: "failed",
+                error: {
+                  message: "The audio input is too long. Max 1500s",
+                  codexErrorInfo: "badRequest",
+                },
+              },
+            },
+          });
+          return;
+        }
+
         if (promptText.includes("[SCENARIO:FILE_CHANGES]")) {
           send({
             method: "item/completed",

@@ -41,6 +41,8 @@ export interface TestServer {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+// Startup probes every provider before the first hello; allow slow CI hosts.
+const HELLO_TIMEOUT_MS = 20_000;
 
 /** A minimal stand-in for the Bettermost runner WebSocket endpoint. */
 export async function startTestServer(opts: { autoAck?: boolean } = {}): Promise<TestServer> {
@@ -79,7 +81,7 @@ export async function startTestServer(opts: { autoAck?: boolean } = {}): Promise
       return connections;
     },
     autoAck: opts.autoAck ?? true,
-    waitForHello: (n = 1, timeoutMs = DEFAULT_TIMEOUT_MS) =>
+    waitForHello: (n = 1, timeoutMs = HELLO_TIMEOUT_MS) =>
       waitUntil(() => hellos[n - 1], `runner.hello #${n}`, timeoutMs),
     waitFor: (pred, timeoutMs = DEFAULT_TIMEOUT_MS) =>
       waitUntil(
