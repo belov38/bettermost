@@ -24,14 +24,13 @@ describe.skipIf(process.platform === "win32")("e2e: codex through the real runne
   });
 
   async function launch(): Promise<RunnerProcess> {
-    const codex = await writeFakeBin(tmp.dir, "codex", MOCK_CODEX);
+    const codex = await writeFakeBin(tmp.dir, "codex", MOCK_CODEX, {
+      MOCK_CODEX_STATE_FILE: path.join(tmp.dir, "codex-state.json"),
+    });
     runner = await startRunner({
       serverUrl: server.url,
       baseDir: tmp.dir,
-      env: {
-        CODEX_BINARY_PATH: codex,
-        MOCK_CODEX_STATE_FILE: path.join(tmp.dir, "codex-state.json"),
-      },
+      env: { CODEX_BINARY_PATH: codex },
     });
     server.setDiagnostics(() => runner?.stderr() ?? "");
     return runner;

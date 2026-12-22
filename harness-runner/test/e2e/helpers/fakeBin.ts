@@ -12,12 +12,24 @@ export const AGY_FIXTURES = fileURLToPath(
 );
 export const E2E_FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 
-/** Writes an executable shell wrapper that runs a Node fake CLI with the current Node binary. */
-export async function writeFakeBin(dir: string, name: string, script: string): Promise<string> {
+/**
+ * Writes an executable shell wrapper that runs a Node fake CLI with the current Node binary.
+ * `env` is exported by the wrapper itself: the runner passes only allowlisted variables to
+ * provider CLIs, so scenario knobs must not travel through the runner's environment.
+ */
+export async function writeFakeBin(
+  dir: string,
+  name: string,
+  script: string,
+  env: Record<string, string> = {},
+): Promise<string> {
   const binPath = path.join(dir, name);
+  const exports = Object.entries(env)
+    .map(([key, value]) => `export ${key}='${value.replaceAll("'", "'\\''")}'\n`)
+    .join("");
   await fs.writeFile(
     binPath,
-    `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+    `#!/bin/sh\n${exports}exec "${process.execPath}" "${script}" "$@"\n`,
     { mode: 0o755 },
   );
   return binPath;
