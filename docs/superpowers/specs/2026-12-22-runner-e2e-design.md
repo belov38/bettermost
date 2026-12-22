@@ -28,8 +28,10 @@ runner change.
 
 ## Constraints
 
-- Lives in `harness-runner/test/e2e/`, runs under the existing vitest config and CI job
-  (`make build-harness-runner` precedes `npm test`, so `dist/` exists).
+- Lives in `harness-runner/test/e2e/` with its own `vitest.e2e.config.ts`, excluded from the
+  default config. `npm test` runs the unit tests, then `npm run test:e2e`, so the e2e processes
+  never compete with tightly timed unit tests. CI is unchanged (`make build-harness-runner`
+  precedes `npm test`, so `dist/` exists).
 - The suite runs `dist/index.js`, so `npm run build` must precede it (the earlier local failure of
   `test/entrypoint.test.ts` was a missing build, not a bug).
 - Reuse existing fakes: `test/fixtures/mockCodexAppServer.mjs`, `mockOpenCode*Server.mjs`,

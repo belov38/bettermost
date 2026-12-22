@@ -25,14 +25,19 @@ export async function writeFakeBin(
 ): Promise<string> {
   const binPath = path.join(dir, name);
   const exports = Object.entries(env)
-    .map(([key, value]) => `export ${key}='${value.replaceAll("'", "'\\''")}'\n`)
+    .map(([key, value]) => `export ${key}=${shellQuote(value)}\n`)
     .join("");
   await fs.writeFile(
     binPath,
-    `#!/bin/sh\n${exports}exec "${process.execPath}" "${script}" "$@"\n`,
+    `#!/bin/sh\n${exports}exec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`,
     { mode: 0o755 },
   );
   return binPath;
+}
+
+/** Single-quotes a value for /bin/sh so `$`, backticks and spaces stay literal. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 export async function makeTmpDir(
