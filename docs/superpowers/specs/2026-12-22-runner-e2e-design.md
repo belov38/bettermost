@@ -32,10 +32,9 @@ runner change.
   default config. `npm test` runs the unit tests, then `npm run test:e2e`, so the e2e processes
   never compete with tightly timed unit tests. CI is unchanged (`make build-harness-runner`
   precedes `npm test`, so `dist/` exists).
-- The suite runs `dist/index.js`, so `npm run build` must precede it (the earlier local failure of
-  `test/entrypoint.test.ts` was a missing build, not a bug).
-- Reuse existing fakes: `test/fixtures/mockCodexAppServer.mjs`, `mockOpenCode*Server.mjs`,
-  `test/helpers/fakeAgy.mjs`, the Claude fake from `claudeDriver.test.ts` (extract to a fixture).
+- The suite runs `dist/index.js`, so `npm run build` must precede it.
+- Reuse the existing provider fakes; Claude needs a new fake CLI because the unit tests stub the
+  SDK in process rather than the CLI it spawns.
 
 ## Approaches
 
@@ -47,15 +46,13 @@ runner change.
 
 ## Design
 
-- `test/e2e/helpers/testServer.ts`: WS server that accepts `runner.hello`, acks events
-  (tracking `last_acked_seq` per run), sends server frames (`server.start_turn`, …), exposes
-  `waitFor(predicate, timeout)` over received events, and can drop the connection on command.
-  Records every event so tests assert completeness and ordering across reconnects.
-- `test/e2e/helpers/runnerProcess.ts`: spawns `dist/index.js` with a tmp workspace/state dir and
-  fake-CLI env (`CODEX_BINARY_PATH`, `CLAUDE_BIN`, `ANTIGRAVITY_BIN`, …), supports SIGKILL and
-  restart with the same state dir, captures stderr for failure diagnostics.
-- Fake CLIs read a scenario env var (e.g. `BM_E2E_SCENARIO`) and/or a scenario file to decide when
-  to crash, which error to return, or how slowly to exit.
+- The test server plays Bettermost: it acks events itself, so a reconnect replays only what it has
+  not acked, and it records every frame per connection so tests can prove nothing was lost or
+  duplicated across a drop.
+- A restart reuses the runner's state dir, the way a pod restart keeps its volume.
+- The runner passes only allowlisted environment variables to provider CLIs, so scenario knobs
+  for the fakes live in the wrapper scripts that launch them, never in the runner's environment.
+- Scenarios are chosen per turn (a prompt tag for Codex) or per fake (env in its wrapper).
 
 ## Scenarios (first wave)
 
