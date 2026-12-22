@@ -367,6 +367,32 @@ function parseV1ProviderModelLimits(raw: unknown): Map<string, OpenCodeModelLimi
   return limits;
 }
 
+const V2_DEFAULT_MODEL_TIMEOUT_MS = 1_000;
+
+function v2ModelFullId(item: Record<string, unknown>): string | undefined {
+  const providerId = asString(item.providerID);
+  // OpenCode v2 indexes configured model aliases by `id` (which may differ from upstream `modelID`) (#9)
+  const selectableId = asString(item.id) ?? asString(item.modelID);
+  if (!selectableId) return undefined;
+  return providerId && !selectableId.startsWith(`${providerId}/`)
+    ? `${providerId}/${selectableId}`
+    : selectableId;
+}
+
+/**
+ * Marks the model OpenCode would start a session with. Without its answer, OpenCode falls back to the
+ * first listed (newest) model, which is also what clients pick when nothing is marked.
+ */
+function markV2DefaultModel(
+  models: AgentProviderModel[],
+  defaultModelId: string | undefined,
+): AgentProviderModel[] {
+  if (!defaultModelId || !models.some((model) => model.id === defaultModelId)) {
+    return models;
+  }
+  return models.map((model) => (model.id === defaultModelId ? { ...model, is_default: true } : model));
+}
+
 function parseV2Models(raw: unknown): AgentProviderModel[] {
   if (!isRecord(raw) || !Array.isArray(raw.data)) {
     return [];
@@ -375,16 +401,7 @@ function parseV2Models(raw: unknown): AgentProviderModel[] {
   for (const item of raw.data) {
     if (!isRecord(item)) continue;
     if (item.enabled === false) continue;
-    const providerId = asString(item.providerID);
-    // OpenCode v2 indexes configured model aliases by `id` (which may differ from upstream `modelID`) (#9)
-    const rawId = asString(item.id);
-    const modelId = asString(item.modelID);
-    const selectableId = rawId ?? modelId;
-    const fullId = selectableId
-      ? providerId && !selectableId.startsWith(`${providerId}/`)
-        ? `${providerId}/${selectableId}`
-        : selectableId
-      : undefined;
+    const fullId = v2ModelFullId(item);
     if (!fullId) continue;
     const displayName = asString(item.name) ?? fullId;
     const limit = isRecord(item.limit) ? item.limit : undefined;
@@ -507,10 +524,13 @@ export class OpenCodeClient {
       const route = cwd
         ? `/api/model?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`
         : "/api/model";
-      const data = await this.requestJson("listModels(/api/model)", "GET", route, {
-        ...(signal ? { signal } : {}),
-      });
-      return parseV2Models(data);
+      const [data, defaultModel] = await Promise.all([
+        this.requestJson("listModels(/api/model)", "GET", route, {
+          ...(signal ? { signal } : {}),
+        }),
+        this.readV2DefaultModel(cwd, signal),
+      ]);
+      return markV2DefaultModel(parseV2Models(data), defaultModel);
     }
 
     try {
@@ -528,6 +548,29 @@ export class OpenCodeClient {
         return parseV1ProviderModels(data);
       }
       throw err;
+    }
+  }
+
+  /**
+   * OpenCode 2's own pick for a new session (its configured default, else its fallback). Optional and
+   * bounded to one second so it can never stall the model list (adapted from T3 Code #60284).
+   */
+  private async readV2DefaultModel(
+    cwd: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<string | undefined> {
+    const route = cwd
+      ? `/api/model/default?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`
+      : "/api/model/default";
+    const timeout = AbortSignal.timeout(V2_DEFAULT_MODEL_TIMEOUT_MS);
+    try {
+      const raw = await this.requestJson("readDefaultModel(/api/model/default)", "GET", route, {
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const data = isRecord(raw) && isRecord(raw.data) ? raw.data : undefined;
+      return data ? v2ModelFullId(data) : undefined;
+    } catch {
+      return undefined;
     }
   }
 
