@@ -1903,6 +1903,81 @@ describe("ClaudeDriver", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")("waits for the previous CLI of a session to exit before resuming it (T3 Code #62600)", async () => {
+    const cliPath = path.join(tmpDir, "fake-claude-slow-exit.sh");
+    // Takes a moment to exit after SIGTERM, like a CLI flushing its transcript.
+    await fs.writeFile(
+      cliPath,
+      "#!/bin/sh\ntrap '/bin/sleep 0.5; exit 0' TERM\nwhile :; do /bin/sleep 0.05; done\n",
+      { mode: 0o755 },
+    );
+
+    let firstPid: number | undefined;
+    let firstAliveAtResume: boolean | undefined;
+    let calls = 0;
+    const mockQuery: ClaudeQueryFn = (params) => {
+      calls += 1;
+      if (calls === 1) {
+        const child = params.options!.spawnClaudeCodeProcess!({
+          command: cliPath,
+          args: [],
+          cwd: tmpDir,
+          env: { ...process.env, PATH: "/usr/bin:/bin" },
+          signal: params.options!.abortController!.signal,
+        }) as unknown as { pid?: number };
+        firstPid = child.pid;
+      } else {
+        try {
+          process.kill(firstPid!, 0);
+          firstAliveAtResume = true;
+        } catch {
+          firstAliveAtResume = false;
+        }
+      }
+      async function* stream() {
+        // Let the fake CLI install its SIGTERM trap before the turn ends.
+        if (calls === 1) await new Promise((r) => setTimeout(r, 500));
+        yield { type: "system", subtype: "init", session_id: "slow_exit_sess" };
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "slow_exit_sess",
+          result: "ok",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-slow-exit"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    const base = {
+      threadId: "th_slow_exit",
+      runtimeMode: "auto" as const,
+      interactionMode: "default" as const,
+      cwd: tmpDir,
+    };
+    await driver.startTurn({ ...base, runId: "run_slow_exit_1", prompt: "First" });
+    await waitForEvent(events, (e) => e.run_id === "run_slow_exit_1" && e.kind === "run.completed");
+    expect(firstPid).toBeDefined();
+
+    await driver.startTurn({
+      ...base,
+      runId: "run_slow_exit_2",
+      nativeThreadId: "slow_exit_sess",
+      prompt: "Second",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_slow_exit_2" && e.kind === "run.completed");
+    expect(calls).toBe(2);
+    expect(firstAliveAtResume).toBe(false);
+  });
+
   it("uses a non-empty resume prompt when continuing an existing nativeThreadId with an empty prompt", async () => {
     const seenPrompts: string[] = [];
     const mockQuery: ClaudeQueryFn = (params) => {

@@ -130,6 +130,24 @@ export function isUnusedClaudeCompaction(text: string, interruptedCut?: string):
   });
 }
 
+// Claude sizes a resumed session by its last recorded usage. The source's usage still counts what
+// the summary replaced, so Claude would compact the copy again. Its next response records the real
+// size. Adapted from T3 Code #62563.
+function withoutTokenUsage(message: unknown): unknown {
+  const usage = field(message, "usage");
+  if (typeof usage !== "object" || usage === null) return message;
+  return {
+    ...(message as object),
+    usage: {
+      ...usage,
+      input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      output_tokens: 0,
+    },
+  };
+}
+
 function sanitizeBackgroundTaskResult(entry: Entry): Entry {
   if (field(entry, "type") !== "user") {
     return entry;
@@ -434,6 +452,7 @@ export function claudePreparedCompactionTail(input: {
     const {
       logicalParentUuid: _logicalParent,
       sourceToolAssistantUUID,
+      message,
       ...rest
     } = sanitizedEntry;
     const toolAssistant =
@@ -443,6 +462,7 @@ export function claudePreparedCompactionTail(input: {
     lines.push(
       JSON.stringify({
         ...rest,
+        ...(message === undefined ? {} : { message: withoutTokenUsage(message) }),
         uuid,
         parentUuid,
         sessionId: input.copySessionId,

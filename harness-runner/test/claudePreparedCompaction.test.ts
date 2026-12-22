@@ -173,7 +173,19 @@ describe("claudePreparedCompaction transcript helpers", () => {
         uuid: "a2",
         parentUuid: "u2",
         sessionId: "src-1",
-        message: { id: "m2", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Done 2" }] },
+        message: {
+          id: "m2",
+          role: "assistant",
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "Done 2" }],
+          usage: {
+            input_tokens: 5,
+            cache_creation_input_tokens: 1_000,
+            cache_read_input_tokens: 180_000,
+            output_tokens: 40,
+            service_tier: "standard",
+          },
+        },
       },
     ]);
 
@@ -226,6 +238,16 @@ describe("claudePreparedCompaction transcript helpers", () => {
     expect(parsed1.uuid).toBe("new-uuid-2");
     expect(parsed1.parentUuid).toBe("new-uuid-1");
     expect(parsed1.forkedFrom).toEqual({ sessionId: "src-1", messageUuid: "a2" });
+    // The source's usage still counts what the summary replaced; resuming on it would compact
+    // the copy again (T3 Code #62563).
+    expect((parsed1.message as Record<string, unknown>).usage).toEqual({
+      input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      output_tokens: 0,
+      service_tier: "standard",
+    });
+    expect((parsed0.message as Record<string, unknown>).content).toBe("Second");
   });
 });
 
