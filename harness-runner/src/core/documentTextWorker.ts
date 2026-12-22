@@ -2886,7 +2886,9 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
           let nextColumn = 0;
           let columnsTruncated = false;
           for (const cell of children(row).filter((node) => node.name === "c")) {
-            const letters = cell.attrs.r?.match(/^[A-Z]+/)?.[0];
+            // References may be lowercase. Even AAA (703) exceeds the column limit, so longer
+            // prefixes cannot change the result and are not copied (T3 Code #62322, #62477).
+            const letters = cell.attrs.r?.match(/^[A-Za-z]{1,3}/)?.[0]?.toUpperCase();
             const column = letters
               ? [...letters].reduce((n, char) => n * 26 + char.charCodeAt(0) - 64, 0) - 1
               : nextColumn;

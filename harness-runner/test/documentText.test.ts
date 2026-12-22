@@ -475,6 +475,38 @@ describe("documentTextWorker format extraction", () => {
     expect(extracted).toContain("EMEA\t42000 [Excel numFmtId=164; format=$#,##0.00; date system 1904]");
   });
 
+  it("keeps lowercase XLSX cell references in their columns and bounds long references (T3 Code #62322, #62477)", async () => {
+    const sheet = (rows: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`;
+    const xlsx = (rows: string) =>
+      buildZip([
+        {
+          name: "xl/workbook.xml",
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+        },
+        { name: "xl/worksheets/sheet1.xml", content: sheet(rows) },
+      ]);
+
+    const lower = path.join(tmpDir, "lower.xlsx");
+    await fs.writeFile(lower, xlsx('<row r="3"><c r="A3"><v>41</v></c><c r="c3"><v>73</v></c><c><v>86</v></c></row>'));
+    expect(await extractDocumentText(lower, ".xlsx")).toContain("41\t\t73\t86");
+
+    const long = path.join(tmpDir, "long.xlsx");
+    await fs.writeFile(
+      long,
+      xlsx(`<row r="1"><c r="A1"><v>7</v></c><c r="${"Z".repeat(200_000)}1"><v>8</v></c></row>`),
+    );
+    const extracted = await extractDocumentText(long, ".xlsx");
+    expect(extracted).toContain("7");
+    expect(extracted).not.toContain("\t8");
+  });
+
   it("extracts PPTX slides with firstSlideNum offset, omits hidden shapes, and extracts speaker notes", async () => {
     const file = path.join(tmpDir, "deck.pptx");
     await fs.writeFile(file, makeSamplePptx());
