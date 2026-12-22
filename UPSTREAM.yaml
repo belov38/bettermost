@@ -1022,7 +1022,121 @@ tracked_prs:
     title: "Spell the Ukrainian language name with Cyrillic letters"
     notes: "Original author preserved. Russian was already fixed by Bettermost #129; only the Ukrainian name changed, in desktop/i18n/i18n.ts (upstream uses i18n/languages.ts)."
 
+  - repo: mattermost/desktop
+    pr: 4166
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 6adfd2a9c112afc8062f3e65e98c195df6005578
+    bettermost_commit: 043d4513
+    date: "2026-12-22"
+    title: "Upgrade to Electron 45.8.0"
+    notes: "Original author preserved. Applied cleanly with --directory=desktop."
+
+  - repo: mattermost/mattermost
+    pr: 39800
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 25405bfa81a108ae6b50eea560de0b1a1eb2b50e
+    bettermost_commit: a0e0ce42
+    date: "2026-12-22"
+    title: "Remove NULL characters from incoming webhook payloads"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 40966
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 86037ec9b7308ee3dbb024d4982059829be7e788
+    bettermost_commit: 6fdfb58d
+    date: "2026-12-22"
+    title: "MM-72519: Update text formatting email and channel mention matching"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 40699
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 84a66e665f042e3c8bf2ed01c35ac4d6d4ff7a3f
+    bettermost_commit: 32b79825
+    date: "2026-12-22"
+    title: "[MM-70513] Stop resolving ~channel mentions in loaded posts after read access is lost"
+    notes: "Original author preserved. Applied cleanly (server test + webapp read-access handling)."
+
+  - repo: mattermost/mattermost
+    pr: 39602
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 403652126e139bf81bdd2a8d9d02a7bc379b7e7f
+    bettermost_commit: d68dd41b
+    date: "2026-12-22"
+    title: "MM-71497: update team channel membership policy handling"
+    notes: "Original author preserved. Applied cleanly. Only reachable with an AccessControlService implementation (enterprise interface, nil in Bettermost); ported for parity so later ABAC fixes keep applying."
+
+  - repo: mattermost/mattermost
+    pr: 41176
+    status: cherry-picked
+    category: hardening
+    upstream_state_at_import: merged
+    upstream_head_sha: aaae9f83a79e5c878d8285022f5ae1a1a830a0bf
+    bettermost_commit: 41779d91
+    date: "2026-12-22"
+    title: "Log rate-limited requests at warn"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41071
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 720065ea40ca21b7c7d7faf6799f631e75919d0a
+    bettermost_commit: 641839e3
+    date: "2026-12-22"
+    title: "Restrict plugin directory settings in config API"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41030
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 2bf9e4b1714ab335ccad1b38656ef4ea139a4a16
+    bettermost_commit: df775685
+    date: "2026-12-22"
+    title: "MM-72076: Limit request body size and complexity on integration endpoints"
+    notes: "Original author preserved. Applied cleanly after #40913 (shares post_test.go/webhook_test.go context)."
+
+  - repo: mattermost/mattermost
+    pr: 40913
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 6b715f8d8ebd864d349f12a5fa27303f77807919
+    bettermost_commit: 7a1653dc
+    date: "2026-12-22"
+    title: "[MM-72879] Strip U+FFFC from post and scheduled-post messages before persistence"
+    notes: "Original author preserved. Applied cleanly. Complements the already-ported #41041 (render-side U+FFFC hiding) by stripping it before persistence."
+
 skipped_prs:
+  - repo: mattermost/mattermost
+    pr: 40538
+    date: "2026-12-22"
+    reason: "SAML VerifyAudience is consumed only by the enterprise SAML implementation; Bettermost has no SamlInterface, so the setting would be a dead System Console toggle. Revisit with #40909 if SAML is ever implemented."
+
+  - repo: mattermost/mattermost
+    pr: 40909
+    date: "2026-12-22"
+    reason: "Follow-up to #40538 (default VerifyAudience by install type); skipped for the same reason."
+
+  - repo: mattermost/mattermost
+    pr: 40824
+    date: "2026-12-22"
+    reason: "Hardens the email-to-AD/LDAP switch and requires companion enterprise PR mattermost/enterprise#2478; Bettermost has no LdapInterface, so the switch path returns not-available."
+
   - repo: mattermost/mattermost
     pr: 38572
     date: "2026-12-04"
