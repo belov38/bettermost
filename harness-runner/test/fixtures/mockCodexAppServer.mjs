@@ -443,6 +443,11 @@ rl.on("line", (line) => {
           return;
         }
 
+        if (promptText.includes("[SCENARIO:HOLD]")) {
+          // Never completes; the process ends when the runner closes stdin (or dies).
+          return;
+        }
+
         if (promptText.includes("[SCENARIO:SLOW_STREAM]")) {
           // 20 deltas "t0 " .. "t19 ", 50 ms apart, then completes.
           for (let i = 0; i < 20; i++) {
