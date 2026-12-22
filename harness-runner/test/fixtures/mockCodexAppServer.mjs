@@ -443,6 +443,20 @@ rl.on("line", (line) => {
           return;
         }
 
+        if (promptText.includes("[SCENARIO:SLOW_STREAM]")) {
+          // 20 deltas "t0 " .. "t19 ", 50 ms apart, then completes.
+          for (let i = 0; i < 20; i++) {
+            await new Promise((r) => setTimeout(r, 50));
+            send({
+              method: "item/agentMessage/delta",
+              params: { threadId, turnId, itemId: "msg_slow", delta: `t${i} ` },
+            });
+          }
+          send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+          activeTurns.delete(turnId);
+          return;
+        }
+
         if (promptText.includes("[SCENARIO:AUDIO_TOO_LONG]")) {
           send({
             method: "turn/completed",
