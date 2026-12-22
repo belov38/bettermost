@@ -46,7 +46,9 @@ type OwnProps = {
     channel: Channel;
 };
 
-function makeMapStateToProps() {
+const emptyRemoteNames: string[] = [];
+
+export function makeMapStateToProps() {
     const getUnreadCount = makeGetChannelUnreadCount();
 
     return (state: GlobalState, ownProps: OwnProps) => {
@@ -63,7 +65,7 @@ function makeMapStateToProps() {
         const showChannelsTutorialStep = showChannelsTour && channelTourTriggered && isOnboardingFlowEnabled === 'true';
 
         const remoteNames = ownProps.channel?.shared ?
-            getRemoteNamesForChannel(state, ownProps.channel.id) : [];
+            getRemoteNamesForChannel(state, ownProps.channel.id) : emptyRemoteNames;
 
         const teamId = getCurrentTeamId(state);
         const channel = ownProps.channel;

@@ -1121,7 +1121,249 @@ tracked_prs:
     title: "[MM-72879] Strip U+FFFC from post and scheduled-post messages before persistence"
     notes: "Original author preserved. Applied cleanly. Complements the already-ported #41041 (render-side U+FFFC hiding) by stripping it before persistence."
 
+  - repo: mattermost/mattermost
+    pr: 40620
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 986892d5977714d1ca350f75751f6cc29e108b94
+    bettermost_commit: 859b35a3
+    date: "2026-12-22"
+    title: "Resolve Calls selectors against whichever Calls plugin is active"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 40879
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 34f3014358811bbded111ab58663a7417f31cca6
+    bettermost_commit: 4d481e79
+    date: "2026-12-22"
+    title: "[MM-70190] Join the default channel instead of dead-ending login on /select_team"
+    notes: "Original author preserved. resolved an import-context conflict in global_actions.tsx."
+
+  - repo: mattermost/mattermost
+    pr: 41162
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 5ea4fe2e1442c821cbd8d60a48547dcb7b682d6a
+    bettermost_commit: 1098a038
+    date: "2026-12-22"
+    title: "[MM-73141] Keep query string and hash when pushing history in the Desktop App"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41107
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 19d573d10930f8851c80992a0d2eafd00b26de6a
+    bettermost_commit: 86629808
+    date: "2026-12-22"
+    title: "MM-73097 Fix broken reply bar on consecutive replies with CRT off"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41192
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 26d2b7d2d2aee45a699fccc53f7d2b321fcdc532
+    bettermost_commit: b25a2d4d
+    date: "2026-12-22"
+    title: "[MM-73037] Stop duplicate thread resyncs on websocket reconnect"
+    notes: "Original author preserved. resolved context conflicts (Bettermost's agent-stream listeners next to the reconnect listener registration, extra test imports)."
+
+  - repo: mattermost/mattermost
+    pr: 41234
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 6e47627049a3c51767a4fd9e7a9e2cfa55726802
+    bettermost_commit: 65d3032a
+    date: "2026-12-22"
+    title: "MM-72635: Update morph to pick up lock fixes"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41273
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 4dadf6c1772756f8ac14501bc8772b5fa6068b35
+    bettermost_commit: 890f49f6
+    date: "2026-12-22"
+    title: "[MM-73239] Fix duplicated Slack attachment text in Threads list item preview"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41052
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: f699a8e00b0baea3842909165fcdf7d40c6272b0
+    bettermost_commit: f7a9b62d
+    date: "2026-12-22"
+    title: "[MM-72764] Cut the per-thread cost of the thread count and list queries"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 40405
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: b8664e004492bddc67c1c5a031fcea4acfe7069e
+    bettermost_commit: d93f732c
+    date: "2026-12-22"
+    title: "Show an error for /me without a message instead of posting **"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41274
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 21c6b7a4591d04eca25dc80195c141885b03da33
+    bettermost_commit: 4691478c
+    date: "2026-12-22"
+    title: "[MM-73240] Keep text after a mid-message Enter visible in the rich text composer"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41248
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: fb4cb15bc5d998c6eadef57df522a89bd82e3a48
+    bettermost_commit: 60b724dd
+    date: "2026-12-22"
+    title: "MM-73220 Skip parsing absent query params in ParamsFromRequest"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41260
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 41952c67a6a1c07ba91b15abd205e55abc9e1e34
+    bettermost_commit: 8526bc56
+    date: "2026-12-22"
+    title: "MM-73235: Stop sidebar links, user profiles and channel header re-rendering on every store change"
+    notes: "Original author preserved. resolved a context conflict in user_profile/index.ts (OwnProps has no tagSize here)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1464
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: b0370f5eb5aaa5652915e6d60bb8d73aa0a8447b
+    bettermost_commit: 9442ed0d
+    date: "2026-12-22"
+    title: "[MM-73145] End refused phone calls on participant_connection_aborted"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1457
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: f678a7615f0c697dfd630201a077124300f63aad
+    bettermost_commit: cb5005b6
+    date: "2026-12-22"
+    title: "[MM-69746] Log DOMException name and message on Firefox"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1458
+    status: adapted
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: a0703ce21154bc9e8cd82809d0e05e3afd80cea8
+    bettermost_commit: e2c522cb
+    date: "2026-12-22"
+    title: "[MM-72085] Don't leave an orphan call when session creation fails"
+    notes: "Original author preserved. test mocks for GetConfig/GetLicense use .Maybe() like the surrounding subtests (AGPL license checker)."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10407
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 7a9021349f06f7197a82bc402f277c85e0f8c358
+    bettermost_commit: 2d002de6
+    date: "2026-12-22"
+    title: "Detect which Calls plugin id is enabled per server"
+    notes: "Original author preserved. resolved an import-context conflict in event.ts (Bettermost harness imports)."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10485
+    status: adapted
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 2321c342d3b13762d7f2f48647b64fd49c000e23
+    bettermost_commit: 5621962d
+    date: "2026-12-22"
+    title: "MM-73216 Take iOS AppState from the lifecycle notification under UIScene"
+    notes: "Original author preserved. adapted. Took only the RCTAppState change in patches/react-native+0.83.9.patch (the UIScene AppState fix). Left out the channel-list rework bundled in the same PR (categories_list FlatList -> listHeader), which conflicts with Bettermost's customized channel list."
+
 skipped_prs:
+  - repo: mattermost/mattermost
+    pr: 40449
+    date: "2026-12-22"
+    reason: "Changes only server/enterprise/elasticsearch (excluded; Bettermost ships no Elasticsearch/OpenSearch backend)."
+
+  - repo: mattermost/mattermost
+    pr: 40368
+    date: "2026-12-22"
+    reason: "Changes only server/enterprise/elasticsearch (excluded)."
+
+  - repo: mattermost/mattermost
+    pr: 40943
+    date: "2026-12-22"
+    reason: "Changes only server/enterprise/elasticsearch (excluded)."
+
+  - repo: mattermost/mattermost
+    pr: 41157
+    date: "2026-12-22"
+    reason: "Exact @mention search for Elasticsearch/OpenSearch; the core part only keeps database search unchanged (trimMentionPrefixes), so nothing changes for Bettermost without the enterprise search backend."
+
+  - repo: mattermost/mattermost
+    pr: 41141
+    date: "2026-12-22"
+    reason: "Superseded: Bettermost already has /livez, /readyz, /startupz probes and a separate probe listener from #57 (HA Slice 0.5, server/channels/app/probes.go); upstream's version conflicts with it."
+
+  - repo: mattermost/mattermost
+    pr: 41143
+    date: "2026-12-22"
+    reason: "Superseded: Bettermost already has graceful drain and shutdown handling from #57 (HA Slice 0.5); upstream's shutdown delay and WebSocket batch drain conflict with it."
+
+  - repo: mattermost/mattermost
+    pr: 41263
+    date: "2026-12-22"
+    reason: "Not applicable: Bettermost replaced the loading screen with its own artwork (46cd9bbf), so there is no large inlined texture in root.html to move out."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1460
+    date: "2026-12-22"
+    reason: "Deferred: removes the legacy Calls WebSocket join/leave handlers; keep them until older mobile/desktop clients in the field no longer depend on them."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1461
+    date: "2026-12-22"
+    reason: "Deferred: monthly Go dependency maintenance conflicts with Bettermost's toolchain pins (go.mod in build/ and lt/); bump dependencies separately."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1462
+    date: "2026-12-22"
+    reason: "Deferred: monthly npm dependency maintenance (13k-line lockfile churn) conflicts with Bettermost's calls lockfiles; bump dependencies separately."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1463
+    date: "2026-12-22"
+    reason: "Upstream container image and GitHub workflow maintenance; Bettermost uses its own CI."
+
   - repo: mattermost/mattermost
     pr: 40538
     date: "2026-12-22"
