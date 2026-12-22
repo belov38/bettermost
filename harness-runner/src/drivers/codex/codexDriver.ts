@@ -361,6 +361,17 @@ function mapCodexItemStatus(raw: unknown): AgentTurnItemStatus {
   }
 }
 
+// `codex-cli 0.159.0`, `codex-cli 0.160.0-alpha.1` or the npm CLI's bare `0.1.4161006`. Match the
+// whole output so another binary's `name v1.2.3` or multi-line banner cannot supply a version
+// (adapted from T3 Code #40788).
+const CODEX_CLI_VERSION_PATTERN =
+  /^(?:codex-cli[ \t]+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)[ \t]*(?:\r?\n)?$/u;
+
+/** Returns the Codex CLI version from `codex --version` output, or undefined for any other binary. */
+export function parseCodexCliVersion(stdout: string): string | undefined {
+  return CODEX_CLI_VERSION_PATTERN.exec(stdout)?.[1];
+}
+
 function buildHandoffItems(handoff: ContextHandoff): Array<Record<string, unknown>> {
   const items: Array<Record<string, unknown>> = [];
   const header = [
@@ -1882,8 +1893,7 @@ export class CodexDriver implements HarnessDriver {
         [...this.launchArgsPrefix, "--version"],
         { cwd: this.workspaceRoot, env: childEnv, timeout: 5_000 },
       );
-      const match = /(\d+\.\d+\.\d+[^\s]*)/.exec(stdout.trim());
-      return match?.[1] ?? (stdout.trim() || undefined);
+      return parseCodexCliVersion(stdout);
     } catch {
       return undefined;
     }
