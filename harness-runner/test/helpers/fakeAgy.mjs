@@ -13,8 +13,10 @@
 //   FAKE_AGY_STDOUT_PRELUDE optional text written to stdout verbatim before anything else.
 //   FAKE_AGY_EXIT_AFTER_MS optional; exit(0) after this many ms.
 //   FAKE_AGY_LOG        optional file path; every received JSON-RPC message is appended as JSONL.
+//   FAKE_AGY_CURSOR_FILE optional file path; persists the FAKE_AGY_SCRIPT position so a restarted
+//                       agent process continues the script instead of replaying it.
 // Fixture lines without `msg` (such as a `_comment` line) are skipped.
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { delimiter } from "node:path";
 
@@ -41,7 +43,11 @@ for (const file of [process.env.FAKE_AGY_INIT, ...(process.env.FAKE_AGY_RESPONSE
 }
 const script = process.env.FAKE_AGY_SCRIPT ? load(process.env.FAKE_AGY_SCRIPT) : [];
 const idMap = new Map();
+const cursorFile = process.env.FAKE_AGY_CURSOR_FILE;
 let cursor = 0;
+if (cursorFile) {
+  try { cursor = Number(readFileSync(cursorFile, "utf8")) || 0; } catch { cursor = 0; }
+}
 
 if (process.env.FAKE_AGY_STDOUT_PRELUDE) process.stdout.write(process.env.FAKE_AGY_STDOUT_PRELUDE);
 if (process.env.FAKE_AGY_STDERR) process.stderr.write(`${process.env.FAKE_AGY_STDERR}\n`);
@@ -64,6 +70,7 @@ function handleScript(msg) {
       send(out);
     }
     cursor = j;
+    if (cursorFile) writeFileSync(cursorFile, String(cursor));
     return true;
   }
   return false;

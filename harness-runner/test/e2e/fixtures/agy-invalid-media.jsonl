@@ -1,0 +1,6 @@
+{"_comment": "SYNTHETIC: first prompt fails with Gemini's INVALID_MEDIA rejection (text as classified by src/drivers/antigravity/turnOutcome.ts), second prompt succeeds."}
+{"dir": "out", "msg": {"jsonrpc": "2.0", "id": 10, "method": "session/prompt", "params": {}}}
+{"dir": "in", "msg": {"jsonrpc": "2.0", "id": 10, "error": {"code": -32603, "message": "INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed."}}}
+{"dir": "out", "msg": {"jsonrpc": "2.0", "id": 11, "method": "session/prompt", "params": {}}}
+{"dir": "in", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "e2e-agy-session-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "fresh start"}, "messageId": "m1"}}}}
+{"dir": "in", "msg": {"jsonrpc": "2.0", "id": 11, "result": {"stopReason": "end_turn"}}}
