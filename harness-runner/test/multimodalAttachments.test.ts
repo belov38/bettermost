@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   hasWavAudio,
   hasWavHeader,
+  inspectCodexAudioFile,
   isAudioWebm,
   isOggAudio,
   mp3FrameAt,
@@ -241,6 +242,93 @@ describe("mediaAttachments sniffing and container validation", () => {
     expect(await validateCodexAudioFile(oggFile, ".ogg")).toBe(oggGood.length);
     expect(await validateCodexAudioFile(webmAudioFile, ".webm")).toBe(webmAudio.length);
     expect(await validateCodexAudioFile(webmVideoFile, ".webm")).toBe(0);
+  });
+});
+
+describe("Codex audio box sizes and decoded budget (adapted from T3 Code #60802, #61391, #60035, #60542)", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-audio-test-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const hdlr = (handler: string) => {
+    const body = Buffer.alloc(16);
+    body.write(handler, 8, "latin1");
+    return mp4Box("hdlr", body);
+  };
+  const track = (handler: string) => mp4Box("trak", mp4Box("mdia", hdlr(handler)));
+  const ftyp = mp4Box("ftyp", Buffer.from("isom\0\0\0\0", "latin1"));
+  // ISO BMFF size 0: the box runs to the end of the file.
+  const box0 = (type: string, body: Buffer = Buffer.alloc(0)) => {
+    const header = Buffer.alloc(8);
+    header.write(type, 4, "latin1");
+    return Buffer.concat([header, body]);
+  };
+  const box64 = (type: string, body: Buffer = Buffer.alloc(0), largeSize?: bigint) => {
+    const header = Buffer.alloc(16);
+    header.writeUInt32BE(1, 0);
+    header.write(type, 4, "latin1");
+    header.writeBigUInt64BE(largeSize ?? BigInt(16 + body.length), 8);
+    return Buffer.concat([header, body]);
+  };
+  const checkM4a = async (bytes: Buffer) => {
+    const file = path.join(tmpDir, "sample.m4a");
+    await fs.writeFile(file, bytes);
+    return (await validateCodexAudioFile(file, ".m4a")) > 0;
+  };
+
+  it("accepts a trailing size-0 moov box and rejects size 0 elsewhere", async () => {
+    const head = Buffer.concat([ftyp, mp4Box("mdat", Buffer.from("abc"))]);
+    expect(await checkM4a(Buffer.concat([head, box0("moov", track("soun"))]))).toBe(true);
+    expect(
+      await checkM4a(Buffer.concat([head, box0("moov", Buffer.concat([track("soun"), track("vide")]))])),
+    ).toBe(false);
+    expect(await checkM4a(Buffer.concat([head, box0("moov", box0("trak", track("soun")))]))).toBe(
+      false,
+    );
+    expect(
+      await checkM4a(Buffer.concat([ftyp, box0("mdat", Buffer.from("abc")), mp4Box("moov", track("soun"))])),
+    ).toBe(false);
+  });
+
+  it("follows 64-bit box sizes", async () => {
+    const moov64 = box64("moov", box64("trak", box64("mdia", box64("hdlr", Buffer.from("\0".repeat(8) + "soun", "latin1")))));
+    expect(await checkM4a(Buffer.concat([ftyp, box64("mdat", Buffer.from("abc")), mp4Box("moov", track("soun"))]))).toBe(true);
+    expect(await checkM4a(Buffer.concat([ftyp, box64("mdat"), moov64]))).toBe(true);
+    expect(
+      await checkM4a(
+        Buffer.concat([ftyp, box64("mdat", Buffer.from("abc")), mp4Box("moov", Buffer.concat([track("soun"), track("vide")]))]),
+      ),
+    ).toBe(false);
+    expect(
+      await checkM4a(Buffer.concat([ftyp, box64("mdat", Buffer.alloc(0), 0x100000010n), mp4Box("moov", track("soun"))])),
+    ).toBe(false);
+    expect(await checkM4a(Buffer.concat([ftyp, box64("mdat").subarray(0, 12)]))).toBe(false);
+  });
+
+  it("estimates decoded 24 kHz PCM16 bytes for WAV and MP3 audio", async () => {
+    const wavFile = path.join(tmpDir, "clip.wav");
+    const wav = makeValidWav(); // 16 data bytes at 32000 B/s -> 0.5 ms -> 12 samples
+    await fs.writeFile(wavFile, wav);
+    expect(await inspectCodexAudioFile(wavFile, ".wav")).toEqual({ size: wav.length, decoded: 24 });
+
+    const mp3File = path.join(tmpDir, "clip.mp3");
+    const frames = 100;
+    const mp3 = Buffer.concat([makeValidMp3(true), ...Array.from({ length: frames - 1 }, () => makeValidMp3(false))]);
+    await fs.writeFile(mp3File, mp3);
+    const info = await inspectCodexAudioFile(mp3File, ".mp3");
+    // 100 MPEG1 frames x 1152 samples / 44.1 kHz, resampled to 24 kHz PCM16.
+    expect(info?.decoded).toBe(Math.ceil(((frames * 1152) / 44100) * 24_000 - 1e-3) * 2);
+    expect(info?.size).toBe(mp3.length);
+
+    // A file larger than the remaining encoded budget skips decoding.
+    expect(await inspectCodexAudioFile(mp3File, ".mp3", 10)).toEqual({ size: mp3.length, decoded: mp3.length });
+    expect(await inspectCodexAudioFile(path.join(tmpDir, "missing.mp3"), ".mp3")).toBeUndefined();
   });
 });
 

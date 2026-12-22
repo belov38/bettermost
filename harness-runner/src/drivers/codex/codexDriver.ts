@@ -30,13 +30,15 @@ import {
 import {
   attachmentExtension,
   CODEX_AUDIO_EXTENSIONS,
+  CODEX_AUDIO_FILE_BUDGET_BYTES,
+  CODEX_DECODED_AUDIO_BUDGET_BYTES,
+  inspectCodexAudioFile,
   MAX_CODEX_AUDIO_TOTAL_BYTES,
   MAX_NATIVE_IMAGE_BYTES,
   readBoundedFileBytes,
   resolveImageMimeType,
   sniffImageMimeTypeFromBytes,
   STANDARD_IMAGE_MIME_TYPES,
-  validateCodexAudioFile,
 } from "../../core/mediaAttachments.js";
 import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
 import { redactSecrets } from "../../core/redact.js";
@@ -2034,6 +2036,8 @@ export class CodexDriver implements HarnessDriver {
 
     let imageBytes = 0;
     let audioBytes = 0;
+    let decodedAudioBytes = 0;
+    let oversizedAudio = false;
 
     for (const attachment of attachments) {
       const localPath = attachment.path?.trim();
@@ -2068,19 +2072,38 @@ export class CodexDriver implements HarnessDriver {
       if (!CODEX_AUDIO_EXTENSIONS.has(ext) || !supportsAudio) {
         continue;
       }
-      const size = await validateCodexAudioFile(localPath, ext);
-      if (size <= 0) {
+      if (
+        oversizedAudio ||
+        audioBytes > MAX_CODEX_AUDIO_TOTAL_BYTES ||
+        decodedAudioBytes > CODEX_DECODED_AUDIO_BUDGET_BYTES
+      ) {
         continue;
       }
-      audioBytes += size;
+      const audio = await inspectCodexAudioFile(
+        localPath,
+        ext,
+        MAX_CODEX_AUDIO_TOTAL_BYTES - audioBytes,
+      );
+      if (!audio) {
+        continue;
+      }
+      oversizedAudio ||= audio.size > CODEX_AUDIO_FILE_BUDGET_BYTES;
+      audioBytes += audio.size;
+      decodedAudioBytes += audio.decoded;
       inputItems.push({
         type: "localAudio",
         path: localPath,
       });
     }
 
-    // Codex limits total local audio to 50 MiB; drop audio items if exceeded and fall back to paths.
-    if (audioBytes > MAX_CODEX_AUDIO_TOTAL_BYTES) {
+    // Send audio natively only when every clip and the turn as a whole fit Codex's limits
+    // (50 MiB per data URL, 50 MiB on disk, 64 MiB decoded PCM16); otherwise fall back to paths.
+    // Codex keeps a rejected audio input in its native thread, so every later turn there fails too.
+    if (
+      oversizedAudio ||
+      audioBytes > MAX_CODEX_AUDIO_TOTAL_BYTES ||
+      decodedAudioBytes > CODEX_DECODED_AUDIO_BUDGET_BYTES
+    ) {
       return inputItems.filter((item) => item.type !== "localAudio");
     }
 
@@ -2784,7 +2807,9 @@ export class CodexDriver implements HarnessDriver {
             kind: "run.failed",
             data: {
               error_code:
-                explicitCode && classified.errorClass !== "usage_limit"
+                explicitCode &&
+                classified.errorClass !== "usage_limit" &&
+                classified.errorCode !== "session_lost"
                   ? explicitCode
                   : classified.errorCode,
               error_class: classified.errorClass,

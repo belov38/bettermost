@@ -363,7 +363,7 @@ async function isAudioMp4(fh: fs.FileHandle, size: number): Promise<boolean> {
   let windowStart = 0;
   let chunk: Buffer = Buffer.alloc(0);
   for (let boxes = 0; at < (movieEnd ?? size) && boxes < 48; boxes++) {
-    if (at + 20 > windowStart + chunk.length) {
+    if (at + 28 > windowStart + chunk.length) {
       chunk = await readAt(fh, at, 4096);
       if (chunk.length < 8) {
         return false;
@@ -374,9 +374,24 @@ async function isAudioMp4(fh: fs.FileHandle, size: number): Promise<boolean> {
     if (bytes.length < 8) {
       return false;
     }
-    const length = bytes.readUInt32BE(0);
+    const size32 = bytes.readUInt32BE(0);
     const type = bytes.toString("latin1", 4, 8);
-    if (length < 8 || at + length > (movieEnd ?? size) || (at === 0 && type !== "ftyp")) {
+    // size32 === 1 means a 64-bit length follows the type (large phone recordings).
+    const headerLength = size32 === 1 ? 16 : 8;
+    const end = movieEnd ?? size;
+    if (headerLength === 16 && bytes.length < 16) {
+      return false;
+    }
+    // ISO BMFF size 0 means a top-level box extends to the end of the file.
+    const bigLength =
+      headerLength === 16
+        ? bytes.readBigUInt64BE(8)
+        : BigInt(size32 === 0 && movieEnd === undefined ? end - at : size32);
+    if (bigLength < BigInt(headerLength) || bigLength > BigInt(end - at)) {
+      return false;
+    }
+    const length = Number(bigLength);
+    if (at === 0 && type !== "ftyp") {
       return false;
     }
     if (type === "moov") {
@@ -386,10 +401,10 @@ async function isAudioMp4(fh: fs.FileHandle, size: number): Promise<boolean> {
       movieEnd = at + length;
     }
     if (movieEnd !== undefined && type === "hdlr") {
-      if (length < 20 || bytes.length < 20) {
+      if (length < headerLength + 12 || bytes.length < headerLength + 12) {
         return false;
       }
-      const handler = bytes.toString("latin1", 16, 20);
+      const handler = bytes.toString("latin1", headerLength + 8, headerLength + 12);
       if (handler === "vide") {
         return false;
       }
@@ -397,7 +412,7 @@ async function isAudioMp4(fh: fs.FileHandle, size: number): Promise<boolean> {
         audio = true;
       }
     }
-    at += type === "moov" || type === "trak" || type === "mdia" ? 8 : length;
+    at += type === "moov" || type === "trak" || type === "mdia" ? headerLength : length;
   }
   return at === movieEnd && audio;
 }
@@ -465,6 +480,202 @@ export function isAudioWebm(bytes: Buffer): boolean {
   return false;
 }
 
+// Codex budgets a turn's audio as 24 kHz PCM16 after decoding, not as bytes on disk.
+export const CODEX_DECODED_AUDIO_BUDGET_BYTES = 64 * 1024 * 1024;
+// Codex caps each audio data URL at 50 MiB, `data:audio/wav;base64,` prefix included. Base64 comes
+// in 4-character blocks, so reserving 24 gives the exact boundary for any 21-24 character prefix.
+export const CODEX_AUDIO_FILE_BUDGET_BYTES = ((MAX_CODEX_AUDIO_TOTAL_BYTES - 24) / 4) * 3;
+const MP3_CHUNK_BYTES = 64 * 1024;
+
+function mp3AudioStart(bytes: Uint8Array): number {
+  if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) {
+    return 0;
+  }
+  // ID3 artwork can be much larger than the first audio frame.
+  const tagSize = (bytes[6]! << 21) | (bytes[7]! << 14) | (bytes[8]! << 7) | bytes[9]!;
+  const footerSize = bytes[3] === 4 && (bytes[5]! & 0x10) !== 0 ? 10 : 0;
+  return 10 + tagSize + footerSize;
+}
+
+/** Counts the playing time of an MP3 stream from its frame headers as chunks arrive. */
+function mp3Duration() {
+  let carry = new Uint8Array(0);
+  let seconds = 0;
+  return {
+    push(chunk: Uint8Array) {
+      const bytes = new Uint8Array(carry.length + chunk.length);
+      bytes.set(carry);
+      bytes.set(chunk, carry.length);
+      let at = 0;
+      while (at + 4 <= bytes.length) {
+        const frame = mp3FrameHeaderAt(bytes, at);
+        if (!frame) {
+          at++;
+          continue;
+        }
+        if (at + frame.length > bytes.length) {
+          break;
+        }
+        seconds += frame.seconds;
+        at += frame.length;
+      }
+      carry = bytes.slice(at);
+    },
+    get seconds() {
+      return seconds;
+    },
+  };
+}
+
+function decodedPcm16Bytes(seconds: number): number {
+  // A tiny epsilon keeps float rounding across thousands of frames from adding a sample.
+  return Math.ceil(seconds * 24_000 - 1e-3) * 2;
+}
+
+async function mp3DecodedAudioBytes(fh: fs.FileHandle, size: number): Promise<number> {
+  const duration = mp3Duration();
+  for (let at = 0; at < size; ) {
+    const chunk = await readAt(fh, at, Math.min(MP3_CHUNK_BYTES, size - at));
+    if (chunk.length === 0) {
+      break;
+    }
+    if (at === 0) {
+      const start = mp3AudioStart(chunk);
+      if (start >= size) {
+        return size;
+      }
+      if (start >= chunk.length) {
+        at = start;
+        continue;
+      }
+      duration.push(chunk.subarray(start));
+    } else {
+      duration.push(chunk);
+    }
+    at += chunk.length;
+    if (duration.seconds > 0) {
+      const decoded = decodedPcm16Bytes(duration.seconds);
+      if (decoded > CODEX_DECODED_AUDIO_BUDGET_BYTES) {
+        return decoded;
+      }
+    }
+  }
+  return duration.seconds > 0 ? decodedPcm16Bytes(duration.seconds) : size;
+}
+
+/**
+ * Estimates a WAV or MP3's decoded 24 kHz PCM16 size. Other formats count their size on disk,
+ * which underestimates compressed audio.
+ */
+async function codexDecodedAudioBytes(
+  fh: fs.FileHandle,
+  ext: string,
+  size: number,
+): Promise<number> {
+  if (ext === ".mp3") {
+    return mp3DecodedAudioBytes(fh, size);
+  }
+  if (ext !== ".wav") {
+    return size;
+  }
+  let byteRate = 0;
+  for (let at = 12, chunks = 0; at + 8 <= size && chunks < 64; chunks++) {
+    const bytes = await readAt(fh, at, 24);
+    if (bytes.length < 8) {
+      return size;
+    }
+    const id = bytes.toString("latin1", 0, 4);
+    const length = bytes.readUInt32LE(4);
+    if (id === "fmt " && bytes.length >= 20) {
+      byteRate = bytes.readUInt32LE(16);
+    }
+    if (id === "data") {
+      if (byteRate === 0) {
+        return size;
+      }
+      // Streaming encoders can leave the data length unknown.
+      const data = length === 0 || at + 8 + length > size ? size - at - 8 : length;
+      return Math.ceil((data * 24_000) / byteRate) * 2;
+    }
+    // RIFF pads odd-sized chunks to an even length.
+    at += 8 + length + (length % 2);
+  }
+  return size;
+}
+
+async function isCodexAudio(fh: fs.FileHandle, ext: string, size: number): Promise<boolean> {
+  if (ext === ".m4a") {
+    return isAudioMp4(fh, size);
+  }
+  const header = await readAt(fh, 0, ext === ".webm" ? 64 * 1024 : 2048);
+  if (header.length < 12) {
+    return false;
+  }
+  switch (ext) {
+    case ".wav":
+      return hasWavHeader(header, size);
+    case ".mp3": {
+      const start = mp3AudioStart(header);
+      if (start === 0) {
+        return mp3FrameAt(header, 0)?.offset === 0;
+      }
+      if (start >= size) {
+        return false;
+      }
+      const frame = await readAt(fh, start, 2048);
+      return mp3FrameAt(frame, 0)?.offset === 0;
+    }
+    case ".ogg":
+      return isOggAudio(header);
+    case ".webm":
+      return isAudioWebm(header);
+    default:
+      return false;
+  }
+}
+
+export interface CodexAudioFileInfo {
+  /** Size on disk. */
+  readonly size: number;
+  /** Estimated decoded 24 kHz PCM16 size Codex charges against its per-turn audio budget. */
+  readonly decoded: number;
+}
+
+/**
+ * Validates that `filePath` holds audio-only media matching `extension` (`.wav`, `.mp3`, `.m4a`,
+ * `.ogg`, `.webm`) and estimates its decoded size. Skips decoding when the file alone exceeds
+ * `remainingEncodedBytes`, since it will not be sent natively anyway.
+ */
+export async function inspectCodexAudioFile(
+  filePath: string,
+  extension: string,
+  remainingEncodedBytes = MAX_CODEX_AUDIO_TOTAL_BYTES,
+): Promise<CodexAudioFileInfo | undefined> {
+  const ext = extension.toLowerCase();
+  if (!CODEX_AUDIO_EXTENSIONS.has(ext)) {
+    return undefined;
+  }
+  let fh: fs.FileHandle | undefined;
+  try {
+    fh = await fs.open(filePath, "r");
+    const stat = await fh.stat();
+    if (!stat.isFile() || stat.size <= 0) {
+      return undefined;
+    }
+    const size = stat.size;
+    if (!(await isCodexAudio(fh, ext, size))) {
+      return undefined;
+    }
+    const decoded =
+      size > remainingEncodedBytes ? size : await codexDecodedAudioBytes(fh, ext, size);
+    return { size, decoded };
+  } catch {
+    return undefined;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
 /**
  * Validates that `filePath` contains valid audio-only media matching `extension`
  * (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.webm`). Returns the file byte size if valid, else `0`.
@@ -484,38 +695,7 @@ export async function validateCodexAudioFile(
     if (!stat.isFile() || stat.size <= 0) {
       return 0;
     }
-    const size = stat.size;
-    if (ext === ".m4a") {
-      return (await isAudioMp4(fh, size)) ? size : 0;
-    }
-    const header = await readAt(fh, 0, ext === ".webm" ? 64 * 1024 : 2048);
-    if (header.length < 12) {
-      return 0;
-    }
-    switch (ext) {
-      case ".wav":
-        return hasWavHeader(header, size) ? size : 0;
-      case ".mp3": {
-        if (header.toString("latin1", 0, 3) !== "ID3") {
-          return mp3FrameAt(header, 0)?.offset === 0 ? size : 0;
-        }
-        const tagSize =
-          (header[6]! << 21) | (header[7]! << 14) | (header[8]! << 7) | header[9]!;
-        const footerSize = header[3] === 4 && (header[5]! & 0x10) !== 0 ? 10 : 0;
-        const start = 10 + tagSize + footerSize;
-        if (start >= size) {
-          return 0;
-        }
-        const frame = await readAt(fh, start, 2048);
-        return mp3FrameAt(frame, 0)?.offset === 0 ? size : 0;
-      }
-      case ".ogg":
-        return isOggAudio(header) ? size : 0;
-      case ".webm":
-        return isAudioWebm(header) ? size : 0;
-      default:
-        return 0;
-    }
+    return (await isCodexAudio(fh, ext, stat.size)) ? stat.size : 0;
   } catch {
     return 0;
   } finally {
