@@ -9,7 +9,6 @@ import type {
 
 import type { AgentProviderModel } from "../../protocol/types.js";
 
-const MAX_MODELS = 256;
 const MAX_ID_LENGTH = 128;
 const MAX_NAME_LENGTH = 160;
 
@@ -166,7 +165,6 @@ export function parseAcpSessionConfig(
   if (modelOpt) {
     currentModel = asString(modelOpt.currentValue);
     for (const opt of flattenSelectOptions(modelOpt.options)) {
-      if (models.length >= MAX_MODELS) break;
       const id = boundedOpaqueId(opt.value);
       if (!id || seen.has(id)) continue;
       seen.add(id);
@@ -209,7 +207,6 @@ export function parseAcpSessionConfig(
       currentModel = currentModelId;
     }
     for (const entry of available) {
-      if (models.length >= MAX_MODELS) break;
       if (!isRecord(entry)) continue;
       const rawId = asString(entry.modelId) ?? asString(entry.id);
       const id = rawId ? boundedOpaqueId(rawId) : undefined;
