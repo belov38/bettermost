@@ -8,12 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ProcessLedger } from "../src/core/processLedger.js";
 import {
   AcpTurnRuntime,
+  addAcpPromptUsage,
   extractMcpToolCallIdentity,
   findDefaultModeId,
   findPlanModeId,
   mapAcpSessionUpdate,
   openAcpConnection,
   parseAcpSessionConfig,
+  readAcpPromptUsage,
   selectAcpPermissionOutcome,
   type AcpEventMapperContext,
 } from "../src/drivers/acp/index.js";
@@ -363,6 +365,84 @@ describe("openAcpConnection & AcpTurnRuntime", () => {
     } finally {
       await runtime.shutdown();
     }
+  });
+
+  it("records PromptResponse.usage on the terminal event (T3 Code #61253)", async () => {
+    const agentScript = path.join(tmpDir, "usage-agent.mjs");
+    await fs.writeFile(
+      agentScript,
+      [
+        "#!/usr/bin/env node",
+        "import { createInterface } from 'node:readline';",
+        "const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');",
+        "const rl = createInterface({ input: process.stdin });",
+        "rl.on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'usage-agent', version: '1.0.0' }, agentCapabilities: {} } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'usage-sess' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { totalTokens: 1530, inputTokens: 1200, outputTokens: 330, thoughtTokens: 400, cachedReadTokens: 1000 } } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    for (const geminiPromptUsage of [false, true]) {
+      const runtime = new AcpTurnRuntime({
+        label: "ACP",
+        errorCodePrefix: "acp",
+        processLedger: ledger,
+        geminiPromptUsage,
+      });
+      const events: RunnerEventPayload[] = [];
+      runtime.setEventListener((ev) => events.push(ev));
+      try {
+        await runtime.startTurn(
+          {
+            runId: `run-usage-${geminiPromptUsage}`,
+            threadId: `th-usage-${geminiPromptUsage}`,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: workspaceRoot,
+            prompt: "hello",
+          },
+          async () => ({
+            executable: process.execPath,
+            args: [agentScript],
+            cwd: workspaceRoot,
+            env: process.env,
+            label: "usage-agent",
+          }),
+        );
+        const completed = await waitForEvent(events, (e) => e.kind === "run.completed");
+        expect(completed.data.usage).toEqual(
+          geminiPromptUsage
+            ? // Antigravity leaves cache reads out of inputTokens.
+              { input_tokens: 2200, output_tokens: 330, cached_input_tokens: 1000, reasoning_tokens: 330, total_tokens: 2530 }
+            : { input_tokens: 1200, output_tokens: 330, cached_input_tokens: 1000, reasoning_tokens: 330, total_tokens: 1530 },
+        );
+      } finally {
+        await runtime.shutdown();
+      }
+    }
+  });
+
+  it("sums usage across a steered turn's prompts and ignores malformed samples", () => {
+    const first = readAcpPromptUsage({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2, cachedReadTokens: 4 } });
+    const second = readAcpPromptUsage({ usage: { inputTokens: 5, outputTokens: 1, thoughtTokens: 1 } });
+    expect(readAcpPromptUsage({ usage: { inputTokens: "x", outputTokens: 1 } })).toBeUndefined();
+    expect(readAcpPromptUsage({ stopReason: "end_turn" })).toBeUndefined();
+    expect(addAcpPromptUsage(first, second)).toEqual({
+      inputTokens: 15,
+      outputTokens: 3,
+      thoughtTokens: 1,
+      cachedReadTokens: 4,
+    });
+    expect(addAcpPromptUsage(first, undefined)).toBe(first);
   });
 
   it("uses session/resume when agent advertises sessionCapabilities.resume without loadSession, and reopens on -32601", async () => {
