@@ -375,6 +375,7 @@
   "renderer.modals.certificate.certificateModal.certInfoButton": "Certificate Information",
   "renderer.modals.certificate.certificateModal.issuer": "Issuer",
   "renderer.modals.certificate.certificateModal.noCertsAvailable": "No certificates available",
+  "renderer.modals.certificate.certificateModal.remember": "Remember my choice for this server",
   "renderer.modals.certificate.certificateModal.serial": "Serial",
   "renderer.modals.certificate.certificateModal.subject": "Subject",
   "renderer.modals.certificate.certificateModal.subtitle": "Select a certificate to authenticate yourself to {url}",
