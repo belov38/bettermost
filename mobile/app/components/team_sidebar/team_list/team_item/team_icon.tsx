@@ -52,6 +52,9 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     };
 });
 
+// The icon tile has a fixed size, so its initials can only grow a little before they are clipped.
+const MAX_INITIALS_FONT_SCALE = 1.2;
+
 type Props = {
     id: string;
     lastIconUpdate: number;
@@ -118,6 +121,7 @@ export default function TeamIcon({
 
         teamIconContent = (
             <Text
+                maxFontSizeMultiplier={MAX_INITIALS_FONT_SCALE}
                 style={textStyle}
                 testID={`${testID}.display_name_abbreviation`}
             >
