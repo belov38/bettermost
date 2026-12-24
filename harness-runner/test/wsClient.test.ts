@@ -383,7 +383,10 @@ describe("RunnerWsClient", () => {
 
     // A reported failure waits for its own retry, or an outage would use up the retries early.
     const ref_id = events()[0]!.id;
-    server.sendToLatest({ id: "b", type: "server.ack", ts: Date.now(), payload: { ref_id, error: "event processing failed" } });
+    // Several copies can fail at once, and that is still one failure.
+    for (let i = 0; i < 5; i++) {
+      server.sendToLatest({ id: `b${i}`, type: "server.ack", ts: Date.now(), payload: { ref_id, error: "event processing failed" } });
+    }
     await new Promise((r) => setTimeout(r, 60));
     const sent = events().length;
     await new Promise((r) => setTimeout(r, 150));

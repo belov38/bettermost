@@ -381,6 +381,9 @@ export class RunnerWsClient {
       return;
     }
     // Any other error is a refusal that a retry cannot change.
+    if (error === "event processing failed" && entry.retryScheduled) {
+      return; // Another copy of the same report failed too.
+    }
     if (error === "event processing failed" && ++entry.failures < MAX_UNCONFIRMED_FRAME_FAILURES) {
       entry.retryScheduled = true;
       setTimeout(() => {
