@@ -15,6 +15,7 @@ import {
   type StopReason,
 } from "@agentclientprotocol/sdk";
 
+import { SteerNotDeliveredError } from "../../core/driver.js";
 import type {
   DriverEventListener,
   GenerateTitleParams,
@@ -108,6 +109,8 @@ export interface AcpSpawnSpec {
    * When false/omitted, HTTP MCP servers require `mcpCapabilities.http === true`.
    */
   readonly allowImplicitHttpMcp?: boolean;
+  /** Send the requested model even when the session already lists it as current. */
+  readonly resendCurrentModel?: boolean;
   /** Optional provider-specific `_meta` payload passed on `session/new`, `session/load`, and `session/resume`. */
   readonly buildSessionMeta?: (args: {
     readonly initialize: InitializeResponse;
@@ -937,7 +940,11 @@ export class AcpTurnRuntime {
       }
 
       // Apply model selection (configOptions or legacy session/set_model).
-      if (params.model && sessionConfig && sessionConfig.currentModel !== params.model) {
+      if (
+        params.model &&
+        sessionConfig &&
+        (spec.resendCurrentModel || sessionConfig.currentModel !== params.model)
+      ) {
         if (sessionConfig.modelConfigId) {
           try {
             const modelRes = await raceWithAbort(
@@ -1173,7 +1180,7 @@ export class AcpTurnRuntime {
   async steerTurn(params: SteerTurnParams): Promise<void> {
     const initialCtx = this.activeTurnsByRunId.get(params.runId);
     if (!initialCtx || initialCtx.settled) {
-      throw new Error(
+      throw new SteerNotDeliveredError(
         `${this.label} turn for run "${params.runId}" is not active or cannot accept input`,
       );
     }
@@ -1181,7 +1188,7 @@ export class AcpTurnRuntime {
     await initialCtx.initialPromptReady;
     const ctx = this.activeTurnsByRunId.get(params.runId);
     if (!ctx || ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
-      throw new Error(
+      throw new SteerNotDeliveredError(
         `${this.label} turn for run "${params.runId}" is not active or cannot accept input`,
       );
     }
@@ -1200,7 +1207,9 @@ export class AcpTurnRuntime {
             .catch(() => undefined)
         : undefined;
       if (ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
-        return;
+        throw new SteerNotDeliveredError(
+          `${this.label} turn for run "${params.runId}" ended before the steer was sent`,
+        );
       }
       this.dispatchPrompt(ctx, params.message, true, outcomeWatcher);
     } finally {

@@ -18980,7 +18980,7 @@
     "description": "Message editor for an agent conversation. Model label."
   },
   "agent_harness.composer.next_files": {
-    "defaultMessage": "You can send these files with your next message once the current task finishes.",
+    "defaultMessage": "Files go with your next message. Choose Queue to send it after the current task.",
     "description": "Attachments cannot be sent as a mid-task instruction"
   },
   "agent_harness.composer.no_provider": {
@@ -18998,6 +18998,18 @@
   "agent_harness.composer.placeholder": {
     "defaultMessage": "Message {provider}…",
     "description": "Message editor for an agent conversation. Placeholder."
+  },
+  "agent_harness.composer.queue": {
+    "defaultMessage": "Queue",
+    "description": "Button: send this message after the task the agent is working on now"
+  },
+  "agent_harness.composer.queue_tooltip": {
+    "defaultMessage": "Send after the current task (Enter)",
+    "description": "Tooltip of the Queue button: send this message after the task the agent is working on now"
+  },
+  "agent_harness.composer.queue_tooltip_no_key": {
+    "defaultMessage": "Send after the current task",
+    "description": "Tooltip of the Queue button when Enter inserts a new line"
   },
   "agent_harness.composer.reattach": {
     "defaultMessage": "Remove the failed attachment and try adding it again before sending.",
@@ -19042,10 +19054,6 @@
   "agent_harness.composer.steer": {
     "defaultMessage": "Guide",
     "description": "Message editor for an agent conversation. Steer."
-  },
-  "agent_harness.composer.steer_placeholder": {
-    "defaultMessage": "Add a detail for {provider}…",
-    "description": "Message editor for an agent conversation. Steer placeholder."
   },
   "agent_harness.composer.steer_tooltip": {
     "defaultMessage": "Send follow-up instruction to current run (Cmd/Ctrl+Enter)",
@@ -19659,6 +19667,18 @@
     "defaultMessage": "AI",
     "description": "Agent response in the private chat transcript. Badge."
   },
+  "agent_harness.post.cancel_queued": {
+    "defaultMessage": "Cancel",
+    "description": "Button: remove a message from the queue before the agent starts it"
+  },
+  "agent_harness.post.cancel_queued_error": {
+    "defaultMessage": "Could not cancel this message. Please try again.",
+    "description": "Error after pressing Cancel on a queued message"
+  },
+  "agent_harness.post.queued": {
+    "defaultMessage": "Queued. Starts after the current task.",
+    "description": "Agent reply placeholder: the message waits until the agent finishes an earlier one"
+  },
   "agent_harness.post.quote_and_reply": {
     "defaultMessage": "Quote & reply",
     "description": "Agent response in the private chat transcript. Quote and reply."
@@ -19674,6 +19694,10 @@
   "agent_harness.post.stop": {
     "defaultMessage": "Stop",
     "description": "Agent response in the private chat transcript. Stop."
+  },
+  "agent_harness.post.stop_error": {
+    "defaultMessage": "Could not stop the agent. Please try again.",
+    "description": "Error after pressing Stop on a running answer"
   },
   "agent_harness.post.thinking": {
     "defaultMessage": "Thinking...",

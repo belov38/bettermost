@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ProcessLedger } from "../src/core/processLedger.js";
+import { SteerNotDeliveredError } from "../src/core/driver.js";
 import { CodexDriver } from "../src/drivers/codex/codexDriver.js";
 import { buildCodexChildEnv, parseLaunchArgs } from "../src/drivers/codex/env.js";
 import { stripTerminalEscapes } from "../src/drivers/codex/errorClassification.js";
@@ -525,7 +526,7 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     // Attempting to steer the already-completed turn must reject (proving it was not resurrected)
     await expect(
       driver.steerTurn({ runId: "run_fast", threadId: "th_fast", message: "too late" }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(SteerNotDeliveredError);
 
     // 2. Immediate interrupt arriving while turn/start is in-flight (no nativeTurnId yet)
     const slowStart = driver.startTurn({
@@ -1026,7 +1027,10 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
         threadId: "th_steer_rej",
         message: "Rejected steer",
       }),
-    ).rejects.toThrow(/Steer rejected/);
+    ).rejects.toMatchObject({
+      name: "SteerNotDeliveredError",
+      message: expect.stringMatching(/Steer rejected/),
+    });
     await driver.interruptTurn({ runId: "run_steer_rej", threadId: "th_steer_rej" });
     const rejInterrupted = await waitForEvent(
       events,
@@ -1076,6 +1080,43 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
       .map((e) => String(e.data.delta))
       .join("");
     expect(recoveredText).toBe("PROMPT:Carry across crash\n\n[SCENARIO:ECHO_WITH_RECEIPT] After restart");
+  });
+
+  it.each([
+    { next: "after the rejection", undelivered: true, prompt: "PROMPT:[SCENARIO:ECHO_WITH_RECEIPT] Next" },
+    { next: "before the rejection", undelivered: false, prompt: "PROMPT:Late steer\n\n[SCENARIO:ECHO_WITH_RECEIPT] Next" },
+  ])("delivers a steer rejected after its turn ended once when the next turn starts $next", async ({ undelivered, prompt }) => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      extraAllowedEnv: ["MOCK_CODEX_VERSION"],
+      baseEnv: { ...process.env, MOCK_CODEX_VERSION: "0.170.0" },
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    const run = { threadId: "th_late", model: "gpt-5-codex", runtimeMode: "auto", interactionMode: "default", cwd: tmpDir } as const;
+    const started = await driver.startTurn({ ...run, runId: "run_late", prompt: "[SCENARIO:STEER_LATE_REJECT]" });
+    await waitForEvent(events, (e) => e.run_id === "run_late" && e.kind === "run.started");
+    const rejection = driver
+      .steerTurn({ runId: "run_late", threadId: "th_late", message: "Late steer" })
+      .then(() => undefined, (err: Error) => err);
+    await waitForEvent(events, (e) => e.run_id === "run_late" && e.kind === "run.failed");
+    if (undelivered) await rejection;
+    await driver.startTurn({
+      ...run,
+      runId: "run_next",
+      nativeThreadId: started.nativeThreadId,
+      prompt: "[SCENARIO:ECHO_WITH_RECEIPT] Next",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_next" && e.kind === "run.completed");
+    const text = events
+      .filter((e) => e.run_id === "run_next" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(text).toBe(prompt);
+    expect((await rejection)?.name === "SteerNotDeliveredError").toBe(undelivered);
   });
 
   it.each([
@@ -1289,6 +1330,31 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
       .join("");
     expect(completed3.data.model).toBe("gpt-5.4");
     expect(text3).toBe("TURN_MODEL:gpt-5.4");
+  });
+
+  it("reports the session as lost when Codex names the rejected audio only in the error before a generic failed turn", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.startTurn({
+      runId: "run_audio",
+      threadId: "th_audio",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:AUDIO_REJECTED]",
+    });
+    const failed = await waitForEvent(events, (e) => e.kind === "run.failed");
+    expect(failed.data).toMatchObject({
+      error_code: "session_lost",
+      error_message: "The turn failed",
+    });
   });
 
   it("stops idle codex app-server via releaseIdleSession, waits for thread/closed before resume, and resumes seamlessly without session_lost", async () => {

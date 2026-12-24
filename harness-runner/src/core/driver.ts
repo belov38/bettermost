@@ -80,6 +80,18 @@ export interface SteerTurnParams {
   readonly message: string;
 }
 
+/**
+ * The agent certainly never got the steer, so sending it again as a new turn is safe.
+ * An uncertain delivery (timeout, lost reply) must throw another error: the agent may
+ * have read the message, and a second copy could repeat its actions.
+ */
+export class SteerNotDeliveredError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SteerNotDeliveredError";
+  }
+}
+
 export interface InterruptTurnParams {
   readonly runId: string;
   readonly threadId: string;

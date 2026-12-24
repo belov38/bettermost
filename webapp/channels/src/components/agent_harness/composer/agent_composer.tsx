@@ -16,6 +16,7 @@ import {
     SettingsOutlineIcon,
     TuneIcon,
 } from '@mattermost/compass-icons/components';
+import {Button} from '@mattermost/compass-ui/components/button';
 import {GenericModal} from '@mattermost/components';
 import type {
     AgentDriverKind,
@@ -140,6 +141,7 @@ export type Props = {
     supportsSteer?: boolean;
     onSubmit: () => void;
     onSteer?: () => void;
+    onQueue?: () => void;
     onStop?: () => void;
     attachments?: AgentComposerAttachment[];
     onAddFiles?: (files: File[]) => void;
@@ -370,6 +372,7 @@ const AgentComposer: React.FC<Props> = ({
     supportsSteer = false,
     onSubmit,
     onSteer,
+    onQueue,
     onStop,
     attachments = [],
     onAddFiles,
@@ -630,7 +633,8 @@ const AgentComposer: React.FC<Props> = ({
     const canSendIdle = !disabled && !sendBlocked && !isSubmitting && filesReady && (
         trimmedValue.length > 0 || (allowEmptyWithAttachments && hasUploadedAttachments)
     );
-    const canSteerNow = isRunning && !waitingForReply && !filesForNextMessage && filesReady && supportsSteer && Boolean(onSteer) && !disabled && !isSteering && trimmedValue.length > 0;
+    const canQueueNow = isRunning && !waitingForReply && Boolean(onQueue) && !isSteering && canSendIdle;
+    const canSteerNow = isRunning && !waitingForReply && !filesForNextMessage && filesReady && supportsSteer && Boolean(onSteer) && !disabled && !isSubmitting && !isSteering && trimmedValue.length > 0;
 
     // Parent owns clearing the durable draft only after onSubmit succeeds so failed sends keep the draft intact.
     const triggerSubmit = useCallback(() => {
@@ -651,9 +655,15 @@ const AgentComposer: React.FC<Props> = ({
             return;
         }
         if (isRunning) {
-            if ((e.metaKey || e.ctrlKey) && canSteerNow && onSteer) {
+            const withModifier = e.metaKey || e.ctrlKey;
+            if (withModifier && canSteerNow) {
                 e.preventDefault();
-                onSteer();
+                onSteer?.();
+            } else if (withModifier || (!sendOnCtrlEnter && !e.shiftKey && !e.altKey)) {
+                e.preventDefault();
+                if (canQueueNow) {
+                    onQueue?.();
+                }
             }
             return;
         }
@@ -831,10 +841,7 @@ const AgentComposer: React.FC<Props> = ({
         defaultMessage: 'Message {provider}…',
     }, {provider: providerDisplayName});
     if (isRunning) {
-        defaultPlaceholder = supportsSteer ? formatMessage({
-            id: 'agent_harness.composer.steer_placeholder',
-            defaultMessage: 'Add a detail for {provider}…',
-        }, {provider: providerDisplayName}) : formatMessage({
+        defaultPlaceholder = formatMessage({
             id: 'agent_harness.composer.working_placeholder',
             defaultMessage: '{provider} is working... Draft your next message',
         }, {provider: providerDisplayName});
@@ -1308,6 +1315,10 @@ const AgentComposer: React.FC<Props> = ({
                                         className='AgentComposer__steerBtn'
                                         disabled={!canSteerNow}
                                         onClick={onSteer}
+                                        aria-label={formatMessage({
+                                            id: 'agent_harness.composer.steer',
+                                            defaultMessage: 'Guide',
+                                        })}
                                         title={formatMessage({
                                             id: 'agent_harness.composer.steer_tooltip',
                                             defaultMessage: 'Send follow-up instruction to current run (Cmd/Ctrl+Enter)',
@@ -1315,11 +1326,38 @@ const AgentComposer: React.FC<Props> = ({
                                         data-testid={`${testIdPrefix}-steer-btn`}
                                     >
                                         <SendIcon size={13}/>
-                                        <FormattedMessage
-                                            id='agent_harness.composer.steer'
-                                            defaultMessage='Guide'
-                                        />
+                                        <span className='AgentComposer__steerText'>
+                                            <FormattedMessage
+                                                id='agent_harness.composer.steer'
+                                                defaultMessage='Guide'
+                                            />
+                                        </span>
                                     </button>
+                                )}
+                                {!waitingForReply && onQueue && (
+                                    <Button
+                                        type='button'
+                                        className='AgentComposer__queueBtn'
+                                        size='small'
+                                        disabled={!canQueueNow}
+                                        onClick={onQueue}
+                                        title={sendOnCtrlEnter ? formatMessage({
+                                            id: 'agent_harness.composer.queue_tooltip_no_key',
+                                            defaultMessage: 'Send after the current task',
+                                            description: 'Tooltip of the Queue button when Enter inserts a new line',
+                                        }) : formatMessage({
+                                            id: 'agent_harness.composer.queue_tooltip',
+                                            defaultMessage: 'Send after the current task (Enter)',
+                                            description: 'Tooltip of the Queue button: send this message after the task the agent is working on now',
+                                        })}
+                                        data-testid={`${testIdPrefix}-queue-btn`}
+                                    >
+                                        <FormattedMessage
+                                            id='agent_harness.composer.queue'
+                                            defaultMessage='Queue'
+                                            description='Button: send this message after the task the agent is working on now'
+                                        />
+                                    </Button>
                                 )}
                                 {onStop && (
                                     <button
@@ -1391,7 +1429,7 @@ const AgentComposer: React.FC<Props> = ({
                 >
                     <FormattedMessage
                         id='agent_harness.composer.next_files'
-                        defaultMessage='You can send these files with your next message once the current task finishes.'
+                        defaultMessage='Files go with your next message. Choose Queue to send it after the current task.'
                         description='Attachments cannot be sent as a mid-task instruction'
                     />
                 </div>

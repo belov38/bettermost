@@ -27,6 +27,7 @@ import {
     ShieldCheckOutlineIcon,
     ToolsIcon,
 } from '@mattermost/compass-icons/components';
+import {Button} from '@mattermost/compass-ui/components/button';
 import type {
     AgentAnnotation,
     AgentRunStatus,
@@ -42,6 +43,7 @@ import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 import {
     cancelAgentTurn,
     fetchHarnessRunDetail,
+    fetchHarnessThreadDetail,
     openAgentSettings,
     respondHarnessRuntimeRequest,
     steerAgentThread,
@@ -51,7 +53,9 @@ import {
     getAgentPostStream,
     getAgentProviders,
     getAgentRunDetail,
+    getAgentThreadActiveRun,
     getAgentThreadById,
+    getAgentThreadDetail,
     makeGetRuntimeRequestsForRun,
 } from 'selectors/views/agent_harness';
 
@@ -743,6 +747,7 @@ const AgentPost: React.FC<Props> = ({
     const [retryingRun, setRetryingRun] = useState(false);
     const [retryError, setRetryError] = useState<string | null>(null);
     const [cancelling, setCancelling] = useState(false);
+    const [cancelError, setCancelError] = useState(false);
     const [steerOpen, setSteerOpen] = useState(false);
     const [steerInput, setSteerInput] = useState('');
     const [steering, setSteering] = useState(false);
@@ -861,6 +866,18 @@ const AgentPost: React.FC<Props> = ({
 
     const isActive = Boolean(stream?.isStreaming) || ACTIVE_RUN_STATUSES.has(effectiveStatus);
 
+    // Every run starts as "queued"; it only waits when another run is ahead of it.
+    const runAheadId = useSelector((state: GlobalState) => (effectiveStatus === 'queued' ? getAgentThreadActiveRun(state, threadId)?.id : undefined));
+    const isWaitingInQueue = Boolean(runAheadId) && runAheadId !== runId;
+
+    // Outside the agent view nothing else loads the thread, and only its runs show what is ahead.
+    const needsThreadDetail = useSelector((state: GlobalState) => effectiveStatus === 'queued' && !isHarnessNonOwner && Boolean(threadId) && !getAgentThreadDetail(state, threadId));
+    useEffect(() => {
+        if (needsThreadDetail) {
+            dispatch(fetchHarnessThreadDetail(threadId));
+        }
+    }, [dispatch, needsThreadDetail, threadId]);
+
     // getAgentEnvironment is the viewer's own workspace; another requester's run
     // (shared-channel mention) executes in their workspace, so never infer its
     // wake state from ours.
@@ -891,9 +908,13 @@ const AgentPost: React.FC<Props> = ({
 
     const handleCancel = useCallback(async () => {
         setCancelling(true);
-        await dispatch(cancelAgentTurn(post.id, threadId || undefined));
+        setCancelError(false);
+
+        // Without the thread fallback: it would also stop the thread's other tasks.
+        const res = await dispatch(cancelAgentTurn(post.id));
+        setCancelError(Boolean(res.error));
         setCancelling(false);
-    }, [dispatch, post.id, threadId]);
+    }, [dispatch, post.id]);
 
     const handleSteerSubmit = useCallback(async (e: React.FormEvent) => {
         e.preventDefault();
@@ -1089,7 +1110,7 @@ const AgentPost: React.FC<Props> = ({
                         )}
                     </div>
 
-                    {isActive && !disableInteractions && !hideExecutionControls && (
+                    {isActive && !isWaitingInQueue && !disableInteractions && !hideExecutionControls && (
                         <div className='AgentPost__headerActions'>
                             {supportsSteer && (
                                 <button
@@ -1127,7 +1148,7 @@ const AgentPost: React.FC<Props> = ({
                 </div>
             )}
 
-            {isActive && !disableInteractions && !hideExecutionControls && supportsSteer && steerOpen && (
+            {isActive && !isWaitingInQueue && !disableInteractions && !hideExecutionControls && supportsSteer && steerOpen && (
                 <form
                     className='AgentPost__steerForm'
                     onSubmit={handleSteerSubmit}
@@ -1170,6 +1191,19 @@ const AgentPost: React.FC<Props> = ({
                         <CloseIcon size={13}/>
                     </button>
                 </form>
+            )}
+
+            {isActive && !isWaitingInQueue && cancelError && (
+                <div
+                    className='AgentPost__errorText'
+                    role='alert'
+                >
+                    <FormattedMessage
+                        id='agent_harness.post.stop_error'
+                        defaultMessage='Could not stop the agent. Please try again.'
+                        description='Error after pressing Stop on a running answer'
+                    />
+                </div>
             )}
 
             {isActive && steerError && (
@@ -1505,7 +1539,14 @@ const AgentPost: React.FC<Props> = ({
                                 className='AgentPost__placeholder'
                                 data-testid={`agent-post-placeholder-${post.id}`}
                             >
-                                {showWakingStatus ? (
+                                {isWaitingInQueue && (
+                                    <FormattedMessage
+                                        id='agent_harness.post.queued'
+                                        defaultMessage='Queued. Starts after the current task.'
+                                        description='Agent reply placeholder: the message waits until the agent finishes an earlier one'
+                                    />
+                                )}
+                                {!isWaitingInQueue && (showWakingStatus ? (
                                     <FormattedMessage
                                         id='agent_harness.post.waking_workspace'
                                         defaultMessage='Waking up workspace...'
@@ -1515,6 +1556,35 @@ const AgentPost: React.FC<Props> = ({
                                         id='agent_harness.post.working'
                                         defaultMessage='Working...'
                                     />
+                                ))}
+                                {isWaitingInQueue && !disableInteractions && (
+                                    <Button
+                                        type='button'
+                                        className='AgentPost__cancelQueuedBtn'
+                                        emphasis='tertiary'
+                                        size='x-small'
+                                        disabled={cancelling}
+                                        onClick={handleCancel}
+                                        data-testid={`agent-post-cancel-queued-${post.id}`}
+                                    >
+                                        <FormattedMessage
+                                            id='agent_harness.post.cancel_queued'
+                                            defaultMessage='Cancel'
+                                            description='Button: remove a message from the queue before the agent starts it'
+                                        />
+                                    </Button>
+                                )}
+                                {isWaitingInQueue && cancelError && (
+                                    <span
+                                        className='AgentPost__errorText'
+                                        role='alert'
+                                    >
+                                        <FormattedMessage
+                                            id='agent_harness.post.cancel_queued_error'
+                                            defaultMessage='Could not cancel this message. Please try again.'
+                                            description='Error after pressing Cancel on a queued message'
+                                        />
+                                    </span>
                                 )}
                             </span>
                         )

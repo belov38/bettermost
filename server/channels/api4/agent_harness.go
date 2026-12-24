@@ -985,6 +985,19 @@ func requireOwnedThread(c *Context, threadID string) *model.AgentThread {
 	return thread
 }
 
+// requireThreadForMessage also checks that the owner may still post where the message will appear.
+func requireThreadForMessage(c *Context, threadID string) *model.AgentThread {
+	thread := requireOwnedThread(c, threadID)
+	if thread == nil {
+		return nil
+	}
+	userCreatePostPermissionCheckWithContext(c, thread.ChannelId)
+	if c.Err != nil {
+		return nil
+	}
+	return thread
+}
+
 // --- Environment & Providers Handlers ---
 
 func getHarnessEnvironment(c *Context, w http.ResponseWriter, r *http.Request) {
@@ -1631,7 +1644,7 @@ func startHarnessTurn(c *Context, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	threadID := mux.Vars(r)["thread_id"]
-	if requireOwnedThread(c, threadID) == nil {
+	if requireThreadForMessage(c, threadID) == nil {
 		return
 	}
 	var req agents.StartTurnRequest
@@ -1671,7 +1684,7 @@ func steerHarnessThread(c *Context, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	threadID := mux.Vars(r)["thread_id"]
-	if requireOwnedThread(c, threadID) == nil {
+	if requireThreadForMessage(c, threadID) == nil {
 		return
 	}
 	var body struct {

@@ -22,6 +22,7 @@ import {
   type BackgroundCompactionUsage,
   type PreparedCompaction,
 } from "../../core/backgroundCompaction.js";
+import { SteerNotDeliveredError } from "../../core/driver.js";
 import type {
   DriverAuthRuntimeConfig,
   DriverCapabilities,
@@ -99,8 +100,7 @@ const DEFAULT_CLAUDE_COMPACTION_TIMEOUT_MS = 20 * 60_000;
  */
 export const CLAUDE_RESUME_PROMPT = "Continue from where you left off.";
 
-/** Claude Code can take ~3s to register a shell/subagent as a movable task. */
-export const STEER_TOOL_GRACE_MS = 3_000;
+/** Claude Code can take ~3s to register a shell/subagent as a movable task, so moves are retried. */
 export const STEER_MOVE_RETRY_INTERVAL_MS = 1_000;
 export const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
 
@@ -184,7 +184,6 @@ export interface ClaudeDriverOptions {
     env: NodeJS.ProcessEnv,
   ) => Promise<string | undefined>;
   readonly spawnClaudeCodeProcess?: ClaudeSdkOptions["spawnClaudeCodeProcess"];
-  readonly steerToolGraceMs?: number;
   readonly steerMoveRetryIntervalMs?: number;
   readonly steerMoveRetryWindowMs?: number;
   readonly apiRetryBudgetMs?: number;
@@ -309,7 +308,8 @@ interface StreamingBlockState {
 interface ActiveClaudeToolCall {
   readonly toolUseId: string;
   readonly toolName: string;
-  readonly startedAt: number;
+  /** Root message that was streaming when the tool appeared; later tools of it can still arrive. */
+  readonly streamingMessageSeq?: number;
   backgrounded: boolean;
   exhaustedSteerGeneration?: number;
 }
@@ -345,6 +345,8 @@ interface ActiveClaudeTurn {
   latestStepUsage?: BackgroundCompactionUsage;
   assistantMessageSeq: number;
   currentMessageId?: string;
+  /** Set between message_start and message_stop of a root (non-subagent) message. */
+  streamingMessageSeq?: number;
   readonly pendingUserMessageUuids: string[];
   readonly pendingSteerUuids: Set<string>;
   steerGeneration: number;
@@ -1039,7 +1041,6 @@ export class ClaudeDriver implements HarnessDriver {
   private readonly usageLimitsCache: UsageLimitsCache;
   private scopedLimitNames: ClaudeScopedLimitNames = { displayNames: [] };
   private readonly spawnClaudeCodeProcess?: ClaudeDriverOptions["spawnClaudeCodeProcess"];
-  private readonly steerToolGraceMs: number;
   private readonly steerMoveRetryIntervalMs: number;
   private readonly steerMoveRetryWindowMs: number;
   private readonly apiRetryBudgetMs: number;
@@ -1099,7 +1100,6 @@ export class ClaudeDriver implements HarnessDriver {
         : {}),
     });
     this.spawnClaudeCodeProcess = options.spawnClaudeCodeProcess;
-    this.steerToolGraceMs = options.steerToolGraceMs ?? STEER_TOOL_GRACE_MS;
     this.steerMoveRetryIntervalMs =
       options.steerMoveRetryIntervalMs ?? STEER_MOVE_RETRY_INTERVAL_MS;
     this.steerMoveRetryWindowMs =
@@ -1451,7 +1451,7 @@ export class ClaudeDriver implements HarnessDriver {
   async steerTurn(params: SteerTurnParams): Promise<void> {
     const ctx = this.activeTurnsByRunId.get(params.runId);
     if (!ctx || ctx.settled || ctx.inputQueue.isClosed()) {
-      throw new Error(`Claude turn for run "${params.runId}" is not active or cannot accept input`);
+      throw new SteerNotDeliveredError(`Claude turn for run "${params.runId}" is not active or cannot accept input`);
     }
     const uuid = crypto.randomUUID();
     // Use priority "next" so Claude folds the steer without aborting replies or
@@ -1460,7 +1460,7 @@ export class ClaudeDriver implements HarnessDriver {
       makeUserMessage(params.message, ctx.nativeThreadId ?? "", uuid, "next"),
     );
     if (!pushed) {
-      throw new Error(`Claude input stream for run "${params.runId}" is closed`);
+      throw new SteerNotDeliveredError(`Claude input stream for run "${params.runId}" is closed`);
     }
     ctx.pendingUserMessageUuids.push(uuid);
     ctx.pendingSteerUuids.add(uuid);
@@ -2152,6 +2152,7 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.abortController = new AbortController();
         ctx.streamingBlocks.clear();
         ctx.activeForegroundTools.clear();
+        ctx.streamingMessageSeq = undefined;
         ctx.taskToolUseIds.clear();
         ctx.nativeThreadId = undefined;
         ctx.sessionConfirmed = false;
@@ -2809,6 +2810,9 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.assistantMessageSeq += 1;
         const msgObj = isRecord(rawEvent.message) ? rawEvent.message : undefined;
         ctx.currentMessageId = asString(msgObj?.id);
+        if (!asString(parentToolUseId)) {
+          ctx.streamingMessageSeq = ctx.assistantMessageSeq;
+        }
         this.maybeRefreshAutoCompactThreshold(ctx);
         const threshold = ctx.nativeThreadId
           ? this.autoCompactThresholds.get(ctx.nativeThreadId)
@@ -2820,6 +2824,13 @@ export class ClaudeDriver implements HarnessDriver {
         return;
       }
 
+      case "message_stop": {
+        if (!asString(parentToolUseId)) {
+          ctx.streamingMessageSeq = undefined;
+          this.scheduleSteerBackgroundMoves(ctx);
+        }
+        return;
+      }
       case "content_block_start": {
         const block = isRecord(rawEvent.content_block) ? rawEvent.content_block : undefined;
         if (!block || index < 0) return;
@@ -3475,7 +3486,9 @@ export class ClaudeDriver implements HarnessDriver {
     ctx.activeForegroundTools.set(toolUseId, {
       toolUseId,
       toolName,
-      startedAt: Date.now(),
+      ...(ctx.streamingMessageSeq !== undefined
+        ? { streamingMessageSeq: ctx.streamingMessageSeq }
+        : {}),
       backgrounded,
     });
     if (!backgrounded && ctx.pendingSteerUuids.size > 0) {
@@ -3511,7 +3524,6 @@ export class ClaudeDriver implements HarnessDriver {
       ctx.activeForegroundTools.set(toolUseId, {
         toolUseId,
         toolName,
-        startedAt: Date.now(),
         backgrounded: false,
       });
     }
@@ -3551,8 +3563,9 @@ export class ClaudeDriver implements HarnessDriver {
   }
 
   /**
-   * When steers are unread and a foreground shell/subagent has been running past
-   * `steerToolGraceMs`, ask Claude Code to background it so it can read the steer.
+   * When steers are unread and a foreground shell/subagent is running, ask Claude Code
+   * to background it so it can read the steer. A tool whose message is still streaming
+   * waits for message_stop: a later tool of the same message can still arrive.
    * A `false` return can race CLI task registration, so retry every second up to
    * `steerMoveRetryWindowMs` while the steer stays unread and the tool stays foreground.
    */
@@ -3576,6 +3589,8 @@ export class ClaudeDriver implements HarnessDriver {
     for (const [toolUseId, call] of ctx.activeForegroundTools) {
       if (
         call.backgrounded ||
+        (call.streamingMessageSeq !== undefined &&
+          call.streamingMessageSeq === ctx.streamingMessageSeq) ||
         ctx.steerBackgroundMoves.has(toolUseId) ||
         (call.exhaustedSteerGeneration !== undefined &&
           call.exhaustedSteerGeneration >= currentSteerGeneration)
@@ -3675,11 +3690,7 @@ export class ClaudeDriver implements HarnessDriver {
       };
 
       ctx.steerBackgroundMoves.set(toolUseId, cleanup);
-      const initialDelay = Math.max(0, call.startedAt + this.steerToolGraceMs - Date.now());
-      timer = setTimeout(() => {
-        void attemptMove();
-      }, initialDelay);
-      timer.unref?.();
+      void attemptMove();
     }
   }
 

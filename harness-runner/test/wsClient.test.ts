@@ -288,6 +288,112 @@ describe("RunnerWsClient", () => {
     );
   });
 
+  it("resends an undelivered steer until the server confirms it", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+    const ackWaiter = makeAckWaiter();
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
+    });
+    cleanups.push(() => client.stop());
+    const ofType = (type: string) => server.received.filter((f) => f.type === type);
+    const ack = (refId: string, error?: string) =>
+      server.sendToLatest({
+        id: `ack_${refId}`,
+        type: "server.ack",
+        ts: Date.now(),
+        payload: { ref_id: refId, ...(error ? { error } : {}) },
+      });
+    const connect = async (n: number) => {
+      await server.waitForFrames(() => ofType("runner.hello").length === n);
+      const helloId = ofType("runner.hello")[n - 1]!.id;
+      ack(helloId);
+      // Replay starts when the client handles this confirmation.
+      await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === helloId));
+    };
+
+    // Sent while offline. None may be dropped, however many there are.
+    for (let i = 0; i < 300; i++) {
+      client.sendRunlessEvent({ kind: "steer.undelivered", thread_id: "th_1", data: { steer_id: `post_${i}` } });
+    }
+    client.start();
+    await connect(1);
+    await server.waitForFrames(() => ofType("runner.event").length === 300);
+    const [first, ...others] = ofType("runner.event").map((f) => f.id);
+    const id = first!;
+    others.forEach((other) => ack(other));
+    await new Promise((r) => setTimeout(r, 100));
+    server.received.length = 0;
+
+    // The connection drops before the confirmation, then the server fails to save it once.
+    server.connections[0]!.terminate();
+    await connect(1);
+    await server.waitForFrames(() => ofType("runner.event").length === 1);
+    ack(id, "event processing failed");
+    await server.waitForFrames(() => ofType("runner.event").length === 2);
+    expect(new Set(ofType("runner.event").map((f) => f.id))).toEqual(new Set([id]));
+
+    ack(id);
+    await new Promise((r) => setTimeout(r, 30));
+    server.connections[1]!.terminate();
+    await connect(2);
+    client.sendRunlessEvent({ kind: "title.generated", thread_id: "th_1", data: { title: "T" } });
+    await server.waitForFrames(() =>
+      ofType("runner.event").some((f) => f.type === "runner.event" && f.payload.kind === "title.generated"),
+    );
+    expect(ofType("runner.event")).toHaveLength(3);
+  });
+
+  it("repeats an undelivered steer when the server's reply to it is lost", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 40,
+      reconnectMaxMs: 400,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+    });
+    cleanups.push(() => client.stop());
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    server.sendToLatest({ id: "a", type: "server.ack", ts: Date.now(), payload: { ref_id: server.received[0]!.id } });
+    client.sendRunlessEvent({ kind: "steer.undelivered", thread_id: "th_1", data: { steer_id: "post_1" } });
+    const events = () => server.received.filter((f) => f.type === "runner.event");
+    await server.waitForFrames(() => events().length >= 2);
+    expect(events()[1]!.id).toBe(events()[0]!.id);
+
+    // A reported failure waits for its own retry, or an outage would use up the retries early.
+    const ref_id = events()[0]!.id;
+    // Several copies can fail at once, and that is still one failure.
+    for (let i = 0; i < 5; i++) {
+      server.sendToLatest({ id: `b${i}`, type: "server.ack", ts: Date.now(), payload: { ref_id, error: "event processing failed" } });
+    }
+    await new Promise((r) => setTimeout(r, 60));
+    const sent = events().length;
+    await new Promise((r) => setTimeout(r, 150));
+    expect(events()).toHaveLength(sent);
+    await server.waitForFrames(() => events().length > sent);
+  });
+
   it("keeps unacked terminal run frames for replay across reconnect and evicts once acked", async () => {
     const server = await startMockWsServer();
     cleanups.push(() => server.close());

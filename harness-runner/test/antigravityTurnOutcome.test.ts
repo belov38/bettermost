@@ -467,4 +467,16 @@ describe("antigravity turnOutcome (SQLite trajectory diagnostics)", () => {
     const symlinkWatcher = await watchAntigravityTurnOutcome(profileDir, symlinkId);
     expect(await symlinkWatcher.inspect("end_turn")).toBeUndefined();
   });
+
+  it("reads errors whose status is the HTTP code (T3 Code #63210)", () => {
+    // The protobuf length byte before the status can itself be an ASCII letter.
+    for (const prefix of ["", "Agent execution terminated due to error. ", "K"]) {
+      expect(
+        classifyAntigravityErrorText(`${prefix}503 (code 503): Upstream is overloaded.`, {
+          fromErrorStep: true,
+        }),
+        prefix,
+      ).toMatchObject({ providerCode: "503", message: expect.stringContaining("Upstream is overloaded.") });
+    }
+  });
 });

@@ -196,7 +196,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(screen.getByTestId('agent-composer-send-btn')).toBeEnabled();
     });
 
-    test('shows Steer and circular Stop when running and does not send on plain Enter', () => {
+    test('shows Steer and circular Stop when running and never starts an ordinary send', () => {
         const onSubmit = jest.fn();
         const onSteer = jest.fn();
         const onStop = jest.fn();
@@ -237,6 +237,74 @@ describe('components/agent_harness/composer/AgentComposer', () => {
 
         fireEvent.click(screen.getByTestId('agent-composer-stop-btn'));
         expect(onStop).toHaveBeenCalledTimes(1);
+    });
+
+    test('while the agent works, Enter queues the message, Cmd/Ctrl+Enter guides the current task, and files can be queued', () => {
+        const handlers = {onSubmit: jest.fn(), onSteer: jest.fn(), onQueue: jest.fn()};
+        const composer = (overrides: Partial<React.ComponentProps<typeof AgentComposer>> = {}) => (
+            <AgentComposer
+                value='Then write the summary'
+                onChange={jest.fn()}
+                providers={[claudeProvider]}
+                driverKind='claude'
+                providerInstanceId='prov_claude'
+                model='sonnet'
+                runtimeMode='full-access'
+                onProviderChange={jest.fn()}
+                onModelChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                isRunning={true}
+                supportsSteer={true}
+                allowEmptyWithAttachments={true}
+                {...handlers}
+                {...overrides}
+            />
+        );
+        const {rerender} = renderWithContext(composer());
+        const press = (init = {}) => fireEvent.keyDown(screen.getByTestId('agent-composer-input'), {key: 'Enter', ...init});
+        const expectCalls = (queued: number, steered: number) => {
+            expect(handlers.onQueue).toHaveBeenCalledTimes(queued);
+            expect(handlers.onSteer).toHaveBeenCalledTimes(steered);
+        };
+
+        press();
+        expectCalls(1, 0);
+        press({metaKey: true});
+        expectCalls(1, 1);
+        press({shiftKey: true});
+        expectCalls(1, 1);
+        fireEvent.click(screen.getByTestId('agent-composer-queue-btn'));
+        expectCalls(2, 1);
+
+        // Files cannot join the current task, so both shortcuts queue them.
+        const attachments = [{id: 'a', name: 'a.pdf', fileId: 'f1'}] as any;
+        rerender(composer({attachments, value: ''}));
+        press({metaKey: true});
+        expectCalls(3, 1);
+
+        rerender(composer({attachments: [{id: 'a', name: 'a.pdf', uploading: true}] as any}));
+        press();
+        expect(screen.getByTestId('agent-composer-queue-btn')).toBeDisabled();
+        expectCalls(3, 1);
+
+        // A message on its way to the queue must not also join the current task.
+        rerender(composer({isSubmitting: true}));
+        press({metaKey: true});
+        expect(screen.getByTestId('agent-composer-steer-btn')).toBeDisabled();
+        expectCalls(3, 1);
+
+        // With "send on Ctrl+Enter", plain Enter stays a new line.
+        rerender(composer({sendOnCtrlEnter: true, supportsSteer: false}));
+        press();
+        expectCalls(3, 1);
+        press({ctrlKey: true});
+        expectCalls(4, 1);
+
+        // A question from the agent is answered first.
+        rerender(composer({pendingRequestDrawer: <div/>}));
+        expect(screen.queryByTestId('agent-composer-queue-btn')).not.toBeInTheDocument();
+        expectCalls(4, 1);
+        expect(handlers.onSubmit).not.toHaveBeenCalled();
     });
 
     test('AgentPendingRequestDrawer renders user_input options and submits structured answers cleanly', async () => {

@@ -70,6 +70,16 @@ interface RunRingBuffer {
   entries: BufferedFrameEntry[];
 }
 
+interface UnconfirmedFrame {
+  readonly encoded: string;
+  failures: number;
+  retryScheduled?: boolean;
+}
+
+// Losing one of these loses a user's message. The server ignores a repeat.
+const CONFIRMED_RUNLESS_EVENT_KINDS: ReadonlySet<RunnerEventKind> = new Set(["steer.undelivered"]);
+const MAX_UNCONFIRMED_FRAME_FAILURES = 5;
+
 const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const DEFAULT_TERMINAL_RESERVE_BYTES = 64 * 1024;
 const DEFAULT_TERMINAL_ACK_TTL_MS = 15 * 60 * 1000;
@@ -113,6 +123,9 @@ export class RunnerWsClient {
   private readonly maxWsBufferedAmountBytes: number;
   private readonly startedAtMs = Date.now();
   private readonly runBuffers = new Map<string, RunRingBuffer>();
+
+  /** Runless frames kept until the server confirms them, by frame ID. */
+  private readonly unconfirmedFrames = new Map<string, UnconfirmedFrame>();
 
   private totalBufferedBytes = 0;
   private ws: WebSocket | undefined;
@@ -345,9 +358,41 @@ export class RunnerWsClient {
 
   sendRunlessEvent(payload: RunnerEventPayload): void {
     const frame = makeFrame("runner.event", payload);
+    if (CONFIRMED_RUNLESS_EVENT_KINDS.has(payload.kind)) {
+      this.unconfirmedFrames.set(frame.id, { encoded: encodeFrame(frame), failures: 0 });
+      this.sendUnconfirmedFrame(frame.id);
+      return;
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sendRaw(this.ws, frame);
     }
+  }
+
+  private sendUnconfirmedFrame(id: string): void {
+    const entry = this.unconfirmedFrames.get(id);
+    if (entry && !entry.retryScheduled && this.helloAcked && this.ws?.readyState === WebSocket.OPEN) {
+      this.sendEncoded(this.ws, entry.encoded, "runner.event");
+    }
+  }
+
+  private settleUnconfirmedFrame(id: string, error: string | undefined): void {
+    const entry = this.unconfirmedFrames.get(id);
+    if (!entry) {
+      return;
+    }
+    // Any other error is a refusal that a retry cannot change.
+    if (error === "event processing failed" && entry.retryScheduled) {
+      return; // Another copy of the same report failed too.
+    }
+    if (error === "event processing failed" && ++entry.failures < MAX_UNCONFIRMED_FRAME_FAILURES) {
+      entry.retryScheduled = true;
+      setTimeout(() => {
+        entry.retryScheduled = false;
+        this.sendUnconfirmedFrame(id);
+      }, this.reconnectMaxMs).unref();
+      return;
+    }
+    this.unconfirmedFrames.delete(id);
   }
 
   /**
@@ -540,6 +585,10 @@ export class RunnerWsClient {
       this.pendingHelloId !== undefined &&
       (payload.ref_id === this.pendingHelloId || payload.acked_runs !== undefined);
 
+    if (payload.ref_id !== undefined) {
+      this.settleUnconfirmedFrame(payload.ref_id, payload.error);
+    }
+
     if (payload.error) {
       this.options.log?.("warn", "Server returned protocol error in server.ack", {
         refId: payload.ref_id,
@@ -602,6 +651,9 @@ export class RunnerWsClient {
 
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         void this.flushPendingFrames(this.ws);
+      }
+      for (const id of this.unconfirmedFrames.keys()) {
+        this.sendUnconfirmedFrame(id);
       }
       return;
     }
@@ -948,6 +1000,10 @@ export class RunnerWsClient {
         uptime_seconds: Math.floor((Date.now() - this.startedAtMs) / 1000),
       });
       this.sendRaw(socket, hb);
+      // The server's reply can be lost while the connection stays up.
+      for (const id of this.unconfirmedFrames.keys()) {
+        this.sendUnconfirmedFrame(id);
+      }
     }, this.heartbeatMs);
   }
 

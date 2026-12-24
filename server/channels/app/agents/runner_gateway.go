@@ -1546,6 +1546,15 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 	} else if evt.ThreadID != "" {
 		thread, err := g.cfg.Store.GetThread(store.RequestContextWithMaster(rctx), evt.ThreadID)
+		if err != nil && !isStoreNotFound(err) {
+			g.logger().Warn("Failed to load the thread of a runner.event; withholding positive ACK",
+				mlog.String("env_id", conn.envID),
+				mlog.String("thread_id", evt.ThreadID),
+				mlog.Err(err),
+			)
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "event processing failed"})
+			return
+		}
 		if err != nil || thread.EnvironmentId != conn.envID {
 			g.logger().Warn("Rejected unauthorized thread-scoped runner.event",
 				mlog.String("env_id", conn.envID),

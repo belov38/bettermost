@@ -16,6 +16,10 @@ describe("Codex rejected audio input (adapted from T3 Code #56645, #61823)", () 
         "Invalid 'input[2].content[1].audio_url': string too long. Expected a string with maximum length 52428800",
       ),
     ).toBe(true);
+    // #63426: Codex can list audio support for a model whose backend rejects it.
+    expect(isCodexRejectedAudioInput("other", "Audio input is not supported by this model")).toBe(
+      true,
+    );
     expect(isCodexRejectedAudioInput("other", "The audio input is too long")).toBe(false);
     expect(isCodexRejectedAudioInput("badRequest", "Invalid model")).toBe(false);
   });

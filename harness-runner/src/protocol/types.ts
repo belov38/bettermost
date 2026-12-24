@@ -208,7 +208,8 @@ export type RunnerEventKind =
   | "run.failed"
   | "title.generated"
   | "providers.probed"
-  | "thread.compacted";
+  | "thread.compacted"
+  | "steer.undelivered";
 
 export interface RunnerEventPayload {
   readonly kind: RunnerEventKind;
@@ -299,6 +300,8 @@ export interface ServerSteerTurnPayload {
   readonly run_id: string;
   readonly thread_id: string;
   readonly message: string;
+  /** Echoed in `steer.undelivered` so the server can send the message as the next turn. */
+  readonly steer_id?: string;
 }
 
 export interface ServerInterruptTurnPayload {

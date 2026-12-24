@@ -417,6 +417,9 @@ export type AgentTurnStartRequest = {
     reasoning_effort?: AgentReasoningEffort;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
+
+    // Run after the current task instead of guiding it.
+    queue?: boolean;
 };
 
 export type AgentThreadStatus = 'running' | 'waiting_approval' | 'waiting_input' | 'error' | 'idle';

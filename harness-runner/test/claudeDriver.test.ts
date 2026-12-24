@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SteerNotDeliveredError } from "../src/core/driver.js";
 import {
   CLAUDE_RESUME_PROMPT,
   ClaudeDriver,
@@ -887,7 +888,7 @@ describe("ClaudeDriver", () => {
     // Steer after completion must reject cleanly
     await expect(
       driver.steerTurn({ runId: "run_steer", threadId: "th_steer", message: "Too late" }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(SteerNotDeliveredError);
 
     await driver.unloadThread({ threadId: "th_steer", nativeThreadId: "claude_sess_steer" });
   });
@@ -1536,7 +1537,7 @@ describe("ClaudeDriver", () => {
     ]);
   });
 
-  it("backgrounds a foreground Bash command after grace delay with bounded retries so Claude can read a pending steer", async () => {
+  it("backgrounds a foreground Bash command as soon as a steer arrives, with bounded retries (T3 Code #62921)", async () => {
     vi.useFakeTimers();
     try {
       const moves: Array<string | undefined> = [];
@@ -1648,12 +1649,7 @@ describe("ClaudeDriver", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(capturedUserMessages[1]?.priority).toBe("next");
 
-      // 1ms before the 3s grace period from tool start -> no backgroundTasks call yet
-      await vi.advanceTimersByTimeAsync(999);
-      expect(moves).toEqual([]);
-
-      // At 3s from tool start -> first backgroundTasks attempt fires (returns false)
-      await vi.advanceTimersByTimeAsync(1);
+      // First attempt fires right away (returns false: Claude has not registered the task yet)
       expect(moves).toEqual(["toolu_slow_bash"]);
 
       // 1s later -> retry fires and returns true
@@ -1679,6 +1675,73 @@ describe("ClaudeDriver", () => {
       await vi.advanceTimersByTimeAsync(10);
 
       expect(events.some((e) => e.run_id === "run_steer_bg" && e.kind === "run.completed")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for a streaming message to end before backgrounding its commands for a steer (T3 Code #62921)", async () => {
+    vi.useFakeTimers();
+    try {
+      const moves: Array<string | undefined> = [];
+      const frames: Array<Record<string, unknown>> = [];
+      let wake: (() => void) | undefined;
+      let finished = false;
+      const push = (frame: Record<string, unknown>) => {
+        frames.push({ session_id: "claude_sess_stream", ...frame });
+        wake?.();
+      };
+      const streamEvent = (event: Record<string, unknown>) =>
+        push({ type: "stream_event", parent_tool_use_id: null, event });
+      const mockQuery: ClaudeQueryFn = () => {
+        async function* stream() {
+          while (!finished) {
+            const frame = frames.shift();
+            if (frame) yield frame;
+            else await new Promise<void>((resolve) => (wake = resolve));
+          }
+        }
+        return makeMockQueryHandle(stream(), {
+          onBackgroundTasks: (toolUseId) => {
+            moves.push(toolUseId);
+            return true;
+          },
+        });
+      };
+      driver = new ClaudeDriver({
+        workspaceRoot: tmpDir,
+        claudeConfigDir: path.join(tmpDir, "cfg-steer-streaming"),
+        queryFn: mockQuery,
+      });
+      driver.setEventListener(() => {});
+      const ids = { runId: "run_steer_stream", threadId: "th_steer_stream" };
+      await driver.startTurn({
+        ...ids,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Run two commands",
+      });
+      push({ type: "system", subtype: "init" });
+      streamEvent({ type: "message_start", message: { id: "msg_1" } });
+      streamEvent({
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: "toolu_streaming", name: "Bash", input: {} },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await driver.steerTurn({ ...ids, message: "Hurry up" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(moves).toEqual([]);
+
+      streamEvent({ type: "message_stop" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(moves).toEqual(["toolu_streaming"]);
+      await driver.interruptTurn(ids);
+      finished = true;
+      wake?.();
+      await vi.advanceTimersByTimeAsync(10);
     } finally {
       vi.useRealTimers();
     }
@@ -1759,7 +1822,7 @@ describe("ClaudeDriver", () => {
       });
       await vi.advanceTimersByTimeAsync(2_000);
 
-      // Steer 1 arrives, but command_lifecycle "started" arrives before the 3s grace expires
+      // Steer 1 is read before the first retry
       await driver.steerTurn({
         runId: "run_steer_cancel",
         threadId: "th_steer_cancel",
@@ -1776,9 +1839,10 @@ describe("ClaudeDriver", () => {
         session_id: "claude_sess_cancel",
       });
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(moves).toEqual([]);
+      expect(moves).toEqual(["toolu_agent_1"]);
+      moves.length = 0;
 
-      // Steer 2 arrives while toolu_agent_1 is past grace -> retries bounded to 15s window
+      // Steer 2 stays unread -> retries bounded to 15s window
       await driver.steerTurn({
         runId: "run_steer_cancel",
         threadId: "th_steer_cancel",
