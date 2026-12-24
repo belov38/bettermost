@@ -1308,7 +1308,113 @@ tracked_prs:
     title: "MM-73216 Take iOS AppState from the lifecycle notification under UIScene"
     notes: "Original author preserved. adapted. Took only the RCTAppState change in patches/react-native+0.83.9.patch (the UIScene AppState fix). Left out the channel-list rework bundled in the same PR (categories_list FlatList -> listHeader), which conflicts with Bettermost's customized channel list."
 
+  - repo: mattermost/mattermost
+    pr: 41351
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 45f6d2bf98aa5199d2996b6db36673bf64b24ee1
+    bettermost_commit: 88b9d8cd
+    date: "2026-12-24"
+    title: "MM-72079: Bound product notice view updates"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41257
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 31ca6ea0e11cf6d599a1ebe4cc68f2c1748cfd8d
+    bettermost_commit: 81883244
+    date: "2026-12-24"
+    title: "MM-73226: Return after setting c.Err in api4 handlers"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41241
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 2a206262ab54f3baf67e173118dc6abbc5fdae33
+    bettermost_commit: a486133b
+    date: "2026-12-24"
+    title: "MM-70578: Attach files added by a remote post edit in shared channels"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10480
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: e672d505fbfbfa1e3afe438d48bbdd33d28e76bf
+    bettermost_commit: 336d7cc2
+    date: "2026-12-24"
+    title: "MM-71464 Don't start a new call when answering a CallKit ring for an ended call"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41256
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: ed241f89ce4bbdff609c93c149cea32ef7ee828e
+    bettermost_commit: fdacbbb1
+    date: "2026-12-24"
+    title: "MM-73225: Reset negative page on every API route and cap page to prevent offset overflow"
+    notes: "Original author preserved. the getPublicChannelsForTeam overflow guard that upstream removed never existed here."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10501
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 58a71867aad21e4b93b03384dfabe6d6deccfafd
+    bettermost_commit: 69105753
+    date: "2026-12-24"
+    title: "Fix broken iOS layout after changing the system text size"
+    notes: "Original author preserved. resolved a conflict with skin-aware styles in the channel search field."
+
 skipped_prs:
+  - repo: mattermost/mattermost-mobile
+    pr: 10399
+    date: "2026-12-24"
+    reason: "Required channel attributes (Enterprise Advanced / ABAC feature); not used in Bettermost AGPL build, like #10398."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10470
+    date: "2026-12-24"
+    reason: "Channel attribute value sync (Enterprise Advanced / ABAC feature); not used in Bettermost AGPL build, like #10398."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10474
+    date: "2026-12-24"
+    reason: "Required channel attributes (Enterprise Advanced / ABAC feature); not used in Bettermost AGPL build, like #10398."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10481
+    date: "2026-12-24"
+    reason: "Optional channel attributes (Enterprise Advanced / ABAC feature); not used in Bettermost AGPL build, like #10398."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10483
+    date: "2026-12-24"
+    reason: "Upstream build number bump; Bettermost manages its own build numbers."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10503
+    date: "2026-12-24"
+    reason: "Upstream Cloud Agent environment only."
+
+  - repo: mattermost/desktop
+    pr: 4162
+    date: "2026-12-24"
+    reason: "Upstream translation pipeline only; Bettermost keeps its own catalogs (#129)."
+
+  - repo: mattermost/desktop
+    pr: 4163
+    date: "2026-12-24"
+    reason: "Upstream translation pipeline only; Bettermost keeps its own catalogs (#129)."
+
   - repo: mattermost/mattermost
     pr: 40449
     date: "2026-12-22"
