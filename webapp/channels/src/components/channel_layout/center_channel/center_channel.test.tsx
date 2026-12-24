@@ -17,6 +17,11 @@ import CenterChannel from './center_channel';
 import ConnectedCenterChannel from './index';
 import type {OwnProps} from './index';
 
+jest.mock('components/channel_layout/channel_identifier_router', () => ({
+    __esModule: true,
+    default: () => <div data-testid='channel-identifier-router'/>,
+}));
+
 describe('components/channel_layout/CenterChannel', () => {
     const props = {
         location: {
