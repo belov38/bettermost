@@ -180,7 +180,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const activeQuestion = questions[clampedIndex];
     const isLastQuestion = clampedIndex >= questions.length - 1;
 
-    const canAttach = Boolean(uploadChannelId && activeQuestion?.allowFreeForm && !activeQuestion.typedValue);
+    const canAttach = Boolean(uploadChannelId && activeQuestion?.allowFreeForm && !activeQuestion.exactValue);
     const filesKey = canAttach ? answerFilesKey(request.id, activeQuestion.id) : '';
     const files = useDraftAttachments(filesKey);
     const filesReady = files.every((file) => file.fileId && !file.error);

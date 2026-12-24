@@ -22,8 +22,9 @@ export type ParsedQuestion = {
     multiSelect: boolean;
     allowFreeForm: boolean;
 
-    // The typed answer has to parse as this type, so it cannot also carry the paths of files.
-    typedValue: boolean;
+    // The answer is parsed as a type or compared by another question's condition,
+    // so it cannot also carry the paths of files.
+    exactValue: boolean;
 };
 
 export type WorkLogDisplayCategory = 'read' | 'edit' | 'command' | 'search' | 'web' | 'tool';
@@ -587,8 +588,8 @@ function parseSingleQuestionRecord(q: Record<string, unknown>): ParsedQuestion |
         });
     }
     const allowFreeForm = parseAllowFreeForm(q, options.length > 0);
-    const typedValue = ['boolean', 'integer', 'number'].includes(asString(q.fieldType));
-    return {id, header, question, options, multiSelect, allowFreeForm, typedValue};
+    const exactValue = ['boolean', 'integer', 'number'].includes(asString(q.fieldType));
+    return {id, header, question, options, multiSelect, allowFreeForm, exactValue};
 }
 
 export function extractQuestionsFromRequest(req: AgentRuntimeRequest): ParsedQuestion[] {
@@ -610,7 +611,10 @@ export function extractQuestionsFromRequest(req: AgentRuntimeRequest): ParsedQue
         }
     }
     if (out.length > 0) {
-        return out;
+        const comparedIds = new Set(rawQuestions.flatMap((q) => (
+            Array.isArray(q?.when) ? q.when.map((condition) => asString(asRecord(condition)?.field)) : []
+        )));
+        return out.map((q) => (comparedIds.has(q.id) ? {...q, exactValue: true} : q));
     }
 
     // Fallback: flat top-level {question, options, allow_free_form, multi_select} payload shape.

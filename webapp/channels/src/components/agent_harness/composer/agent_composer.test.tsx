@@ -390,7 +390,12 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         prepare.mockRestore();
     });
 
-    test.each(['boolean', 'integer', 'number'])('a %s field takes no files, because the agent accepts only the typed value', (fieldType) => {
+    test.each([
+        ['boolean', []],
+        ['integer', []],
+        ['number', []],
+        ['string', [{id: 'more', question: 'More?', options: [], when: [{field: 'n', op: 'eq', value: 'yes'}]}]],
+    ])('a %s field takes no files when its exact value matters', (fieldType, otherQuestions) => {
         renderWithContext(
             <AgentPendingRequestDrawer
                 request={{
@@ -399,7 +404,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
                     agent_thread_id: 'th_1',
                     kind: 'user_input',
                     status: 'pending',
-                    payload: {questions: [{id: 'n', question: 'Value?', options: [], fieldType}]},
+                    payload: {questions: [{id: 'n', question: 'Value?', options: [], fieldType}, ...otherQuestions]},
                     create_at: 100,
                     resolved_at: 0,
                 } as AgentRuntimeRequest}
