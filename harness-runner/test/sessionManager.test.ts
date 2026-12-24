@@ -473,7 +473,7 @@ describe("SessionManager", () => {
     await sm.shutdown();
   });
 
-  it("drops a steer rejected because of a Stop that followed it, but returns one sent after the Stop", async () => {
+  it("drops a steer rejected because of a Stop that followed it, but returns one sent after the last Stop", async () => {
     const driver = new FakeDriver("codex");
     const { sm, runlessEvents } = makeSteerManager(driver);
     const payload = { run_id: "run_stop", thread_id: "th_stop" };
@@ -493,9 +493,11 @@ describe("SessionManager", () => {
     };
     const before = send("server.steer_turn", { message: "Old", steer_id: "post_before" });
     await send("server.interrupt_turn", {});
+    const between = send("server.steer_turn", { message: "Newer", steer_id: "post_between" });
+    await send("server.interrupt_turn", {});
     const after = send("server.steer_turn", { message: "New", steer_id: "post_after" });
     reject();
-    await Promise.all([before, after]);
+    await Promise.all([before, between, after]);
     expect(
       runlessEvents.filter((e) => e.kind === "steer.undelivered").map((e) => e.data.steer_id),
     ).toEqual(["post_after"]);

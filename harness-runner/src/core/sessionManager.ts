@@ -68,7 +68,7 @@ interface ActiveRunEntry {
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: ServerSteerTurnPayload[];
-  stopRequested?: boolean;
+  stopCount?: number;
   accumulatedText: string;
   compactedFromNativeThreadId?: string;
   compactionAfterTokenCount?: number;
@@ -917,7 +917,7 @@ export class SessionManager {
           return;
         }
         // Stop drops the steers sent before it. One sent after it is a new request.
-        active.stopRequested = true;
+        active.stopCount = (active.stopCount ?? 0) + 1;
         active.pendingSteers.length = 0;
         this.touchThreadActivity(p.thread_id);
         if (active.phase === "preparing") {
@@ -1323,7 +1323,7 @@ export class SessionManager {
     driver: HarnessDriver,
     steer: ServerSteerTurnPayload,
   ): Promise<void> {
-    const sentAfterStop = run.stopRequested;
+    const stopsBefore = run.stopCount;
     try {
       await driver.steerTurn({
         runId: steer.run_id,
@@ -1334,7 +1334,7 @@ export class SessionManager {
       if (!(err instanceof SteerNotDeliveredError)) {
         throw err;
       }
-      const stopped = run.stopRequested && !sentAfterStop;
+      const stopped = run.stopCount !== stopsBefore;
       this.log?.("warn", "Steer did not reach the agent", {
         runId: steer.run_id,
         error: err.message,

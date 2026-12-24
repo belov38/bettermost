@@ -729,6 +729,68 @@ func TestOrchestratorSteerDelivery(t *testing.T) {
 		assert.Equal(t, text, nextPrompt())
 	})
 
+	t.Run("Stop drops the steers sent before it, but not the ones sent after", func(t *testing.T) {
+		for name, stop := range map[string]func(*fixture) error{
+			"thread": func(f *fixture) error { return f.orch.InterruptThread(f.rctx, f.thread.Id, "user_interrupted") },
+			"post":   func(f *fixture) error { return f.orch.InterruptByResponsePost(f.rctx, f.run.ResponsePostId) },
+			"runner offline": func(f *fixture) error {
+				_ = f.conn.Close()
+				require.Eventually(t, func() bool { return !f.orch.Gateway().IsConnected(f.thread.EnvironmentId) }, time.Second, 5*time.Millisecond)
+				return f.orch.InterruptThread(f.rctx, f.thread.Id, "user_interrupted")
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := setup(t)
+				require.NoError(t, stop(f))
+				now := model.GetMillis()
+				requeue := func(createAt int64) int {
+					post, err := f.host.CreatePost(f.rctx, &model.Post{
+						UserId: f.thread.OwnerUserId, ChannelId: f.thread.ChannelId, RootId: f.thread.RootPostId,
+						Message: "x", CreateAt: createAt,
+					})
+					require.NoError(t, err)
+					require.NoError(t, f.orch.onRunnerEvent(f.rctx.Context(), f.thread.EnvironmentId, &RunnerEventPayload{
+						Kind: EventSteerUndelivered, ThreadID: f.thread.Id, Data: undelivered(post.Id),
+					}, 0))
+					runs, err := f.st.ListRunsByThread(f.rctx, f.thread.Id, 0)
+					require.NoError(t, err)
+					return len(runs)
+				}
+				assert.Equal(t, 1, requeue(now-60_000))
+				assert.Equal(t, 2, requeue(now+1))
+			})
+		}
+	})
+
+	t.Run("the runner is asked to repeat an event only when its thread could not be loaded", func(t *testing.T) {
+		st := &failingAgentStoreWrapper{memHarnessStore: newMemHarnessStore()}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		t.Cleanup(orch.Shutdown)
+		rctx := request.EmptyContext(host.Logger())
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, model.NewId())
+		require.NoError(t, err)
+		conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+		ackError := func() string {
+			raw, mErr := json.Marshal(RunnerEventPayload{Kind: EventSteerUndelivered, ThreadID: model.NewId(), Data: undelivered(model.NewId())})
+			require.NoError(t, mErr)
+			id := model.NewId()
+			require.NoError(t, conn.WriteJSON(Envelope{ID: id, Type: MsgRunnerEvent, TS: model.GetMillis(), Payload: raw}))
+			for {
+				var ack ServerAckPayload
+				require.NoError(t, json.Unmarshal(waitForCmd(t, cmds, MsgServerAck).Payload, &ack))
+				if ack.RefID == id {
+					return ack.Error
+				}
+			}
+		}
+		st.mu.Lock()
+		st.getThreadFailCount = 1
+		st.mu.Unlock()
+		assert.Equal(t, "event processing failed", ackError())
+		assert.Equal(t, "unauthorized thread", ackError())
+	})
+
 	t.Run("a runner cannot start a turn from a post the owner did not write in this thread", func(t *testing.T) {
 		f := setup(t)
 		for name, post := range map[string]*model.Post{

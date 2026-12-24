@@ -19695,6 +19695,10 @@
     "defaultMessage": "Stop",
     "description": "Agent response in the private chat transcript. Stop."
   },
+  "agent_harness.post.stop_error": {
+    "defaultMessage": "Could not stop the agent. Please try again.",
+    "description": "Error after pressing Stop on a running answer"
+  },
   "agent_harness.post.thinking": {
     "defaultMessage": "Thinking...",
     "description": "Agent response in the private chat transcript. Thinking."

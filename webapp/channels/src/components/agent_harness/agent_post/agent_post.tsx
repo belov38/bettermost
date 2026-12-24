@@ -910,12 +910,11 @@ const AgentPost: React.FC<Props> = ({
         setCancelling(true);
         setCancelError(false);
 
-        // Without the thread fallback: it would stop the task ahead of a queued request.
-        const isQueued = effectiveStatus === 'queued';
-        const res = await dispatch(cancelAgentTurn(post.id, isQueued ? undefined : threadId || undefined));
-        setCancelError(isQueued && Boolean(res.error));
+        // Without the thread fallback: it would also stop the thread's other tasks.
+        const res = await dispatch(cancelAgentTurn(post.id));
+        setCancelError(Boolean(res.error));
         setCancelling(false);
-    }, [dispatch, post.id, threadId, effectiveStatus]);
+    }, [dispatch, post.id]);
 
     const handleSteerSubmit = useCallback(async (e: React.FormEvent) => {
         e.preventDefault();
@@ -1192,6 +1191,19 @@ const AgentPost: React.FC<Props> = ({
                         <CloseIcon size={13}/>
                     </button>
                 </form>
+            )}
+
+            {isActive && !isWaitingInQueue && cancelError && (
+                <div
+                    className='AgentPost__errorText'
+                    role='alert'
+                >
+                    <FormattedMessage
+                        id='agent_harness.post.stop_error'
+                        defaultMessage='Could not stop the agent. Please try again.'
+                        description='Error after pressing Stop on a running answer'
+                    />
+                </div>
             )}
 
             {isActive && steerError && (
@@ -1562,7 +1574,7 @@ const AgentPost: React.FC<Props> = ({
                                         />
                                     </Button>
                                 )}
-                                {cancelError && (
+                                {isWaitingInQueue && cancelError && (
                                     <span
                                         className='AgentPost__errorText'
                                         role='alert'

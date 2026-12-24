@@ -25,6 +25,7 @@ import (
 var (
 	ErrActiveRunsExist      = errors.New("environment has active runs")
 	ErrNoActiveRun          = errors.New("no active run on thread")
+	errSteerStopped         = errors.New("the steer was sent before the owner stopped the agent")
 	ErrSteerNotSupported    = errors.New("active provider does not support steering")
 	ErrThreadArchived       = errors.New("agent thread is archived")
 	ErrThreadCwdImmutable   = errors.New("working directory cannot be changed after thread creation")
@@ -391,6 +392,8 @@ type StartTurnRequest struct {
 	ScheduleClaimToken    string                     `json:"-"`
 	// Queue starts a turn of its own after the current one instead of steering the current one.
 	Queue bool `json:"queue,omitempty"`
+	// UndeliveredSince is set for a returned steer: a Stop after this time cancels it.
+	UndeliveredSince int64 `json:"-"`
 }
 
 type ThreadDetail struct {
@@ -512,6 +515,7 @@ type Orchestrator struct {
 	dispatchedHandoff     map[string]dispatchedHandoffInfo     // runID -> handoff state dispatched with server.start_turn
 	drainTimers           map[string]*time.Timer               // threadID -> scheduled queued-run retry drain timer
 	orphanReconcileTimers map[string]orphanReconcileTimerEntry // envID -> scheduled orphan-run reconciliation retry timer
+	threadStoppedAt       map[string]int64                     // threadID -> time of the owner's last Stop, which cancels earlier steers
 	runUploadQuotas       map[string]*runUploadQuota           // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
 	onRunUntracked        func(runID string)                   // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
 
@@ -579,6 +583,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		dispatchedHandoff:     make(map[string]dispatchedHandoffInfo),
 		drainTimers:           make(map[string]*time.Timer),
 		orphanReconcileTimers: make(map[string]orphanReconcileTimerEntry),
+		threadStoppedAt:       make(map[string]int64),
 		runUploadQuotas:       make(map[string]*runUploadQuota),
 	}
 
@@ -2966,6 +2971,10 @@ func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req Sta
 	if thread.ArchivedAt != 0 {
 		return nil, ErrThreadArchived
 	}
+	// Checked under the thread lock so that a concurrent Stop cannot slip in before the run is saved.
+	if req.UndeliveredSince != 0 && req.UndeliveredSince < o.stoppedAt(thread.Id) {
+		return nil, errSteerStopped
+	}
 
 	existingRuns, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
 	if err != nil {
@@ -3454,6 +3463,7 @@ func (o *Orchestrator) interruptThreadLocal(rctx request.CTX, threadID string, r
 			continue
 		}
 		found = true
+		o.markStopped(thread.Id, now)
 		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
 			return err
 		}
@@ -3539,6 +3549,7 @@ func (o *Orchestrator) interruptByResponsePostLocal(rctx request.CTX, responsePo
 	if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
 		return o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now)
 	}
+	o.markStopped(thread.Id, now)
 
 	sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
 		RunID:    run.Id,
@@ -3660,11 +3671,27 @@ func (o *Orchestrator) requeueUndeliveredSteer(rctx request.CTX, envID, threadID
 		return err
 	}
 	_, err = o.startTurnLocal(rctx, thread.Id, StartTurnRequest{
-		Prompt:        prompt,
-		TriggerPostID: post.Id,
-		Queue:         true,
+		Prompt:           prompt,
+		TriggerPostID:    post.Id,
+		Queue:            true,
+		UndeliveredSince: post.CreateAt,
 	})
+	if errors.Is(err, errSteerStopped) {
+		return nil
+	}
 	return err
+}
+
+func (o *Orchestrator) stoppedAt(threadID string) int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.threadStoppedAt[threadID]
+}
+
+func (o *Orchestrator) markStopped(threadID string, at int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.threadStoppedAt[threadID] = at
 }
 
 func (o *Orchestrator) RegenerateResponsePost(rctx request.CTX, responsePostID string) (*model.AgentRun, error) {

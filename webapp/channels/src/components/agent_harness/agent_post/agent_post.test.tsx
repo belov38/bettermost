@@ -70,6 +70,7 @@ describe('components/agent_harness/AgentPost', () => {
 
         jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
         const interruptSpy = jest.spyOn(Client4, 'interruptHarnessThread').mockResolvedValue(undefined);
+        const stopSpy = jest.spyOn(Client4, 'stopAgentPost').mockRejectedValue(new Error('offline'));
 
         renderWithContext(
             <AgentPost post={basePost}/>,
@@ -117,11 +118,11 @@ describe('components/agent_harness/AgentPost', () => {
         expect(screen.getByText('[1] Guide')).toBeInTheDocument();
         expect(screen.queryByText('Blocked')).not.toBeInTheDocument();
 
-        // Stop button interrupts active turn
+        // Stop ends only this answer: stopping the whole thread would also cancel queued messages.
         await userEvent.click(screen.getByTestId('agent-post-stop-post_ai_1'));
-        await waitFor(() => {
-            expect(interruptSpy).toHaveBeenCalledWith('th_1');
-        });
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not stop the agent. Please try again.');
+        expect(stopSpy).toHaveBeenCalledWith('post_ai_1');
+        expect(interruptSpy).not.toHaveBeenCalled();
     });
 
     test('renders interactive approval and user_input runtime request cards and submits responses', async () => {

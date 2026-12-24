@@ -291,6 +291,7 @@ describe("RunnerWsClient", () => {
   it("resends an undelivered steer until the server confirms it", async () => {
     const server = await startMockWsServer();
     cleanups.push(() => server.close());
+    const ackWaiter = makeAckWaiter();
     const client = new RunnerWsClient({
       url: server.url,
       runnerToken: "tok",
@@ -304,6 +305,7 @@ describe("RunnerWsClient", () => {
       getProviders: async () => [sampleProvider()],
       getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
       onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
     });
     cleanups.push(() => client.stop());
     const ofType = (type: string) => server.received.filter((f) => f.type === type);
@@ -316,7 +318,10 @@ describe("RunnerWsClient", () => {
       });
     const connect = async (n: number) => {
       await server.waitForFrames(() => ofType("runner.hello").length === n);
-      ack(ofType("runner.hello")[n - 1]!.id);
+      const helloId = ofType("runner.hello")[n - 1]!.id;
+      ack(helloId);
+      // Replay starts when the client handles this confirmation.
+      await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === helloId));
     };
 
     // Sent while offline. None may be dropped, however many there are.
