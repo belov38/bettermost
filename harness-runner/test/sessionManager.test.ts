@@ -589,6 +589,98 @@ describe("SessionManager", () => {
     await sm.shutdown();
   });
 
+  it("gives the agent the files attached to an answer and says when one could not be downloaded", async () => {
+    const driver = new FakeDriver("codex");
+    const token = "bmrt_answer.sig";
+    const answered: Array<Record<string, unknown>> = [];
+    driver.respondRequest = async (params) => {
+      answered.push(params.response);
+    };
+    const fakeFetch: typeof fetch = async (input, init) => {
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${token}`);
+      return String(input).endsWith("/run_ans/attachments/file_gone")
+        ? new Response("", { status: 404 })
+        : new Response("pixels", { status: 200, headers: { "Content-Type": "image/png" } });
+    };
+    const sm = new SessionManager({
+      environmentId: "env_ans",
+      workspaceRoot: tmpWorkspace,
+      stateDir: path.join(tmpWorkspace, ".bettermost-runner"),
+      deltaFlushMs: 10,
+      drivers: [driver],
+      fetchImpl: fakeFetch,
+      sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+    });
+    const file = (id: string, name: string) => ({ id, name, mime_type: "image/png", size: 6 });
+    const scoped = { scoped_run_token: token, api_base_url: "https://chat.example.com/api/v4" };
+    await sm.handleServerFrame({
+      id: "f_start",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_ans",
+        thread_id: "th_ans",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Go",
+        attachments: [file("file_turn", "turn.png")],
+        ...scoped,
+      },
+    });
+    const turnFile = driver.lastStartTurn?.attachments?.[0]?.path;
+    const respond = (requestId: string, files: ReturnType<typeof file>[], custom: string) =>
+      sm.handleServerFrame({
+        id: requestId,
+        type: "server.respond_request",
+        ts: Date.now(),
+        payload: {
+          request_id: requestId,
+          run_id: "run_ans",
+          thread_id: "th_ans",
+          native_request_id: `native_${requestId}`,
+          status: "answered",
+          response: {
+            answers: {
+              q1: { selected: [], custom, file_ids: files.map((f) => f.id) },
+              q2: { answers: ["Yes"] },
+            },
+          },
+          attachments: files,
+          ...scoped,
+        },
+      });
+
+    await respond("req_ok", [file("file_shot", "shot.png")], "Like this");
+    const answers = answered[0]!.answers as Record<string, Record<string, unknown>>;
+    expect(answers.q2).toEqual({ answers: ["Yes"] });
+    const custom = String(answers.q1!.custom);
+    expect(custom).toContain("Like this");
+    expect(custom).not.toContain(token);
+    const shotPath = /: (\/[^\n]*shot\.png)/.exec(custom)?.[1];
+    expect(await fs.readFile(shotPath!, "utf8")).toBe("pixels");
+
+    // A failed download still answers, and must not remove the files of the turn.
+    await respond("req_bad", [file("file_gone", "gone.png")], "And this");
+    const second = String(
+      (answered[1]!.answers as Record<string, Record<string, unknown>>).q1!.custom,
+    );
+    expect(second).toContain("And this");
+    expect(second).toContain("gone.png");
+    expect(second).toMatch(/could not be downloaded/);
+    await fs.stat(turnFile!);
+    await fs.stat(shotPath!);
+
+    await sm.handleServerFrame({
+      id: "f_unload",
+      type: "server.unload_thread",
+      ts: Date.now(),
+      payload: { thread_id: "th_ans", driver_kind: "codex" },
+    });
+    await expect(fs.stat(shotPath!)).rejects.toThrow();
+    await sm.shutdown();
+  });
+
   it("aborts in-flight attachment download immediately on interrupt_turn and cleans up", async () => {
     const driver = new FakeDriver("codex");
     const runEvents: RunnerEventPayload[] = [];

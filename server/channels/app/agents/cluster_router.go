@@ -508,6 +508,7 @@ const (
 	errCodeContextCanceled          = "context_canceled"
 	errCodeContextDeadlineExceeded  = "context_deadline_exceeded"
 	errCodeInvalidRuntimeStatus     = "invalid_runtime_status"
+	errCodeInvalidAnswerFiles       = "invalid_answer_files"
 	errCodeNoActiveRun              = "no_active_run"
 	errCodeThreadArchived           = "thread_archived"
 	errCodeSteerNotSupported        = "steer_not_supported"
@@ -566,6 +567,8 @@ func encodeRouterReplyError(reply *runnerClusterReplyWire, err error) {
 		reply.ErrCode = errCodeProviderAuthNodeMismatch
 	case errors.Is(err, ErrInvalidRuntimeStatus):
 		reply.ErrCode = errCodeInvalidRuntimeStatus
+	case errors.Is(err, ErrInvalidAnswerFiles):
+		reply.ErrCode = errCodeInvalidAnswerFiles
 	case errors.Is(err, ErrNoActiveRun):
 		reply.ErrCode = errCodeNoActiveRun
 	case errors.Is(err, ErrThreadArchived):
@@ -636,6 +639,8 @@ func decodeRouterReplyError(reply runnerClusterReplyWire) error {
 		return wrap(ErrProviderAuthNodeMismatch)
 	case errCodeInvalidRuntimeStatus:
 		return wrap(ErrInvalidRuntimeStatus)
+	case errCodeInvalidAnswerFiles:
+		return wrap(ErrInvalidAnswerFiles)
 	case errCodeNoActiveRun:
 		return wrap(ErrNoActiveRun)
 	case errCodeThreadArchived:

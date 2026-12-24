@@ -6,6 +6,8 @@ import React from 'react';
 
 import type {AgentProviderInstance, AgentRuntimeRequest} from '@mattermost/types/agent_harness';
 
+import {Client4} from 'mattermost-redux/client';
+
 import {renderWithContext} from 'tests/react_testing_utils';
 
 import AgentComposer, {AGENT_CITE_EVENT} from './agent_composer';
@@ -279,6 +281,58 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(onRespond).toHaveBeenCalledWith('req_drawer_1', 'answered', {
             answers: {scope: {answers: ['Executive brief']}},
         });
+    });
+
+    test('files can be added to an own answer, and the answer waits for the upload', async () => {
+        const onRespond = jest.fn().mockResolvedValue(null);
+        const req = {
+            id: 'req_files',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'user_input',
+            status: 'pending',
+            payload: {questions: [
+                {id: 'look', question: 'What should it look like?', options: [{label: 'As now'}]},
+                {id: 'size', question: 'Which size?', options: [{label: 'Large'}], allow_free_form: false},
+            ]},
+            create_at: 100,
+            resolved_at: 0,
+        } as AgentRuntimeRequest;
+        let finishUpload: (result: unknown) => void = () => {};
+        const upload = jest.spyOn(Client4, 'uploadFile').mockReturnValue(new Promise((resolve) => {
+            finishUpload = resolve;
+        }) as any);
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={req}
+                onRespond={onRespond}
+                uploadChannelId='ch_1'
+            />,
+        );
+        const submit = screen.getByTestId('agent-request-submit-req_files');
+
+        fireEvent.click(screen.getByRole('button', {name: /As now/}));
+        fireEvent.change(screen.getByTestId('agent-drawer-file-input-req_files'), {
+            target: {files: [new File(['x'], 'sketch.pdf', {type: 'application/pdf'})]},
+        });
+        expect(await screen.findByText('sketch.pdf')).toBeInTheDocument();
+
+        // A file is an own answer, so it replaces the ready-made one.
+        expect(screen.getByRole('button', {name: /As now/})).toHaveAttribute('aria-pressed', 'false');
+        await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+        expect(submit).toBeDisabled();
+        finishUpload({file_infos: [{id: 'file_1'}]});
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+
+        // Only questions that accept an own answer accept files.
+        expect(screen.queryByTestId('agent-drawer-attach-req_files')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: /Large/}));
+        fireEvent.click(submit);
+        expect(onRespond).toHaveBeenCalledWith('req_files', 'answered', {answers: {
+            look: {selected: [], custom: '', file_ids: ['file_1']},
+            size: {answers: ['Large']},
+        }});
     });
 
     test('AgentPendingRequestDrawer shows Codex permissions & Claude command details and hides ExitPlanMode title', () => {

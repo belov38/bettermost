@@ -43,6 +43,8 @@ export interface MaterializeTurnAttachmentsResult {
 
 export interface MaterializeTurnAttachmentsOptions {
   readonly runId: string;
+  /** Keeps files of a later request apart from the files the turn started with. */
+  readonly requestId?: string;
   readonly threadId: string;
   readonly attachments: ReadonlyArray<TurnAttachment>;
   readonly scopedRunToken: string;
@@ -279,7 +281,13 @@ export async function materializeTurnAttachments(
   // Resolve and validate the run attachment directory strictly inside workspaceRoot via resolveWorkspaceCwd
   // (enforcing segment-by-segment O_NOFOLLOW + realpath containment).
   const attachBase = resolveAttachmentBaseDir(options.workspaceRoot, options.stateDir);
-  const requestedRunDir = path.join(attachBase, options.runId);
+  if (
+    options.requestId !== undefined &&
+    (!SAFE_ID_RE.test(options.requestId) || options.requestId.includes(".."))
+  ) {
+    throw new AttachmentError(`Unsafe requestId for attachment directory: "${options.requestId}"`);
+  }
+  const requestedRunDir = path.join(attachBase, options.runId, options.requestId ?? "");
   const runDir = await resolveWorkspaceCwd({
     workspaceRoot: options.workspaceRoot,
     threadId: options.threadId,

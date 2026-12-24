@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useCallback, useMemo, useState} from 'react';
+import React, {useCallback, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 
 import {
@@ -12,6 +12,7 @@ import {
     ChevronUpIcon,
     CloseIcon,
     HelpCircleOutlineIcon,
+    PaperclipIcon,
     ShieldOutlineIcon,
 } from '@mattermost/compass-icons/components';
 import type {AgentRuntimeRequest} from '@mattermost/types/agent_harness';
@@ -24,6 +25,16 @@ import {
     getToolIdentity,
     getRuntimeRequestMeta,
 } from 'components/agent_harness/runtime_request_utils';
+
+import {generateId} from 'utils/utils';
+
+import AttachmentChips from './attachment_chips';
+import {prepareFilesForAttachment} from './image_compression';
+import {getDraftAttachments, updateDraftAttachments, uploadAttachments, useDraftAttachments} from './upload_attachments';
+
+function answerFilesKey(requestId: string, questionId: string) {
+    return `answer:${requestId}:${questionId}`;
+}
 
 export function supportsThreadApproval(request: AgentRuntimeRequest): boolean {
     if (request.kind !== 'approval') {
@@ -126,6 +137,9 @@ export type Props = {
     request: AgentRuntimeRequest;
     pendingCount?: number;
     disabled?: boolean;
+
+    // Channel that receives files added to answers. Without it, answers are text only.
+    uploadChannelId?: string;
     onRespond: (
         requestId: string,
         status: 'approved' | 'rejected' | 'answered',
@@ -137,6 +151,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     request,
     pendingCount = 1,
     disabled = false,
+    uploadChannelId,
     onRespond,
 }) => {
     const {formatMessage} = useIntl();
@@ -163,6 +178,13 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const activeQuestion = questions[clampedIndex];
     const isLastQuestion = clampedIndex >= questions.length - 1;
 
+    const canAttach = Boolean(uploadChannelId && activeQuestion?.allowFreeForm);
+    const filesKey = canAttach ? answerFilesKey(request.id, activeQuestion.id) : '';
+    const files = useDraftAttachments(filesKey);
+    const filesReady = files.every((file) => file.fileId && !file.error);
+    const [preparing, setPreparing] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+
     const handleAction = useCallback(async (
         status: 'approved' | 'rejected' | 'answered',
         response?: Record<string, unknown>,
@@ -175,14 +197,20 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
             setErrorText(err);
             return;
         }
+        for (const q of questions) {
+            updateDraftAttachments(answerFilesKey(request.id, q.id), () => []);
+        }
         setDraftsByRequestId((prev) => {
             const next = {...prev};
             delete next[request.id];
             return next;
         });
-    }, [onRespond, request.id]);
+    }, [onRespond, request.id, questions]);
 
     const toggleOption = useCallback((qId: string, label: string, multiSelect: boolean) => {
+        if (!multiSelect) {
+            updateDraftAttachments(answerFilesKey(request.id, qId), () => []);
+        }
         updateDraft((prev) => {
             const current = prev.selectedByQuestion[qId] ?? [];
             if (multiSelect) {
@@ -209,7 +237,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                     prev.customByQuestion,
             };
         });
-    }, [updateDraft]);
+    }, [request.id, updateDraft]);
 
     const handleCustomTextChange = useCallback((qId: string, value: string, multiSelect: boolean) => {
         updateDraft((prev) => ({
@@ -225,6 +253,36 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                 prev.selectedByQuestion,
         }));
     }, [updateDraft]);
+
+    const addFiles = async (picked: File[]) => {
+        if (!canAttach || !activeQuestion || !picked.length || disabled || submitting) {
+            return;
+        }
+
+        // A file is an own answer, so like custom text it replaces a single ready-made option.
+        if (!activeQuestion.multiSelect) {
+            updateDraft((prev) => ({...prev, selectedByQuestion: {...prev.selectedByQuestion, [activeQuestion.id]: []}}));
+        }
+        setPreparing(true);
+        try {
+            const prepared = await prepareFilesForAttachment(picked);
+            updateDraftAttachments(filesKey, (prev) => [...prev, ...prepared.warnings.map(({name}) => ({
+                id: generateId(),
+                name,
+                error: formatMessage({
+                    id: 'agent_harness.request.file_unreadable',
+                    defaultMessage: 'Could not prepare this image. Try a smaller JPG or PNG.',
+                    description: 'Shown next to the name of an image that could not be added to an answer',
+                }),
+            }))]);
+            uploadAttachments(filesKey, prepared.files, async () => uploadChannelId ?? '', formatMessage({
+                id: 'agent_harness.composer.upload_failed',
+                defaultMessage: 'Upload failed',
+            }));
+        } finally {
+            setPreparing(false);
+        }
+    };
 
     // Scoped keyboard shortcut: 1-9 selects options only when focus is inside the drawer.
     const handleDrawerKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -265,7 +323,8 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
             }
 
             // Canonical per-question `{answers: string[]}` shape understood by both runner and projector.
-            const answers: Record<string, {answers: string[]}> = {};
+            // An answer with files keeps its own text apart, because the runner adds the file paths to it.
+            const answers: Record<string, {answers: string[]} | {selected: string[]; custom: string; file_ids: string[]}> = {};
             for (const q of questions) {
                 const selected = currentDraft.selectedByQuestion[q.id] ?? [];
                 const custom = q.allowFreeForm ? (currentDraft.customByQuestion[q.id] ?? '').trim() : '';
@@ -278,13 +337,14 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                 if (custom && (q.multiSelect || combined.length === 0)) {
                     combined.push(custom);
                 }
-                answers[q.id] = {answers: combined};
+                const fileIds = q.allowFreeForm ? getDraftAttachments(answerFilesKey(request.id, q.id)).flatMap((file) => file.fileId ?? []) : [];
+                answers[q.id] = fileIds.length > 0 ? {selected, custom, file_ids: fileIds} : {answers: combined};
             }
             handleAction('answered', {answers});
             return;
         }
         handleAction('answered', {answer: currentDraft.freeformInput.trim()});
-    }, [questions, isLastQuestion, currentDraft, updateDraft, handleAction]);
+    }, [request.id, questions, isLastQuestion, currentDraft, updateDraft, handleAction]);
 
     const defaultTitle = request.kind === 'user_input' ?
         formatMessage({id: 'agent_harness.request.user_input', defaultMessage: 'Question from agent'}) :
@@ -315,7 +375,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const currentSelected = activeQuestion ? (currentDraft.selectedByQuestion[activeQuestion.id] ?? []) : [];
     const currentCustom = activeQuestion ? (currentDraft.customByQuestion[activeQuestion.id] ?? '') : '';
     const hasCurrentAnswer = activeQuestion ?
-        (currentSelected.length > 0 || (activeQuestion.allowFreeForm && currentCustom.trim().length > 0)) :
+        (currentSelected.length > 0 || files.length > 0 || (activeQuestion.allowFreeForm && currentCustom.trim().length > 0)) :
         currentDraft.freeformInput.trim().length > 0;
 
     return (
@@ -369,6 +429,20 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                 <form
                     className='AgentPendingDrawer__form'
                     onSubmit={submitUserInput}
+                    onDragOver={(e) => canAttach && e.preventDefault()}
+                    onDrop={(e) => {
+                        if (canAttach && e.dataTransfer.files.length > 0) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            addFiles(Array.from(e.dataTransfer.files));
+                        }
+                    }}
+                    onPaste={(e) => {
+                        if (canAttach && e.clipboardData.files.length > 0) {
+                            e.preventDefault();
+                            addFiles(Array.from(e.clipboardData.files));
+                        }
+                    }}
                 >
                     <div className='AgentPendingDrawer__scrollBody'>
                         {activeQuestion ? (
@@ -440,6 +514,38 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                                         data-testid={`agent-drawer-custom-input-${request.id}`}
                                     />
                                 )}
+                                {canAttach && (
+                                    <div className='AgentPendingDrawer__files'>
+                                        <AttachmentChips
+                                            files={files}
+                                            onRemove={disabled || submitting ? undefined : (id) => updateDraftAttachments(filesKey, (prev) => prev.filter((file) => file.id !== id))}
+                                        />
+                                        <button
+                                            type='button'
+                                            className='AgentPendingDrawer__ghostBtn'
+                                            disabled={disabled || submitting}
+                                            onClick={() => fileInputRef.current?.click()}
+                                            data-testid={`agent-drawer-attach-${request.id}`}
+                                        >
+                                            <PaperclipIcon size={14}/>
+                                            <FormattedMessage
+                                                id='agent_harness.composer.attach'
+                                                defaultMessage='Attach files'
+                                            />
+                                        </button>
+                                        <input
+                                            ref={fileInputRef}
+                                            type='file'
+                                            multiple={true}
+                                            hidden={true}
+                                            onChange={(e) => {
+                                                addFiles(Array.from(e.target.files ?? []));
+                                                e.target.value = '';
+                                            }}
+                                            data-testid={`agent-drawer-file-input-${request.id}`}
+                                        />
+                                    </div>
+                                )}
                             </>
                         ) : (
                             <>
@@ -503,7 +609,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                             <button
                                 type='submit'
                                 className='AgentPendingDrawer__primaryBtn'
-                                disabled={disabled || submitting || !hasCurrentAnswer}
+                                disabled={disabled || submitting || preparing || !filesReady || !hasCurrentAnswer}
                                 data-testid={`agent-request-submit-${request.id}`}
                             >
                                 {isLastQuestion ? (

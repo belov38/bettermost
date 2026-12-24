@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ var (
 	ErrThreadArchived       = errors.New("agent thread is archived")
 	ErrThreadCwdImmutable   = errors.New("working directory cannot be changed after thread creation")
 	ErrInvalidRuntimeStatus = errors.New("invalid runtime request resolution status")
+	ErrInvalidAnswerFiles   = errors.New("invalid files in runtime request answer")
 	ErrSystemBotCollision   = errors.New("agent system bot username collision")
 	ErrProvisionerMismatch  = errors.New("environment provisioner kind does not match active provisioner")
 )
@@ -3675,6 +3677,77 @@ func resolveAutonomousModeForProvider(prov *model.AgentProviderInstance) model.A
 	return model.AgentRuntimeModeFullAccess
 }
 
+// maxAnswerFiles is how many file IDs fit in one post.
+const maxAnswerFiles = 10
+
+// attachAnswerFiles authorizes the files named in the answers, saves them in the conversation as
+// the owner's reply, and gives the runner a token that can download only those files.
+func (o *Orchestrator) attachAnswerFiles(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, payload *ServerRespondRequestPayload) error {
+	var body struct {
+		Answers map[string]json.RawMessage `json:"answers"`
+	}
+	if err := json.Unmarshal(payload.Response, &body); err != nil {
+		return nil // Other response shapes carry no files.
+	}
+	questionIDs := slices.Sorted(maps.Keys(body.Answers))
+	var fileIDs, unposted, texts []string
+	for _, questionID := range questionIDs {
+		var answer struct {
+			Custom  string   `json:"custom"`
+			FileIDs []string `json:"file_ids"`
+		}
+		if err := json.Unmarshal(body.Answers[questionID], &answer); err != nil || len(answer.FileIDs) == 0 {
+			continue
+		}
+		fileIDs = append(fileIDs, answer.FileIDs...)
+		if text := strings.TrimSpace(answer.Custom); text != "" {
+			texts = append(texts, text)
+		}
+	}
+	if len(fileIDs) == 0 {
+		return nil
+	}
+	if len(fileIDs) > maxAnswerFiles {
+		return ErrInvalidAnswerFiles
+	}
+
+	for _, fileID := range fileIDs {
+		if !model.IsValidId(fileID) {
+			return ErrInvalidAnswerFiles
+		}
+		info, err := o.host.GetFileInfo(rctx, fileID)
+		if err != nil || info == nil || info.DeleteAt != 0 || info.CreatorId != thread.OwnerUserId || info.ChannelId != thread.ChannelId {
+			return ErrInvalidAnswerFiles
+		}
+		if info.PostId == "" {
+			unposted = append(unposted, fileID)
+		} else if post, postErr := o.host.GetPost(rctx, info.PostId); postErr != nil || post.RootId != thread.RootPostId {
+			// A retry after a failed send finds the files already in the owner's reply.
+			return ErrInvalidAnswerFiles
+		}
+		payload.Attachments = append(payload.Attachments, TurnAttachment{ID: info.Id, Name: info.Name, MimeType: info.MimeType, Size: info.Size})
+	}
+
+	payload.APIBaseURL = deriveHarnessAPIBaseURL(o.host.Config())
+	token, err := o.IssueScopedRunToken(thread, run, fileIDs, []string{ScopeAttachmentsRead})
+	if err != nil {
+		return fmt.Errorf("mint scoped run token for answer files: %w", err)
+	}
+	payload.ScopedRunToken = token
+
+	if len(unposted) == 0 {
+		return nil
+	}
+	_, err = o.host.CreatePost(rctx, &model.Post{
+		UserId:    thread.OwnerUserId,
+		ChannelId: thread.ChannelId,
+		RootId:    thread.RootPostId,
+		Message:   strings.Join(texts, "\n\n"),
+		FileIds:   unposted,
+	})
+	return err
+}
+
 // RespondRuntimeRequest forwards to the owning pod when clustered, or serializes per-requestID
 // locally so at most one answer reaches the runner, performs a synchronous socket write
 // (SendCommandSync) so write failures return 503 without burning the pending request, and
@@ -3766,14 +3839,20 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 	}
 	o.trackRun(thread.EnvironmentId, meta)
 
-	if err := o.gateway.SendCommandSync(rctx.Context(), thread.EnvironmentId, MsgServerRespondRequest, ServerRespondRequestPayload{
+	payload := ServerRespondRequestPayload{
 		RequestID:       req.Id,
 		RunID:           req.RunId,
 		ThreadID:        req.AgentThreadId,
 		NativeRequestID: req.NativeRequestId,
 		Status:          status,
 		Response:        response,
-	}); err != nil {
+	}
+	if req.Kind == model.AgentRuntimeRequestKindUserInput && status == model.AgentRuntimeRequestStatusAnswered {
+		if err := o.attachAnswerFiles(masterCtx, thread, run, &payload); err != nil {
+			return nil, err
+		}
+	}
+	if err := o.gateway.SendCommandSync(rctx.Context(), thread.EnvironmentId, MsgServerRespondRequest, payload); err != nil {
 		return nil, err
 	}
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -546,6 +547,88 @@ func TestOrchestratorQueueVsSteerAndApprovals(t *testing.T) {
 	require.NoError(t, json.Unmarshal(nextStart.Payload, &nextPayload))
 	assert.Equal(t, qRun2.Id, nextPayload.RunID)
 	assert.Equal(t, "Second prompt", nextPayload.Prompt)
+}
+
+func TestOrchestratorAnswerFiles(t *testing.T) {
+	st, host := newMemHarnessStore(), newFakeAppHost()
+	host.cfg.ServiceSettings.SiteURL = model.NewPointer("https://chat.example.com")
+	orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner(), DisconnectGracePeriod: 100 * time.Millisecond})
+	t.Cleanup(orch.Shutdown)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+	_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{{
+		DriverKind: model.AgentDriverCodex, InstanceKey: "default", DisplayName: "Codex", Enabled: true,
+		Status: "ready", AuthStatus: model.AgentAuthStatusAuthenticated,
+	}})
+	thread, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{DriverKind: model.AgentDriverCodex, InitialPrompt: "Start"})
+	require.NoError(t, err)
+	_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+	addFile := func(creatorID, channelID, postID string) string {
+		id := model.NewId()
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		host.files[id] = &model.FileInfo{Id: id, CreatorId: creatorID, ChannelId: channelID, PostId: postID, Name: "shot.png", MimeType: "image/png", Size: 6}
+		return id
+	}
+	ask := func() string {
+		req, cErr := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId: run.Id, AgentThreadId: thread.Id, NativeRequestId: model.NewId(),
+			Kind: model.AgentRuntimeRequestKindUserInput, Status: model.AgentRuntimeRequestStatusPending,
+			Payload: json.RawMessage(`{"questions":[{"id":"q1","question":"Which one?"}]}`),
+		})
+		require.NoError(t, cErr)
+		return req.Id
+	}
+	answer := func(reqID string, fileIDs ...string) error {
+		raw, mErr := json.Marshal(map[string]any{"answers": map[string]any{"q1": map[string]any{"custom": "This one", "file_ids": fileIDs}}})
+		require.NoError(t, mErr)
+		_, rErr := orch.RespondRuntimeRequest(rctx, reqID, model.AgentRuntimeRequestStatusAnswered, raw)
+		return rErr
+	}
+
+	// Only the owner's own files from this conversation may reach the agent.
+	otherPost, err := host.CreatePost(rctx, &model.Post{UserId: ownerID, ChannelId: thread.ChannelId, RootId: model.NewId()})
+	require.NoError(t, err)
+	reqID := ask()
+	for name, fileID := range map[string]string{
+		"other author":  addFile(model.NewId(), thread.ChannelId, ""),
+		"other channel": addFile(ownerID, model.NewId(), ""),
+		"other thread":  addFile(ownerID, thread.ChannelId, otherPost.Id),
+	} {
+		require.ErrorIs(t, answer(reqID, fileID), ErrInvalidAnswerFiles, name)
+	}
+
+	fileID := addFile(ownerID, thread.ChannelId, "")
+	require.NoError(t, answer(reqID, fileID))
+	var sent ServerRespondRequestPayload
+	require.NoError(t, json.Unmarshal(waitForCmd(t, cmds, MsgServerRespondRequest).Payload, &sent))
+	assert.Equal(t, reqID, sent.RequestID)
+	assert.Equal(t, []TurnAttachment{{ID: fileID, Name: "shot.png", MimeType: "image/png", Size: 6}}, sent.Attachments)
+	assert.NotEmpty(t, sent.APIBaseURL)
+	verified, err := orch.VerifyScopedRunToken(rctx, sent.ScopedRunToken, ScopeAttachmentsRead)
+	require.NoError(t, err)
+	assert.Equal(t, []string{fileID}, verified.Claims.AllowedFileIDs)
+
+	// The files stay in the conversation as the owner's reply.
+	var saved []*model.Post
+	host.mu.Lock()
+	for _, post := range host.posts {
+		if slices.Contains(post.FileIds, fileID) {
+			saved = append(saved, post)
+		}
+	}
+	host.mu.Unlock()
+	require.Len(t, saved, 1)
+	assert.Equal(t, ownerID, saved[0].UserId)
+	assert.Equal(t, thread.RootPostId, saved[0].RootId)
+	assert.Equal(t, "This one", saved[0].Message)
+
+	// A retry after a failed send finds the file already in the owner's reply here.
+	retry := addFile(ownerID, thread.ChannelId, saved[0].Id)
+	require.NoError(t, answer(ask(), retry))
 }
 
 func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {

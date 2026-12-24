@@ -20507,6 +20507,10 @@
     "defaultMessage": "File",
     "description": "File named by a connected service"
   },
+  "agent_harness.request.file_unreadable": {
+    "defaultMessage": "Could not prepare this image. Try a smaller JPG or PNG.",
+    "description": "Shown next to the name of an image that could not be added to an answer"
+  },
   "agent_harness.request.hide_technical_details": {
     "defaultMessage": "Hide technical details",
     "description": "Prompt for an agent action that needs permission or an answer. Hide technical details."

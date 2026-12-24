@@ -304,7 +304,7 @@ All endpoints require an authenticated user session and enforce `owner_user_id =
 | `POST /api/v4/harness/threads/{id}/interrupt` | `202 Accepted` | Interrupt the currently active run in thread `{id}`. |
 | `POST /api/v4/harness/threads/{id}/steer` | `{ "message": string }` -> `202 Accepted` | Send mid-turn steering guidance (`server.steer_turn`) if provider supports `supports_steer`. |
 | `GET /api/v4/harness/runs/{id}` | `200 OK` -> `{ "run": AgentRun, "items": AgentTurnItem[], "requests": AgentRuntimeRequest[] }` | Fetch a single run with all ordered turn items and runtime requests. |
-| `POST /api/v4/harness/requests/{id}/respond` | `{ "status": "approved" \| "rejected" \| "answered", "response"?: object }` -> `AgentRuntimeRequest` | Resolve a pending runtime request and forward `server.respond_request` to the runner. |
+| `POST /api/v4/harness/requests/{id}/respond` | `{ "status": "approved" \| "rejected" \| "answered", "response"?: object }` -> `AgentRuntimeRequest` | Resolve a pending runtime request and forward `server.respond_request` to the runner. A question answer `{ "selected": string[], "custom": string, "file_ids": string[] }` can carry up to 10 of the owner's files uploaded to the thread's channel; they are saved as the owner's reply in the thread. |
 
 #### Harness Extension WebSocket Events (scoped to `owner_user_id`)
 
@@ -354,7 +354,7 @@ All frames are UTF-8 JSON objects:
 | `server.start_turn` | `{ "run_id", "thread_id", "driver_kind", "provider_instance_id", "native_thread_id"?, "model", "runtime_mode", "interaction_mode", "cwd", "prompt", "attachments"?: [...], "handoff"?: { "reason": "driver_switch" \| "session_lost", "summary": string, "recent_turns": [...] } }` | Starts a turn on the selected harness. If `native_thread_id` is empty or unrecognized by the runner, the runner boots a new native session seeded with `handoff`. |
 | `server.steer_turn` | `{ "run_id", "thread_id", "message" }` | Delivers mid-turn steering input to an active run. |
 | `server.interrupt_turn` | `{ "run_id", "thread_id", "reason"? }` | Cancels an active run; runner responds with `runner.event (run.interrupted)`. |
-| `server.respond_request` | `{ "request_id", "run_id", "thread_id", "native_request_id", "status": "approved" \| "rejected" \| "answered", "response": object }` | Unblocks a paused tool approval / user input / plan review inside the harness. |
+| `server.respond_request` | `{ "request_id", "run_id", "thread_id", "native_request_id", "status": "approved" \| "rejected" \| "answered", "response": object, "attachments"?: [...], "scoped_run_token"?, "api_base_url"? }` | Unblocks a paused tool approval / user input / plan review inside the harness. The runner downloads `attachments` and adds their local paths to the `custom` text of the answer that names them in `file_ids`. |
 | `server.unload_thread` | `{ "thread_id", "driver_kind", "native_thread_id"? }` | Releases in-memory harness session state (on archive or delete). |
 | `server.generate_title` | `{ "thread_id", "driver_kind", "model"?, "prompt_excerpt", "response_excerpt" }` | Requests concise auto-title generation; runner emits `runner.event (title.generated)`. |
 | `server.probe_providers` | `{ "drivers"?: string[] }` | Re-probes requested (or all) installed CLI/SDK binaries, versions, auth status, capabilities, and models; runner emits `runner.event (providers.probed)` containing the **complete** updated provider inventory snapshot for the environment. |

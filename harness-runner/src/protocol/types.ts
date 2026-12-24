@@ -314,6 +314,10 @@ export interface ServerRespondRequestPayload {
   readonly native_request_id: string;
   readonly status: AgentRuntimeRequestResolutionStatus;
   readonly response: Record<string, unknown>;
+  /** Files named by `file_ids` in `response.answers`. */
+  readonly attachments?: ReadonlyArray<TurnAttachment>;
+  readonly scoped_run_token?: string;
+  readonly api_base_url?: string;
 }
 
 export interface ServerUnloadThreadPayload {
