@@ -8,6 +8,7 @@ import {
 import { BackgroundCompactionCoordinator } from "./backgroundCompaction.js";
 import { DeltaCoalescer } from "./deltaCoalescer.js";
 import {
+  SteerNotDeliveredError,
   toWireProviderInstance,
   type HarnessDriver,
   type ProviderSnapshot,
@@ -26,6 +27,7 @@ import {
   type RunnerEventPayload,
   type RunnerProviderAuthProgressPayload,
   type ServerFrame,
+  type ServerSteerTurnPayload,
   type TurnAttachment,
 } from "../protocol/types.js";
 import type { HeartbeatState } from "../transport/wsClient.js";
@@ -65,7 +67,7 @@ interface ActiveRunEntry {
   readonly abortController: AbortController;
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
-  readonly pendingSteers: string[];
+  readonly pendingSteers: ServerSteerTurnPayload[];
   accumulatedText: string;
   compactedFromNativeThreadId?: string;
   compactionAfterTokenCount?: number;
@@ -851,14 +853,17 @@ export class SessionManager {
 
           // Drain any queued steering messages in isolation so a rejected steer never fails the live run
           while (runEntry.pendingSteers.length > 0 && !this.settledRunIds.has(p.run_id)) {
-            const message = runEntry.pendingSteers.shift()!;
+            const steer = runEntry.pendingSteers.shift()!;
             try {
               await driver.steerTurn({
                 runId: p.run_id,
                 threadId: p.thread_id,
-                message,
+                message: steer.message,
               });
             } catch (err) {
+              if (err instanceof SteerNotDeliveredError) {
+                this.reportUndeliveredSteer(steer);
+              }
               this.log?.("warn", "Queued steerTurn failed after startTurn; keeping live run", {
                 runId: p.run_id,
                 error: err instanceof Error ? err.message : String(err),
@@ -889,22 +894,34 @@ export class SessionManager {
         const active = this.activeRuns.get(p.run_id);
         if (!active) {
           this.log?.("warn", "Cannot steer unknown or inactive run", { runId: p.run_id });
+          this.reportUndeliveredSteer(p);
           return;
         }
         this.touchThreadActivity(p.thread_id);
         if (active.phase !== "running") {
-          active.pendingSteers.push(p.message);
+          active.pendingSteers.push(p);
           return;
         }
         const driver = this.drivers.get(active.driverKind);
         if (!driver) {
           return;
         }
-        await driver.steerTurn({
-          runId: p.run_id,
-          threadId: p.thread_id,
-          message: p.message,
-        });
+        try {
+          await driver.steerTurn({
+            runId: p.run_id,
+            threadId: p.thread_id,
+            message: p.message,
+          });
+        } catch (err) {
+          if (!(err instanceof SteerNotDeliveredError)) {
+            throw err;
+          }
+          this.log?.("warn", "Steer did not reach the agent; returning it to the server", {
+            runId: p.run_id,
+            error: err.message,
+          });
+          this.reportUndeliveredSteer(p);
+        }
         return;
       }
 
@@ -1302,6 +1319,12 @@ export class SessionManager {
       this.backgroundCompaction.recordRunEndedWithoutSuccess(runId);
     }
     this.sink.sendRunEvent(outEvent);
+    // Stop also drops the steers it was sent with; any other end returns them to the server.
+    for (const steer of active?.pendingSteers.splice(0) ?? []) {
+      if (event.kind !== "run.interrupted" && !active?.pendingInterrupt) {
+        this.reportUndeliveredSteer(steer);
+      }
+    }
 
     if (threadId) {
       const loaded = this.loadedThreads.get(threadId);
@@ -1314,6 +1337,17 @@ export class SessionManager {
         this.scheduleThreadIdleRelease(loaded);
       }
     }
+  }
+
+  private reportUndeliveredSteer(steer: ServerSteerTurnPayload): void {
+    if (!steer.steer_id) {
+      return;
+    }
+    this.sink.sendRunlessEvent({
+      kind: "steer.undelivered",
+      thread_id: steer.thread_id,
+      data: { steer_id: steer.steer_id },
+    });
   }
 
   private notifyWorkState(): void {

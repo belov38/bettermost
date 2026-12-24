@@ -158,6 +158,7 @@ type routedStartTurnWire struct {
 	PreallocatedRunID     string                     `json:"preallocated_run_id,omitempty"`
 	ScheduleID            string                     `json:"schedule_id,omitempty"`
 	ScheduleClaimToken    string                     `json:"schedule_claim_token,omitempty"`
+	Queue                 bool                       `json:"queue,omitempty"`
 }
 
 func toRoutedStartTurnWire(req StartTurnRequest) routedStartTurnWire {

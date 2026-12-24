@@ -422,6 +422,17 @@ export function getAgentLastRunOutcomeByThreadId(state: GlobalState): Record<str
     return state.views?.agentHarness?.lastRunOutcomeByThreadId ?? EMPTY_OUTCOME_MAP;
 }
 
+// Queued requests wait behind the run that is executing, so a newer one never represents the thread
+// while an older run is active. Between runs, the oldest queued request is next.
+function pickCurrentRun(runsNewestFirst: AgentRun[]): AgentRun | undefined {
+    const latest = runsNewestFirst[0];
+    if (latest?.status !== 'queued') {
+        return latest;
+    }
+    const active = runsNewestFirst.filter((r) => ACTIVE_RUN_STATUSES.has(r.status));
+    return active.find((r) => r.status !== 'queued') ?? active[active.length - 1];
+}
+
 export const getActiveAgentThreadStatuses = createSelector(
     'getActiveAgentThreadStatuses',
     getActivePrivateAgentThreads,
@@ -563,12 +574,7 @@ export const getActiveAgentThreadStatuses = createSelector(
 
             // 5. Latest run status
             if (runsById.size > 0) {
-                let latestRun: AgentRun | undefined;
-                for (const r of runsById.values()) {
-                    if (!latestRun || (r.create_at ?? 0) > (latestRun.create_at ?? 0)) {
-                        latestRun = r;
-                    }
-                }
+                const latestRun = pickCurrentRun(Array.from(runsById.values()).sort((a, b) => (b.create_at ?? 0) - (a.create_at ?? 0)));
                 if (latestRun) {
                     const latestIsActive = ACTIVE_RUN_STATUSES.has(latestRun.status);
                     if (
@@ -685,7 +691,7 @@ export function getAgentThreadStatus(state: GlobalState, threadId: string): Agen
     }
 
     const sortedRuns = Array.from(runsById.values()).sort((a, b) => (b.create_at ?? 0) - (a.create_at ?? 0));
-    const latestRun = sortedRuns[0];
+    const latestRun = pickCurrentRun(sortedRuns);
     if (latestRun) {
         const latestIsActive = ACTIVE_RUN_STATUSES.has(latestRun.status);
         if (
@@ -761,7 +767,7 @@ export function getAgentThreadActiveRun(state: GlobalState, threadId: string): A
     if (streamingRun) {
         return streamingRun;
     }
-    return candidates.find((r) => ACTIVE_RUN_STATUSES.has(r.status));
+    return pickCurrentRun(candidates.filter((r) => ACTIVE_RUN_STATUSES.has(r.status)));
 }
 
 export function getAgentThreadActiveStreamPostId(state: GlobalState, threadId: string): string {

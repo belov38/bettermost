@@ -461,6 +461,11 @@
         font-style: italic;
     }
 
+    &__cancelQueuedBtn {
+        font-style: normal;
+        margin-inline-start: 8px;
+    }
+
     &__cursor {
         display: inline-block;
         width: 7px;

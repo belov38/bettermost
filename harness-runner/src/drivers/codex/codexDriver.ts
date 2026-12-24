@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 
 import { isCodexAuthOwnedByBettermost } from "../../core/authOwnership.js";
 import { hasListeningDescendantServer } from "../../core/backgroundServers.js";
+import { SteerNotDeliveredError } from "../../core/driver.js";
 import type {
   BackgroundWorkCheckParams,
   DriverAuthRuntimeConfig,
@@ -1261,7 +1262,7 @@ export class CodexDriver implements HarnessDriver {
     const rpc = this.rpc;
     const ctx = this.activeTurnsByRunId.get(params.runId);
     if (!rpc || rpc.isTerminated() || !ctx || ctx.settled || !ctx.nativeTurnId) {
-      throw new Error(`Codex turn for run "${params.runId}" is not active`);
+      throw new SteerNotDeliveredError(`Codex turn for run "${params.runId}" is not active`);
     }
     // Register before sending: Codex can emit the userMessage item before turn/steer resolves.
     const clientUserMessageId = `steer_${params.runId}_${randomUUID()}`;
@@ -1285,6 +1286,9 @@ export class CodexDriver implements HarnessDriver {
     } catch (err) {
       // A steer Codex rejected is not waiting to be read.
       ctx.steerState.pendingSteers.delete(clientUserMessageId);
+      if (err instanceof JsonRpcError) {
+        throw new SteerNotDeliveredError(err.message, { cause: err });
+      }
       throw err;
     }
   }

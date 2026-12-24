@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ProcessLedger } from "../src/core/processLedger.js";
+import { SteerNotDeliveredError } from "../src/core/driver.js";
 import { CodexDriver } from "../src/drivers/codex/codexDriver.js";
 import { buildCodexChildEnv, parseLaunchArgs } from "../src/drivers/codex/env.js";
 import { stripTerminalEscapes } from "../src/drivers/codex/errorClassification.js";
@@ -525,7 +526,7 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     // Attempting to steer the already-completed turn must reject (proving it was not resurrected)
     await expect(
       driver.steerTurn({ runId: "run_fast", threadId: "th_fast", message: "too late" }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(SteerNotDeliveredError);
 
     // 2. Immediate interrupt arriving while turn/start is in-flight (no nativeTurnId yet)
     const slowStart = driver.startTurn({
@@ -1026,7 +1027,10 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
         threadId: "th_steer_rej",
         message: "Rejected steer",
       }),
-    ).rejects.toThrow(/Steer rejected/);
+    ).rejects.toMatchObject({
+      name: "SteerNotDeliveredError",
+      message: expect.stringMatching(/Steer rejected/),
+    });
     await driver.interruptTurn({ runId: "run_steer_rej", threadId: "th_steer_rej" });
     const rejInterrupted = await waitForEvent(
       events,

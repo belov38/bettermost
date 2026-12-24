@@ -56,6 +56,9 @@ const (
 	EventTitleGenerated  RunnerEventKind = "title.generated"
 	EventProvidersProbed RunnerEventKind = "providers.probed"
 	EventThreadCompacted RunnerEventKind = "thread.compacted"
+
+	// EventSteerUndelivered returns a steer the agent certainly never got.
+	EventSteerUndelivered RunnerEventKind = "steer.undelivered"
 )
 
 func (k RunnerEventKind) IsTerminal() bool {
@@ -184,6 +187,10 @@ type RunFailedData struct {
 	Usage        *model.AgentTokenUsage `json:"usage,omitempty"`
 }
 
+type SteerUndeliveredData struct {
+	SteerID string `json:"steer_id"`
+}
+
 type TitleGeneratedData struct {
 	Title string `json:"title"`
 }
@@ -265,6 +272,8 @@ type ServerSteerTurnPayload struct {
 	RunID    string `json:"run_id"`
 	ThreadID string `json:"thread_id"`
 	Message  string `json:"message"`
+	// SteerID is the ID of the post that holds the message.
+	SteerID string `json:"steer_id,omitempty"`
 }
 
 type ServerInterruptTurnPayload struct {

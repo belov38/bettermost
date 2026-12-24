@@ -6,9 +6,11 @@ import type {AgentProviderInstance, AgentThread} from '@mattermost/types/agent_h
 import {
     AGENT_HARNESS_USER_ACCESS_PROP_KEY,
     getActiveAgentThreads,
+    getActiveAgentThreadStatuses,
     getActivePrivateAgentThreads,
     getAgentHarnessAccessMode,
     getAgentProviderForThread,
+    getAgentThreadActiveRun,
     getAgentThreadForContext,
     getAgentThreadStatus,
     getArchivedAgentThreads,
@@ -255,6 +257,29 @@ describe('selectors/views/agent_harness', () => {
         expect(hidden.has('ch_dm')).toBe(true);
         expect(hidden.has('ch_bob')).toBe(false);
         expect(hidden.has('ch_pub')).toBe(false);
+    });
+
+    test('a queued request never hides the task that is running ahead of it', () => {
+        const thread = makeThread({id: 'th_q'});
+        const run = (id: string, status: string, createAt: number) => ({id, agent_thread_id: 'th_q', driver_kind: 'codex', status, create_at: createAt, started_at: 0, completed_at: 0});
+        const stateWith = (runs: unknown[]) => ({
+            entities: {
+                general: {config: {EnableAgentHarness: 'true'}},
+                users: {profiles: {}},
+                channels: {channels: {ch_dm_1: {id: 'ch_dm_1', type: 'D', name: 'bot_1__u1'}}},
+            },
+            views: {agentHarness: {threadsById: {th_q: thread}, threadDetailsById: {th_q: {thread, runs, pending_requests: []}}}},
+        } as unknown as GlobalState);
+
+        const waiting = stateWith([run('r1', 'waiting_input', 1), run('r2', 'queued', 2), run('r3', 'queued', 3)]);
+        expect(getAgentThreadActiveRun(waiting, 'th_q')?.id).toBe('r1');
+        expect(getAgentThreadStatus(waiting, 'th_q')).toBe('waiting_input');
+        expect(getActiveAgentThreadStatuses(waiting).th_q).toBe('waiting_input');
+
+        // Between tasks the oldest queued request runs next.
+        const between = stateWith([run('r1', 'completed', 1), run('r2', 'queued', 2), run('r3', 'queued', 3)]);
+        expect(getAgentThreadActiveRun(between, 'th_q')?.id).toBe('r2');
+        expect(getAgentThreadStatus(between, 'th_q')).toBe('running');
     });
 
     test('getAgentThreadStatus uses server cold-load status fallback and prefers terminal threadDetail run over stale runDetailsByRunId', () => {

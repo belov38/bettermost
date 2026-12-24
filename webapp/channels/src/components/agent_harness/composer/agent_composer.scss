@@ -931,7 +931,8 @@ input.AgentComposer__fileInput {
     }
 }
 
-.AgentComposer__steerBtn {
+.AgentComposer__steerBtn,
+.AgentComposer__queueBtn {
     display: inline-flex;
     height: 32px;
     align-items: center;
@@ -954,6 +955,12 @@ input.AgentComposer__fileInput {
         cursor: not-allowed;
         opacity: 0.38;
     }
+}
+
+// Enter queues, so Queue carries the emphasis and Guide stays secondary.
+.AgentComposer__steerBtn {
+    background: rgba(var(--button-bg-rgb), 0.08);
+    color: var(--button-bg);
 }
 
 .AgentComposer__stopBtn {
@@ -992,6 +999,12 @@ input.AgentComposer__fileInput {
     .AgentComposer__stopBtn {
         width: auto;
         padding: 0 12px;
+    }
+}
+
+@container composer (width < 440px) {
+    .AgentComposer__steerText {
+        display: none;
     }
 }
 

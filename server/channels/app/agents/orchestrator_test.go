@@ -548,6 +548,141 @@ func TestOrchestratorQueueVsSteerAndApprovals(t *testing.T) {
 	assert.Equal(t, "Second prompt", nextPayload.Prompt)
 }
 
+func TestOrchestratorSteerDelivery(t *testing.T) {
+	type fixture struct {
+		st     *memHarnessStore
+		host   *fakeAppHost
+		orch   *Orchestrator
+		rctx   request.CTX
+		conn   *websocket.Conn
+		cmds   chan Envelope
+		thread *model.AgentThread
+		run    *model.AgentRun
+	}
+	sendEvent := func(t *testing.T, f *fixture, seq int64, evt RunnerEventPayload) {
+		t.Helper()
+		if evt.Data == nil {
+			evt.Data = json.RawMessage(`{}`)
+		}
+		raw, err := json.Marshal(evt)
+		require.NoError(t, err)
+		require.NoError(t, f.conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: seq, Payload: raw}))
+	}
+	setup := func(t *testing.T) *fixture {
+		t.Helper()
+		f := &fixture{st: newMemHarnessStore(), host: newFakeAppHost()}
+		f.orch = NewOrchestrator(OrchestratorConfig{
+			Store:                 f.st,
+			Host:                  f.host,
+			Provisioner:           NewBYOProvisioner(),
+			DisconnectGracePeriod: 100 * time.Millisecond,
+		})
+		t.Cleanup(f.orch.Shutdown)
+		f.rctx = request.EmptyContext(f.host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := f.orch.EnsureUserEnvironment(f.rctx, ownerID)
+		require.NoError(t, err)
+		f.conn, _, f.cmds = connectTestRunner(t, f.orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{{
+			DriverKind:   model.AgentDriverCodex,
+			InstanceKey:  "default",
+			DisplayName:  "Codex",
+			Enabled:      true,
+			Status:       "ready",
+			AuthStatus:   model.AgentAuthStatusAuthenticated,
+			Capabilities: model.ProviderCapabilities{SupportsSteer: true},
+		}})
+		f.thread, f.run, err = f.orch.CreateThread(f.rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Start task",
+		})
+		require.NoError(t, err)
+		_ = waitForCmd(t, f.cmds, MsgServerStartTurn)
+		sendEvent(t, f, 1, RunnerEventPayload{Kind: EventRunStarted, ThreadID: f.thread.Id, RunID: f.run.Id})
+		require.Eventually(t, func() bool {
+			r, gErr := f.st.GetRun(f.rctx, f.run.Id)
+			return gErr == nil && r.Status == model.AgentRunStatusRunning
+		}, time.Second, 10*time.Millisecond)
+		return f
+	}
+	steerPayload := func(t *testing.T, f *fixture) ServerSteerTurnPayload {
+		t.Helper()
+		var p ServerSteerTurnPayload
+		require.NoError(t, json.Unmarshal(waitForCmd(t, f.cmds, MsgServerSteerTurn).Payload, &p))
+		return p
+	}
+	requireThreadPost := func(t *testing.T, f *fixture, postID, message string) {
+		t.Helper()
+		post, err := f.host.GetPost(f.rctx, postID)
+		require.NoError(t, err)
+		assert.Equal(t, message, post.Message)
+		assert.Equal(t, f.thread.OwnerUserId, post.UserId)
+		assert.Equal(t, f.thread.RootPostId, post.RootId)
+	}
+	undelivered := func(steerID string) json.RawMessage {
+		return json.RawMessage(`{"steer_id":"` + steerID + `"}`)
+	}
+
+	t.Run("a steer stays in the conversation", func(t *testing.T) {
+		f := setup(t)
+		require.NoError(t, f.orch.SteerThread(f.rctx, f.thread.Id, "Use euros"))
+		p := steerPayload(t, f)
+		assert.Equal(t, "Use euros", p.Message)
+		requireThreadPost(t, f, p.SteerID, "Use euros")
+
+		_, err := f.orch.StartTurn(f.rctx, f.thread.Id, StartTurnRequest{Prompt: "And dollars"})
+		require.NoError(t, err)
+		requireThreadPost(t, f, steerPayload(t, f).SteerID, "And dollars")
+	})
+
+	t.Run("queue waits for the current run instead of steering it", func(t *testing.T) {
+		f := setup(t)
+		queued, err := f.orch.StartTurn(f.rctx, f.thread.Id, StartTurnRequest{Prompt: "Next task", Queue: true})
+		require.NoError(t, err)
+		assert.NotEqual(t, f.run.Id, queued.Id)
+		assert.Equal(t, model.AgentRunStatusQueued, queued.Status)
+
+		sendEvent(t, f, 2, RunnerEventPayload{Kind: EventRunCompleted, ThreadID: f.thread.Id, RunID: f.run.Id})
+		var start ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(waitForCmd(t, f.cmds, MsgServerStartTurn).Payload, &start))
+		assert.Equal(t, queued.Id, start.RunID)
+	})
+
+	t.Run("an undelivered steer runs once as the next turn", func(t *testing.T) {
+		f := setup(t)
+		require.NoError(t, f.orch.SteerThread(f.rctx, f.thread.Id, "Use euros"))
+		steerID := steerPayload(t, f).SteerID
+		evt := RunnerEventPayload{Kind: EventSteerUndelivered, ThreadID: f.thread.Id, Data: undelivered(steerID)}
+		sendEvent(t, f, 0, evt)
+		sendEvent(t, f, 0, evt)
+		sendEvent(t, f, 2, RunnerEventPayload{Kind: EventRunCompleted, ThreadID: f.thread.Id, RunID: f.run.Id})
+
+		var start ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(waitForCmd(t, f.cmds, MsgServerStartTurn).Payload, &start))
+		assert.Equal(t, "Use euros", start.Prompt)
+		runs, err := f.st.ListRunsByThread(f.rctx, f.thread.Id, 0)
+		require.NoError(t, err)
+		require.Len(t, runs, 2)
+	})
+
+	t.Run("a runner cannot start a turn from a post the owner did not write in this thread", func(t *testing.T) {
+		f := setup(t)
+		for name, post := range map[string]*model.Post{
+			"other author": {UserId: model.NewId(), ChannelId: f.thread.ChannelId, RootId: f.thread.RootPostId, Message: "x"},
+			"other thread": {UserId: f.thread.OwnerUserId, ChannelId: f.thread.ChannelId, RootId: model.NewId(), Message: "x"},
+			"deleted":      {UserId: f.thread.OwnerUserId, ChannelId: f.thread.ChannelId, RootId: f.thread.RootPostId, Message: "x", DeleteAt: 1},
+		} {
+			saved, err := f.host.CreatePost(f.rctx, post)
+			require.NoError(t, err)
+			_ = f.orch.onRunnerEvent(f.rctx.Context(), f.thread.EnvironmentId, &RunnerEventPayload{
+				Kind: EventSteerUndelivered, ThreadID: f.thread.Id, Data: undelivered(saved.Id),
+			}, 0)
+			runs, err := f.st.ListRunsByThread(f.rctx, f.thread.Id, 0)
+			require.NoError(t, err)
+			require.Len(t, runs, 1, name)
+		}
+	})
+}
+
 func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 	st := newMemHarnessStore()
 	host := newFakeAppHost()

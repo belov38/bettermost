@@ -15,6 +15,7 @@ import {
   type StopReason,
 } from "@agentclientprotocol/sdk";
 
+import { SteerNotDeliveredError } from "../../core/driver.js";
 import type {
   DriverEventListener,
   GenerateTitleParams,
@@ -1173,7 +1174,7 @@ export class AcpTurnRuntime {
   async steerTurn(params: SteerTurnParams): Promise<void> {
     const initialCtx = this.activeTurnsByRunId.get(params.runId);
     if (!initialCtx || initialCtx.settled) {
-      throw new Error(
+      throw new SteerNotDeliveredError(
         `${this.label} turn for run "${params.runId}" is not active or cannot accept input`,
       );
     }
@@ -1181,7 +1182,7 @@ export class AcpTurnRuntime {
     await initialCtx.initialPromptReady;
     const ctx = this.activeTurnsByRunId.get(params.runId);
     if (!ctx || ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
-      throw new Error(
+      throw new SteerNotDeliveredError(
         `${this.label} turn for run "${params.runId}" is not active or cannot accept input`,
       );
     }
@@ -1200,7 +1201,9 @@ export class AcpTurnRuntime {
             .catch(() => undefined)
         : undefined;
       if (ctx.settled || !ctx.handle || !ctx.nativeThreadId) {
-        return;
+        throw new SteerNotDeliveredError(
+          `${this.label} turn for run "${params.runId}" ended before the steer was sent`,
+        );
       }
       this.dispatchPrompt(ctx, params.message, true, outcomeWatcher);
     } finally {
