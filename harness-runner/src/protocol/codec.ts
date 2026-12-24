@@ -338,6 +338,15 @@ export function decodeServerFrame(raw: string): ServerFrame {
         native_request_id: requireString(payload, "native_request_id"),
         status: status as AgentRuntimeRequestResolutionStatus,
         response,
+        ...(parseAttachments(payload.attachments)
+          ? { attachments: parseAttachments(payload.attachments) }
+          : {}),
+        ...(optionalString(payload, "scoped_run_token")
+          ? { scoped_run_token: optionalString(payload, "scoped_run_token") }
+          : {}),
+        ...(optionalString(payload, "api_base_url")
+          ? { api_base_url: optionalString(payload, "api_base_url") }
+          : {}),
       };
       return { ...base, type: "server.respond_request", payload: respondPayload };
     }

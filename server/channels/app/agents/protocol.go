@@ -289,6 +289,10 @@ type ServerRespondRequestPayload struct {
 	NativeRequestID string                          `json:"native_request_id"`
 	Status          model.AgentRuntimeRequestStatus `json:"status"`
 	Response        json.RawMessage                 `json:"response"`
+	// Attachments are the files named by file_ids in the answers.
+	Attachments    []TurnAttachment `json:"attachments,omitempty"`
+	ScopedRunToken string           `json:"scoped_run_token,omitempty"`
+	APIBaseURL     string           `json:"api_base_url,omitempty"`
 }
 
 type ServerUnloadThreadPayload struct {

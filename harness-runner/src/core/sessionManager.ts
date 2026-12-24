@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import * as path from "node:path";
+
 import { DEFAULT_IDLE_SESSION_TTL_MS } from "../config.js";
 import {
   AttachmentError,
@@ -27,6 +30,7 @@ import {
   type RunnerEventPayload,
   type RunnerProviderAuthProgressPayload,
   type ServerFrame,
+  type ServerRespondRequestPayload,
   type ServerSteerTurnPayload,
   type TurnAttachment,
 } from "../protocol/types.js";
@@ -65,6 +69,11 @@ interface ActiveRunEntry {
   readonly threadId: string;
   readonly driverKind: AgentDriverKind;
   readonly abortController: AbortController;
+  /**
+   * Aborts downloads of answer files when the run ends. Stop does not abort them itself:
+   * it can fail, and then the agent still waits for the answer.
+   */
+  readonly answersAbort: AbortController;
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: ServerSteerTurnPayload[];
@@ -454,6 +463,7 @@ export class SessionManager {
           threadId: p.thread_id,
           driverKind: p.driver_kind,
           abortController: new AbortController(),
+          answersAbort: new AbortController(),
           phase: "preparing",
           pendingSteers: [],
           accumulatedText: "",
@@ -941,7 +951,7 @@ export class SessionManager {
         const p = frame.payload;
         const active = this.activeRuns.get(p.run_id);
         const driver = active ? this.drivers.get(active.driverKind) : undefined;
-        if (!driver) {
+        if (!active || !driver) {
           this.log?.("warn", "Cannot respond to request for unknown run", {
             runId: p.run_id,
             requestId: p.request_id,
@@ -949,13 +959,17 @@ export class SessionManager {
           return;
         }
         this.touchThreadActivity(p.thread_id);
+        const response = await this.addAnswerFiles(p, active);
+        if (!response) {
+          return;
+        }
         await driver.respondRequest({
           requestId: p.request_id,
           runId: p.run_id,
           threadId: p.thread_id,
           nativeRequestId: p.native_request_id,
           status: p.status,
-          response: p.response,
+          response,
         });
         this.clearPendingRequest(p.thread_id, p.run_id, p.native_request_id);
         this.touchThreadActivity(p.thread_id);
@@ -1160,6 +1174,75 @@ export class SessionManager {
     await this.cleanupAllAttachments();
   }
 
+  /**
+   * Downloads files attached to answers and names their local paths in the custom answer text,
+   * the only part of an answer every agent accepts as free text. A failed download still
+   * answers the question: the agent is waiting, and the server already took the reply.
+   * Returns undefined when the run ended or the runner is shutting down: nobody waits for the answer.
+   */
+  private async addAnswerFiles(
+    p: ServerRespondRequestPayload,
+    active: ActiveRunEntry,
+  ): Promise<Record<string, unknown> | undefined> {
+    const answers = p.response.answers;
+    if (!p.attachments?.length || typeof answers !== "object" || answers === null) {
+      return p.response;
+    }
+    const lines = new Map<string, string>();
+    try {
+      const download = materializeTurnAttachments({
+        runId: p.run_id,
+        subdirectory: `${p.request_id}-${randomUUID()}`,
+        threadId: p.thread_id,
+        attachments: p.attachments,
+        scopedRunToken: p.scoped_run_token ?? "",
+        apiBaseUrl: p.api_base_url ?? "",
+        workspaceRoot: this.workspaceRoot,
+        ...(this.stateDir ? { stateDir: this.stateDir } : {}),
+        allowInsecureHttp: this.allowInsecureHttp,
+        signal: AbortSignal.any([this.shutdownAbort.signal, active.answersAbort.signal]),
+        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+        ...(this.log ? { log: this.log } : {}),
+      });
+      this.pendingMaterializations.add(download);
+      try {
+        const { runDir, files } = await download;
+        this.trackRunAttachmentDir(p.run_id, p.thread_id, path.dirname(runDir));
+        if (!this.activeRuns.has(p.run_id)) {
+          this.cleanupRunAttachmentsByRunId(p.run_id);
+        }
+        for (const file of files) {
+          lines.set(file.fileId, formatAttachedFilesPromptBlock([file]));
+        }
+      } finally {
+        this.pendingMaterializations.delete(download);
+      }
+    } catch (err) {
+      this.log?.("warn", "Failed to download files attached to an answer", {
+        runId: p.run_id,
+        error: err instanceof Error ? redactSecrets(err.message) : String(err),
+      });
+      for (const file of p.attachments) {
+        lines.set(file.id ?? "", `[Attached file "${file.name}" could not be downloaded]`);
+      }
+    }
+    if (active.answersAbort.signal.aborted || this.shutdownAbort.signal.aborted) {
+      return undefined;
+    }
+    const next: Record<string, unknown> = {};
+    for (const [questionId, answer] of Object.entries(answers)) {
+      const { file_ids: fileIds, ...rest } = (answer ?? {}) as Record<string, unknown>;
+      if (!Array.isArray(fileIds)) {
+        next[questionId] = answer;
+        continue;
+      }
+      const text = typeof rest.custom === "string" ? [rest.custom] : [];
+      const files = fileIds.flatMap((id) => lines.get(String(id)) ?? []);
+      next[questionId] = { ...rest, custom: [...text, ...files].filter(Boolean).join("\n\n") };
+    }
+    return { ...p.response, answers: next };
+  }
+
   private trackRunAttachmentDir(runId: string, threadId: string, dir: string): void {
     this.runAttachmentDirs.set(runId, { threadId, dir });
     let dirs = this.threadAttachmentDirs.get(threadId);
@@ -1277,6 +1360,7 @@ export class SessionManager {
       };
     }
     this.markRunSettled(runId);
+    active?.answersAbort.abort(new Error("run ended"));
     const releasePermit = active?.releaseGatePermit;
     if (active) {
       active.releaseGatePermit = undefined;

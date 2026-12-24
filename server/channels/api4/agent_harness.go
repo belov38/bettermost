@@ -955,7 +955,7 @@ func mapHarnessError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.conflict.app_error", nil, "", http.StatusConflict)
 	case errors.Is(err, agents.ErrThreadCwdImmutable):
 		return model.NewAppError(where, "api.agent_harness.thread_cwd_immutable.app_error", nil, "", http.StatusBadRequest)
-	case errors.Is(err, agents.ErrInvalidRuntimeStatus):
+	case errors.Is(err, agents.ErrInvalidRuntimeStatus), errors.Is(err, agents.ErrInvalidAnswerFiles):
 		return model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
 	case errors.Is(err, agents.ErrSecretsNotSupported):
 		return model.NewAppError(where, "api.agent_harness.secrets_not_supported.app_error", nil, "", http.StatusNotImplemented)
@@ -1740,6 +1740,16 @@ func respondHarnessRuntimeRequest(c *Context, w http.ResponseWriter, r *http.Req
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		c.Err = model.NewAppError("Api4.respondHarnessRuntimeRequest", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
 		return
+	}
+	if agents.AnswerHasFiles(body.Response) {
+		userCreatePostPermissionCheckWithContext(c, thread.ChannelId)
+		if c.Err != nil {
+			return
+		}
+		checkUploadFileAttachmentPermission(c, "Api4.respondHarnessRuntimeRequest", thread.ChannelId)
+		if c.Err != nil {
+			return
+		}
 	}
 	resolved, err := c.App.AgentHarness().RespondRuntimeRequest(c.AppContext, reqID, body.Status, body.Response)
 	if err != nil {

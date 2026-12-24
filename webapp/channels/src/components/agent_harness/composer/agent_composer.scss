@@ -333,6 +333,14 @@
     }
 }
 
+.AgentPendingDrawer__files {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-top: 8px;
+    gap: 6px;
+}
+
 .AgentPendingDrawer__command {
     overflow: auto;
     max-height: 96px;

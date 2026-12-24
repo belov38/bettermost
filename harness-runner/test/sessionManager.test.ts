@@ -740,6 +740,177 @@ describe("SessionManager", () => {
     await sm.shutdown();
   });
 
+  it("gives the agent the files attached to an answer and says when one could not be downloaded", async () => {
+    const driver = new FakeDriver("codex");
+    const token = "bmrt_answer.sig";
+    const answered: Array<Record<string, unknown>> = [];
+    driver.respondRequest = async (params) => {
+      answered.push(params.response);
+    };
+    let offline = false;
+    const fakeFetch: typeof fetch = async (input, init) => {
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${token}`);
+      return offline || String(input).endsWith("/run_ans/attachments/file_gone")
+        ? new Response("", { status: 404 })
+        : new Response("pixels", { status: 200, headers: { "Content-Type": "image/png" } });
+    };
+    const sm = new SessionManager({
+      environmentId: "env_ans",
+      workspaceRoot: tmpWorkspace,
+      stateDir: path.join(tmpWorkspace, ".bettermost-runner"),
+      deltaFlushMs: 10,
+      drivers: [driver],
+      fetchImpl: fakeFetch,
+      sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+    });
+    const file = (id: string, name: string) => ({ id, name, mime_type: "image/png", size: 6 });
+    const scoped = { scoped_run_token: token, api_base_url: "https://chat.example.com/api/v4" };
+    await sm.handleServerFrame({
+      id: "f_start",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_ans",
+        thread_id: "th_ans",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Go",
+        attachments: [file("file_turn", "turn.png")],
+        ...scoped,
+      },
+    });
+    const turnFile = driver.lastStartTurn?.attachments?.[0]?.path;
+    const respond = (requestId: string, files: ReturnType<typeof file>[], custom: string) =>
+      sm.handleServerFrame({
+        id: requestId,
+        type: "server.respond_request",
+        ts: Date.now(),
+        payload: {
+          request_id: requestId,
+          run_id: "run_ans",
+          thread_id: "th_ans",
+          native_request_id: `native_${requestId}`,
+          status: "answered",
+          response: {
+            answers: {
+              q1: { selected: [], custom, file_ids: files.map((f) => f.id) },
+              q2: { answers: ["Yes"] },
+            },
+          },
+          attachments: files,
+          ...scoped,
+        },
+      });
+
+    await respond("req_ok", [file("file_shot", "shot.png")], "Like this");
+    const answers = answered[0]!.answers as Record<string, Record<string, unknown>>;
+    expect(answers.q2).toEqual({ answers: ["Yes"] });
+    const custom = String(answers.q1!.custom);
+    expect(custom).toContain("Like this");
+    expect(custom).not.toContain(token);
+    const shotPath = /: (\/[^\n]*shot\.png)/.exec(custom)?.[1];
+    expect(await fs.readFile(shotPath!, "utf8")).toBe("pixels");
+
+    // A failed download still answers, and must not remove the files of the turn.
+    await respond("req_bad", [file("file_gone", "gone.png")], "And this");
+    const second = String(
+      (answered[1]!.answers as Record<string, Record<string, unknown>>).q1!.custom,
+    );
+    expect(second).toContain("And this");
+    expect(second).toContain("gone.png");
+    expect(second).toMatch(/could not be downloaded/);
+    await fs.stat(turnFile!);
+    await fs.stat(shotPath!);
+
+    // Nor may a failed repeat of an answer remove the files the agent already got from it.
+    offline = true;
+    await respond("req_ok", [file("file_shot", "shot.png")], "Like this");
+    await fs.stat(shotPath!);
+
+    await sm.handleServerFrame({
+      id: "f_unload",
+      type: "server.unload_thread",
+      ts: Date.now(),
+      payload: { thread_id: "th_ans", driver_kind: "codex" },
+    });
+    await expect(fs.stat(shotPath!)).rejects.toThrow();
+    await sm.shutdown();
+  });
+
+  it("still delivers an answer with files after a failed Stop, and abandons its download when the turn ends", async () => {
+    const driver = new FakeDriver("codex");
+    const answered: unknown[] = [];
+    driver.respondRequest = async (params) => void answered.push(params);
+    driver.interruptTurn = async () => {
+      throw new Error("interrupt failed");
+    };
+    let finish!: () => void;
+    const downloading = [0, 1].map(() => Promise.withResolvers<void>());
+    let downloads = 0;
+    const slowFetch: typeof fetch = (_input, init) =>
+      new Promise((resolve, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        finish = () => resolve(new Response("data", { status: 200 }));
+        downloading[downloads++]!.resolve();
+      });
+    const sm = new SessionManager({
+      environmentId: "env_drop",
+      workspaceRoot: tmpWorkspace,
+      stateDir: path.join(tmpWorkspace, ".bettermost-runner"),
+      deltaFlushMs: 10,
+      drivers: [driver],
+      fetchImpl: slowFetch,
+      sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+    });
+    const run = { run_id: "run_drop", thread_id: "th_drop" };
+    const send = (type: string, payload: object) =>
+      sm.handleServerFrame({ id: type, type, ts: Date.now(), payload: { ...run, ...payload } } as ServerFrame);
+    await send("server.start_turn", {
+      driver_kind: "codex",
+      runtime_mode: "auto",
+      interaction_mode: "default",
+      prompt: "Go",
+    });
+    const sendAnswer = (id: string, extra: object = {}) => send("server.respond_request", {
+      request_id: id,
+      native_request_id: `native_${id}`,
+      status: "answered",
+      response: { answers: { q1: { selected: [], custom: "", file_ids: ["file_slow"] } } },
+      attachments: [{ id: "file_slow", name: "slow.bin" }],
+      scoped_run_token: "bmrt_answer.sig",
+      api_base_url: "https://chat.example.com/api/v4",
+      ...extra,
+    });
+    const first = sendAnswer("req_first");
+    await downloading[0]!.promise;
+    await expect(send("server.interrupt_turn", {})).rejects.toThrow("interrupt failed");
+    finish();
+    await first;
+    expect(answered).toHaveLength(1);
+
+    const second = sendAnswer("req_second");
+    await downloading[1]!.promise;
+    driver.emit({ kind: "run.completed", ...run, data: {} });
+    await second;
+    expect(answered).toHaveLength(1);
+
+    // A runner that shuts down must not resume the agent with an answer that lacks its files.
+    downloading.push(Promise.withResolvers<void>());
+    await send("server.start_turn", {
+      run_id: "run_last",
+      driver_kind: "codex",
+      runtime_mode: "auto",
+      interaction_mode: "default",
+      prompt: "Go",
+    });
+    const third = sendAnswer("req_third", { run_id: "run_last" });
+    await downloading[2]!.promise;
+    await sm.shutdown();
+    await third;
+    expect(answered).toHaveLength(1);
+  });
+
   it("aborts in-flight attachment download immediately on interrupt_turn and cleans up", async () => {
     const driver = new FakeDriver("codex");
     const runEvents: RunnerEventPayload[] = [];

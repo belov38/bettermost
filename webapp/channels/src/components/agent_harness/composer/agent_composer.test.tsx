@@ -6,6 +6,8 @@ import React from 'react';
 
 import type {AgentProviderInstance, AgentRuntimeRequest} from '@mattermost/types/agent_harness';
 
+import {Client4} from 'mattermost-redux/client';
+
 import {renderWithContext} from 'tests/react_testing_utils';
 
 import AgentComposer, {AGENT_CITE_EVENT} from './agent_composer';
@@ -347,6 +349,201 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(onRespond).toHaveBeenCalledWith('req_drawer_1', 'answered', {
             answers: {scope: {answers: ['Executive brief']}},
         });
+    });
+
+    test('files can be added to an own answer, and the answer waits for the upload', async () => {
+        const onRespond = jest.fn().mockResolvedValue(null);
+        const req = {
+            id: 'req_files',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'user_input',
+            status: 'pending',
+            payload: {questions: [
+                {id: 'look', question: 'What should it look like?', options: [{label: 'As now'}]},
+                {id: 'size', question: 'Which size?', options: [{label: 'Large'}], allow_free_form: false},
+            ]},
+            create_at: 100,
+            resolved_at: 0,
+        } as AgentRuntimeRequest;
+        let finishUpload: (result: unknown) => void = () => {};
+        const upload = jest.spyOn(Client4, 'uploadFile').mockReturnValue(new Promise((resolve) => {
+            finishUpload = resolve;
+        }) as any);
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={req}
+                onRespond={onRespond}
+                uploadChannelId='ch_1'
+            />,
+        );
+        const submit = screen.getByTestId('agent-request-submit-req_files');
+
+        fireEvent.click(screen.getByRole('button', {name: /As now/}));
+        fireEvent.change(screen.getByTestId('agent-drawer-file-input-req_files'), {
+            target: {files: [new File(['x'], 'sketch.pdf', {type: 'application/pdf'})]},
+        });
+        expect(await screen.findByText('sketch.pdf')).toBeInTheDocument();
+
+        // A file is an own answer, so it replaces the ready-made one.
+        expect(screen.getByRole('button', {name: /As now/})).toHaveAttribute('aria-pressed', 'false');
+        await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+        expect(submit).toBeDisabled();
+        finishUpload({file_infos: [{id: 'file_1'}]});
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+
+        // Only questions that accept an own answer accept files.
+        expect(screen.queryByTestId('agent-drawer-attach-req_files')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: /Large/}));
+        fireEvent.click(submit);
+        expect(onRespond).toHaveBeenCalledWith('req_files', 'answered', {answers: {
+            look: {selected: [], custom: '', file_ids: ['file_1']},
+            size: {answers: ['Large']},
+        }});
+    });
+
+    test('an answer waits for every file being prepared, and drops the files a ready-made option replaced', async () => {
+        const onRespond = jest.fn().mockResolvedValue(null);
+        const req = {
+            id: 'req_prepare',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'user_input',
+            status: 'pending',
+            payload: {questions: [
+                {id: 'look', question: 'What should it look like?', options: [{label: 'As now'}]},
+            ]},
+            create_at: 100,
+            resolved_at: 0,
+        } as AgentRuntimeRequest;
+        const finish: Record<string, () => void> = {};
+        const prepare = jest.spyOn(imageCompression, 'prepareFilesForAttachment').mockImplementation((files) => new Promise((resolve) => {
+            finish[files[0].name] = () => resolve({files: [...files], warnings: [], compressedCount: 0});
+        }));
+        const upload = jest.spyOn(Client4, 'uploadFile').mockResolvedValue({file_infos: [{id: 'file_1'}]} as any);
+        const drawer = (
+            <AgentPendingRequestDrawer
+                request={req}
+                onRespond={onRespond}
+                uploadChannelId='ch_1'
+            />
+        );
+        const {unmount} = renderWithContext(drawer);
+        let submit = screen.getByTestId('agent-request-submit-req_prepare');
+        const pick = (name: string) => fireEvent.change(screen.getByTestId('agent-drawer-file-input-req_prepare'), {
+            target: {files: [new File(['x'], name, {type: 'image/png'})]},
+        });
+
+        pick('a.png');
+        pick('b.png');
+        await act(async () => finish['a.png']());
+        await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+        expect(submit).toBeDisabled();
+        await act(async () => finish['b.png']());
+        await waitFor(() => expect(submit).toBeEnabled());
+
+        // The same holds when the user leaves the chat and returns before the file is ready.
+        pick('c.png');
+        unmount();
+        renderWithContext(drawer);
+        submit = screen.getByTestId('agent-request-submit-req_prepare');
+        expect(submit).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', {name: /As now/}));
+        await act(async () => finish['c.png']());
+        expect(upload).toHaveBeenCalledTimes(2);
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        expect(onRespond).toHaveBeenCalledWith('req_prepare', 'answered', {answers: {look: {answers: ['As now']}}});
+        prepare.mockRestore();
+    });
+
+    test('an answer keeps to the file limits of the agent', async () => {
+        const onRespond = jest.fn().mockResolvedValue(null);
+        const upload = jest.spyOn(Client4, 'uploadFile').mockResolvedValue({file_infos: [{id: 'file_1'}]} as any);
+        upload.mockClear();
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={{
+                    id: 'req_limits',
+                    run_id: 'run_1',
+                    agent_thread_id: 'th_1',
+                    kind: 'user_input',
+                    status: 'pending',
+                    payload: {questions: [{id: 'a', question: 'First?', options: []}, {id: 'b', question: 'Second?', options: []}]},
+                    create_at: 100,
+                    resolved_at: 0,
+                } as AgentRuntimeRequest}
+                onRespond={onRespond}
+                uploadChannelId='ch_1'
+            />,
+        );
+        const mb = (size: number, name: string) => {
+            const file = new File(['x'], name, {type: 'text/plain'});
+            Object.defineProperty(file, 'size', {value: size * 1024 * 1024});
+            return file;
+        };
+        const pick = (...files: File[]) => fireEvent.change(screen.getByTestId('agent-drawer-file-input-req_limits'), {target: {files}});
+        const submit = screen.getByTestId('agent-request-submit-req_limits');
+        const remove = (name: string) => fireEvent.click(screen.getByRole('button', {name: new RegExp(`remove.*${name}`, 'i')}));
+
+        pick(mb(26, 'huge.txt'));
+        expect(await screen.findByText(/larger than 25 MB/)).toBeInTheDocument();
+        expect(submit).toBeDisabled();
+        remove('huge.txt');
+
+        pick(mb(20, 'a1.txt'), mb(20, 'a2.txt'));
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+
+        // Both limits cover all questions of the request together.
+        pick(...Array.from({length: 9}, (_, i) => mb(0, `n${i}.txt`)));
+        expect(screen.getByRole('alert')).toHaveTextContent('up to 10 files');
+        expect(upload).toHaveBeenCalledTimes(2);
+
+        pick(mb(20, 'b1.txt'));
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        expect(screen.getByRole('alert')).toHaveTextContent('up to 50 MB');
+        expect(onRespond).not.toHaveBeenCalled();
+
+        // The user can still move between the questions to choose which file to remove.
+        fireEvent.click(screen.getByRole('button', {name: 'Previous'}));
+        fireEvent.click(submit);
+        expect(screen.getByText('b1.txt')).toBeInTheDocument();
+
+        remove('b1.txt');
+        pick(mb(10, 'b2.txt'));
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        await waitFor(() => expect(onRespond).toHaveBeenCalledTimes(1));
+    });
+
+    test.each([
+        ['boolean', []],
+        ['integer', []],
+        ['number', []],
+        ['string', [{id: 'more', question: 'More?', options: [], when: [{field: 'n', op: 'eq', value: 'yes'}]}]],
+    ])('a %s field takes no files when its exact value matters', (fieldType, otherQuestions) => {
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={{
+                    id: 'req_typed',
+                    run_id: 'run_1',
+                    agent_thread_id: 'th_1',
+                    kind: 'user_input',
+                    status: 'pending',
+                    payload: {questions: [{id: 'n', question: 'Value?', options: [], fieldType}, ...otherQuestions]},
+                    create_at: 100,
+                    resolved_at: 0,
+                } as AgentRuntimeRequest}
+                onRespond={jest.fn()}
+                uploadChannelId='ch_1'
+            />,
+        );
+        expect(screen.getByTestId('agent-drawer-custom-input-req_typed')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-drawer-attach-req_typed')).not.toBeInTheDocument();
     });
 
     test('AgentPendingRequestDrawer shows Codex permissions & Claude command details and hides ExitPlanMode title', () => {

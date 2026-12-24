@@ -1197,6 +1197,7 @@ const AgentThreadView: React.FC = () => {
             request={pendingRequest}
             pendingCount={pendingRequests.length}
             disabled={stopping || isArchived || channelIsArchived}
+            uploadChannelId={thread.channel_id}
             onRespond={handleRespondPendingRequest}
         />
     ) : null;
