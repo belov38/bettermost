@@ -3652,10 +3652,11 @@ func (o *Orchestrator) requeueUndeliveredSteer(rctx request.CTX, envID, threadID
 	if err != nil {
 		return ignoreHostNotFound(err)
 	}
-	// The runner names the post, so accept only the owner's own message in this thread.
-	if post == nil || post.DeleteAt != 0 || post.UserId != thread.OwnerUserId ||
+	// The runner names the post, so accept only the owner's own message in this thread. Someone else
+	// may have edited it, and their words must not run as the owner's.
+	if post == nil || post.DeleteAt != 0 || post.EditAt != 0 || post.UserId != thread.OwnerUserId ||
 		post.ChannelId != thread.ChannelId || post.RootId != thread.RootPostId {
-		o.host.Logger().Warn("Ignored an undelivered steer that is not the thread owner's message",
+		o.host.Logger().Warn("Ignored an undelivered steer that is not the thread owner's original message",
 			mlog.String("thread_id", threadID),
 			mlog.String("post_id", postID),
 		)

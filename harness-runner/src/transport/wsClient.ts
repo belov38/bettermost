@@ -73,6 +73,7 @@ interface RunRingBuffer {
 interface UnconfirmedFrame {
   readonly encoded: string;
   failures: number;
+  retryScheduled?: boolean;
 }
 
 // Losing one of these loses a user's message. The server ignores a repeat.
@@ -369,7 +370,7 @@ export class RunnerWsClient {
 
   private sendUnconfirmedFrame(id: string): void {
     const entry = this.unconfirmedFrames.get(id);
-    if (entry && this.helloAcked && this.ws?.readyState === WebSocket.OPEN) {
+    if (entry && !entry.retryScheduled && this.helloAcked && this.ws?.readyState === WebSocket.OPEN) {
       this.sendEncoded(this.ws, entry.encoded, "runner.event");
     }
   }
@@ -381,7 +382,11 @@ export class RunnerWsClient {
     }
     // Any other error is a refusal that a retry cannot change.
     if (error === "event processing failed" && ++entry.failures < MAX_UNCONFIRMED_FRAME_FAILURES) {
-      setTimeout(() => this.sendUnconfirmedFrame(id), this.reconnectMaxMs).unref();
+      entry.retryScheduled = true;
+      setTimeout(() => {
+        entry.retryScheduled = false;
+        this.sendUnconfirmedFrame(id);
+      }, this.reconnectMaxMs).unref();
       return;
     }
     this.unconfirmedFrames.delete(id);

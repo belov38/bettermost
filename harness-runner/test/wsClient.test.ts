@@ -367,6 +367,7 @@ describe("RunnerWsClient", () => {
       workspaceRoot: "/workspace",
       podName: "pod-0",
       heartbeatMs: 40,
+      reconnectMaxMs: 400,
       getProviders: async () => [sampleProvider()],
       getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
       onServerFrame: async () => {},
@@ -379,6 +380,15 @@ describe("RunnerWsClient", () => {
     const events = () => server.received.filter((f) => f.type === "runner.event");
     await server.waitForFrames(() => events().length >= 2);
     expect(events()[1]!.id).toBe(events()[0]!.id);
+
+    // A reported failure waits for its own retry, or an outage would use up the retries early.
+    const ref_id = events()[0]!.id;
+    server.sendToLatest({ id: "b", type: "server.ack", ts: Date.now(), payload: { ref_id, error: "event processing failed" } });
+    await new Promise((r) => setTimeout(r, 60));
+    const sent = events().length;
+    await new Promise((r) => setTimeout(r, 150));
+    expect(events()).toHaveLength(sent);
+    await server.waitForFrames(() => events().length > sent);
   });
 
   it("keeps unacked terminal run frames for replay across reconnect and evicts once acked", async () => {

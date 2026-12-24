@@ -815,6 +815,7 @@ func TestOrchestratorSteerDelivery(t *testing.T) {
 		for name, post := range map[string]*model.Post{
 			"other author": {UserId: model.NewId(), ChannelId: f.thread.ChannelId, RootId: f.thread.RootPostId, Message: "x"},
 			"other thread": {UserId: f.thread.OwnerUserId, ChannelId: f.thread.ChannelId, RootId: model.NewId(), Message: "x"},
+			"edited":       {UserId: f.thread.OwnerUserId, ChannelId: f.thread.ChannelId, RootId: f.thread.RootPostId, Message: "x", EditAt: 1},
 			"deleted":      {UserId: f.thread.OwnerUserId, ChannelId: f.thread.ChannelId, RootId: f.thread.RootPostId, Message: "x", DeleteAt: 1},
 		} {
 			saved, err := f.host.CreatePost(f.rctx, post)
