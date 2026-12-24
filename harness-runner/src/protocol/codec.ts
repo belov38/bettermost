@@ -306,6 +306,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
         run_id: requireString(payload, "run_id"),
         thread_id: requireString(payload, "thread_id"),
         message: requireString(payload, "message"),
+        ...(optionalString(payload, "steer_id")
+          ? { steer_id: optionalString(payload, "steer_id") }
+          : {}),
       };
       return { ...base, type: "server.steer_turn", payload: steerPayload };
     }

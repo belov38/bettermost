@@ -371,9 +371,11 @@ rl.on("line", (line) => {
             ? "unread"
             : promptText.includes("[SCENARIO:STEER_RECEIPTS_REJECT]")
               ? "reject"
-              : promptText.includes("[SCENARIO:STEER_CRASH]")
-                ? "crash"
-                : "legacy",
+              : promptText.includes("[SCENARIO:STEER_LATE_REJECT]")
+                ? "lateReject"
+                : promptText.includes("[SCENARIO:STEER_CRASH]")
+                  ? "crash"
+                  : "legacy",
       };
 
       if (promptText.includes("[SCENARIO:FAST_COMPLETE_BEFORE_RPC_RETURN]")) {
@@ -753,6 +755,7 @@ rl.on("line", (line) => {
           promptText.includes("[SCENARIO:STEER_RECEIPTS_UNREAD]") ||
           promptText.includes("[SCENARIO:STEER_RECEIPTS_RECORDED]") ||
           promptText.includes("[SCENARIO:STEER_RECEIPTS_REJECT]") ||
+          promptText.includes("[SCENARIO:STEER_LATE_REJECT]") ||
           promptText.includes("[SCENARIO:STEER_CRASH]")
         ) {
           // Stay active until steered/interrupted/crashed
@@ -1157,6 +1160,19 @@ rl.on("line", (line) => {
       }
       if (state.steerMode === "reject") {
         send({ id, error: { code: -32000, message: "Steer rejected" } });
+        return;
+      }
+      if (state.steerMode === "lateReject") {
+        // The turn fails first; the rejection of the steer follows it.
+        activeTurns.delete(state.turnId);
+        send({
+          method: "turn/completed",
+          params: {
+            threadId: state.threadId,
+            turn: { id: state.turnId, status: "failed", error: { message: "boom" } },
+          },
+        });
+        setTimeout(() => send({ id, error: { code: -32000, message: "Turn not active" } }), 200);
         return;
       }
       const steeredText = params.input?.[0]?.text || "";

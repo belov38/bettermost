@@ -3,7 +3,7 @@
 
 import React from 'react';
 
-import type {AgentEnvironment, AgentRunDetail, AgentRuntimeRequest} from '@mattermost/types/agent_harness';
+import type {AgentEnvironment, AgentRunDetail, AgentRuntimeRequest, AgentThread} from '@mattermost/types/agent_harness';
 import type {Post} from '@mattermost/types/posts';
 
 import {Client4} from 'mattermost-redux/client';
@@ -70,6 +70,7 @@ describe('components/agent_harness/AgentPost', () => {
 
         jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
         const interruptSpy = jest.spyOn(Client4, 'interruptHarnessThread').mockResolvedValue(undefined);
+        const stopSpy = jest.spyOn(Client4, 'stopAgentPost').mockRejectedValue(new Error('offline'));
 
         renderWithContext(
             <AgentPost post={basePost}/>,
@@ -117,11 +118,11 @@ describe('components/agent_harness/AgentPost', () => {
         expect(screen.getByText('[1] Guide')).toBeInTheDocument();
         expect(screen.queryByText('Blocked')).not.toBeInTheDocument();
 
-        // Stop button interrupts active turn
+        // Stop ends only this answer: stopping the whole thread would also cancel queued messages.
         await userEvent.click(screen.getByTestId('agent-post-stop-post_ai_1'));
-        await waitFor(() => {
-            expect(interruptSpy).toHaveBeenCalledWith('th_1');
-        });
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not stop the agent. Please try again.');
+        expect(stopSpy).toHaveBeenCalledWith('post_ai_1');
+        expect(interruptSpy).not.toHaveBeenCalled();
     });
 
     test('renders interactive approval and user_input runtime request cards and submits responses', async () => {
@@ -325,6 +326,62 @@ describe('components/agent_harness/AgentPost', () => {
 
         expect(screen.queryByTestId('agent-post-steer-toggle-post_ai_1')).not.toBeInTheDocument();
         expect(screen.getByTestId('agent-post-stop-post_ai_1')).toBeInTheDocument();
+    });
+
+    test('a queued request says so and can be cancelled without stopping the current task', async () => {
+        const run = (id: string, status: 'running' | 'queued', createAt: number): AgentRunDetail => ({
+            run: {id, agent_thread_id: 'th_1', driver_kind: 'codex', status, started_at: 0, completed_at: 0, create_at: createAt},
+            items: [],
+            requests: [],
+        });
+        const queued = run('run_1', 'queued', 200);
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(queued);
+        const stop = jest.spyOn(Client4, 'stopAgentPost').mockRejectedValue(new Error('offline'));
+        const interrupt = jest.spyOn(Client4, 'interruptHarnessThread').mockResolvedValue(undefined);
+        const state = (runs: Record<string, AgentRunDetail>) => ({
+            views: {agentHarness: {
+                streamsByPostId: {},
+                runDetailsByRunId: runs,
+                runtimeRequestsById: {},
+                environment: null,
+                providers: [],
+                threadsById: {},
+                threadDetailsById: {},
+            }},
+        });
+        const post = {...basePost, message: '', props: {...basePost.props, harness_status: 'queued'}} as Post;
+        const view = (
+            <AgentThreadSurfaceContext.Provider value={{hideExecutionControls: true, dockPendingRequests: true, minimalPostChrome: true}}>
+                <AgentPost post={post}/>
+            </AgentThreadSurfaceContext.Provider>
+        );
+
+        const {unmount} = renderWithContext(view, state({run_1: queued, run_0: run('run_0', 'running', 100)}) as any);
+        expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Queued');
+        await userEvent.click(screen.getByTestId('agent-post-cancel-queued-post_ai_1'));
+        expect(stop).toHaveBeenCalledWith('post_ai_1');
+
+        // A failed cancel must not fall back to stopping the whole conversation.
+        expect(interrupt).not.toHaveBeenCalled();
+        expect(await screen.findByRole('alert')).toBeInTheDocument();
+        unmount();
+
+        // After a reload the store does not know the task ahead until the thread is loaded.
+        const load = jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+            thread: {id: 'th_1'} as AgentThread,
+            runs: [queued.run, run('run_0', 'running', 100).run],
+            pending_requests: [],
+        });
+        const reloaded = renderWithContext(view, state({}) as any);
+        expect(await screen.findByTestId('agent-post-cancel-queued-post_ai_1')).toBeInTheDocument();
+        expect(load).toHaveBeenCalledTimes(1);
+        reloaded.unmount();
+
+        // Nothing ahead of it: the request is starting, not waiting.
+        load.mockResolvedValue({thread: {id: 'th_1'} as AgentThread, runs: [queued.run], pending_requests: []});
+        renderWithContext(view, state({run_1: queued}) as any);
+        expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Working...');
+        expect(screen.queryByTestId('agent-post-cancel-queued-post_ai_1')).not.toBeInTheDocument();
     });
 
     test('keeps private activity compact and distinguishes a rejected action from a completed action', async () => {

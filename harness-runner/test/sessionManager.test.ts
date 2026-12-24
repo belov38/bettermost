@@ -3,21 +3,22 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type {
-  DriverCapabilities,
-  DriverEventListener,
-  GenerateTitleParams,
-  HarnessDriver,
-  InterruptTurnParams,
-  ProviderSnapshot,
-  RespondRequestParams,
-  StartTurnParams,
-  SteerTurnParams,
-  UnloadThreadParams,
+import {
+  SteerNotDeliveredError,
+  type DriverCapabilities,
+  type DriverEventListener,
+  type GenerateTitleParams,
+  type HarnessDriver,
+  type InterruptTurnParams,
+  type ProviderSnapshot,
+  type RespondRequestParams,
+  type StartTurnParams,
+  type SteerTurnParams,
+  type UnloadThreadParams,
 } from "../src/core/driver.js";
 import { ProviderInstallationGate } from "../src/core/installationGate.js";
 import { SessionManager } from "../src/core/sessionManager.js";
-import type { AgentDriverKind, RunnerEventPayload } from "../src/protocol/types.js";
+import type { AgentDriverKind, RunnerEventPayload, ServerFrame } from "../src/protocol/types.js";
 
 class FakeDriver implements HarnessDriver {
   readonly driverKind: AgentDriverKind;
@@ -350,6 +351,156 @@ describe("SessionManager", () => {
     const probedList = probeEv?.data.providers as Array<{ driver_kind: string }>;
     expect(probedList.map((p) => p.driver_kind)).toEqual(["codex", "claude"]);
 
+    await sm.shutdown();
+  });
+
+  function makeSteerManager(driver: FakeDriver) {
+    const runlessEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 500,
+      drivers: [driver],
+      sink: { sendRunEvent: () => {}, sendRunlessEvent: (ev) => runlessEvents.push(ev) },
+    });
+    return { sm, runlessEvents };
+  }
+
+  it("reports a steer that never reached the agent so the server can send it as the next turn", async () => {
+    const driver = new FakeDriver("codex");
+    const { sm, runlessEvents } = makeSteerManager(driver);
+    const steer = (runId: string, steerId?: string) =>
+      sm.handleServerFrame({
+        id: `f_${runId}`,
+        type: "server.steer_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: runId,
+          thread_id: "th_s",
+          message: "Use euros",
+          ...(steerId ? { steer_id: steerId } : {}),
+        },
+      });
+    const undelivered = () =>
+      runlessEvents.filter((e) => e.kind === "steer.undelivered").map((e) => [e.thread_id, e.data]);
+
+    // The run already ended.
+    await steer("run_gone", "post_1");
+    expect(undelivered()).toEqual([["th_s", { steer_id: "post_1" }]]);
+
+    // An older server sends no steer_id and cannot use the event.
+    await steer("run_gone");
+    expect(undelivered()).toHaveLength(1);
+
+    await sm.handleServerFrame({
+      id: "start",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_live",
+        thread_id: "th_s",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Work",
+      },
+    });
+    await steer("run_live", "post_2");
+    expect(undelivered()).toHaveLength(1);
+
+    // The turn ended inside the driver before the steer was sent.
+    driver.steerTurn = async () => {
+      throw new SteerNotDeliveredError("not active");
+    };
+    await steer("run_live", "post_3");
+    expect(undelivered().at(-1)).toEqual(["th_s", { steer_id: "post_3" }]);
+
+    // The agent may have read it, so sending it again could run it twice.
+    driver.steerTurn = async () => {
+      throw new Error("timed out");
+    };
+    await expect(steer("run_live", "post_4")).rejects.toThrow("timed out");
+    expect(undelivered()).toHaveLength(2);
+    await sm.shutdown();
+  });
+
+  it("reports steers still held when a turn fails to start, but not after Stop", async () => {
+    const driver = new FakeDriver("codex");
+    const { sm, runlessEvents } = makeSteerManager(driver);
+    const run = async (runId: string, end: "fail" | "stop") => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      driver.startTurn = async () => {
+        await gate;
+        if (end === "fail") throw new Error("boom");
+        return { nativeThreadId: "nth", nativeTurnId: "ntn" };
+      };
+      const started = sm.handleServerFrame({
+        id: runId,
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: runId,
+          thread_id: "th_h",
+          driver_kind: "codex",
+          runtime_mode: "auto",
+          interaction_mode: "default",
+          prompt: "Work",
+        },
+      });
+      await sm.handleServerFrame({
+        id: `${runId}_s`,
+        type: "server.steer_turn",
+        ts: Date.now(),
+        payload: { run_id: runId, thread_id: "th_h", message: "More", steer_id: `post_${end}` },
+      });
+      if (end === "stop") {
+        await sm.handleServerFrame({
+          id: `${runId}_i`,
+          type: "server.interrupt_turn",
+          ts: Date.now(),
+          payload: { run_id: runId, thread_id: "th_h" },
+        });
+      }
+      release();
+      await started;
+    };
+    await run("run_h1", "fail");
+    await run("run_h2", "stop");
+    expect(
+      runlessEvents.filter((e) => e.kind === "steer.undelivered").map((e) => e.data.steer_id),
+    ).toEqual(["post_fail"]);
+    await sm.shutdown();
+  });
+
+  it("drops a steer rejected because of a Stop that followed it, but returns one sent after the last Stop", async () => {
+    const driver = new FakeDriver("codex");
+    const { sm, runlessEvents } = makeSteerManager(driver);
+    const payload = { run_id: "run_stop", thread_id: "th_stop" };
+    const send = (type: string, extra: object) =>
+      sm.handleServerFrame({ id: type, type, ts: Date.now(), payload: { ...payload, ...extra } } as ServerFrame);
+    await send("server.start_turn", {
+      driver_kind: "codex",
+      runtime_mode: "auto",
+      interaction_mode: "default",
+      prompt: "Work",
+    });
+    let reject!: () => void;
+    const gate = new Promise<void>((r) => (reject = r));
+    driver.steerTurn = async () => {
+      await gate;
+      throw new SteerNotDeliveredError("not active");
+    };
+    const before = send("server.steer_turn", { message: "Old", steer_id: "post_before" });
+    await send("server.interrupt_turn", {});
+    const between = send("server.steer_turn", { message: "Newer", steer_id: "post_between" });
+    await send("server.interrupt_turn", {});
+    const after = send("server.steer_turn", { message: "New", steer_id: "post_after" });
+    reject();
+    await Promise.all([before, between, after]);
+    expect(
+      runlessEvents.filter((e) => e.kind === "steer.undelivered").map((e) => e.data.steer_id),
+    ).toEqual(["post_after"]);
     await sm.shutdown();
   });
 

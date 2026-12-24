@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SteerNotDeliveredError } from "../src/core/driver.js";
 import {
   CLAUDE_RESUME_PROMPT,
   ClaudeDriver,
@@ -887,7 +888,7 @@ describe("ClaudeDriver", () => {
     // Steer after completion must reject cleanly
     await expect(
       driver.steerTurn({ runId: "run_steer", threadId: "th_steer", message: "Too late" }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(SteerNotDeliveredError);
 
     await driver.unloadThread({ threadId: "th_steer", nativeThreadId: "claude_sess_steer" });
   });

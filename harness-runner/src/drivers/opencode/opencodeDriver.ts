@@ -12,6 +12,7 @@ import type {
   BackgroundCompactionUsage,
   PreparedCompaction,
 } from "../../core/backgroundCompaction.js";
+import { SteerNotDeliveredError } from "../../core/driver.js";
 import type {
   BackgroundWorkCheckParams,
   DriverAuthRuntimeConfig,
@@ -2871,7 +2872,7 @@ export class OpenCodeDriver implements HarnessDriver {
     const ctx = this.activeTurnsByRunId.get(params.runId);
     const conn = this.serverOwner.getRunningConnection();
     if (!ctx || ctx.settled || ctx.interruptRequested || !ctx.nativeThreadId || !conn) {
-      throw new Error(`OpenCode turn for run "${params.runId}" is not active`);
+      throw new SteerNotDeliveredError(`OpenCode turn for run "${params.runId}" is not active`);
     }
     const isV2 = conn.apiVersion === "v2";
     const tempSteerId = `steer_inflight_${++this.steerSeq}`;
@@ -2906,20 +2907,21 @@ export class OpenCodeDriver implements HarnessDriver {
         }
       }
     } catch (err) {
+      const isClearRejection =
+        err instanceof OpenCodeHttpError &&
+        (err.status === 400 || err.status === 404 || err.status === 409 || err.status === 422);
+      if (isClearRejection) {
+        throw new SteerNotDeliveredError(err.message, { cause: err });
+      }
       if (isV2 && !ctx.settled) {
-        const isClearRejection =
-          err instanceof OpenCodeHttpError &&
-          (err.status === 400 || err.status === 404 || err.status === 409 || err.status === 422);
-        if (!isClearRejection) {
-          // Uncertain delivery (lost reply / 5xx / timeout): record as stranded so it does not hold
-          // normal turn completion, yet Stop still warns that delivery was unconfirmed.
-          ctx.pendingSteers.set(tempSteerId, {
-            id: tempSteerId,
-            message: params.message,
-            createdAt: Date.now(),
-          });
-          ctx.strandedSteers.add(tempSteerId);
-        }
+        // Uncertain delivery (lost reply / 5xx / timeout): record as stranded so it does not hold
+        // normal turn completion, yet Stop still warns that delivery was unconfirmed.
+        ctx.pendingSteers.set(tempSteerId, {
+          id: tempSteerId,
+          message: params.message,
+          createdAt: Date.now(),
+        });
+        ctx.strandedSteers.add(tempSteerId);
       }
       throw err;
     } finally {

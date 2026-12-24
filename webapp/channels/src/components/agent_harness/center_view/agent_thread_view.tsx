@@ -513,7 +513,7 @@ const AgentThreadView: React.FC = () => {
                 preSendPatch.model = resolvedModel.id;
             }
         }
-        if (Object.keys(preSendPatch).length > 0) {
+        if (!isRunning && Object.keys(preSendPatch).length > 0) {
             const patchRes = await dispatch(updateHarnessThread(thread.id, preSendPatch));
             if (patchRes.error) {
                 setSubmitting(false);
@@ -532,6 +532,7 @@ const AgentThreadView: React.FC = () => {
         const res = await dispatch(startAgentTurn(thread.id, {
             prompt: message,
             file_ids: readyFileIds.length > 0 ? readyFileIds : undefined,
+            ...(isRunning ? {queue: true, interaction_mode: preSendPatch.interaction_mode} : {}),
         }));
         setSubmitting(false);
         if (res.error) {
@@ -555,7 +556,7 @@ const AgentThreadView: React.FC = () => {
             updateDraftAttachments(submitDraftKey, (prev) => prev.filter((item) => !item.fileId || !submittedFileIds.has(item.fileId)));
         }
         dispatch(getPostThread(thread.root_post_id));
-    }, [thread, matchedProvider, sendRecoveryBlocked, draft, attachments, scopedDraftKey, dispatch, formatMessage]);
+    }, [thread, matchedProvider, sendRecoveryBlocked, isRunning, draft, attachments, scopedDraftKey, dispatch, formatMessage]);
 
     const handleSteer = useCallback(async () => {
         if (!thread) {
@@ -590,6 +591,7 @@ const AgentThreadView: React.FC = () => {
             id: 'agent_harness.center_view.steer_sent',
             defaultMessage: 'Instruction sent to current run.',
         }));
+        dispatch(getPostThread(thread.root_post_id));
     }, [thread, draft, scopedDraftKey, dispatch, formatMessage]);
 
     const handleStop = useCallback(async () => {
@@ -601,7 +603,9 @@ const AgentThreadView: React.FC = () => {
         setStopRequest({runId, accepted: false});
         setErrorText(null);
         const targetPostId = activeStreamPostId || activeRun?.response_post_id || '';
-        const res = await dispatch(cancelAgentTurn(targetPostId, thread.id));
+
+        // The thread-wide stop also cancels queued messages, so use it only when the reply is unknown.
+        const res = await dispatch(cancelAgentTurn(targetPostId, targetPostId ? undefined : thread.id));
         if (revision !== stopRevision.current) {
             return;
         }
@@ -1283,6 +1287,7 @@ const AgentThreadView: React.FC = () => {
                 supportsSteer={supportsSteer}
                 onSubmit={handleSend}
                 onSteer={handleSteer}
+                onQueue={handleSend}
                 onStop={handleStop}
                 attachments={attachments}
                 onAddFiles={handleAddFiles}

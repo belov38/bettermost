@@ -22,6 +22,7 @@ import {
   type BackgroundCompactionUsage,
   type PreparedCompaction,
 } from "../../core/backgroundCompaction.js";
+import { SteerNotDeliveredError } from "../../core/driver.js";
 import type {
   DriverAuthRuntimeConfig,
   DriverCapabilities,
@@ -1450,7 +1451,7 @@ export class ClaudeDriver implements HarnessDriver {
   async steerTurn(params: SteerTurnParams): Promise<void> {
     const ctx = this.activeTurnsByRunId.get(params.runId);
     if (!ctx || ctx.settled || ctx.inputQueue.isClosed()) {
-      throw new Error(`Claude turn for run "${params.runId}" is not active or cannot accept input`);
+      throw new SteerNotDeliveredError(`Claude turn for run "${params.runId}" is not active or cannot accept input`);
     }
     const uuid = crypto.randomUUID();
     // Use priority "next" so Claude folds the steer without aborting replies or
@@ -1459,7 +1460,7 @@ export class ClaudeDriver implements HarnessDriver {
       makeUserMessage(params.message, ctx.nativeThreadId ?? "", uuid, "next"),
     );
     if (!pushed) {
-      throw new Error(`Claude input stream for run "${params.runId}" is closed`);
+      throw new SteerNotDeliveredError(`Claude input stream for run "${params.runId}" is closed`);
     }
     ctx.pendingUserMessageUuids.push(uuid);
     ctx.pendingSteerUuids.add(uuid);

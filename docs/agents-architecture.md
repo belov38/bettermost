@@ -300,9 +300,9 @@ All endpoints require an authenticated user session and enforce `owner_user_id =
 
 | Method & Path | Request / Response | Description |
 | --- | --- | --- |
-| `POST /api/v4/harness/threads/{id}/turns` | `{ "prompt": string, "file_ids"?: string[], "driver_kind"?, "model"?, "runtime_mode"?, "interaction_mode"? }` -> `AgentRun` | Start a new turn (also triggered automatically when replying in the DM thread). |
+| `POST /api/v4/harness/threads/{id}/turns` | `{ "prompt": string, "file_ids"?: string[], "driver_kind"?, "model"?, "runtime_mode"?, "interaction_mode"?, "queue"?: boolean }` -> `AgentRun` | Start a new turn (also triggered automatically when replying in the DM thread). While a turn runs, a text-only prompt steers it if the provider supports steering; otherwise, or with `queue: true` or files, it becomes the next turn. |
 | `POST /api/v4/harness/threads/{id}/interrupt` | `202 Accepted` | Interrupt the currently active run in thread `{id}`. |
-| `POST /api/v4/harness/threads/{id}/steer` | `{ "message": string }` -> `202 Accepted` | Send mid-turn steering guidance (`server.steer_turn`) if provider supports `supports_steer`. |
+| `POST /api/v4/harness/threads/{id}/steer` | `{ "message": string }` -> `202 Accepted` | Send mid-turn steering guidance (`server.steer_turn`) if provider supports `supports_steer`. The message is saved as a post in the thread. |
 | `GET /api/v4/harness/runs/{id}` | `200 OK` -> `{ "run": AgentRun, "items": AgentTurnItem[], "requests": AgentRuntimeRequest[] }` | Fetch a single run with all ordered turn items and runtime requests. |
 | `POST /api/v4/harness/requests/{id}/respond` | `{ "status": "approved" \| "rejected" \| "answered", "response"?: object }` -> `AgentRuntimeRequest` | Resolve a pending runtime request and forward `server.respond_request` to the runner. |
 
@@ -352,7 +352,7 @@ All frames are UTF-8 JSON objects:
 | --- | --- | --- |
 | `server.ack` | `{ "run_id"?: string, "ack_seq"?: number, "acked_runs"?: [{ "run_id": string, "last_acked_seq": number }], "ref_id"?: string, "error"?: string }` | Confirms receipt/persistence of a run-scoped `runner.event` (or reports `acked_runs` in response to `runner.hello`, or reports a protocol error). |
 | `server.start_turn` | `{ "run_id", "thread_id", "driver_kind", "provider_instance_id", "native_thread_id"?, "model", "runtime_mode", "interaction_mode", "cwd", "prompt", "attachments"?: [...], "handoff"?: { "reason": "driver_switch" \| "session_lost", "summary": string, "recent_turns": [...] } }` | Starts a turn on the selected harness. If `native_thread_id` is empty or unrecognized by the runner, the runner boots a new native session seeded with `handoff`. |
-| `server.steer_turn` | `{ "run_id", "thread_id", "message" }` | Delivers mid-turn steering input to an active run. |
+| `server.steer_turn` | `{ "run_id", "thread_id", "message" }` | Delivers mid-turn steering input to an active run. The runner returns a steer to the server to run as the next turn only when the agent certainly did not get it: after an uncertain delivery, a second run could repeat an action the agent already took. |
 | `server.interrupt_turn` | `{ "run_id", "thread_id", "reason"? }` | Cancels an active run; runner responds with `runner.event (run.interrupted)`. |
 | `server.respond_request` | `{ "request_id", "run_id", "thread_id", "native_request_id", "status": "approved" \| "rejected" \| "answered", "response": object }` | Unblocks a paused tool approval / user input / plan review inside the harness. |
 | `server.unload_thread` | `{ "thread_id", "driver_kind", "native_thread_id"? }` | Releases in-memory harness session state (on archive or delete). |

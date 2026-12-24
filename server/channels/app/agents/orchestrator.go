@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 var (
 	ErrActiveRunsExist      = errors.New("environment has active runs")
 	ErrNoActiveRun          = errors.New("no active run on thread")
+	errSteerStopped         = errors.New("the steer was sent before the owner stopped the agent")
 	ErrSteerNotSupported    = errors.New("active provider does not support steering")
 	ErrThreadArchived       = errors.New("agent thread is archived")
 	ErrThreadCwdImmutable   = errors.New("working directory cannot be changed after thread creation")
@@ -388,6 +390,10 @@ type StartTurnRequest struct {
 	PreallocatedRunID     string                     `json:"-"`
 	ScheduleID            string                     `json:"-"`
 	ScheduleClaimToken    string                     `json:"-"`
+	// Queue starts a turn of its own after the current one instead of steering the current one.
+	Queue bool `json:"queue,omitempty"`
+	// UndeliveredSince is set for a returned steer: a Stop after this time cancels it.
+	UndeliveredSince int64 `json:"-"`
 }
 
 type ThreadDetail struct {
@@ -509,6 +515,7 @@ type Orchestrator struct {
 	dispatchedHandoff     map[string]dispatchedHandoffInfo     // runID -> handoff state dispatched with server.start_turn
 	drainTimers           map[string]*time.Timer               // threadID -> scheduled queued-run retry drain timer
 	orphanReconcileTimers map[string]orphanReconcileTimerEntry // envID -> scheduled orphan-run reconciliation retry timer
+	threadStoppedAt       map[string]int64                     // threadID -> time of the owner's last Stop, which cancels earlier steers
 	runUploadQuotas       map[string]*runUploadQuota           // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
 	onRunUntracked        func(runID string)                   // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
 
@@ -576,6 +583,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		dispatchedHandoff:     make(map[string]dispatchedHandoffInfo),
 		drainTimers:           make(map[string]*time.Timer),
 		orphanReconcileTimers: make(map[string]orphanReconcileTimerEntry),
+		threadStoppedAt:       make(map[string]int64),
 		runUploadQuotas:       make(map[string]*runUploadQuota),
 	}
 
@@ -2543,36 +2551,9 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 		return
 	}
 
-	// Fail-closed bot-loop and deactivated-user protection on thread replies as well.
-	sender, uErr := o.host.GetUser(rctx, post.UserId)
-	if uErr != nil || sender == nil || sender.IsBot || sender.DeleteAt != 0 {
+	prompt, allowed, err := o.threadReplyPrompt(rctx, post)
+	if err != nil || !allowed {
 		return
-	}
-
-	prompt := post.Message
-	ch, chErr := o.host.GetChannel(rctx, post.ChannelId)
-	if chErr != nil || ch == nil || ch.DeleteAt != 0 {
-		return
-	}
-	if ch.Type != model.ChannelTypeDirect {
-		if !o.isChannelMentionsEnabled() {
-			return
-		}
-		allowed, permErr := o.host.CanUserInvokeChannelAgent(rctx, post.UserId, ch.Id)
-		if permErr != nil || !allowed {
-			return
-		}
-		if bot, botErr := o.EnsureSystemAgentBot(rctx); botErr == nil && bot != nil {
-			if post.UserId == bot.UserId {
-				return
-			}
-			if stripped, matched := extractBotMentionPrompt(post.Message, bot.Username); matched {
-				prompt = stripped
-			}
-		}
-		if strings.TrimSpace(prompt) == "" && len(post.FileIds) == 0 {
-			return
-		}
 	}
 
 	// Belt-and-suspenders dedup by TriggerPostId.
@@ -2596,6 +2577,58 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 			mlog.Err(err),
 		)
 	}
+}
+
+// threadReplyPrompt decides whether the thread owner's post may start a turn, and with which text.
+// An error means that a check could not be made, not that it refused the post.
+func (o *Orchestrator) threadReplyPrompt(rctx request.CTX, post *model.Post) (string, bool, error) {
+	// Fail-closed bot-loop and deactivated-user protection on thread replies as well.
+	sender, err := o.host.GetUser(rctx, post.UserId)
+	if err != nil {
+		return "", false, ignoreHostNotFound(err)
+	}
+	if sender == nil || sender.IsBot || sender.DeleteAt != 0 {
+		return "", false, nil
+	}
+	ch, err := o.host.GetChannel(rctx, post.ChannelId)
+	if err != nil {
+		return "", false, ignoreHostNotFound(err)
+	}
+	if ch == nil || ch.DeleteAt != 0 {
+		return "", false, nil
+	}
+	if ch.Type == model.ChannelTypeDirect {
+		return post.Message, true, nil
+	}
+	if !o.isChannelMentionsEnabled() {
+		return "", false, nil
+	}
+	allowed, err := o.host.CanUserInvokeChannelAgent(rctx, post.UserId, ch.Id)
+	if err != nil || !allowed {
+		return "", false, err
+	}
+	prompt := post.Message
+	if bot, botErr := o.EnsureSystemAgentBot(rctx); botErr == nil && bot != nil {
+		if post.UserId == bot.UserId {
+			return "", false, nil
+		}
+		if stripped, matched := extractBotMentionPrompt(post.Message, bot.Username); matched {
+			prompt = stripped
+		}
+	}
+	if strings.TrimSpace(prompt) == "" && len(post.FileIds) == 0 {
+		return "", false, nil
+	}
+	return prompt, true, nil
+}
+
+// ignoreHostNotFound returns nil when the host answered that the object does not exist.
+func ignoreHostNotFound(err error) error {
+	var appErr *model.AppError
+	if isStoreNotFound(err) || (errors.As(err, &appErr) && appErr.StatusCode == http.StatusNotFound) {
+		return nil
+	}
+	return err
 }
 
 func isSharedChannelMentionType(chType model.ChannelType) bool {
@@ -2938,6 +2971,10 @@ func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req Sta
 	if thread.ArchivedAt != 0 {
 		return nil, ErrThreadArchived
 	}
+	// Checked under the thread lock so that a concurrent Stop cannot slip in before the run is saved.
+	if req.UndeliveredSince != 0 && req.UndeliveredSince < o.stoppedAt(thread.Id) {
+		return nil, errSteerStopped
+	}
 
 	existingRuns, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
 	if err != nil {
@@ -2979,11 +3016,20 @@ func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req Sta
 
 	// Auto-steer ONLY when a run is actively executing on the runner, the provider supports steering,
 	// and the request carries a text prompt with no file attachments (file-bearing requests must queue a turn).
-	if executingRun != nil && len(req.FileIDs) == 0 && strings.TrimSpace(req.Prompt) != "" && o.providerSupportsSteer(masterCtx, thread) {
+	if !req.Queue && executingRun != nil && len(req.FileIDs) == 0 && strings.TrimSpace(req.Prompt) != "" && o.providerSupportsSteer(masterCtx, thread) {
+		if req.TriggerPostID == "" {
+			// Keep the message in the conversation. If the send below fails, it starts the next turn.
+			steerPost, postErr := o.createOwnerPost(masterCtx, thread, req.Prompt, nil)
+			if postErr != nil {
+				return nil, postErr
+			}
+			req.TriggerPostID = steerPost.Id
+		}
 		if err := o.gateway.SendCommand(thread.EnvironmentId, MsgServerSteerTurn, ServerSteerTurnPayload{
 			RunID:    executingRun.Id,
 			ThreadID: thread.Id,
 			Message:  req.Prompt,
+			SteerID:  req.TriggerPostID,
 		}); err == nil {
 			_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 			return executingRun, nil
@@ -3062,13 +3108,7 @@ func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req Sta
 	// Create or load the authorized triggerPost; attachment metadata is ALWAYS sourced from the saved post.
 	var triggerPost *model.Post
 	if req.TriggerPostID == "" {
-		userPost, postErr := o.host.CreatePost(masterCtx, &model.Post{
-			UserId:    thread.OwnerUserId,
-			ChannelId: thread.ChannelId,
-			RootId:    thread.RootPostId,
-			Message:   req.Prompt,
-			FileIds:   req.FileIDs,
-		})
+		userPost, postErr := o.createOwnerPost(masterCtx, thread, req.Prompt, req.FileIDs)
 		if postErr != nil {
 			return nil, postErr
 		}
@@ -3423,6 +3463,7 @@ func (o *Orchestrator) interruptThreadLocal(rctx request.CTX, threadID string, r
 			continue
 		}
 		found = true
+		o.markStopped(thread.Id, now)
 		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
 			return err
 		}
@@ -3508,6 +3549,7 @@ func (o *Orchestrator) interruptByResponsePostLocal(rctx request.CTX, responsePo
 	if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
 		return o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now)
 	}
+	o.markStopped(thread.Id, now)
 
 	sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
 		RunID:    run.Id,
@@ -3562,11 +3604,95 @@ func (o *Orchestrator) steerThreadLocal(rctx request.CTX, threadID string, messa
 	if activeRun == nil {
 		return ErrNoActiveRun
 	}
-	return o.gateway.SendCommand(thread.EnvironmentId, MsgServerSteerTurn, ServerSteerTurnPayload{
+	steerPost, err := o.createOwnerPost(rctx, thread, message, nil)
+	if err != nil {
+		return err
+	}
+	if err := o.gateway.SendCommand(thread.EnvironmentId, MsgServerSteerTurn, ServerSteerTurnPayload{
 		RunID:    activeRun.Id,
 		ThreadID: thread.Id,
 		Message:  message,
+		SteerID:  steerPost.Id,
+	}); err != nil {
+		// The message is already in the conversation, so it must run rather than fail.
+		return o.queueUndeliveredSteer(rctx, thread, steerPost, message)
+	}
+	return nil
+}
+
+// createOwnerPost saves a message the thread's owner sent through the harness API.
+func (o *Orchestrator) createOwnerPost(rctx request.CTX, thread *model.AgentThread, message string, fileIDs []string) (*model.Post, error) {
+	return o.host.CreatePost(rctx, &model.Post{
+		UserId:    thread.OwnerUserId,
+		ChannelId: thread.ChannelId,
+		RootId:    thread.RootPostId,
+		Message:   message,
+		FileIds:   fileIDs,
 	})
+}
+
+// requeueUndeliveredSteer starts the next turn from a steer the runner could not hand to the agent.
+// StartTurn deduplicates by trigger post, so a repeated event starts nothing.
+// The runner repeats the event after an error, so a final refusal returns nil.
+func (o *Orchestrator) requeueUndeliveredSteer(rctx request.CTX, envID, threadID, postID string) error {
+	thread, err := o.store.GetThread(rctx, threadID)
+	if err != nil {
+		return err
+	}
+	if thread.EnvironmentId != envID {
+		return errors.New("unauthorized thread environment")
+	}
+	if thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
+		return nil
+	}
+	if allowed, allowErr := o.checkUserAllowed(rctx, thread.OwnerUserId); allowErr != nil || !allowed {
+		return allowErr
+	}
+	post, err := o.host.GetPost(rctx, postID)
+	if err != nil {
+		return ignoreHostNotFound(err)
+	}
+	// The runner names the post, so accept only the owner's own message in this thread. Someone else
+	// may have edited it, and their words must not run as the owner's.
+	if post == nil || post.DeleteAt != 0 || post.EditAt != 0 || post.UserId != thread.OwnerUserId ||
+		post.ChannelId != thread.ChannelId || post.RootId != thread.RootPostId {
+		o.host.Logger().Warn("Ignored an undelivered steer that is not the thread owner's original message",
+			mlog.String("thread_id", threadID),
+			mlog.String("post_id", postID),
+		)
+		return nil
+	}
+	prompt, allowed, err := o.threadReplyPrompt(rctx, post)
+	if err != nil || !allowed {
+		return err
+	}
+	return o.queueUndeliveredSteer(rctx, thread, post, prompt)
+}
+
+// queueUndeliveredSteer runs the steer as a turn of its own, unless the owner stopped the agent after sending it.
+func (o *Orchestrator) queueUndeliveredSteer(rctx request.CTX, thread *model.AgentThread, post *model.Post, prompt string) error {
+	_, err := o.startTurnLocal(rctx, thread.Id, StartTurnRequest{
+		Prompt:           prompt,
+		TriggerPostID:    post.Id,
+		Queue:            true,
+		UndeliveredSince: post.CreateAt,
+	})
+	if errors.Is(err, errSteerStopped) {
+		return nil
+	}
+	return err
+}
+
+func (o *Orchestrator) stoppedAt(threadID string) int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.threadStoppedAt[threadID]
+}
+
+func (o *Orchestrator) markStopped(threadID string, at int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.threadStoppedAt[threadID] = at
 }
 
 func (o *Orchestrator) RegenerateResponsePost(rctx request.CTX, responsePostID string) (*model.AgentRun, error) {
@@ -4554,6 +4680,16 @@ func (o *Orchestrator) onRunnerEventInternal(_ context.Context, envID string, ev
 		}
 		o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
 		return nil
+
+	case EventSteerUndelivered:
+		var data SteerUndeliveredData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		if evt.ThreadID == "" || !model.IsValidId(data.SteerID) {
+			return nil
+		}
+		return o.requeueUndeliveredSteer(rctx, envID, evt.ThreadID, data.SteerID)
 
 	case EventThreadCompacted:
 		var data ThreadCompactedData
