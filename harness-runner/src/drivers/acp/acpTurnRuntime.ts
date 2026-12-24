@@ -108,6 +108,8 @@ export interface AcpSpawnSpec {
    * When false/omitted, HTTP MCP servers require `mcpCapabilities.http === true`.
    */
   readonly allowImplicitHttpMcp?: boolean;
+  /** Send the requested model even when the session already lists it as current. */
+  readonly resendCurrentModel?: boolean;
   /** Optional provider-specific `_meta` payload passed on `session/new`, `session/load`, and `session/resume`. */
   readonly buildSessionMeta?: (args: {
     readonly initialize: InitializeResponse;
@@ -937,7 +939,11 @@ export class AcpTurnRuntime {
       }
 
       // Apply model selection (configOptions or legacy session/set_model).
-      if (params.model && sessionConfig && sessionConfig.currentModel !== params.model) {
+      if (
+        params.model &&
+        sessionConfig &&
+        (spec.resendCurrentModel || sessionConfig.currentModel !== params.model)
+      ) {
         if (sessionConfig.modelConfigId) {
           try {
             const modelRes = await raceWithAbort(

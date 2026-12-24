@@ -227,12 +227,14 @@ export function needsQuotaCheckForStalledRetry(
   return isGeneric429Retry(nativeCode, errorInfo) && !isExplicitQuotaMessage(message);
 }
 
-/** Adapted from T3 Code `isCodexRejectedAudioInput` (#56645, #61823). */
+/** Adapted from T3 Code `isCodexRejectedAudioInput` (#56645, #61823, #63426). */
 export function isCodexRejectedAudioInput(nativeCode: string | undefined, message: string): boolean {
   return (
     (nativeCode === "badRequest" && message.includes("The audio input is too long")) ||
     // Codex reports an oversized audio data URL with code "other".
-    message.includes(".audio_url': string too long")
+    message.includes(".audio_url': string too long") ||
+    // Codex can list audio support for a model whose backend rejects it.
+    message.includes("Audio input is not supported by this model")
   );
 }
 
@@ -240,6 +242,8 @@ export function classifyCodexTerminalFailure(input: {
   readonly nativeCode?: string;
   readonly errorInfo?: unknown;
   readonly message: string;
+  /** Text of the `error` notification before the failed turn, whose own message can be generic. */
+  readonly notifiedMessage?: string;
   readonly rateLimitSnapshot?: CodexRateLimitSnapshot;
   readonly nowMs?: number;
   readonly fromStalledRetry?: boolean;
@@ -249,7 +253,10 @@ export function classifyCodexTerminalFailure(input: {
 
   // Codex keeps a rejected audio input in its native thread, so every later turn there fails
   // too. Report the native session as lost so the server clears it and resumes via handoff.
-  if (isCodexRejectedAudioInput(nativeCode, cleanMessage)) {
+  if (
+    isCodexRejectedAudioInput(nativeCode, cleanMessage) ||
+    isCodexRejectedAudioInput(nativeCode, input.notifiedMessage ?? "")
+  ) {
     return {
       errorClass: "provider_error",
       errorCode: "session_lost",

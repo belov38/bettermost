@@ -908,6 +908,27 @@ rl.on("line", (line) => {
           return;
         }
 
+        if (promptText.includes("[SCENARIO:AUDIO_REJECTED]")) {
+          send({
+            method: "error",
+            params: {
+              threadId,
+              turnId,
+              willRetry: false,
+              error: { message: "Audio input is not supported by this model", codexErrorInfo: "other" },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: {
+              threadId,
+              turn: { id: turnId, status: "failed", error: { message: "The turn failed" } },
+            },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
         const stalledMatch = /\[SCENARIO:STALLED_429:([a-z-]+)\]/.exec(promptText);
         if (stalledMatch) {
           const variant = stalledMatch[1];

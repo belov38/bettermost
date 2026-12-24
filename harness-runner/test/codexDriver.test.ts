@@ -1291,6 +1291,31 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     expect(text3).toBe("TURN_MODEL:gpt-5.4");
   });
 
+  it("reports the session as lost when Codex names the rejected audio only in the error before a generic failed turn", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.startTurn({
+      runId: "run_audio",
+      threadId: "th_audio",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:AUDIO_REJECTED]",
+    });
+    const failed = await waitForEvent(events, (e) => e.kind === "run.failed");
+    expect(failed.data).toMatchObject({
+      error_code: "session_lost",
+      error_message: "The turn failed",
+    });
+  });
+
   it("stops idle codex app-server via releaseIdleSession, waits for thread/closed before resume, and resumes seamlessly without session_lost", async () => {
     const pidLogPath = path.join(tmpDir, "codex-pids.log");
     const stateFile = path.join(tmpDir, "codex-state.json");

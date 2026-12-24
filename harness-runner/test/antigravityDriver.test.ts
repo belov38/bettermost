@@ -1094,6 +1094,68 @@ describe("AntigravityDriver", () => {
     }
   });
 
+  it("sends the model before the first prompt even when agy already lists it as current (T3 Code #63688)", async () => {
+    const logPath = path.join(tmpDir, "resend-log.jsonl");
+    const responses = await writeJsonFixture(tmpDir, "resend-responses.json", [
+      { dir: "out", msg: { jsonrpc: "2.0", id: 2, method: "session/new", params: {} } },
+      {
+        dir: "in",
+        msg: {
+          jsonrpc: "2.0",
+          id: 2,
+          result: {
+            sessionId: "sess-resend-1",
+            configOptions: [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "gemini-2.5-pro",
+                options: [{ value: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }],
+              },
+            ],
+          },
+        },
+      },
+      {
+        dir: "out",
+        msg: { jsonrpc: "2.0", id: 3, method: "session/set_config_option", params: {} },
+      },
+      { dir: "in", msg: { jsonrpc: "2.0", id: 3, result: { configOptions: [] } } },
+    ]);
+    const script = await writeJsonlFixture(tmpDir, "resend-script.jsonl", [
+      { dir: "out", msg: { jsonrpc: "2.0", id: 10, method: "session/prompt", params: {} } },
+      { dir: "in", msg: { jsonrpc: "2.0", id: 10, result: { stopReason: "end_turn" } } },
+    ]);
+    const driver = createDriver({
+      binaryPath: fakeAgy,
+      extraEnv: {
+        FAKE_AGY_RESPONSES: responses,
+        FAKE_AGY_SCRIPT: script,
+        FAKE_AGY_LOG: logPath,
+      },
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    await driver.startTurn({
+      runId: "run-resend-1",
+      threadId: "thread-resend-1",
+      model: "gemini-2.5-pro",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "hello",
+    });
+    await waitForEvent(events, (e) => e.kind === "run.completed" || e.kind === "run.failed");
+
+    const methods = (await readLogMessages(logPath)).map((m) => m.method);
+    expect(methods).toContain("session/set_config_option");
+    expect(methods.indexOf("session/set_config_option")).toBeLessThan(
+      methods.indexOf("session/prompt"),
+    );
+  });
+
   it("startTurn applies requested model via session/set_config_option and supports steerTurn", async () => {
     const logPath = path.join(tmpDir, "steer-log.jsonl");
     const responses = await writeJsonFixture(tmpDir, "steer-responses.json", [

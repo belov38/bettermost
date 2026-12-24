@@ -786,6 +786,8 @@ export class AntigravityDriver implements HarnessDriver {
         label: "agy",
         ...(knownSecrets ? { knownSecrets } : {}),
         allowImplicitHttpMcp: true,
+        // agy can advertise a current model it has not bound yet, and then fails the first prompt.
+        resendCurrentModel: true,
         defaultSupportsReasoning: true,
         reopenOnUnsupportedResume: false,
         normalizeNotification: (notification) =>
