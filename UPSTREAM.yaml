@@ -1253,6 +1253,83 @@ tracked_prs:
     title: "MM-73235: Stop sidebar links, user profiles and channel header re-rendering on every store change"
     notes: "Original author preserved. resolved a context conflict in user_profile/index.ts (OwnProps has no tagSize here)."
 
+  - repo: mattermost/mattermost
+    pr: 41326
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: f42cdcb53407a1ba16543fd40204df903c4ea8ee
+    bettermost_commit: d673b582
+    date: "2026-12-24"
+    title: "Reuse a cached Intl.Collator when sorting sidebar channels"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41254
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 4d16ffe68e687c8b9303978cacf5a60763b2b6bb
+    bettermost_commit: 730f65aa
+    date: "2026-12-24"
+    title: "Read sender profile image once per post for email notifications"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41328
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 17f1b80ec5358c07b6030d346f3c92f5da7906f0
+    bettermost_commit: e5b5d31c
+    date: "2026-12-24"
+    title: "MM-73269: Stop fetching a page of users when the center channel mounts"
+    notes: "Original author preserved. test file conflict only; the new on-mount test was added to our existing test file."
+
+  - repo: mattermost/mattermost
+    pr: 41258
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 5491c825217e19ac2d56861d43bec4086e0134cc
+    bettermost_commit: 1d4ad8ba
+    date: "2026-12-24"
+    title: "[MM-73227] Compile constant regexes once instead of on every call"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 41325
+    status: cherry-picked
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 8469cd8993c34bb11661f1dee7178285cb305054
+    bettermost_commit: f891136e
+    date: "2026-12-24"
+    title: "[MM-73268] Stop calling getSiteURL() in mapStateToProps"
+    notes: "Original author preserved. resolved import and factory context conflicts in dot_menu/index.ts."
+
+  - repo: mattermost/mattermost
+    pr: 41331
+    status: adapted
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 27b8902dd9df881f14db5ef5302259238d6c8e4e
+    bettermost_commit: 7427b9cd
+    date: "2026-12-24"
+    title: "[MM-73265] Stop every visible post re-rendering when a post arrives in the open channel"
+    notes: "Original author preserved. the thread viewer's row renderer also depends on the Agent Center linked post, so its highlight still moves between rows; added a test for it. Resolved context conflicts in post_component."
+
+  - repo: mattermost/mattermost
+    pr: 41250
+    status: adapted
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: 8f20d532f17c0094b2f433c768c73749c38f4fe0
+    bettermost_commit: 5efe152c
+    date: "2026-12-24"
+    title: "[MM-73222] Stop allocating a label map on every hot-path metric"
+    notes: "Original author preserved. took only the AGPL part, which records bulk cache hits and misses once per read. The server/enterprise/metrics changes are Source Available and were left out."
+
   - repo: mattermost/mattermost-plugin-calls
     pr: 1464
     status: cherry-picked
