@@ -20507,9 +20507,17 @@
     "defaultMessage": "File",
     "description": "File named by a connected service"
   },
+  "agent_harness.request.file_too_large": {
+    "defaultMessage": "This file is larger than 25 MB.",
+    "description": "Shown next to the name of a file that is too large for an answer to an agent"
+  },
   "agent_harness.request.file_unreadable": {
     "defaultMessage": "Could not prepare this image. Try a smaller JPG or PNG.",
     "description": "Shown next to the name of an image that could not be added to an answer"
+  },
+  "agent_harness.request.files_too_large": {
+    "defaultMessage": "Files in one answer can be up to 50 MB in total. Remove some of them.",
+    "description": "Shown when the user submits an answer to an agent with too much file data"
   },
   "agent_harness.request.hide_technical_details": {
     "defaultMessage": "Hide technical details",
@@ -20606,6 +20614,10 @@
   "agent_harness.request.task": {
     "defaultMessage": "Task",
     "description": "Field shown before confirming a connected service action"
+  },
+  "agent_harness.request.too_many_files": {
+    "defaultMessage": "You can attach up to {max, number} files to one answer.",
+    "description": "Shown when the user picks too many files for an answer to an agent; none of the picked files is added"
   },
   "agent_harness.request.user_input": {
     "defaultMessage": "Question from agent",

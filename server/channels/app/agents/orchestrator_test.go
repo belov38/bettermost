@@ -568,12 +568,15 @@ func TestOrchestratorAnswerFiles(t *testing.T) {
 	require.NoError(t, err)
 	_ = waitForCmd(t, cmds, MsgServerStartTurn)
 
-	addFile := func(creatorID, channelID, postID string) string {
+	addSizedFile := func(creatorID, channelID, postID string, size int64) string {
 		id := model.NewId()
 		host.mu.Lock()
 		defer host.mu.Unlock()
-		host.files[id] = &model.FileInfo{Id: id, CreatorId: creatorID, ChannelId: channelID, PostId: postID, Name: "shot.png", MimeType: "image/png", Size: 6}
+		host.files[id] = &model.FileInfo{Id: id, CreatorId: creatorID, ChannelId: channelID, PostId: postID, Name: "shot.png", MimeType: "image/png", Size: size}
 		return id
+	}
+	addFile := func(creatorID, channelID, postID string) string {
+		return addSizedFile(creatorID, channelID, postID, 6)
 	}
 	ask := func() string {
 		req, cErr := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
@@ -602,6 +605,11 @@ func TestOrchestratorAnswerFiles(t *testing.T) {
 	} {
 		require.ErrorIs(t, answer(reqID, fileID), ErrInvalidAnswerFiles, name)
 	}
+
+	// The runner downloads all files or none, so files over its limits would all be lost.
+	sized := func(mb int64) string { return addSizedFile(ownerID, thread.ChannelId, "", mb<<20) }
+	require.ErrorIs(t, answer(reqID, sized(26)), ErrInvalidAnswerFiles)
+	require.ErrorIs(t, answer(reqID, sized(20), sized(20), sized(20)), ErrInvalidAnswerFiles)
 
 	fileID := addFile(ownerID, thread.ChannelId, "")
 	require.NoError(t, answer(reqID, fileID))

@@ -390,6 +390,63 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         prepare.mockRestore();
     });
 
+    test('an answer keeps to the file limits of the agent', async () => {
+        const onRespond = jest.fn().mockResolvedValue(null);
+        const upload = jest.spyOn(Client4, 'uploadFile').mockResolvedValue({file_infos: [{id: 'file_1'}]} as any);
+        upload.mockClear();
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={{
+                    id: 'req_limits',
+                    run_id: 'run_1',
+                    agent_thread_id: 'th_1',
+                    kind: 'user_input',
+                    status: 'pending',
+                    payload: {questions: [{id: 'a', question: 'First?', options: []}, {id: 'b', question: 'Second?', options: []}]},
+                    create_at: 100,
+                    resolved_at: 0,
+                } as AgentRuntimeRequest}
+                onRespond={onRespond}
+                uploadChannelId='ch_1'
+            />,
+        );
+        const mb = (size: number, name: string) => {
+            const file = new File(['x'], name, {type: 'text/plain'});
+            Object.defineProperty(file, 'size', {value: size * 1024 * 1024});
+            return file;
+        };
+        const pick = (...files: File[]) => fireEvent.change(screen.getByTestId('agent-drawer-file-input-req_limits'), {target: {files}});
+        const submit = screen.getByTestId('agent-request-submit-req_limits');
+        const remove = (name: string) => fireEvent.click(screen.getByRole('button', {name: new RegExp(`remove.*${name}`, 'i')}));
+
+        pick(mb(26, 'huge.txt'));
+        expect(await screen.findByText(/larger than 25 MB/)).toBeInTheDocument();
+        expect(submit).toBeDisabled();
+        remove('huge.txt');
+
+        pick(mb(20, 'a1.txt'), mb(20, 'a2.txt'));
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+
+        // Both limits cover all questions of the request together.
+        pick(...Array.from({length: 9}, (_, i) => mb(0, `n${i}.txt`)));
+        expect(screen.getByRole('alert')).toHaveTextContent('up to 10 files');
+        expect(upload).toHaveBeenCalledTimes(2);
+
+        pick(mb(20, 'b1.txt'));
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        expect(screen.getByRole('alert')).toHaveTextContent('up to 50 MB');
+        expect(onRespond).not.toHaveBeenCalled();
+
+        remove('b1.txt');
+        pick(mb(10, 'b2.txt'));
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        await waitFor(() => expect(onRespond).toHaveBeenCalledTimes(1));
+    });
+
     test.each([
         ['boolean', []],
         ['integer', []],

@@ -721,7 +721,7 @@ describe("SessionManager", () => {
       interaction_mode: "default",
       prompt: "Go",
     });
-    const sendAnswer = (id: string) => send("server.respond_request", {
+    const sendAnswer = (id: string, extra: object = {}) => send("server.respond_request", {
       request_id: id,
       native_request_id: `native_${id}`,
       status: "answered",
@@ -729,6 +729,7 @@ describe("SessionManager", () => {
       attachments: [{ id: "file_slow", name: "slow.bin" }],
       scoped_run_token: "bmrt_answer.sig",
       api_base_url: "https://chat.example.com/api/v4",
+      ...extra,
     });
     const first = sendAnswer("req_first");
     await downloading[0]!.promise;
@@ -742,7 +743,21 @@ describe("SessionManager", () => {
     driver.emit({ kind: "run.completed", ...run, data: {} });
     await second;
     expect(answered).toHaveLength(1);
+
+    // A runner that shuts down must not resume the agent with an answer that lacks its files.
+    downloading.push(Promise.withResolvers<void>());
+    await send("server.start_turn", {
+      run_id: "run_last",
+      driver_kind: "codex",
+      runtime_mode: "auto",
+      interaction_mode: "default",
+      prompt: "Go",
+    });
+    const third = sendAnswer("req_third", { run_id: "run_last" });
+    await downloading[2]!.promise;
     await sm.shutdown();
+    await third;
+    expect(answered).toHaveLength(1);
   });
 
   it("aborts in-flight attachment download immediately on interrupt_turn and cleans up", async () => {

@@ -34,6 +34,11 @@ import AttachmentChips from './attachment_chips';
 import {prepareFilesForAttachment} from './image_compression';
 import {getDraftAttachments, updateDraftAttachments, uploadDraftAttachment, useDraftAttachments} from './upload_attachments';
 
+// The server takes this many files in one answer, and the runner downloads no more than these sizes.
+const MAX_ANSWER_FILES = 10;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_ANSWER_BYTES = 50 * 1024 * 1024;
+
 function answerFilesKey(requestId: string, questionId: string) {
     return `answer:${requestId}:${questionId}`;
 }
@@ -260,6 +265,17 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
             return;
         }
 
+        const attached = questions.flatMap((q) => getDraftAttachments(answerFilesKey(request.id, q.id)));
+        if (attached.length + picked.length > MAX_ANSWER_FILES) {
+            setErrorText(formatMessage({
+                id: 'agent_harness.request.too_many_files',
+                defaultMessage: 'You can attach up to {max, number} files to one answer.',
+                description: 'Shown when the user picks too many files for an answer to an agent; none of the picked files is added',
+            }, {max: MAX_ANSWER_FILES}));
+            return;
+        }
+        setErrorText(null);
+
         // A file is an own answer, so like custom text it replaces a single ready-made option.
         if (!activeQuestion.multiSelect) {
             updateDraft((prev) => ({...prev, selectedByQuestion: {...prev.selectedByQuestion, [activeQuestion.id]: []}}));
@@ -281,6 +297,19 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                 updateDraftAttachments(filesKey, (prev) => prev.map((file) => (file.id === id ? {id, name, error} : file)));
                 continue;
             }
+            const size = prepared.files[0].size;
+            if (size > MAX_FILE_BYTES) {
+                const error = formatMessage({
+                    id: 'agent_harness.request.file_too_large',
+                    defaultMessage: 'This file is larger than 25 MB.',
+                    description: 'Shown next to the name of a file that is too large for an answer to an agent',
+                });
+                updateDraftAttachments(filesKey, (prev) => prev.map((file) => (file.id === id ? {id, name, size, error} : file)));
+                continue;
+            }
+
+            // Compression changes the size of an image.
+            updateDraftAttachments(filesKey, (prev) => prev.map((file) => (file.id === id ? {...file, size} : file)));
             uploadDraftAttachment(filesKey, id, prepared.files[0], uploadChannelId ?? '', formatMessage({
                 id: 'agent_harness.composer.upload_failed',
                 defaultMessage: 'Upload failed',
@@ -318,6 +347,18 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const submitUserInput = useCallback((e: React.FormEvent) => {
         e.preventDefault();
         if (questions.length > 0) {
+            const totalBytes = questions.
+                flatMap((q) => getDraftAttachments(answerFilesKey(request.id, q.id))).
+                reduce((total, file) => total + (file.size ?? 0), 0);
+            if (totalBytes > MAX_ANSWER_BYTES) {
+                setErrorText(formatMessage({
+                    id: 'agent_harness.request.files_too_large',
+                    defaultMessage: 'Files in one answer can be up to 50 MB in total. Remove some of them.',
+                    description: 'Shown when the user submits an answer to an agent with too much file data',
+                }));
+                return;
+            }
+            setErrorText(null);
             if (!isLastQuestion) {
                 updateDraft((prev) => ({
                     ...prev,
@@ -348,7 +389,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
             return;
         }
         handleAction('answered', {answer: currentDraft.freeformInput.trim()});
-    }, [request.id, questions, isLastQuestion, currentDraft, updateDraft, handleAction]);
+    }, [request.id, questions, isLastQuestion, currentDraft, updateDraft, handleAction, formatMessage]);
 
     const defaultTitle = request.kind === 'user_input' ?
         formatMessage({id: 'agent_harness.request.user_input', defaultMessage: 'Question from agent'}) :
@@ -522,7 +563,10 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                                     <div className='AgentPendingDrawer__files'>
                                         <AttachmentChips
                                             files={files}
-                                            onRemove={disabled || submitting ? undefined : (id) => updateDraftAttachments(filesKey, (prev) => prev.filter((file) => file.id !== id))}
+                                            onRemove={disabled || submitting ? undefined : (id) => {
+                                                setErrorText(null);
+                                                updateDraftAttachments(filesKey, (prev) => prev.filter((file) => file.id !== id));
+                                            }}
                                         />
                                         <Button
                                             type='button'

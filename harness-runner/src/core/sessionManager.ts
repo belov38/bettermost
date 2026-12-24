@@ -1179,7 +1179,7 @@ export class SessionManager {
    * Downloads files attached to answers and names their local paths in the custom answer text,
    * the only part of an answer every agent accepts as free text. A failed download still
    * answers the question: the agent is waiting, and the server already took the reply.
-   * Returns undefined when the run ended meanwhile, so nobody waits for the answer.
+   * Returns undefined when the run ended or the runner is shutting down: nobody waits for the answer.
    */
   private async addAnswerFiles(
     p: ServerRespondRequestPayload,
@@ -1227,7 +1227,7 @@ export class SessionManager {
         lines.set(file.id ?? "", `[Attached file "${file.name}" could not be downloaded]`);
       }
     }
-    if (active.answersAbort.signal.aborted) {
+    if (active.answersAbort.signal.aborted || this.shutdownAbort.signal.aborted) {
       return undefined;
     }
     const next: Record<string, unknown> = {};

@@ -3680,6 +3680,12 @@ func resolveAutonomousModeForProvider(prov *model.AgentProviderInstance) model.A
 // maxAnswerFiles is how many file IDs fit in one post.
 const maxAnswerFiles = 10
 
+// The runner's download limits. Over them it downloads none of the files.
+const (
+	maxAnswerFileBytes  = 25 << 20
+	maxAnswerTotalBytes = 50 << 20
+)
+
 type answerWithFiles struct {
 	Custom  string   `json:"custom"`
 	FileIDs []string `json:"file_ids"`
@@ -3726,12 +3732,17 @@ func (o *Orchestrator) attachAnswerFiles(rctx request.CTX, thread *model.AgentTh
 		return ErrInvalidAnswerFiles
 	}
 
+	var totalBytes int64
 	for _, fileID := range fileIDs {
 		if !model.IsValidId(fileID) {
 			return ErrInvalidAnswerFiles
 		}
 		info, err := o.host.GetFileInfo(rctx, fileID)
 		if err != nil || info == nil || info.DeleteAt != 0 || info.CreatorId != thread.OwnerUserId || info.ChannelId != thread.ChannelId {
+			return ErrInvalidAnswerFiles
+		}
+		totalBytes += info.Size
+		if info.Size > maxAnswerFileBytes || totalBytes > maxAnswerTotalBytes {
 			return ErrInvalidAnswerFiles
 		}
 		if info.PostId == "" {
