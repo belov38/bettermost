@@ -311,6 +311,8 @@ interface ActiveOpenCodeTurn {
   readonly v2ToolNames: Map<string, string>;
   readonly v2ToolInputs: Map<string, unknown>;
   readonly v2BackgroundableToolIds: Set<string>;
+  /** Foreground shells whose OpenCode job is known to exist. */
+  readonly v2StartedShellToolIds: Set<string>;
   readonly completedV2ToolIds: Set<string>;
   readonly emittedItemFingerprints: Map<string, string>;
   readonly pendingSteers: Map<string, PendingOpenCodeSteer>;
@@ -2628,6 +2630,7 @@ export class OpenCodeDriver implements HarnessDriver {
       v2ToolNames: new Map(),
       v2ToolInputs: new Map(),
       v2BackgroundableToolIds: new Set(),
+      v2StartedShellToolIds: new Set(),
       completedV2ToolIds: new Set(),
       emittedItemFingerprints: new Map(),
       pendingSteers: new Map(),
@@ -2898,16 +2901,7 @@ export class OpenCodeDriver implements HarnessDriver {
           } else {
             ctx.pendingSteers.set(steerId, entry);
             // Admit the steer first so the step released by backgrounding can read it.
-            // A failed background move must never cause a retry or reject the accepted steer.
-            if (ctx.v2BackgroundableToolIds.size > 0) {
-              void conn.client.backgroundSession(ctx.nativeThreadId).catch((bgErr) => {
-                this.log?.("debug", "OpenCode backgroundSession after steer failed", {
-                  runId: ctx.runId,
-                  sessionId: ctx.nativeThreadId,
-                  error: redactSecrets(bgErr instanceof Error ? bgErr.message : String(bgErr)),
-                });
-              });
-            }
+            this.backgroundForPendingSteers(ctx);
           }
         }
       }
@@ -2934,6 +2928,28 @@ export class OpenCodeDriver implements HarnessDriver {
         this.releaseHeldCompletionIfReady(ctx);
       }
     }
+  }
+
+  /** A failed background move must never cause a retry or reject the accepted steer. */
+  private backgroundForPendingSteers(ctx: ActiveOpenCodeTurn): void {
+    const conn = this.serverOwner.getRunningConnection();
+    if (
+      !conn ||
+      !ctx.nativeThreadId ||
+      ctx.settled ||
+      ctx.interruptRequested ||
+      ctx.v2BackgroundableToolIds.size === 0 ||
+      ![...ctx.pendingSteers.keys()].some((id) => !ctx.strandedSteers.has(id))
+    ) {
+      return;
+    }
+    void conn.client.backgroundSession(ctx.nativeThreadId).catch((bgErr) => {
+      this.log?.("debug", "OpenCode backgroundSession after steer failed", {
+        runId: ctx.runId,
+        sessionId: ctx.nativeThreadId,
+        error: redactSecrets(bgErr instanceof Error ? bgErr.message : String(bgErr)),
+      });
+    });
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -4528,10 +4544,23 @@ export class OpenCodeDriver implements HarnessDriver {
         if (!toolId) return;
         const toolName = ctx.v2ToolNames.get(toolId);
         const metadata = isRecord(props.metadata) ? props.metadata : undefined;
+        // OpenCode ignores a move requested before the job exists, which this event announces.
+        // Ask again once, so a steer sent earlier does not wait for the whole command.
+        if (
+          toolName === "shell" &&
+          asString(metadata?.shellID) &&
+          ctx.v2BackgroundableToolIds.has(toolId) &&
+          !ctx.v2StartedShellToolIds.has(toolId)
+        ) {
+          ctx.v2StartedShellToolIds.add(toolId);
+          this.backgroundForPendingSteers(ctx);
+        }
         // Only Code Mode scripts running as jobs can move to the background.
         if (toolName === "execute" && metadata) {
           if (metadata.background === true) {
+            const started = !ctx.v2BackgroundableToolIds.has(toolId);
             ctx.v2BackgroundableToolIds.add(toolId);
+            if (started) this.backgroundForPendingSteers(ctx);
           } else if (metadata.background === false) {
             ctx.v2BackgroundableToolIds.delete(toolId);
           }

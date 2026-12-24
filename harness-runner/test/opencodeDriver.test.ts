@@ -4,7 +4,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProcessLedger } from "../src/core/processLedger.js";
 import { buildV2PermissionRules, OpenCodeClient } from "../src/drivers/opencode/client.js";
@@ -3560,6 +3560,18 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       });
       await new Promise((r) => setTimeout(r, 60));
       expect(backgroundCalls).toBe(1);
+
+      // OpenCode ignores a move requested before the job exists. The progress event that
+      // announces the job must request it again for the unread steer (T3 Code #63508).
+      const shellStarted = {
+        type: "session.tool.progress",
+        data: { sessionID: "sess_v2_bg", id: "call_sh_1", metadata: { shellID: "sh_1" } },
+      };
+      emitSse(shellStarted);
+      await vi.waitFor(() => expect(backgroundCalls).toBe(2));
+      emitSse(shellStarted);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(backgroundCalls).toBe(2);
 
       // Single-file OpenCode 2 "patch" and "edit" items keep patch diffs, line counts, and operation.
       emitSse({
