@@ -1728,6 +1728,16 @@ func respondHarnessRuntimeRequest(c *Context, w http.ResponseWriter, r *http.Req
 		c.Err = model.NewAppError("Api4.respondHarnessRuntimeRequest", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
 		return
 	}
+	if agents.AnswerHasFiles(body.Response) {
+		userCreatePostPermissionCheckWithContext(c, thread.ChannelId)
+		if c.Err != nil {
+			return
+		}
+		checkUploadFileAttachmentPermission(c, "Api4.respondHarnessRuntimeRequest", thread.ChannelId)
+		if c.Err != nil {
+			return
+		}
+	}
 	resolved, err := c.App.AgentHarness().RespondRuntimeRequest(c.AppContext, reqID, body.Status, body.Response)
 	if err != nil {
 		c.Err = mapHarnessError("Api4.respondHarnessRuntimeRequest", err)

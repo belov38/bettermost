@@ -17,7 +17,7 @@ import type {
 } from "../src/core/driver.js";
 import { ProviderInstallationGate } from "../src/core/installationGate.js";
 import { SessionManager } from "../src/core/sessionManager.js";
-import type { AgentDriverKind, RunnerEventPayload } from "../src/protocol/types.js";
+import type { AgentDriverKind, RunnerEventPayload, ServerFrame } from "../src/protocol/types.js";
 
 class FakeDriver implements HarnessDriver {
   readonly driverKind: AgentDriverKind;
@@ -596,9 +596,10 @@ describe("SessionManager", () => {
     driver.respondRequest = async (params) => {
       answered.push(params.response);
     };
+    let offline = false;
     const fakeFetch: typeof fetch = async (input, init) => {
       expect((init?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${token}`);
-      return String(input).endsWith("/run_ans/attachments/file_gone")
+      return offline || String(input).endsWith("/run_ans/attachments/file_gone")
         ? new Response("", { status: 404 })
         : new Response("pixels", { status: 200, headers: { "Content-Type": "image/png" } });
     };
@@ -671,6 +672,11 @@ describe("SessionManager", () => {
     await fs.stat(turnFile!);
     await fs.stat(shotPath!);
 
+    // Nor may a failed repeat of an answer remove the files the agent already got from it.
+    offline = true;
+    await respond("req_ok", [file("file_shot", "shot.png")], "Like this");
+    await fs.stat(shotPath!);
+
     await sm.handleServerFrame({
       id: "f_unload",
       type: "server.unload_thread",
@@ -678,6 +684,55 @@ describe("SessionManager", () => {
       payload: { thread_id: "th_ans", driver_kind: "codex" },
     });
     await expect(fs.stat(shotPath!)).rejects.toThrow();
+    await sm.shutdown();
+  });
+
+  it.each(["stop", "end"] as const)("abandons an answer whose files are still downloading at the %s of the turn", async (how) => {
+    const driver = new FakeDriver("codex");
+    const answered: unknown[] = [];
+    driver.respondRequest = async (params) => void answered.push(params);
+    let started!: () => void;
+    const downloading = new Promise<void>((r) => (started = r));
+    const slowFetch: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        started();
+      });
+    const sm = new SessionManager({
+      environmentId: "env_drop",
+      workspaceRoot: tmpWorkspace,
+      stateDir: path.join(tmpWorkspace, ".bettermost-runner"),
+      deltaFlushMs: 10,
+      drivers: [driver],
+      fetchImpl: slowFetch,
+      sink: { sendRunEvent: () => {}, sendRunlessEvent: () => {} },
+    });
+    const run = { run_id: "run_drop", thread_id: "th_drop" };
+    const send = (type: string, payload: object) =>
+      sm.handleServerFrame({ id: type, type, ts: Date.now(), payload: { ...run, ...payload } } as ServerFrame);
+    await send("server.start_turn", {
+      driver_kind: "codex",
+      runtime_mode: "auto",
+      interaction_mode: "default",
+      prompt: "Go",
+    });
+    const answer = send("server.respond_request", {
+      request_id: "req_drop",
+      native_request_id: "native_drop",
+      status: "answered",
+      response: { answers: { q1: { selected: [], custom: "", file_ids: ["file_slow"] } } },
+      attachments: [{ id: "file_slow", name: "slow.bin" }],
+      scoped_run_token: "bmrt_answer.sig",
+      api_base_url: "https://chat.example.com/api/v4",
+    });
+    await downloading;
+    if (how === "stop") {
+      await send("server.interrupt_turn", {});
+    } else {
+      driver.emit({ kind: "run.completed", ...run, data: {} });
+    }
+    await answer;
+    expect(answered).toEqual([]);
     await sm.shutdown();
   });
 

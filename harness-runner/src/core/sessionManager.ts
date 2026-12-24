@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 
 import { DEFAULT_IDLE_SESSION_TTL_MS } from "../config.js";
@@ -66,6 +67,8 @@ interface ActiveRunEntry {
   readonly threadId: string;
   readonly driverKind: AgentDriverKind;
   readonly abortController: AbortController;
+  /** Aborts downloads of answer files once Stop or the end of the run makes the answers useless. */
+  readonly answersAbort: AbortController;
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: string[];
@@ -454,6 +457,7 @@ export class SessionManager {
           threadId: p.thread_id,
           driverKind: p.driver_kind,
           abortController: new AbortController(),
+          answersAbort: new AbortController(),
           phase: "preparing",
           pendingSteers: [],
           accumulatedText: "",
@@ -924,6 +928,7 @@ export class SessionManager {
           return;
         }
         this.touchThreadActivity(p.thread_id);
+        active.answersAbort.abort(new Error("turn interrupted"));
         if (active.phase === "preparing") {
           active.pendingInterrupt = { ...(p.reason ? { reason: p.reason } : {}) };
           active.abortController.abort(new Error(p.reason ?? "turn interrupted"));
@@ -945,7 +950,7 @@ export class SessionManager {
         const p = frame.payload;
         const active = this.activeRuns.get(p.run_id);
         const driver = active ? this.drivers.get(active.driverKind) : undefined;
-        if (!driver) {
+        if (!active || !driver) {
           this.log?.("warn", "Cannot respond to request for unknown run", {
             runId: p.run_id,
             requestId: p.request_id,
@@ -953,7 +958,10 @@ export class SessionManager {
           return;
         }
         this.touchThreadActivity(p.thread_id);
-        const response = await this.addAnswerFiles(p);
+        const response = await this.addAnswerFiles(p, active);
+        if (!response) {
+          return;
+        }
         await driver.respondRequest({
           requestId: p.request_id,
           runId: p.run_id,
@@ -1169,18 +1177,21 @@ export class SessionManager {
    * Downloads files attached to answers and names their local paths in the custom answer text,
    * the only part of an answer every agent accepts as free text. A failed download still
    * answers the question: the agent is waiting, and the server already took the reply.
+   * Returns undefined when the run stopped or ended meanwhile, so nobody waits for the answer.
    */
-  private async addAnswerFiles(p: ServerRespondRequestPayload): Promise<Record<string, unknown>> {
+  private async addAnswerFiles(
+    p: ServerRespondRequestPayload,
+    active: ActiveRunEntry,
+  ): Promise<Record<string, unknown> | undefined> {
     const answers = p.response.answers;
     if (!p.attachments?.length || typeof answers !== "object" || answers === null) {
       return p.response;
     }
-    const active = this.activeRuns.get(p.run_id);
     const lines = new Map<string, string>();
     try {
       const download = materializeTurnAttachments({
         runId: p.run_id,
-        requestId: p.request_id,
+        subdirectory: `${p.request_id}-${randomUUID()}`,
         threadId: p.thread_id,
         attachments: p.attachments,
         scopedRunToken: p.scoped_run_token ?? "",
@@ -1188,10 +1199,7 @@ export class SessionManager {
         workspaceRoot: this.workspaceRoot,
         ...(this.stateDir ? { stateDir: this.stateDir } : {}),
         allowInsecureHttp: this.allowInsecureHttp,
-        signal: AbortSignal.any([
-          this.shutdownAbort.signal,
-          ...(active ? [active.abortController.signal] : []),
-        ]),
+        signal: AbortSignal.any([this.shutdownAbort.signal, active.answersAbort.signal]),
         ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
         ...(this.log ? { log: this.log } : {}),
       });
@@ -1216,6 +1224,9 @@ export class SessionManager {
       for (const file of p.attachments) {
         lines.set(file.id ?? "", `[Attached file "${file.name}" could not be downloaded]`);
       }
+    }
+    if (active.answersAbort.signal.aborted) {
+      return undefined;
     }
     const next: Record<string, unknown> = {};
     for (const [questionId, answer] of Object.entries(answers)) {
@@ -1348,6 +1359,7 @@ export class SessionManager {
       };
     }
     this.markRunSettled(runId);
+    active?.answersAbort.abort(new Error("run ended"));
     const releasePermit = active?.releaseGatePermit;
     if (active) {
       active.releaseGatePermit = undefined;

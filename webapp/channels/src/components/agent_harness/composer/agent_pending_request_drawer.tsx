@@ -15,6 +15,8 @@ import {
     PaperclipIcon,
     ShieldOutlineIcon,
 } from '@mattermost/compass-icons/components';
+import {Button} from '@mattermost/compass-ui/components/button';
+import {Icon} from '@mattermost/compass-ui/components/icon';
 import type {AgentRuntimeRequest} from '@mattermost/types/agent_harness';
 
 import {AllowInChatButton, ApprovalContext} from 'components/agent_harness/approval_actions';
@@ -178,11 +180,18 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const activeQuestion = questions[clampedIndex];
     const isLastQuestion = clampedIndex >= questions.length - 1;
 
-    const canAttach = Boolean(uploadChannelId && activeQuestion?.allowFreeForm);
+    const canAttach = Boolean(uploadChannelId && activeQuestion?.allowFreeForm && !activeQuestion.typedValue);
     const filesKey = canAttach ? answerFilesKey(request.id, activeQuestion.id) : '';
     const files = useDraftAttachments(filesKey);
     const filesReady = files.every((file) => file.fileId && !file.error);
-    const [preparing, setPreparing] = useState(false);
+    const [preparingCount, setPreparingCount] = useState(0);
+
+    // Files still being prepared are dropped when the answer they were picked for is replaced or sent.
+    const discardedPreparations = useRef<Record<string, number>>({});
+    const clearFiles = useCallback((key: string) => {
+        discardedPreparations.current[key] = (discardedPreparations.current[key] ?? 0) + 1;
+        updateDraftAttachments(key, () => []);
+    }, []);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const handleAction = useCallback(async (
@@ -198,18 +207,18 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
             return;
         }
         for (const q of questions) {
-            updateDraftAttachments(answerFilesKey(request.id, q.id), () => []);
+            clearFiles(answerFilesKey(request.id, q.id));
         }
         setDraftsByRequestId((prev) => {
             const next = {...prev};
             delete next[request.id];
             return next;
         });
-    }, [onRespond, request.id, questions]);
+    }, [onRespond, request.id, questions, clearFiles]);
 
     const toggleOption = useCallback((qId: string, label: string, multiSelect: boolean) => {
         if (!multiSelect) {
-            updateDraftAttachments(answerFilesKey(request.id, qId), () => []);
+            clearFiles(answerFilesKey(request.id, qId));
         }
         updateDraft((prev) => {
             const current = prev.selectedByQuestion[qId] ?? [];
@@ -237,7 +246,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                     prev.customByQuestion,
             };
         });
-    }, [request.id, updateDraft]);
+    }, [request.id, updateDraft, clearFiles]);
 
     const handleCustomTextChange = useCallback((qId: string, value: string, multiSelect: boolean) => {
         updateDraft((prev) => ({
@@ -263,9 +272,13 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
         if (!activeQuestion.multiSelect) {
             updateDraft((prev) => ({...prev, selectedByQuestion: {...prev.selectedByQuestion, [activeQuestion.id]: []}}));
         }
-        setPreparing(true);
+        const discarded = discardedPreparations.current[filesKey];
+        setPreparingCount((count) => count + 1);
         try {
             const prepared = await prepareFilesForAttachment(picked);
+            if (discardedPreparations.current[filesKey] !== discarded) {
+                return;
+            }
             updateDraftAttachments(filesKey, (prev) => [...prev, ...prepared.warnings.map(({name}) => ({
                 id: generateId(),
                 name,
@@ -280,7 +293,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                 defaultMessage: 'Upload failed',
             }));
         } finally {
-            setPreparing(false);
+            setPreparingCount((count) => count - 1);
         }
     };
 
@@ -520,19 +533,20 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                                             files={files}
                                             onRemove={disabled || submitting ? undefined : (id) => updateDraftAttachments(filesKey, (prev) => prev.filter((file) => file.id !== id))}
                                         />
-                                        <button
+                                        <Button
                                             type='button'
-                                            className='AgentPendingDrawer__ghostBtn'
+                                            emphasis='quaternary'
+                                            size='small'
+                                            leadingIcon={<Icon glyph={<PaperclipIcon/>}/>}
                                             disabled={disabled || submitting}
                                             onClick={() => fileInputRef.current?.click()}
                                             data-testid={`agent-drawer-attach-${request.id}`}
                                         >
-                                            <PaperclipIcon size={14}/>
                                             <FormattedMessage
                                                 id='agent_harness.composer.attach'
                                                 defaultMessage='Attach files'
                                             />
-                                        </button>
+                                        </Button>
                                         <input
                                             ref={fileInputRef}
                                             type='file'
@@ -609,7 +623,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                             <button
                                 type='submit'
                                 className='AgentPendingDrawer__primaryBtn'
-                                disabled={disabled || submitting || preparing || !filesReady || !hasCurrentAnswer}
+                                disabled={disabled || submitting || preparingCount > 0 || !filesReady || !hasCurrentAnswer}
                                 data-testid={`agent-request-submit-${request.id}`}
                             >
                                 {isLastQuestion ? (

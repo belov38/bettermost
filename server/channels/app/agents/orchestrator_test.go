@@ -42,6 +42,7 @@ type fakeAppHost struct {
 	updatePostErr          error
 	getPostErr             error
 	getPostCalls           int
+	unboundFileID          string // CreatePost saves the post without this file
 }
 
 func newFakeAppHost() *fakeAppHost {
@@ -134,6 +135,7 @@ func (h *fakeAppHost) CreatePost(_ request.CTX, post *model.Post) (*model.Post, 
 		cp.CreateAt = model.GetMillis()
 	}
 	cp.UpdateAt = cp.CreateAt
+	cp.FileIds = slices.DeleteFunc(slices.Clone(cp.FileIds), func(id string) bool { return id == h.unboundFileID })
 	h.posts[cp.Id] = cp
 	return cp.Clone(), nil
 }
@@ -629,6 +631,18 @@ func TestOrchestratorAnswerFiles(t *testing.T) {
 	// A retry after a failed send finds the file already in the owner's reply here.
 	retry := addFile(ownerID, thread.ChannelId, saved[0].Id)
 	require.NoError(t, answer(ask(), retry))
+	_ = waitForCmd(t, cmds, MsgServerRespondRequest)
+
+	// A file missing from the saved reply must not reach the agent unseen; the question stays open.
+	reqID = ask()
+	lost := addFile(ownerID, thread.ChannelId, "")
+	host.mu.Lock()
+	host.unboundFileID = lost
+	host.mu.Unlock()
+	require.Error(t, answer(reqID, lost))
+	req, err := st.GetRuntimeRequest(rctx, reqID)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusPending, req.Status)
 }
 
 func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {

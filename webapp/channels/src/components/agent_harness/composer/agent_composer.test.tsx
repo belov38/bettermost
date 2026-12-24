@@ -335,6 +335,76 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         }});
     });
 
+    test('an answer waits for every file being prepared, and drops the files a ready-made option replaced', async () => {
+        const onRespond = jest.fn().mockResolvedValue(null);
+        const req = {
+            id: 'req_prepare',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'user_input',
+            status: 'pending',
+            payload: {questions: [
+                {id: 'look', question: 'What should it look like?', options: [{label: 'As now'}]},
+            ]},
+            create_at: 100,
+            resolved_at: 0,
+        } as AgentRuntimeRequest;
+        const finish: Record<string, () => void> = {};
+        const prepare = jest.spyOn(imageCompression, 'prepareFilesForAttachment').mockImplementation((files) => new Promise((resolve) => {
+            finish[files[0].name] = () => resolve({files: [...files], warnings: [], compressedCount: 0});
+        }));
+        const upload = jest.spyOn(Client4, 'uploadFile').mockResolvedValue({file_infos: [{id: 'file_1'}]} as any);
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={req}
+                onRespond={onRespond}
+                uploadChannelId='ch_1'
+            />,
+        );
+        const submit = screen.getByTestId('agent-request-submit-req_prepare');
+        const pick = (name: string) => fireEvent.change(screen.getByTestId('agent-drawer-file-input-req_prepare'), {
+            target: {files: [new File(['x'], name, {type: 'image/png'})]},
+        });
+
+        pick('a.png');
+        pick('b.png');
+        await act(async () => finish['a.png']());
+        await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+        expect(submit).toBeDisabled();
+        await act(async () => finish['b.png']());
+        await waitFor(() => expect(submit).toBeEnabled());
+
+        pick('c.png');
+        fireEvent.click(screen.getByRole('button', {name: /As now/}));
+        await act(async () => finish['c.png']());
+        expect(upload).toHaveBeenCalledTimes(2);
+        await waitFor(() => expect(submit).toBeEnabled());
+        fireEvent.click(submit);
+        expect(onRespond).toHaveBeenCalledWith('req_prepare', 'answered', {answers: {look: {answers: ['As now']}}});
+        prepare.mockRestore();
+    });
+
+    test.each(['boolean', 'integer', 'number'])('a %s field takes no files, because the agent accepts only the typed value', (fieldType) => {
+        renderWithContext(
+            <AgentPendingRequestDrawer
+                request={{
+                    id: 'req_typed',
+                    run_id: 'run_1',
+                    agent_thread_id: 'th_1',
+                    kind: 'user_input',
+                    status: 'pending',
+                    payload: {questions: [{id: 'n', question: 'Value?', options: [], fieldType}]},
+                    create_at: 100,
+                    resolved_at: 0,
+                } as AgentRuntimeRequest}
+                onRespond={jest.fn()}
+                uploadChannelId='ch_1'
+            />,
+        );
+        expect(screen.getByTestId('agent-drawer-custom-input-req_typed')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-drawer-attach-req_typed')).not.toBeInTheDocument();
+    });
+
     test('AgentPendingRequestDrawer shows Codex permissions & Claude command details and hides ExitPlanMode title', () => {
         const onRespond = jest.fn().mockResolvedValue(null);
         const codexPermReq: AgentRuntimeRequest = {

@@ -3680,25 +3680,40 @@ func resolveAutonomousModeForProvider(prov *model.AgentProviderInstance) model.A
 // maxAnswerFiles is how many file IDs fit in one post.
 const maxAnswerFiles = 10
 
-// attachAnswerFiles authorizes the files named in the answers, saves them in the conversation as
-// the owner's reply, and gives the runner a token that can download only those files.
-func (o *Orchestrator) attachAnswerFiles(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, payload *ServerRespondRequestPayload) error {
+type answerWithFiles struct {
+	Custom  string   `json:"custom"`
+	FileIDs []string `json:"file_ids"`
+}
+
+// answersWithFiles returns the answers that name files, in a stable order.
+func answersWithFiles(response json.RawMessage) []answerWithFiles {
 	var body struct {
 		Answers map[string]json.RawMessage `json:"answers"`
 	}
-	if err := json.Unmarshal(payload.Response, &body); err != nil {
+	if err := json.Unmarshal(response, &body); err != nil {
 		return nil // Other response shapes carry no files.
 	}
-	questionIDs := slices.Sorted(maps.Keys(body.Answers))
+	var out []answerWithFiles
+	for _, questionID := range slices.Sorted(maps.Keys(body.Answers)) {
+		var answer answerWithFiles
+		if err := json.Unmarshal(body.Answers[questionID], &answer); err == nil && len(answer.FileIDs) > 0 {
+			out = append(out, answer)
+		}
+	}
+	return out
+}
+
+// AnswerHasFiles reports whether resolving a request with this response posts files in the
+// thread's channel, so callers must check that the user may do that.
+func AnswerHasFiles(response json.RawMessage) bool {
+	return len(answersWithFiles(response)) > 0
+}
+
+// attachAnswerFiles authorizes the files named in the answers, saves them in the conversation as
+// the owner's reply, and gives the runner a token that can download only those files.
+func (o *Orchestrator) attachAnswerFiles(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, payload *ServerRespondRequestPayload) error {
 	var fileIDs, unposted, texts []string
-	for _, questionID := range questionIDs {
-		var answer struct {
-			Custom  string   `json:"custom"`
-			FileIDs []string `json:"file_ids"`
-		}
-		if err := json.Unmarshal(body.Answers[questionID], &answer); err != nil || len(answer.FileIDs) == 0 {
-			continue
-		}
+	for _, answer := range answersWithFiles(payload.Response) {
 		fileIDs = append(fileIDs, answer.FileIDs...)
 		if text := strings.TrimSpace(answer.Custom); text != "" {
 			texts = append(texts, text)
@@ -3738,14 +3753,21 @@ func (o *Orchestrator) attachAnswerFiles(rctx request.CTX, thread *model.AgentTh
 	if len(unposted) == 0 {
 		return nil
 	}
-	_, err = o.host.CreatePost(rctx, &model.Post{
+	saved, err := o.host.CreatePost(rctx, &model.Post{
 		UserId:    thread.OwnerUserId,
 		ChannelId: thread.ChannelId,
 		RootId:    thread.RootPostId,
 		Message:   strings.Join(texts, "\n\n"),
 		FileIds:   unposted,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// Saving a post succeeds even when some of its files could not be attached.
+	if len(saved.FileIds) != len(unposted) {
+		return errors.New("some answer files were not saved in the conversation")
+	}
+	return nil
 }
 
 // RespondRuntimeRequest forwards to the owning pod when clustered, or serializes per-requestID

@@ -5140,7 +5140,6 @@
   "agent_harness.request.error": "Не удалось отправить ответ.",
   "agent_harness.request.event": "Событие",
   "agent_harness.request.file": "Файл",
-  "agent_harness.request.file_unreadable": "Не удалось подготовить изображение. Попробуйте JPG или PNG меньшего размера.",
   "agent_harness.request.hide_technical_details": "Скрыть подробности",
   "agent_harness.request.input_placeholder": "Введите ответ…",
   "agent_harness.request.multi_select_hint": "Выберите один или несколько вариантов.",

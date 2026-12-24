@@ -21,6 +21,9 @@ export type ParsedQuestion = {
     options: ParsedQuestionOption[];
     multiSelect: boolean;
     allowFreeForm: boolean;
+
+    // The typed answer has to parse as this type, so it cannot also carry the paths of files.
+    typedValue: boolean;
 };
 
 export type WorkLogDisplayCategory = 'read' | 'edit' | 'command' | 'search' | 'web' | 'tool';
@@ -584,7 +587,8 @@ function parseSingleQuestionRecord(q: Record<string, unknown>): ParsedQuestion |
         });
     }
     const allowFreeForm = parseAllowFreeForm(q, options.length > 0);
-    return {id, header, question, options, multiSelect, allowFreeForm};
+    const typedValue = ['boolean', 'integer', 'number'].includes(asString(q.fieldType));
+    return {id, header, question, options, multiSelect, allowFreeForm, typedValue};
 }
 
 export function extractQuestionsFromRequest(req: AgentRuntimeRequest): ParsedQuestion[] {
