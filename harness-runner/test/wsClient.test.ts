@@ -356,6 +356,31 @@ describe("RunnerWsClient", () => {
     expect(ofType("runner.event")).toHaveLength(3);
   });
 
+  it("repeats an undelivered steer when the server's reply to it is lost", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 40,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+    });
+    cleanups.push(() => client.stop());
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    server.sendToLatest({ id: "a", type: "server.ack", ts: Date.now(), payload: { ref_id: server.received[0]!.id } });
+    client.sendRunlessEvent({ kind: "steer.undelivered", thread_id: "th_1", data: { steer_id: "post_1" } });
+    const events = () => server.received.filter((f) => f.type === "runner.event");
+    await server.waitForFrames(() => events().length >= 2);
+    expect(events()[1]!.id).toBe(events()[0]!.id);
+  });
+
   it("keeps unacked terminal run frames for replay across reconnect and evicts once acked", async () => {
     const server = await startMockWsServer();
     cleanups.push(() => server.close());

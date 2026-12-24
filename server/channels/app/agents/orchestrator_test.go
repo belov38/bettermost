@@ -27,6 +27,7 @@ import (
 
 type fakeAppHost struct {
 	mu                     sync.Mutex
+	afterCreatePost        func()
 	cfg                    *model.Config
 	logger                 mlog.LoggerIFace
 	pub                    *fakeEventPublisher
@@ -128,6 +129,9 @@ func (h *fakeAppHost) GetUser(_ request.CTX, userID string) (*model.User, error)
 
 func (h *fakeAppHost) CreatePost(_ request.CTX, post *model.Post) (*model.Post, error) {
 	h.mu.Lock()
+	if h.afterCreatePost != nil {
+		defer h.afterCreatePost()
+	}
 	defer h.mu.Unlock()
 	cp := post.Clone()
 	if cp.Id == "" {
@@ -789,6 +793,21 @@ func TestOrchestratorSteerDelivery(t *testing.T) {
 		st.mu.Unlock()
 		assert.Equal(t, "event processing failed", ackError())
 		assert.Equal(t, "unauthorized thread", ackError())
+	})
+
+	t.Run("a steer that could not be sent does not run after a Stop that followed it", func(t *testing.T) {
+		f := setup(t)
+		f.host.afterCreatePost = func() {
+			f.host.afterCreatePost = nil
+			time.Sleep(2 * time.Millisecond) // Post times are in milliseconds.
+			require.NoError(t, f.orch.InterruptThread(f.rctx, f.thread.Id, "user_interrupted"))
+			_ = f.conn.Close()
+			require.Eventually(t, func() bool { return !f.orch.Gateway().IsConnected(f.thread.EnvironmentId) }, time.Second, 5*time.Millisecond)
+		}
+		require.NoError(t, f.orch.SteerThread(f.rctx, f.thread.Id, "Use euros"))
+		runs, err := f.st.ListRunsByThread(f.rctx, f.thread.Id, 0)
+		require.NoError(t, err)
+		require.Len(t, runs, 1)
 	})
 
 	t.Run("a runner cannot start a turn from a post the owner did not write in this thread", func(t *testing.T) {

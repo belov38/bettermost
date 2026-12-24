@@ -992,6 +992,10 @@ export class RunnerWsClient {
         uptime_seconds: Math.floor((Date.now() - this.startedAtMs) / 1000),
       });
       this.sendRaw(socket, hb);
+      // The server's reply can be lost while the connection stays up.
+      for (const id of this.unconfirmedFrames.keys()) {
+        this.sendUnconfirmedFrame(id);
+      }
     }, this.heartbeatMs);
   }
 

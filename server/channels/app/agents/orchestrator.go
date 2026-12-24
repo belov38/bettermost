@@ -3615,12 +3615,7 @@ func (o *Orchestrator) steerThreadLocal(rctx request.CTX, threadID string, messa
 		SteerID:  steerPost.Id,
 	}); err != nil {
 		// The message is already in the conversation, so it must run rather than fail.
-		_, err = o.startTurnLocal(rctx, thread.Id, StartTurnRequest{
-			Prompt:        message,
-			TriggerPostID: steerPost.Id,
-			Queue:         true,
-		})
-		return err
+		return o.queueUndeliveredSteer(rctx, thread, steerPost, message)
 	}
 	return nil
 }
@@ -3670,7 +3665,12 @@ func (o *Orchestrator) requeueUndeliveredSteer(rctx request.CTX, envID, threadID
 	if err != nil || !allowed {
 		return err
 	}
-	_, err = o.startTurnLocal(rctx, thread.Id, StartTurnRequest{
+	return o.queueUndeliveredSteer(rctx, thread, post, prompt)
+}
+
+// queueUndeliveredSteer runs the steer as a turn of its own, unless the owner stopped the agent after sending it.
+func (o *Orchestrator) queueUndeliveredSteer(rctx request.CTX, thread *model.AgentThread, post *model.Post, prompt string) error {
+	_, err := o.startTurnLocal(rctx, thread.Id, StartTurnRequest{
 		Prompt:           prompt,
 		TriggerPostID:    post.Id,
 		Queue:            true,
