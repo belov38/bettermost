@@ -319,30 +319,36 @@ describe("RunnerWsClient", () => {
       ack(ofType("runner.hello")[n - 1]!.id);
     };
 
-    // Sent while offline.
-    client.sendRunlessEvent({ kind: "steer.undelivered", thread_id: "th_1", data: { steer_id: "post_1" } });
+    // Sent while offline. None may be dropped, however many there are.
+    for (let i = 0; i < 300; i++) {
+      client.sendRunlessEvent({ kind: "steer.undelivered", thread_id: "th_1", data: { steer_id: `post_${i}` } });
+    }
     client.start();
     await connect(1);
-    await server.waitForFrames(() => ofType("runner.event").length === 1);
-    const { id } = ofType("runner.event")[0]!;
+    await server.waitForFrames(() => ofType("runner.event").length === 300);
+    const [first, ...others] = ofType("runner.event").map((f) => f.id);
+    const id = first!;
+    others.forEach((other) => ack(other));
+    await new Promise((r) => setTimeout(r, 100));
+    server.received.length = 0;
 
     // The connection drops before the confirmation, then the server fails to save it once.
     server.connections[0]!.terminate();
-    await connect(2);
-    await server.waitForFrames(() => ofType("runner.event").length === 2);
+    await connect(1);
+    await server.waitForFrames(() => ofType("runner.event").length === 1);
     ack(id, "event processing failed");
-    await server.waitForFrames(() => ofType("runner.event").length === 3);
+    await server.waitForFrames(() => ofType("runner.event").length === 2);
     expect(new Set(ofType("runner.event").map((f) => f.id))).toEqual(new Set([id]));
 
     ack(id);
     await new Promise((r) => setTimeout(r, 30));
     server.connections[1]!.terminate();
-    await connect(3);
+    await connect(2);
     client.sendRunlessEvent({ kind: "title.generated", thread_id: "th_1", data: { title: "T" } });
     await server.waitForFrames(() =>
       ofType("runner.event").some((f) => f.type === "runner.event" && f.payload.kind === "title.generated"),
     );
-    expect(ofType("runner.event")).toHaveLength(4);
+    expect(ofType("runner.event")).toHaveLength(3);
   });
 
   it("keeps unacked terminal run frames for replay across reconnect and evicts once acked", async () => {

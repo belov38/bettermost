@@ -77,7 +77,6 @@ interface UnconfirmedFrame {
 
 // Losing one of these loses a user's message. The server ignores a repeat.
 const CONFIRMED_RUNLESS_EVENT_KINDS: ReadonlySet<RunnerEventKind> = new Set(["steer.undelivered"]);
-const MAX_UNCONFIRMED_FRAMES = 200;
 const MAX_UNCONFIRMED_FRAME_FAILURES = 5;
 
 const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
@@ -360,10 +359,6 @@ export class RunnerWsClient {
     const frame = makeFrame("runner.event", payload);
     if (CONFIRMED_RUNLESS_EVENT_KINDS.has(payload.kind)) {
       this.unconfirmedFrames.set(frame.id, { encoded: encodeFrame(frame), failures: 0 });
-      if (this.unconfirmedFrames.size > MAX_UNCONFIRMED_FRAMES) {
-        this.unconfirmedFrames.delete(this.unconfirmedFrames.keys().next().value!);
-        this.options.log?.("warn", "Dropped the oldest unconfirmed runner event");
-      }
       this.sendUnconfirmedFrame(frame.id);
       return;
     }
