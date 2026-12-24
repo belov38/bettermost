@@ -23,15 +23,16 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         borderRadius: resolveSkin(theme)?.inputRadius ?? 8,
         padding: 8,
         marginVertical: 20,
-        height: 40,
+        minHeight: 40,
     },
-    row: {flexDirection: 'row'},
+    row: {flexDirection: 'row', alignItems: 'center'},
     icon: {
         width: 24,
         fontSize: 24,
         color: changeOpacity(theme.sidebarText, 0.72),
     },
     input: {
+        flex: 1,
         color: changeOpacity(theme.sidebarText, 0.72),
         marginLeft: 5,
         marginTop: 1,
@@ -63,6 +64,7 @@ const SearchField = () => {
                 <FormattedText
                     defaultMessage='Find channels...'
                     id='channel_list.find_channels'
+                    numberOfLines={2}
                     style={styles.input}
                 />
             </View>

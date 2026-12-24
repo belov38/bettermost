@@ -3100,7 +3100,7 @@ func TestCanEditChannelBanner(t *testing.T) {
 		canEditChannelBanner(webContext, channel)
 
 		require.NotNil(t, webContext.Err)
-		assert.Equal(t, "api.context.permissions.app_error", webContext.Err.Id)
+		assert.Equal(t, "license_error.feature_unavailable.specific", webContext.Err.Id)
 		assert.Equal(t, http.StatusForbidden, webContext.Err.StatusCode)
 	})
 
@@ -3123,7 +3123,7 @@ func TestCanEditChannelBanner(t *testing.T) {
 		canEditChannelBanner(webContext, channel)
 
 		require.NotNil(t, webContext.Err)
-		assert.Equal(t, "api.context.permissions.app_error", webContext.Err.Id)
+		assert.Equal(t, "license_error.feature_unavailable.specific", webContext.Err.Id)
 		assert.Equal(t, http.StatusForbidden, webContext.Err.StatusCode)
 	})
 
