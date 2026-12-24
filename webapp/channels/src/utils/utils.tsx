@@ -1427,6 +1427,26 @@ export function removePrefixFromLocalStorage(prefix: string) {
     }
 }
 
+/**
+ * copyPendingTextToClipboard copies text that is still being worked out, such as a link that needs a request first.
+ * Safari lets a page write to the clipboard only during the click that asked for it, so the write starts at once and
+ * takes the text as a promise. Browsers without ClipboardItem wait for the text and copy it as copyToClipboard does.
+ * It rejects when the text does.
+ */
+export async function copyPendingTextToClipboard(text: Promise<string>): Promise<void> {
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const blob = text.then((value) => new Blob([value], {type: 'text/plain'}));
+        await navigator.clipboard.write([new ClipboardItem({'text/plain': blob})]);
+        return;
+    }
+    const value = await text;
+    if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        return;
+    }
+    copyToClipboard(value);
+}
+
 export function copyToClipboard(data: string) {
     // Attempt to use the newer clipboard API when possible
     const clipboard = navigator.clipboard;
