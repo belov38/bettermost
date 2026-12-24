@@ -347,6 +347,15 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const submitUserInput = useCallback((e: React.FormEvent) => {
         e.preventDefault();
         if (questions.length > 0) {
+            setErrorText(null);
+            if (!isLastQuestion) {
+                updateDraft((prev) => ({
+                    ...prev,
+                    questionIndex: Math.min(prev.questionIndex + 1, questions.length - 1),
+                }));
+                return;
+            }
+
             const totalBytes = questions.
                 flatMap((q) => getDraftAttachments(answerFilesKey(request.id, q.id))).
                 reduce((total, file) => total + (file.size ?? 0), 0);
@@ -355,14 +364,6 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                     id: 'agent_harness.request.files_too_large',
                     defaultMessage: 'Files in one answer can be up to 50 MB in total. Remove some of them.',
                     description: 'Shown when the user submits an answer to an agent with too much file data',
-                }));
-                return;
-            }
-            setErrorText(null);
-            if (!isLastQuestion) {
-                updateDraft((prev) => ({
-                    ...prev,
-                    questionIndex: Math.min(prev.questionIndex + 1, questions.length - 1),
                 }));
                 return;
             }

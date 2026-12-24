@@ -440,6 +440,11 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(screen.getByRole('alert')).toHaveTextContent('up to 50 MB');
         expect(onRespond).not.toHaveBeenCalled();
 
+        // The user can still move between the questions to choose which file to remove.
+        fireEvent.click(screen.getByRole('button', {name: 'Previous'}));
+        fireEvent.click(submit);
+        expect(screen.getByText('b1.txt')).toBeInTheDocument();
+
         remove('b1.txt');
         pick(mb(10, 'b2.txt'));
         await waitFor(() => expect(submit).toBeEnabled());
