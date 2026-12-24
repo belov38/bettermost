@@ -687,16 +687,21 @@ describe("SessionManager", () => {
     await sm.shutdown();
   });
 
-  it.each(["stop", "end"] as const)("abandons an answer whose files are still downloading at the %s of the turn", async (how) => {
+  it("still delivers an answer with files after a failed Stop, and abandons its download when the turn ends", async () => {
     const driver = new FakeDriver("codex");
     const answered: unknown[] = [];
     driver.respondRequest = async (params) => void answered.push(params);
-    let started!: () => void;
-    const downloading = new Promise<void>((r) => (started = r));
+    driver.interruptTurn = async () => {
+      throw new Error("interrupt failed");
+    };
+    let finish!: () => void;
+    const downloading = [0, 1].map(() => Promise.withResolvers<void>());
+    let downloads = 0;
     const slowFetch: typeof fetch = (_input, init) =>
-      new Promise((_resolve, reject) => {
+      new Promise((resolve, reject) => {
         init!.signal!.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-        started();
+        finish = () => resolve(new Response("data", { status: 200 }));
+        downloading[downloads++]!.resolve();
       });
     const sm = new SessionManager({
       environmentId: "env_drop",
@@ -716,23 +721,27 @@ describe("SessionManager", () => {
       interaction_mode: "default",
       prompt: "Go",
     });
-    const answer = send("server.respond_request", {
-      request_id: "req_drop",
-      native_request_id: "native_drop",
+    const sendAnswer = (id: string) => send("server.respond_request", {
+      request_id: id,
+      native_request_id: `native_${id}`,
       status: "answered",
       response: { answers: { q1: { selected: [], custom: "", file_ids: ["file_slow"] } } },
       attachments: [{ id: "file_slow", name: "slow.bin" }],
       scoped_run_token: "bmrt_answer.sig",
       api_base_url: "https://chat.example.com/api/v4",
     });
-    await downloading;
-    if (how === "stop") {
-      await send("server.interrupt_turn", {});
-    } else {
-      driver.emit({ kind: "run.completed", ...run, data: {} });
-    }
-    await answer;
-    expect(answered).toEqual([]);
+    const first = sendAnswer("req_first");
+    await downloading[0]!.promise;
+    await expect(send("server.interrupt_turn", {})).rejects.toThrow("interrupt failed");
+    finish();
+    await first;
+    expect(answered).toHaveLength(1);
+
+    const second = sendAnswer("req_second");
+    await downloading[1]!.promise;
+    driver.emit({ kind: "run.completed", ...run, data: {} });
+    await second;
+    expect(answered).toHaveLength(1);
     await sm.shutdown();
   });
 

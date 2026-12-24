@@ -43,6 +43,26 @@ export function updateDraftAttachments(key: string, update: (files: AgentCompose
     subscribers.forEach((listener) => listener());
 }
 
+// Uploads the file of an attachment that is already in the draft, unless it was removed meanwhile.
+export async function uploadDraftAttachment(key: string, id: string, file: File, channelId: string, failure: string) {
+    if (!getDraftAttachments(key).some((item) => item.id === id)) {
+        return;
+    }
+
+    let fileId: string | undefined;
+    if (channelId) {
+        const data = new FormData();
+        data.append('channel_id', channelId);
+        data.append('files', file);
+        const uploaded = await Client4.uploadFile(data).catch(() => undefined);
+        fileId = uploaded?.file_infos?.[0]?.id;
+    }
+    const result = fileId ? {fileId} : {error: failure};
+    updateDraftAttachments(key, (prev) => prev.map((item) => (
+        item.id === id ? {...item, uploading: false, ...result} : item
+    )));
+}
+
 export async function uploadAttachments(key: string, files: File[], resolveChannel: () => Promise<string>, failure: string) {
     if (!key || !files.length) {
         return;
@@ -53,22 +73,5 @@ export async function uploadAttachments(key: string, files: File[], resolveChann
     // private channel needed to upload files with the first message.
     updateDraftAttachments(key, (prev) => [...prev, ...batch]);
     const channelId = await resolveChannel().catch(() => '');
-    await Promise.all(batch.map(async ({id}, index) => {
-        if (!getDraftAttachments(key).some((item) => item.id === id)) {
-            return;
-        }
-
-        let fileId: string | undefined;
-        if (channelId) {
-            const data = new FormData();
-            data.append('channel_id', channelId);
-            data.append('files', files[index]);
-            const uploaded = await Client4.uploadFile(data).catch(() => undefined);
-            fileId = uploaded?.file_infos?.[0]?.id;
-        }
-        const result = fileId ? {fileId} : {error: failure};
-        updateDraftAttachments(key, (prev) => prev.map((item) => (
-            item.id === id ? {...item, uploading: false, ...result} : item
-        )));
-    }));
+    await Promise.all(batch.map(({id}, index) => uploadDraftAttachment(key, id, files[index], channelId, failure)));
 }

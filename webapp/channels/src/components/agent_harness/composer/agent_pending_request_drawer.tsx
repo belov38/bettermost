@@ -32,7 +32,7 @@ import {generateId} from 'utils/utils';
 
 import AttachmentChips from './attachment_chips';
 import {prepareFilesForAttachment} from './image_compression';
-import {getDraftAttachments, updateDraftAttachments, uploadAttachments, useDraftAttachments} from './upload_attachments';
+import {getDraftAttachments, updateDraftAttachments, uploadDraftAttachment, useDraftAttachments} from './upload_attachments';
 
 function answerFilesKey(requestId: string, questionId: string) {
     return `answer:${requestId}:${questionId}`;
@@ -184,14 +184,6 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const filesKey = canAttach ? answerFilesKey(request.id, activeQuestion.id) : '';
     const files = useDraftAttachments(filesKey);
     const filesReady = files.every((file) => file.fileId && !file.error);
-    const [preparingCount, setPreparingCount] = useState(0);
-
-    // Files still being prepared are dropped when the answer they were picked for is replaced or sent.
-    const discardedPreparations = useRef<Record<string, number>>({});
-    const clearFiles = useCallback((key: string) => {
-        discardedPreparations.current[key] = (discardedPreparations.current[key] ?? 0) + 1;
-        updateDraftAttachments(key, () => []);
-    }, []);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const handleAction = useCallback(async (
@@ -207,18 +199,18 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
             return;
         }
         for (const q of questions) {
-            clearFiles(answerFilesKey(request.id, q.id));
+            updateDraftAttachments(answerFilesKey(request.id, q.id), () => []);
         }
         setDraftsByRequestId((prev) => {
             const next = {...prev};
             delete next[request.id];
             return next;
         });
-    }, [onRespond, request.id, questions, clearFiles]);
+    }, [onRespond, request.id, questions]);
 
     const toggleOption = useCallback((qId: string, label: string, multiSelect: boolean) => {
         if (!multiSelect) {
-            clearFiles(answerFilesKey(request.id, qId));
+            updateDraftAttachments(answerFilesKey(request.id, qId), () => []);
         }
         updateDraft((prev) => {
             const current = prev.selectedByQuestion[qId] ?? [];
@@ -246,7 +238,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                     prev.customByQuestion,
             };
         });
-    }, [request.id, updateDraft, clearFiles]);
+    }, [request.id, updateDraft]);
 
     const handleCustomTextChange = useCallback((qId: string, value: string, multiSelect: boolean) => {
         updateDraft((prev) => ({
@@ -272,28 +264,27 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
         if (!activeQuestion.multiSelect) {
             updateDraft((prev) => ({...prev, selectedByQuestion: {...prev.selectedByQuestion, [activeQuestion.id]: []}}));
         }
-        const discarded = discardedPreparations.current[filesKey];
-        setPreparingCount((count) => count + 1);
-        try {
-            const prepared = await prepareFilesForAttachment(picked);
-            if (discardedPreparations.current[filesKey] !== discarded) {
-                return;
-            }
-            updateDraftAttachments(filesKey, (prev) => [...prev, ...prepared.warnings.map(({name}) => ({
-                id: generateId(),
-                name,
-                error: formatMessage({
+
+        // The shared draft holds each file from the start: the answer waits for it, also after the
+        // user leaves this chat and returns, and a file removed from the draft is not uploaded.
+        const pending = picked.map((file) => ({id: generateId(), name: file.name, size: file.size, uploading: true}));
+        updateDraftAttachments(filesKey, (prev) => [...prev, ...pending]);
+        for (const [index, {id, name}] of pending.entries()) {
+            // eslint-disable-next-line no-await-in-loop
+            const prepared = await prepareFilesForAttachment([picked[index]]).catch(() => ({files: []}));
+            if (prepared.files.length === 0) {
+                const error = formatMessage({
                     id: 'agent_harness.request.file_unreadable',
                     defaultMessage: 'Could not prepare this image. Try a smaller JPG or PNG.',
                     description: 'Shown next to the name of an image that could not be added to an answer',
-                }),
-            }))]);
-            uploadAttachments(filesKey, prepared.files, async () => uploadChannelId ?? '', formatMessage({
+                });
+                updateDraftAttachments(filesKey, (prev) => prev.map((file) => (file.id === id ? {id, name, error} : file)));
+                continue;
+            }
+            uploadDraftAttachment(filesKey, id, prepared.files[0], uploadChannelId ?? '', formatMessage({
                 id: 'agent_harness.composer.upload_failed',
                 defaultMessage: 'Upload failed',
             }));
-        } finally {
-            setPreparingCount((count) => count - 1);
         }
     };
 
@@ -623,7 +614,7 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                             <button
                                 type='submit'
                                 className='AgentPendingDrawer__primaryBtn'
-                                disabled={disabled || submitting || preparingCount > 0 || !filesReady || !hasCurrentAnswer}
+                                disabled={disabled || submitting || !filesReady || !hasCurrentAnswer}
                                 data-testid={`agent-request-submit-${request.id}`}
                             >
                                 {isLastQuestion ? (

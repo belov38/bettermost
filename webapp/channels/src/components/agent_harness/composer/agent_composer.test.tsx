@@ -354,14 +354,15 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             finish[files[0].name] = () => resolve({files: [...files], warnings: [], compressedCount: 0});
         }));
         const upload = jest.spyOn(Client4, 'uploadFile').mockResolvedValue({file_infos: [{id: 'file_1'}]} as any);
-        renderWithContext(
+        const drawer = (
             <AgentPendingRequestDrawer
                 request={req}
                 onRespond={onRespond}
                 uploadChannelId='ch_1'
-            />,
+            />
         );
-        const submit = screen.getByTestId('agent-request-submit-req_prepare');
+        const {unmount} = renderWithContext(drawer);
+        let submit = screen.getByTestId('agent-request-submit-req_prepare');
         const pick = (name: string) => fireEvent.change(screen.getByTestId('agent-drawer-file-input-req_prepare'), {
             target: {files: [new File(['x'], name, {type: 'image/png'})]},
         });
@@ -374,7 +375,12 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         await act(async () => finish['b.png']());
         await waitFor(() => expect(submit).toBeEnabled());
 
+        // The same holds when the user leaves the chat and returns before the file is ready.
         pick('c.png');
+        unmount();
+        renderWithContext(drawer);
+        submit = screen.getByTestId('agent-request-submit-req_prepare');
+        expect(submit).toBeDisabled();
         fireEvent.click(screen.getByRole('button', {name: /As now/}));
         await act(async () => finish['c.png']());
         expect(upload).toHaveBeenCalledTimes(2);

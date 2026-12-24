@@ -67,7 +67,10 @@ interface ActiveRunEntry {
   readonly threadId: string;
   readonly driverKind: AgentDriverKind;
   readonly abortController: AbortController;
-  /** Aborts downloads of answer files once Stop or the end of the run makes the answers useless. */
+  /**
+   * Aborts downloads of answer files when the run ends. Stop does not abort them itself:
+   * it can fail, and then the agent still waits for the answer.
+   */
   readonly answersAbort: AbortController;
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
@@ -928,7 +931,6 @@ export class SessionManager {
           return;
         }
         this.touchThreadActivity(p.thread_id);
-        active.answersAbort.abort(new Error("turn interrupted"));
         if (active.phase === "preparing") {
           active.pendingInterrupt = { ...(p.reason ? { reason: p.reason } : {}) };
           active.abortController.abort(new Error(p.reason ?? "turn interrupted"));
@@ -1177,7 +1179,7 @@ export class SessionManager {
    * Downloads files attached to answers and names their local paths in the custom answer text,
    * the only part of an answer every agent accepts as free text. A failed download still
    * answers the question: the agent is waiting, and the server already took the reply.
-   * Returns undefined when the run stopped or ended meanwhile, so nobody waits for the answer.
+   * Returns undefined when the run ended meanwhile, so nobody waits for the answer.
    */
   private async addAnswerFiles(
     p: ServerRespondRequestPayload,
