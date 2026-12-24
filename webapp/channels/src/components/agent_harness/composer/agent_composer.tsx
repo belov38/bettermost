@@ -16,6 +16,7 @@ import {
     SettingsOutlineIcon,
     TuneIcon,
 } from '@mattermost/compass-icons/components';
+import {Button} from '@mattermost/compass-ui/components/button';
 import {GenericModal} from '@mattermost/components';
 import type {
     AgentDriverKind,
@@ -645,7 +646,7 @@ const AgentComposer: React.FC<Props> = ({
         trimmedValue.length > 0 || (allowEmptyWithAttachments && hasUploadedAttachments)
     );
     const canQueueNow = isRunning && !waitingForReply && Boolean(onQueue) && !isSteering && canSendIdle;
-    const canSteerNow = isRunning && !waitingForReply && !filesForNextMessage && filesReady && supportsSteer && Boolean(onSteer) && !disabled && !isSteering && trimmedValue.length > 0;
+    const canSteerNow = isRunning && !waitingForReply && !filesForNextMessage && filesReady && supportsSteer && Boolean(onSteer) && !disabled && !isSubmitting && !isSteering && trimmedValue.length > 0;
 
     // Parent owns clearing the durable draft only after onSubmit succeeds so failed sends keep the draft intact.
     const triggerSubmit = useCallback(() => {
@@ -1390,9 +1391,10 @@ const AgentComposer: React.FC<Props> = ({
                                     </button>
                                 )}
                                 {!waitingForReply && onQueue && (
-                                    <button
+                                    <Button
                                         type='button'
                                         className='AgentComposer__queueBtn'
+                                        size='small'
                                         disabled={!canQueueNow}
                                         onClick={onQueue}
                                         title={sendOnCtrlEnter ? formatMessage({
@@ -1411,7 +1413,7 @@ const AgentComposer: React.FC<Props> = ({
                                             defaultMessage='Queue'
                                             description='Button: send this message after the task the agent is working on now'
                                         />
-                                    </button>
+                                    </Button>
                                 )}
                                 {onStop && (
                                     <button

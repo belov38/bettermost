@@ -280,6 +280,11 @@ describe('selectors/views/agent_harness', () => {
         const between = stateWith([run('r1', 'completed', 1), run('r2', 'queued', 2), run('r3', 'queued', 3)]);
         expect(getAgentThreadActiveRun(between, 'th_q')?.id).toBe('r2');
         expect(getAgentThreadStatus(between, 'th_q')).toBe('running');
+
+        // Cancelling a queued request does not end the task ahead of it.
+        const cancelled = stateWith([run('r1', 'running', 1), run('r2', 'interrupted', 2)]);
+        expect(getAgentThreadStatus(cancelled, 'th_q')).toBe('running');
+        expect(getActiveAgentThreadStatuses(cancelled).th_q).toBe('running');
     });
 
     test('getAgentThreadStatus uses server cold-load status fallback and prefers terminal threadDetail run over stale runDetailsByRunId', () => {

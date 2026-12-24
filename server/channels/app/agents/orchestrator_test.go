@@ -34,6 +34,7 @@ type fakeAppHost struct {
 	channels               map[string]*model.Channel
 	channelAccess          map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
 	channelErr             error
+	userErr                error
 	posts                  map[string]*model.Post
 	users                  map[string]*model.User
 	files                  map[string]*model.FileInfo
@@ -116,6 +117,9 @@ func (h *fakeAppHost) GetChannel(_ request.CTX, channelID string) (*model.Channe
 func (h *fakeAppHost) GetUser(_ request.CTX, userID string) (*model.User, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.userErr != nil {
+		return nil, h.userErr
+	}
 	if u, ok := h.users[userID]; ok {
 		return u, nil
 	}
@@ -662,6 +666,67 @@ func TestOrchestratorSteerDelivery(t *testing.T) {
 		runs, err := f.st.ListRunsByThread(f.rctx, f.thread.Id, 0)
 		require.NoError(t, err)
 		require.Len(t, runs, 2)
+	})
+
+	t.Run("an undelivered steer follows the rules of a reply in its channel", func(t *testing.T) {
+		f := setup(t)
+		bot, err := f.orch.EnsureSystemAgentBot(f.rctx)
+		require.NoError(t, err)
+		text := "@" + bot.Username + " use euros"
+		post, err := f.host.CreatePost(f.rctx, &model.Post{
+			UserId: f.thread.OwnerUserId, ChannelId: f.thread.ChannelId, RootId: f.thread.RootPostId, Message: text,
+		})
+		require.NoError(t, err)
+		runs := func() []*model.AgentRun {
+			list, lErr := f.st.ListRunsByThread(f.rctx, f.thread.Id, 0)
+			require.NoError(t, lErr)
+			return list
+		}
+		requeue := func() error {
+			return f.orch.onRunnerEvent(f.rctx.Context(), f.thread.EnvironmentId, &RunnerEventPayload{
+				Kind: EventSteerUndelivered, ThreadID: f.thread.Id, Data: undelivered(post.Id),
+			}, 0)
+		}
+		nextPrompt := func() string {
+			sendEvent(t, f, 2, RunnerEventPayload{Kind: EventRunCompleted, ThreadID: f.thread.Id, RunID: f.run.Id})
+			var start ServerStartTurnPayload
+			require.NoError(t, json.Unmarshal(waitForCmd(t, f.cmds, MsgServerStartTurn).Payload, &start))
+			return start.Prompt
+		}
+
+		// A failed lookup is not a refusal: the runner has to send the event again.
+		f.host.mu.Lock()
+		f.host.userErr = errors.New("db down")
+		f.host.mu.Unlock()
+		require.Error(t, requeue())
+		f.host.mu.Lock()
+		f.host.userErr = nil
+		f.host.channels[f.thread.ChannelId] = &model.Channel{Id: f.thread.ChannelId, Type: model.ChannelTypeOpen}
+		f.host.mu.Unlock()
+
+		require.NoError(t, requeue())
+		require.Len(t, runs(), 1, "channel mentions are off")
+
+		f.host.cfg.HarnessSettings.EnableChannelMentions = new(true)
+		f.host.mu.Lock()
+		f.host.channelAccess = map[string]bool{}
+		f.host.mu.Unlock()
+		require.NoError(t, requeue())
+		require.Len(t, runs(), 1, "the owner left the channel")
+
+		f.host.mu.Lock()
+		f.host.channelAccess = nil
+		f.host.mu.Unlock()
+		require.NoError(t, requeue())
+		require.Len(t, runs(), 2)
+		assert.Equal(t, "use euros", nextPrompt())
+
+		// In a private conversation the text is the prompt as written.
+		f = setup(t)
+		require.NoError(t, f.orch.SteerThread(f.rctx, f.thread.Id, text))
+		post.Id = steerPayload(t, f).SteerID
+		require.NoError(t, requeue())
+		assert.Equal(t, text, nextPrompt())
 	})
 
 	t.Run("a runner cannot start a turn from a post the owner did not write in this thread", func(t *testing.T) {

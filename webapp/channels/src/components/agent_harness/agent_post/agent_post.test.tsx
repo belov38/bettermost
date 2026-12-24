@@ -3,7 +3,7 @@
 
 import React from 'react';
 
-import type {AgentEnvironment, AgentRunDetail, AgentRuntimeRequest} from '@mattermost/types/agent_harness';
+import type {AgentEnvironment, AgentRunDetail, AgentRuntimeRequest, AgentThread} from '@mattermost/types/agent_harness';
 import type {Post} from '@mattermost/types/posts';
 
 import {Client4} from 'mattermost-redux/client';
@@ -365,7 +365,19 @@ describe('components/agent_harness/AgentPost', () => {
         expect(await screen.findByRole('alert')).toBeInTheDocument();
         unmount();
 
+        // After a reload the store does not know the task ahead until the thread is loaded.
+        const load = jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+            thread: {id: 'th_1'} as AgentThread,
+            runs: [queued.run, run('run_0', 'running', 100).run],
+            pending_requests: [],
+        });
+        const reloaded = renderWithContext(view, state({}) as any);
+        expect(await screen.findByTestId('agent-post-cancel-queued-post_ai_1')).toBeInTheDocument();
+        expect(load).toHaveBeenCalledTimes(1);
+        reloaded.unmount();
+
         // Nothing ahead of it: the request is starting, not waiting.
+        load.mockResolvedValue({thread: {id: 'th_1'} as AgentThread, runs: [queued.run], pending_requests: []});
         renderWithContext(view, state({run_1: queued}) as any);
         expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Working...');
         expect(screen.queryByTestId('agent-post-cancel-queued-post_ai_1')).not.toBeInTheDocument();

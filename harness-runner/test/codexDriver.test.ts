@@ -1083,6 +1083,43 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
   });
 
   it.each([
+    { next: "after the rejection", undelivered: true, prompt: "PROMPT:[SCENARIO:ECHO_WITH_RECEIPT] Next" },
+    { next: "before the rejection", undelivered: false, prompt: "PROMPT:Late steer\n\n[SCENARIO:ECHO_WITH_RECEIPT] Next" },
+  ])("delivers a steer rejected after its turn ended once when the next turn starts $next", async ({ undelivered, prompt }) => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      extraAllowedEnv: ["MOCK_CODEX_VERSION"],
+      baseEnv: { ...process.env, MOCK_CODEX_VERSION: "0.170.0" },
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+    const run = { threadId: "th_late", model: "gpt-5-codex", runtimeMode: "auto", interactionMode: "default", cwd: tmpDir } as const;
+    const started = await driver.startTurn({ ...run, runId: "run_late", prompt: "[SCENARIO:STEER_LATE_REJECT]" });
+    await waitForEvent(events, (e) => e.run_id === "run_late" && e.kind === "run.started");
+    const rejection = driver
+      .steerTurn({ runId: "run_late", threadId: "th_late", message: "Late steer" })
+      .then(() => undefined, (err: Error) => err);
+    await waitForEvent(events, (e) => e.run_id === "run_late" && e.kind === "run.failed");
+    if (undelivered) await rejection;
+    await driver.startTurn({
+      ...run,
+      runId: "run_next",
+      nativeThreadId: started.nativeThreadId,
+      prompt: "[SCENARIO:ECHO_WITH_RECEIPT] Next",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_next" && e.kind === "run.completed");
+    const text = events
+      .filter((e) => e.run_id === "run_next" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(text).toBe(prompt);
+    expect((await rejection)?.name === "SteerNotDeliveredError").toBe(undelivered);
+  });
+
+  it.each([
     {
       name: "account-unavailable",
       rateLimitMode: "unavailable",

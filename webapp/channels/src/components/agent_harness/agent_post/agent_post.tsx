@@ -27,6 +27,7 @@ import {
     ShieldCheckOutlineIcon,
     ToolsIcon,
 } from '@mattermost/compass-icons/components';
+import {Button} from '@mattermost/compass-ui/components/button';
 import type {
     AgentAnnotation,
     AgentRunStatus,
@@ -42,6 +43,7 @@ import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 import {
     cancelAgentTurn,
     fetchHarnessRunDetail,
+    fetchHarnessThreadDetail,
     openAgentSettings,
     respondHarnessRuntimeRequest,
     steerAgentThread,
@@ -53,6 +55,7 @@ import {
     getAgentRunDetail,
     getAgentThreadActiveRun,
     getAgentThreadById,
+    getAgentThreadDetail,
     makeGetRuntimeRequestsForRun,
 } from 'selectors/views/agent_harness';
 
@@ -867,6 +870,14 @@ const AgentPost: React.FC<Props> = ({
     const runAheadId = useSelector((state: GlobalState) => (effectiveStatus === 'queued' ? getAgentThreadActiveRun(state, threadId)?.id : undefined));
     const isWaitingInQueue = Boolean(runAheadId) && runAheadId !== runId;
 
+    // Outside the agent view nothing else loads the thread, and only its runs show what is ahead.
+    const needsThreadDetail = useSelector((state: GlobalState) => effectiveStatus === 'queued' && !isHarnessNonOwner && Boolean(threadId) && !getAgentThreadDetail(state, threadId));
+    useEffect(() => {
+        if (needsThreadDetail) {
+            dispatch(fetchHarnessThreadDetail(threadId));
+        }
+    }, [dispatch, needsThreadDetail, threadId]);
+
     // getAgentEnvironment is the viewer's own workspace; another requester's run
     // (shared-channel mention) executes in their workspace, so never infer its
     // wake state from ours.
@@ -900,10 +911,11 @@ const AgentPost: React.FC<Props> = ({
         setCancelError(false);
 
         // Without the thread fallback: it would stop the task ahead of a queued request.
-        const res = await dispatch(cancelAgentTurn(post.id, isWaitingInQueue ? undefined : threadId || undefined));
-        setCancelError(isWaitingInQueue && Boolean(res.error));
+        const isQueued = effectiveStatus === 'queued';
+        const res = await dispatch(cancelAgentTurn(post.id, isQueued ? undefined : threadId || undefined));
+        setCancelError(isQueued && Boolean(res.error));
         setCancelling(false);
-    }, [dispatch, post.id, threadId, isWaitingInQueue]);
+    }, [dispatch, post.id, threadId, effectiveStatus]);
 
     const handleSteerSubmit = useCallback(async (e: React.FormEvent) => {
         e.preventDefault();
@@ -1534,9 +1546,11 @@ const AgentPost: React.FC<Props> = ({
                                     />
                                 ))}
                                 {isWaitingInQueue && !disableInteractions && (
-                                    <button
+                                    <Button
                                         type='button'
-                                        className='btn btn-tertiary btn-xs AgentPost__cancelQueuedBtn'
+                                        className='AgentPost__cancelQueuedBtn'
+                                        emphasis='tertiary'
+                                        size='x-small'
                                         disabled={cancelling}
                                         onClick={handleCancel}
                                         data-testid={`agent-post-cancel-queued-${post.id}`}
@@ -1546,7 +1560,7 @@ const AgentPost: React.FC<Props> = ({
                                             defaultMessage='Cancel'
                                             description='Button: remove a message from the queue before the agent starts it'
                                         />
-                                    </button>
+                                    </Button>
                                 )}
                                 {cancelError && (
                                     <span

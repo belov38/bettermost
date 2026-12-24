@@ -285,6 +285,12 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(screen.getByTestId('agent-composer-queue-btn')).toBeDisabled();
         expectCalls(3, 1);
 
+        // A message on its way to the queue must not also join the current task.
+        rerender(composer({isSubmitting: true}));
+        press({metaKey: true});
+        expect(screen.getByTestId('agent-composer-steer-btn')).toBeDisabled();
+        expectCalls(3, 1);
+
         // With "send on Ctrl+Enter", plain Enter stays a new line.
         rerender(composer({sendOnCtrlEnter: true, supportsSteer: false}));
         press();

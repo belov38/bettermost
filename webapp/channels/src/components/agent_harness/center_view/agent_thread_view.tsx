@@ -532,7 +532,7 @@ const AgentThreadView: React.FC = () => {
         const res = await dispatch(startAgentTurn(thread.id, {
             prompt: message,
             file_ids: readyFileIds.length > 0 ? readyFileIds : undefined,
-            ...(isRunning ? {queue: true} : {}),
+            ...(isRunning ? {queue: true, interaction_mode: preSendPatch.interaction_mode} : {}),
         }));
         setSubmitting(false);
         if (res.error) {
@@ -603,7 +603,9 @@ const AgentThreadView: React.FC = () => {
         setStopRequest({runId, accepted: false});
         setErrorText(null);
         const targetPostId = activeStreamPostId || activeRun?.response_post_id || '';
-        const res = await dispatch(cancelAgentTurn(targetPostId, thread.id));
+
+        // The thread-wide stop also cancels queued messages, so use it only when the reply is unknown.
+        const res = await dispatch(cancelAgentTurn(targetPostId, targetPostId ? undefined : thread.id));
         if (revision !== stopRevision.current) {
             return;
         }

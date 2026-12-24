@@ -836,7 +836,12 @@ describe('components/agent_harness/center_view', () => {
         })));
     });
 
-    test('a message sent while the agent works is queued with its text', async () => {
+    test.each([
+        ['default', {}],
+        ['plan', {interaction_mode: 'default'}],
+    ] as const)('a message sent while the agent works is queued with its text (%s thread)', async (interactionMode, extraRequest) => {
+        const thread = {...baseThread, interaction_mode: interactionMode};
+        const update = jest.spyOn(Client4, 'updateHarnessThread');
         const run = {
             id: 'run_active',
             agent_thread_id: baseThread.id,
@@ -848,7 +853,7 @@ describe('components/agent_harness/center_view', () => {
             completed_at: 0,
             create_at: 2100,
         };
-        const detail = {thread: baseThread, runs: [run], pending_requests: []};
+        const detail = {thread, runs: [run], pending_requests: []};
         jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue(detail);
         jest.spyOn(Client4, 'getChannel').mockResolvedValue({id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0} as any);
         jest.spyOn(Client4, 'getPostThread').mockResolvedValue({order: ['rp_1'], posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}} as any);
@@ -872,7 +877,7 @@ describe('components/agent_harness/center_view', () => {
                     agentHarness: {
                         environment: mockEnvironment,
                         providers: [mockProvider],
-                        threadsById: {th_1: baseThread},
+                        threadsById: {th_1: thread},
                         threadDetailsById: {},
                         runDetailsByRunId: {},
                         runtimeRequestsById: {},
@@ -886,8 +891,17 @@ describe('components/agent_harness/center_view', () => {
         await screen.findByTestId('agent-composer-queue-btn');
         fireEvent.change(input, {target: {value: 'Then write the summary'}});
         fireEvent.keyDown(input, {key: 'Enter'});
-        await waitFor(() => expect(start).toHaveBeenCalledWith('th_1', {prompt: 'Then write the summary', file_ids: undefined, queue: true}));
+        await waitFor(() => expect(start).toHaveBeenCalledWith('th_1', {prompt: 'Then write the summary', file_ids: undefined, queue: true, ...extraRequest}));
         await waitFor(() => expect(input).toHaveValue(''));
+        expect(update).not.toHaveBeenCalled();
+
+        // Stopping the current task must not reach the queued message.
+        const stop = jest.spyOn(Client4, 'stopAgentPost').mockRejectedValue(new Error('offline'));
+        const interrupt = jest.spyOn(Client4, 'interruptHarnessThread').mockResolvedValue(undefined);
+        await userEvent.click(screen.getByTestId('agent-composer-stop-btn'));
+        await waitFor(() => expect(stop).toHaveBeenCalledWith('answer_1'));
+        expect(await screen.findByText('Failed to stop active run.')).toBeInTheDocument();
+        expect(interrupt).not.toHaveBeenCalled();
     });
 
     test('AgentThreadView preserves draft and shows server admission error when startHarnessTurn rejects', async () => {

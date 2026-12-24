@@ -173,6 +173,8 @@ interface ActiveTurnContext {
   latestUsage?: AgentTokenUsage;
   readonly planMarkdownByItem: Map<string, string>;
   readonly steerState: CodexSteerState;
+  /** The turn ended with unread steers, which the thread's next turn takes from unreadSteersByThread. */
+  steersCarried?: boolean;
   readonly messagePhases: Map<string, string>;
   readonly activeTaggedFinalAnswerItemIds: Set<string>;
   readonly completedFinalAnswerTexts: Set<string>;
@@ -1286,11 +1288,29 @@ export class CodexDriver implements HarnessDriver {
     } catch (err) {
       // A steer Codex rejected is not waiting to be read.
       ctx.steerState.pendingSteers.delete(clientUserMessageId);
-      if (err instanceof JsonRpcError) {
+      if (err instanceof JsonRpcError && this.takeBackCarriedSteer(ctx, clientUserMessageId)) {
         throw new SteerNotDeliveredError(err.message, { cause: err });
       }
       throw err;
     }
+  }
+
+  /**
+   * A rejection can arrive after the turn ended and its unread steers were carried over.
+   * Returns false when the next turn already has this steer, so nobody delivers it again.
+   */
+  private takeBackCarriedSteer(ctx: ActiveTurnContext, clientId: string): boolean {
+    if (!ctx.steersCarried) {
+      return true;
+    }
+    const carried = this.unreadSteersByThread.get(ctx.threadId) ?? [];
+    const remaining = carried.filter((steer) => steer.clientId !== clientId);
+    if (remaining.length > 0) {
+      this.unreadSteersByThread.set(ctx.threadId, remaining);
+    } else {
+      this.unreadSteersByThread.delete(ctx.threadId);
+    }
+    return remaining.length < carried.length;
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -3365,6 +3385,7 @@ export class CodexDriver implements HarnessDriver {
     let outEvent = terminalEvent;
     if (shouldCarryUnreadSteers) {
       this.unreadSteersByThread.set(ctx.threadId, unreadSteers);
+      ctx.steersCarried = true;
       outEvent = {
         ...terminalEvent,
         data: {

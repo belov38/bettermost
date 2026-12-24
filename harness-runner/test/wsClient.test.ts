@@ -288,6 +288,63 @@ describe("RunnerWsClient", () => {
     );
   });
 
+  it("resends an undelivered steer until the server confirms it", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+    });
+    cleanups.push(() => client.stop());
+    const ofType = (type: string) => server.received.filter((f) => f.type === type);
+    const ack = (refId: string, error?: string) =>
+      server.sendToLatest({
+        id: `ack_${refId}`,
+        type: "server.ack",
+        ts: Date.now(),
+        payload: { ref_id: refId, ...(error ? { error } : {}) },
+      });
+    const connect = async (n: number) => {
+      await server.waitForFrames(() => ofType("runner.hello").length === n);
+      ack(ofType("runner.hello")[n - 1]!.id);
+    };
+
+    // Sent while offline.
+    client.sendRunlessEvent({ kind: "steer.undelivered", thread_id: "th_1", data: { steer_id: "post_1" } });
+    client.start();
+    await connect(1);
+    await server.waitForFrames(() => ofType("runner.event").length === 1);
+    const { id } = ofType("runner.event")[0]!;
+
+    // The connection drops before the confirmation, then the server fails to save it once.
+    server.connections[0]!.terminate();
+    await connect(2);
+    await server.waitForFrames(() => ofType("runner.event").length === 2);
+    ack(id, "event processing failed");
+    await server.waitForFrames(() => ofType("runner.event").length === 3);
+    expect(new Set(ofType("runner.event").map((f) => f.id))).toEqual(new Set([id]));
+
+    ack(id);
+    await new Promise((r) => setTimeout(r, 30));
+    server.connections[1]!.terminate();
+    await connect(3);
+    client.sendRunlessEvent({ kind: "title.generated", thread_id: "th_1", data: { title: "T" } });
+    await server.waitForFrames(() =>
+      ofType("runner.event").some((f) => f.type === "runner.event" && f.payload.kind === "title.generated"),
+    );
+    expect(ofType("runner.event")).toHaveLength(4);
+  });
+
   it("keeps unacked terminal run frames for replay across reconnect and evicts once acked", async () => {
     const server = await startMockWsServer();
     cleanups.push(() => server.close());

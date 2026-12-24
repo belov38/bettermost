@@ -423,14 +423,18 @@ export function getAgentLastRunOutcomeByThreadId(state: GlobalState): Record<str
 }
 
 // Queued requests wait behind the run that is executing, so a newer one never represents the thread
-// while an older run is active. Between runs, the oldest queued request is next.
+// while an older run is active, also when it was cancelled before it started. Between runs, the
+// oldest queued request is next.
 function pickCurrentRun(runsNewestFirst: AgentRun[]): AgentRun | undefined {
     const latest = runsNewestFirst[0];
-    if (latest?.status !== 'queued') {
+    const waitedOnly = (r: AgentRun) => r.status === 'queued' || (!r.started_at && !ACTIVE_RUN_STATUSES.has(r.status));
+    if (!latest || !waitedOnly(latest)) {
         return latest;
     }
-    const active = runsNewestFirst.filter((r) => ACTIVE_RUN_STATUSES.has(r.status));
-    return active.find((r) => r.status !== 'queued') ?? active[active.length - 1];
+    const newestStarted = runsNewestFirst.findIndex((r) => !waitedOnly(r));
+    const candidates = newestStarted === -1 ? runsNewestFirst : runsNewestFirst.slice(0, newestStarted + 1);
+    const active = candidates.filter((r) => ACTIVE_RUN_STATUSES.has(r.status));
+    return active.find((r) => r.status !== 'queued') ?? active[active.length - 1] ?? latest;
 }
 
 export const getActiveAgentThreadStatuses = createSelector(

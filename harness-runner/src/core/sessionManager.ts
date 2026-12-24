@@ -68,6 +68,7 @@ interface ActiveRunEntry {
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: ServerSteerTurnPayload[];
+  stopRequested?: boolean;
   accumulatedText: string;
   compactedFromNativeThreadId?: string;
   compactionAfterTokenCount?: number;
@@ -855,15 +856,8 @@ export class SessionManager {
           while (runEntry.pendingSteers.length > 0 && !this.settledRunIds.has(p.run_id)) {
             const steer = runEntry.pendingSteers.shift()!;
             try {
-              await driver.steerTurn({
-                runId: p.run_id,
-                threadId: p.thread_id,
-                message: steer.message,
-              });
+              await this.deliverSteer(runEntry, driver, steer);
             } catch (err) {
-              if (err instanceof SteerNotDeliveredError) {
-                this.reportUndeliveredSteer(steer);
-              }
               this.log?.("warn", "Queued steerTurn failed after startTurn; keeping live run", {
                 runId: p.run_id,
                 error: err instanceof Error ? err.message : String(err),
@@ -906,22 +900,7 @@ export class SessionManager {
         if (!driver) {
           return;
         }
-        try {
-          await driver.steerTurn({
-            runId: p.run_id,
-            threadId: p.thread_id,
-            message: p.message,
-          });
-        } catch (err) {
-          if (!(err instanceof SteerNotDeliveredError)) {
-            throw err;
-          }
-          this.log?.("warn", "Steer did not reach the agent; returning it to the server", {
-            runId: p.run_id,
-            error: err.message,
-          });
-          this.reportUndeliveredSteer(p);
-        }
+        await this.deliverSteer(active, driver, p);
         return;
       }
 
@@ -937,6 +916,9 @@ export class SessionManager {
           this.log?.("warn", "Cannot interrupt unknown or inactive run", { runId: p.run_id });
           return;
         }
+        // Stop drops the steers sent before it. One sent after it is a new request.
+        active.stopRequested = true;
+        active.pendingSteers.length = 0;
         this.touchThreadActivity(p.thread_id);
         if (active.phase === "preparing") {
           active.pendingInterrupt = { ...(p.reason ? { reason: p.reason } : {}) };
@@ -1319,11 +1301,8 @@ export class SessionManager {
       this.backgroundCompaction.recordRunEndedWithoutSuccess(runId);
     }
     this.sink.sendRunEvent(outEvent);
-    // Stop also drops the steers it was sent with; any other end returns them to the server.
     for (const steer of active?.pendingSteers.splice(0) ?? []) {
-      if (event.kind !== "run.interrupted" && !active?.pendingInterrupt) {
-        this.reportUndeliveredSteer(steer);
-      }
+      this.reportUndeliveredSteer(steer);
     }
 
     if (threadId) {
@@ -1335,6 +1314,34 @@ export class SessionManager {
         loaded.lastActivityAt = this.nowImpl();
         loaded.generation += 1;
         this.scheduleThreadIdleRelease(loaded);
+      }
+    }
+  }
+
+  private async deliverSteer(
+    run: ActiveRunEntry,
+    driver: HarnessDriver,
+    steer: ServerSteerTurnPayload,
+  ): Promise<void> {
+    const sentAfterStop = run.stopRequested;
+    try {
+      await driver.steerTurn({
+        runId: steer.run_id,
+        threadId: steer.thread_id,
+        message: steer.message,
+      });
+    } catch (err) {
+      if (!(err instanceof SteerNotDeliveredError)) {
+        throw err;
+      }
+      const stopped = run.stopRequested && !sentAfterStop;
+      this.log?.("warn", "Steer did not reach the agent", {
+        runId: steer.run_id,
+        error: err.message,
+        returned: !stopped,
+      });
+      if (!stopped) {
+        this.reportUndeliveredSteer(steer);
       }
     }
   }

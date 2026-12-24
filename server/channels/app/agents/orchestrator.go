@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -2545,36 +2546,9 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 		return
 	}
 
-	// Fail-closed bot-loop and deactivated-user protection on thread replies as well.
-	sender, uErr := o.host.GetUser(rctx, post.UserId)
-	if uErr != nil || sender == nil || sender.IsBot || sender.DeleteAt != 0 {
+	prompt, allowed, err := o.threadReplyPrompt(rctx, post)
+	if err != nil || !allowed {
 		return
-	}
-
-	prompt := post.Message
-	ch, chErr := o.host.GetChannel(rctx, post.ChannelId)
-	if chErr != nil || ch == nil || ch.DeleteAt != 0 {
-		return
-	}
-	if ch.Type != model.ChannelTypeDirect {
-		if !o.isChannelMentionsEnabled() {
-			return
-		}
-		allowed, permErr := o.host.CanUserInvokeChannelAgent(rctx, post.UserId, ch.Id)
-		if permErr != nil || !allowed {
-			return
-		}
-		if bot, botErr := o.EnsureSystemAgentBot(rctx); botErr == nil && bot != nil {
-			if post.UserId == bot.UserId {
-				return
-			}
-			if stripped, matched := extractBotMentionPrompt(post.Message, bot.Username); matched {
-				prompt = stripped
-			}
-		}
-		if strings.TrimSpace(prompt) == "" && len(post.FileIds) == 0 {
-			return
-		}
 	}
 
 	// Belt-and-suspenders dedup by TriggerPostId.
@@ -2598,6 +2572,58 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 			mlog.Err(err),
 		)
 	}
+}
+
+// threadReplyPrompt decides whether the thread owner's post may start a turn, and with which text.
+// An error means that a check could not be made, not that it refused the post.
+func (o *Orchestrator) threadReplyPrompt(rctx request.CTX, post *model.Post) (string, bool, error) {
+	// Fail-closed bot-loop and deactivated-user protection on thread replies as well.
+	sender, err := o.host.GetUser(rctx, post.UserId)
+	if err != nil {
+		return "", false, ignoreHostNotFound(err)
+	}
+	if sender == nil || sender.IsBot || sender.DeleteAt != 0 {
+		return "", false, nil
+	}
+	ch, err := o.host.GetChannel(rctx, post.ChannelId)
+	if err != nil {
+		return "", false, ignoreHostNotFound(err)
+	}
+	if ch == nil || ch.DeleteAt != 0 {
+		return "", false, nil
+	}
+	if ch.Type == model.ChannelTypeDirect {
+		return post.Message, true, nil
+	}
+	if !o.isChannelMentionsEnabled() {
+		return "", false, nil
+	}
+	allowed, err := o.host.CanUserInvokeChannelAgent(rctx, post.UserId, ch.Id)
+	if err != nil || !allowed {
+		return "", false, err
+	}
+	prompt := post.Message
+	if bot, botErr := o.EnsureSystemAgentBot(rctx); botErr == nil && bot != nil {
+		if post.UserId == bot.UserId {
+			return "", false, nil
+		}
+		if stripped, matched := extractBotMentionPrompt(post.Message, bot.Username); matched {
+			prompt = stripped
+		}
+	}
+	if strings.TrimSpace(prompt) == "" && len(post.FileIds) == 0 {
+		return "", false, nil
+	}
+	return prompt, true, nil
+}
+
+// ignoreHostNotFound returns nil when the host answered that the object does not exist.
+func ignoreHostNotFound(err error) error {
+	var appErr *model.AppError
+	if isStoreNotFound(err) || (errors.As(err, &appErr) && appErr.StatusCode == http.StatusNotFound) {
+		return nil
+	}
+	return err
 }
 
 func isSharedChannelMentionType(chType model.ChannelType) bool {
@@ -3601,6 +3627,7 @@ func (o *Orchestrator) createOwnerPost(rctx request.CTX, thread *model.AgentThre
 
 // requeueUndeliveredSteer starts the next turn from a steer the runner could not hand to the agent.
 // StartTurn deduplicates by trigger post, so a repeated event starts nothing.
+// The runner repeats the event after an error, so a final refusal returns nil.
 func (o *Orchestrator) requeueUndeliveredSteer(rctx request.CTX, envID, threadID, postID string) error {
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
@@ -3609,23 +3636,28 @@ func (o *Orchestrator) requeueUndeliveredSteer(rctx request.CTX, envID, threadID
 	if thread.EnvironmentId != envID {
 		return errors.New("unauthorized thread environment")
 	}
-	if thread.ArchivedAt != 0 || thread.DeleteAt != 0 || !o.isUserAllowed(rctx, thread.OwnerUserId) {
+	if thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
 		return nil
+	}
+	if allowed, allowErr := o.checkUserAllowed(rctx, thread.OwnerUserId); allowErr != nil || !allowed {
+		return allowErr
 	}
 	post, err := o.host.GetPost(rctx, postID)
 	if err != nil {
-		return err
+		return ignoreHostNotFound(err)
 	}
 	// The runner names the post, so accept only the owner's own message in this thread.
 	if post == nil || post.DeleteAt != 0 || post.UserId != thread.OwnerUserId ||
 		post.ChannelId != thread.ChannelId || post.RootId != thread.RootPostId {
-		return errors.New("steer post does not belong to the thread owner")
+		o.host.Logger().Warn("Ignored an undelivered steer that is not the thread owner's message",
+			mlog.String("thread_id", threadID),
+			mlog.String("post_id", postID),
+		)
+		return nil
 	}
-	prompt := post.Message
-	if bot, botErr := o.EnsureSystemAgentBot(rctx); botErr == nil && bot != nil {
-		if stripped, matched := extractBotMentionPrompt(post.Message, bot.Username); matched {
-			prompt = stripped
-		}
+	prompt, allowed, err := o.threadReplyPrompt(rctx, post)
+	if err != nil || !allowed {
+		return err
 	}
 	_, err = o.startTurnLocal(rctx, thread.Id, StartTurnRequest{
 		Prompt:        prompt,

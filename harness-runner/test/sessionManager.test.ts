@@ -18,7 +18,7 @@ import {
 } from "../src/core/driver.js";
 import { ProviderInstallationGate } from "../src/core/installationGate.js";
 import { SessionManager } from "../src/core/sessionManager.js";
-import type { AgentDriverKind, RunnerEventPayload } from "../src/protocol/types.js";
+import type { AgentDriverKind, RunnerEventPayload, ServerFrame } from "../src/protocol/types.js";
 
 class FakeDriver implements HarnessDriver {
   readonly driverKind: AgentDriverKind;
@@ -470,6 +470,35 @@ describe("SessionManager", () => {
     expect(
       runlessEvents.filter((e) => e.kind === "steer.undelivered").map((e) => e.data.steer_id),
     ).toEqual(["post_fail"]);
+    await sm.shutdown();
+  });
+
+  it("drops a steer rejected because of a Stop that followed it, but returns one sent after the Stop", async () => {
+    const driver = new FakeDriver("codex");
+    const { sm, runlessEvents } = makeSteerManager(driver);
+    const payload = { run_id: "run_stop", thread_id: "th_stop" };
+    const send = (type: string, extra: object) =>
+      sm.handleServerFrame({ id: type, type, ts: Date.now(), payload: { ...payload, ...extra } } as ServerFrame);
+    await send("server.start_turn", {
+      driver_kind: "codex",
+      runtime_mode: "auto",
+      interaction_mode: "default",
+      prompt: "Work",
+    });
+    let reject!: () => void;
+    const gate = new Promise<void>((r) => (reject = r));
+    driver.steerTurn = async () => {
+      await gate;
+      throw new SteerNotDeliveredError("not active");
+    };
+    const before = send("server.steer_turn", { message: "Old", steer_id: "post_before" });
+    await send("server.interrupt_turn", {});
+    const after = send("server.steer_turn", { message: "New", steer_id: "post_after" });
+    reject();
+    await Promise.all([before, after]);
+    expect(
+      runlessEvents.filter((e) => e.kind === "steer.undelivered").map((e) => e.data.steer_id),
+    ).toEqual(["post_after"]);
     await sm.shutdown();
   });
 
