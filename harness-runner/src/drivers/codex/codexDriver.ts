@@ -2807,6 +2807,9 @@ export class CodexDriver implements HarnessDriver {
             ...(nativeCode ? { nativeCode } : {}),
             errorInfo,
             message: rawMessage,
+            ...(ctx.latestProviderFailure
+              ? { notifiedMessage: ctx.latestProviderFailure.message }
+              : {}),
             ...(this.rateLimitSnapshot ? { rateLimitSnapshot: this.rateLimitSnapshot } : {}),
             nowMs: Date.now(),
             ...(ctx.latestProviderFailure?.fromStalledRetry ? { fromStalledRetry: true } : {}),

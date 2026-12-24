@@ -3569,9 +3569,8 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       };
       emitSse(shellStarted);
       await vi.waitFor(() => expect(backgroundCalls).toBe(2));
+      const backgroundSession = vi.spyOn(OpenCodeClient.prototype, "backgroundSession");
       emitSse(shellStarted);
-      await new Promise((r) => setTimeout(r, 60));
-      expect(backgroundCalls).toBe(2);
 
       // Single-file OpenCode 2 "patch" and "edit" items keep patch diffs, line counts, and operation.
       emitSse({
@@ -3604,6 +3603,9 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
           e.data.native_item_id === "call_p2" &&
           e.data.status === "completed",
       );
+      // Events are handled in order, so the repeated progress event was handled before this item.
+      expect(backgroundSession).not.toHaveBeenCalled();
+      backgroundSession.mockRestore();
       expect(patchItem.data.kind).toBe("file_change");
       expect(patchItem.data.payload).toMatchObject({
         tool_name: "patch",
