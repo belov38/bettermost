@@ -1,0 +1,49 @@
+# Copy outside the repository, fill in, and apply the copy once (see README, "Configure push
+# credentials"). The key files come from Secret/push-proxy-credentials. Delete the entries you do
+# not use: a provider that fails to initialize is logged and skipped, and its devices get no push.
+# For Huawei Push Kit add HuaweiPushSettings (docs/HUAWEI_PUSH_KIT.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: push-proxy-config
+  namespace: bettermost
+  labels:
+    app.kubernetes.io/name: bettermost-push-proxy
+data:
+  mattermost-push-proxy.json: |
+    {
+      "ListenAddress": ":8066",
+      "ThrottlePerSec": 50,
+      "ThrottleMemoryStoreSize": 50000,
+      "ThrottleVaryByHeader": "X-Forwarded-For",
+      "EnableMetrics": false,
+      "SendTimeoutSec": 30,
+      "RetryTimeoutSec": 8,
+      "ApplePushSettings": [
+        {
+          "Type": "apple_rn",
+          "ApplePushUseDevelopment": false,
+          "ApplePushTopic": "org.bettermost.mobile",
+          "AppleAuthKeyFile": "/push-proxy/certs/apns.p8",
+          "AppleAuthKeyID": "<key-id>",
+          "AppleTeamID": "<team-id>"
+        }
+      ],
+      "AndroidPushSettings": [
+        {
+          "Type": "android_rn",
+          "ServiceFileLocation": "/push-proxy/certs/firebase-sa.json"
+        }
+      ],
+      "RuStorePushSettings": [
+        {
+          "Type": "rustore_rn",
+          "ProjectId": "<RUSTORE_PROJECT_ID the APK is built with>",
+          "ServiceTokenFile": "/push-proxy/certs/rustore-token"
+        }
+      ],
+      "EnableConsoleLog": true,
+      "EnableFileLog": false,
+      "LogFormat": "json",
+      "LogLevel": "info"
+    }

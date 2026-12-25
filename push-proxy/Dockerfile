@@ -12,8 +12,12 @@ RUN go mod download
 COPY . .
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/bettermost-push-proxy .
+# Reported by GET /version. release/images.sh passes both; a plain `docker build` leaves "unknown".
+ARG BUILD_VERSION=unknown
+ARG BUILD_HASH=unknown
+RUN pkg="$(go list -m)/internal/version" && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w -X $pkg.buildTagCurrent=${BUILD_VERSION} -X $pkg.buildTagLatest=${BUILD_VERSION} -X $pkg.buildHash=${BUILD_HASH}" -o /out/bettermost-push-proxy .
 
 FROM ${BASE_IMAGE}
 WORKDIR /push-proxy

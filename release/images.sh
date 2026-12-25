@@ -65,9 +65,12 @@ build() {
       continue
     fi
     log "$name: build + push $image:$src"
-    # The runner reports the version that built its image (a reused image keeps that version).
+    # The runner and push-proxy report the version that built their image (a reused image keeps
+    # that version). Docker ignores a build arg the Dockerfile does not declare.
     docker buildx build --builder "$BUILDER" --platform linux/amd64,linux/arm64 \
       -f "$ROOT/$dir/Dockerfile" --build-arg RUNNER_VERSION="$VERSION" \
+      --build-arg BUILD_VERSION="$VERSION" \
+      --build-arg BUILD_HASH="$(git -C "$ROOT" rev-parse --short=12 HEAD)" \
       --label org.opencontainers.image.source="$REPO_URL" \
       --label org.opencontainers.image.version="$VERSION" \
       --label org.opencontainers.image.revision="$(git -C "$ROOT" rev-parse HEAD)" \
