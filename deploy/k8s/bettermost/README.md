@@ -2,7 +2,7 @@
 
 Deploys:
 - `https://bettermost.org` — static landing site (`/`, `/privacy`, `/terms`, `/about`)
-- `https://push.bettermost.org` — stateless `bettermost-push-proxy` (APNs + FCM relay)
+- `https://push.bettermost.org` — stateless `bettermost-push-proxy` (APNs, FCM and RuStore relay)
 - `https://chat.bettermost.org` — Bettermost Server + PostgreSQL 18 (CloudNativePG) + AI Agents (`bettermost-runners`)
 
 ## Prerequisites
@@ -31,19 +31,37 @@ schema.
 
 For native AI Agent runners on k3s, also apply `deploy/k8s/agents/` and bind `bettermost/bettermost-server` to the `bettermost-agent-provisioner` Role in `bettermost-runners`.
 
-## Configure APNs & Firebase Credentials on Push Proxy
+## Configure push credentials on the relay
+
+Do this before you apply `02-push-proxy.yaml`: the pod does not start without
+`ConfigMap/push-proxy-config`. Include only the providers you use.
 
 ```sh
 kubectl -n bettermost create secret generic push-proxy-credentials \
   --from-file=apns.p8=/path/to/AuthKey_XXXXXXXXXX.p8 \
   --from-file=firebase-sa.json=/path/to/firebase-service-account.json \
+  --from-file=rustore-token=/path/to/rustore-service-token \
   --dry-run=client -o yaml | kubectl apply -f -
+cp deploy/k8s/bettermost/02-push-proxy-config.example.yaml /path/outside/the/repo/push-proxy-config.yaml
+# fill in the IDs, then:
+kubectl apply -f /path/outside/the/repo/push-proxy-config.yaml
 ```
 
-Then update `ConfigMap/push-proxy-config` with `ApplePushSettings` (`ApplePushTopic: "org.bettermost.mobile"`, `AppleAuthKeyFile: "/push-proxy/certs/apns.p8"`, `AppleAuthKeyID`, `AppleTeamID`) and `AndroidPushSettings` (`ServiceFileLocation: "/push-proxy/certs/firebase-sa.json"`), and restart:
+RuStore's `ProjectId` must be the `RUSTORE_PROJECT_ID` the APK was built with. On a running
+relay, change the live ConfigMap rather than applying a fresh example over it, then restart:
 
 ```sh
 kubectl -n bettermost rollout restart deploy/bettermost-push-proxy
+```
+
+Check it from outside. `/version` names the release that built the image. A push to a made-up
+device must not answer `missing platform property`; `{"status":"REMOVE"}` means RuStore accepted
+the service token and rejected only the device:
+
+```sh
+curl https://push.bettermost.org/version
+curl https://push.bettermost.org/api/v1/send_push -H 'Content-Type: application/json' \
+  -d '{"platform":"rustore_rn-v2","server_id":"check","device_id":"made-up","type":"test","version":"v2"}'
 ```
 
 ## Auto-update

@@ -57,7 +57,7 @@ Add a `RuStorePushSettings` entry to `mattermost-push-proxy.json` (credentials s
     {
         "Type": "rustore_rn",
         "ProjectId": "<your-rustore-project-id>",
-        "ServiceTokenFile": "/push-proxy/certs/rustore-service-token"
+        "ServiceTokenFile": "/push-proxy/certs/rustore-token"
     }
 ]
 ```
