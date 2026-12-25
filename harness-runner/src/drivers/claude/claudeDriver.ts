@@ -2716,6 +2716,13 @@ export class ClaudeDriver implements HarnessDriver {
         return "continue";
       }
 
+      // Resuming a session whose background task was stopped, Claude Code first settles that task's
+      // notification with a result of its own. It answers no user message, so the turn goes on.
+      const origin = isRecord(rawMessage.origin) ? asString(rawMessage.origin.kind) : undefined;
+      if (origin === "task-notification" && ctx.pendingUserMessageUuids.length > 0) {
+        return "continue";
+      }
+
       if (isError || isFailureTerminalReason(terminalReason)) {
         ctx.inputQueue.close();
         this.finalizeTurn(ctx, {

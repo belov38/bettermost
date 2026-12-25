@@ -893,6 +893,58 @@ describe("ClaudeDriver", () => {
     await driver.unloadThread({ threadId: "th_steer", nativeThreadId: "claude_sess_steer" });
   });
 
+  // Shape captured from Claude Code 2.1.337 resuming a session whose background shell was stopped.
+  it("waits for the user's answer when a resumed session first settles a background task notification", async () => {
+    const mockQuery: ClaudeQueryFn = (params) => {
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_bg" };
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_bg",
+          origin: { kind: "task-notification" },
+          num_turns: 0,
+          queued_turn_count: 0,
+          result: "",
+        };
+        if (typeof params.prompt === "string") return;
+        for await (const msg of params.prompt) {
+          yield {
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            session_id: "claude_sess_bg",
+            user_message_uuids: [msg.uuid],
+            queued_turn_count: 0,
+            result: "The real answer",
+          };
+        }
+      }
+      return makeMockQueryHandle(stream());
+    };
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_bg",
+      threadId: "th_bg",
+      nativeThreadId: "claude_sess_bg",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "What next?",
+    });
+
+    const completed = await waitForEvent(events, (e) => e.kind === "run.completed");
+    expect(completed.data.final_text).toBe("The real answer");
+  });
+
   it("emits run.failed on is_error result and cancels active turn + expires pending approval on unloadThread", async () => {
     let callCount = 0;
     const mockQuery: ClaudeQueryFn = (params) => {
