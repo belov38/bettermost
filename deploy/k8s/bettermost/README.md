@@ -54,9 +54,11 @@ relay, change the live ConfigMap rather than applying a fresh example over it, t
 kubectl -n bettermost rollout restart deploy/bettermost-push-proxy
 ```
 
-Check it from outside. `/version` names the release that built the image. A push to a made-up
-device must not answer `missing platform property`; `{"status":"REMOVE"}` means RuStore accepted
-the service token and rejected only the device:
+Check it from outside. `/version` names the release that built the image. The push to a made-up
+device checks routing only: `missing platform property` means the provider is not configured.
+`{"status":"REMOVE"}` means the relay reached RuStore, but it does not prove that `ProjectId`
+matches the app (a sender mismatch answers the same). For that, send a real message to a phone
+that installed the app from RuStore:
 
 ```sh
 curl https://push.bettermost.org/version
