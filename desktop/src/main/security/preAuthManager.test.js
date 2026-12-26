@@ -3,6 +3,8 @@
 
 'use strict';
 
+import {createHash} from 'crypto';
+
 import MainWindow from 'app/mainWindow/mainWindow';
 import ModalManager from 'app/mainWindow/modals/modalManager';
 import WebContentsManager from 'app/views/webContentsManager';
@@ -139,6 +141,8 @@ describe('main/preAuthManager', () => {
             ['configured server matched via uppercase host and wss scheme', {firstUrl: 'HTTPS://CONFIGURED.EXAMPLE.COM', server: configuredServer, secondUrl: 'wss://CONFIGURED.EXAMPLE.COM/api/v4/websocket', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: false, expectPersisted: true}],
             ['configured IPv6 server matched via [::1]:443', {firstUrl: '[::1]:443', server: {id: 'server-ipv6', url: new URL('https://[::1]/')}, secondUrl: 'https://[::1]/api', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: false, expectPersisted: true}],
             ['configured non-default port server matches same port', {firstUrl: 'configured.example.com:8443', server: {id: 'server-port', url: new URL('https://configured.example.com:8443/')}, secondUrl: 'https://configured.example.com:8443/api', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: false, expectPersisted: true}],
+            ['configured https server on port 80 matches authority-only host:80', {firstUrl: 'configured.example.com:80', server: {id: 'server-https-80', url: new URL('https://configured.example.com:80/')}, secondUrl: 'https://configured.example.com:80/api', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: false, expectPersisted: true}],
+            ['configured http server on port 80 matches authority-only host:80', {firstUrl: 'configured.example.com:80', server: {id: 'server-http-80', url: new URL('http://configured.example.com/')}, secondUrl: 'http://configured.example.com/api', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: false, expectPersisted: true}],
             ['configured non-default port server rejects default port', {firstUrl: 'configured.example.com:8443', server: {id: 'server-port', url: new URL('https://configured.example.com:8443/')}, secondUrl: 'configured.example.com:443', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: true, expectPersisted: true}],
             ['configured https server rejects http scheme', {firstUrl: 'https://configured.example.com/', server: configuredServer, secondUrl: 'http://configured.example.com/', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: true, expectPersisted: true}],
             ['configured https server rejects ws scheme', {firstUrl: 'https://configured.example.com/', server: configuredServer, secondUrl: 'ws://configured.example.com/', firstList: [cert1], secondList: [cert1], remember: true, expectSecondPrompt: true, expectPersisted: true}],
@@ -335,14 +339,17 @@ describe('main/preAuthManager', () => {
                 const loadPromise = manager.loadPreAuthSecretForServer(server.id);
                 await new Promise((resolve) => setTimeout(resolve, 0));
 
+                const cert1Id = `fp:${cert1.fingerprint}|data:${createHash('sha256').update(cert1.data).digest('hex')}`;
                 server.url = new URL('https://renamed.example.com/');
                 listeners['server-url-changed'](server.id);
-                resolveClientCert('fp:sha256/cert1');
+                resolveClientCert(cert1Id);
                 await loadPromise;
 
                 expect(secureStorage.deleteSecret).toHaveBeenCalledWith('https://configured.example.com/', 'client-cert');
+                // Point the server back to the original URL to confirm the stale load did not repopulate its cache entry.
+                server.url = new URL('https://configured.example.com/');
                 ModalManager.addModal.mockImplementationOnce(() => Promise.resolve({cert: cert1}));
-                manager.handleClientCert({preventDefault: jest.fn()}, {id: 1}, server.url.toString(), [cert1], jest.fn());
+                manager.handleClientCert({preventDefault: jest.fn()}, {id: 1}, 'https://configured.example.com/', [cert1], jest.fn());
                 expect(ModalManager.addModal).toHaveBeenCalledTimes(1);
             } else if (scenario === 'clearClientCertForServer') {
                 await rememberCert();

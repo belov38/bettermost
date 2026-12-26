@@ -30,6 +30,7 @@ export class SecureStorage {
     memoryCache?: Record<string, string>;
     private encryptionAvailable: boolean = false;
     private hasWarnedAboutPlaintext: boolean = false;
+    private writeQueue: Promise<void> = Promise.resolve();
 
     constructor() {
         this.userDataPath = secureStoragePath;
@@ -152,18 +153,29 @@ export class SecureStorage {
         return this.memoryCache!;
     }
 
+    private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.writeQueue.then(operation, operation);
+        this.writeQueue = result.then(
+            () => undefined,
+            () => undefined,
+        );
+        return result;
+    }
+
     async setSecret(serverUrl: string, keySuffix: SecureStorageKey, value: string): Promise<void> {
         if (!value || value.trim().length === 0) {
             await this.deleteSecret(serverUrl, keySuffix);
             return;
         }
 
-        const secrets = await this.getSecretsFromCache();
-        const normalizedUrl = this.normalizeUrl(serverUrl);
-        const secretKey = `${normalizedUrl}:${keySuffix}`;
-        secrets[secretKey] = value.trim();
-        await this.saveSecrets(secrets);
-        log.debug(`Set secret for ${secretKey} (${this.encryptionAvailable ? 'encrypted' : 'plaintext'})`);
+        await this.enqueueWrite(async () => {
+            const secrets = await this.getSecretsFromCache();
+            const normalizedUrl = this.normalizeUrl(serverUrl);
+            const secretKey = `${normalizedUrl}:${keySuffix}`;
+            secrets[secretKey] = value.trim();
+            await this.saveSecrets(secrets);
+            log.debug(`Set secret for ${secretKey} (${this.encryptionAvailable ? 'encrypted' : 'plaintext'})`);
+        });
     }
 
     private normalizeUrl(url: string): string {
@@ -193,12 +205,14 @@ export class SecureStorage {
     }
 
     async deleteSecret(serverUrl: string, keySuffix: SecureStorageKey): Promise<void> {
-        const secrets = await this.getSecretsFromCache();
-        const normalizedUrl = this.normalizeUrl(serverUrl);
-        const secretKey = `${normalizedUrl}:${keySuffix}`;
-        delete secrets[secretKey];
-        await this.saveSecrets(secrets);
-        log.debug(`Deleted secret for ${secretKey}`);
+        await this.enqueueWrite(async () => {
+            const secrets = await this.getSecretsFromCache();
+            const normalizedUrl = this.normalizeUrl(serverUrl);
+            const secretKey = `${normalizedUrl}:${keySuffix}`;
+            delete secrets[secretKey];
+            await this.saveSecrets(secrets);
+            log.debug(`Deleted secret for ${secretKey}`);
+        });
     }
 
     async hasSecret(serverUrl: string, keySuffix: SecureStorageKey): Promise<boolean> {

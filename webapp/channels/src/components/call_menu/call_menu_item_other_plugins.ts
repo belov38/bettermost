@@ -86,10 +86,15 @@ function readMarkup(host: HTMLElement): Markup {
 
     // An icon-only control names itself for screen readers instead.
     if (!labels.length) {
-        const named = host.querySelector('[aria-label], [title]');
-        const name = (named?.getAttribute('aria-label') || named?.getAttribute('title'))?.trim();
-        if (name) {
-            labels.push(name);
+        for (const named of host.querySelectorAll('[aria-label], [title]')) {
+            if (named.closest(NOT_SHOWN)) {
+                continue;
+            }
+            const name = (named.getAttribute('aria-label') || named.getAttribute('title'))?.trim();
+            if (name) {
+                labels.push(name);
+                break;
+            }
         }
     }
 

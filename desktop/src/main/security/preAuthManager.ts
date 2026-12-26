@@ -354,13 +354,7 @@ export class PreAuthManager {
             return undefined;
         }
 
-        const hasScheme = rawUrl.includes('://');
-        if (!hasScheme && (/[/?#\\@]/).test(rawUrl)) {
-            return undefined;
-        }
-
-        const candidate = hasScheme ? rawUrl : `${rawUrl.endsWith(':80') ? 'http' : 'https'}://${rawUrl}`;
-        const parsed = parseURL(candidate);
+        const parsed = parseURL(rawUrl);
         if (!parsed || !FILTERED_PROTOCOLS.has(parsed.protocol) || parsed.username || parsed.password) {
             return undefined;
         }
@@ -369,12 +363,27 @@ export class PreAuthManager {
     };
 
     private getConfiguredServer = (rawUrl: string): MattermostServer | undefined => {
-        const parsedURL = this.parseClientCertURL(rawUrl);
-        if (!parsedURL) {
+        if (!rawUrl) {
             return undefined;
         }
 
-        return ServerManager.lookupServerByURL(parsedURL, false, true);
+        if (rawUrl.includes('://')) {
+            const parsedURL = this.parseClientCertURL(rawUrl);
+            return parsedURL ? ServerManager.lookupServerByURL(parsedURL, false, true) : undefined;
+        }
+
+        if ((/[/?#\\@]/).test(rawUrl)) {
+            return undefined;
+        }
+
+        const httpsURL = this.parseClientCertURL(`https://${rawUrl}`);
+        const httpsMatch = httpsURL ? ServerManager.lookupServerByURL(httpsURL, false, true) : undefined;
+        if (httpsMatch || !rawUrl.endsWith(':80')) {
+            return httpsMatch;
+        }
+
+        const httpURL = this.parseClientCertURL(`http://${rawUrl}`);
+        return httpURL ? ServerManager.lookupServerByURL(httpURL, false, true) : undefined;
     };
 
     private getClientCertIdentifier = (cert: Certificate | undefined): string | undefined => {

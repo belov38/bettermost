@@ -1444,15 +1444,17 @@ export async function copyPendingTextToClipboard(text: Promise<string>): Promise
         await navigator.clipboard.writeText(value);
         return;
     }
-    copyToClipboard(value);
+    if (!copyToClipboard(value)) {
+        throw new Error('Failed to copy text to clipboard');
+    }
 }
 
-export function copyToClipboard(data: string) {
+export function copyToClipboard(data: string): boolean {
     // Attempt to use the newer clipboard API when possible
     const clipboard = navigator.clipboard;
     if (clipboard) {
         clipboard.writeText(data);
-        return;
+        return true;
     }
 
     // creates a tiny temporary text area to copy text out of
@@ -1471,8 +1473,9 @@ export function copyToClipboard(data: string) {
     textArea.value = data;
     document.body.appendChild(textArea);
     textArea.select();
-    document.execCommand('copy');
+    const copied = document.execCommand('copy');
     document.body.removeChild(textArea);
+    return copied;
 }
 
 export function moveCursorToEnd(e: React.MouseEvent | React.FocusEvent) {

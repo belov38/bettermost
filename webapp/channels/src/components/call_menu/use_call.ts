@@ -68,21 +68,21 @@ export default function useCall(channel?: Channel | null, dmUserId?: string, hid
         label = formatMessage({
             id: 'call_menu.joining_call',
             defaultMessage: 'Joining call…',
-            description: 'Call button label and tooltip, shown with a spinner, while the user is joining a Mattermost call that has not connected yet.',
+            description: 'Call button label and tooltip, shown with a spinner, while the user is joining a Bettermost call that has not connected yet.',
         });
         break;
     case 'starting':
         label = formatMessage({
             id: 'call_menu.starting_call',
             defaultMessage: 'Starting call…',
-            description: 'Call button label and tooltip, shown with a spinner, while a Mattermost call is being started and has not connected yet.',
+            description: 'Call button label and tooltip, shown with a spinner, while a Bettermost call is being started and has not connected yet.',
         });
         break;
     case 'connected':
         label = formatMessage({
             id: 'call_menu.in_call',
             defaultMessage: 'In call',
-            description: 'Label of the call button once the user has started or joined a Mattermost call, including while it still rings the other person.',
+            description: 'Label of the call button once the user has started or joined a Bettermost call, including while it still rings the other person.',
         });
         break;
     case 'joinable':
@@ -97,7 +97,7 @@ export default function useCall(channel?: Channel | null, dmUserId?: string, hid
         label = formatMessage({
             id: 'call_menu.button',
             defaultMessage: 'Start call',
-            description: 'Accessible name and tooltip of the call button, in the channel header and profile popover, that starts a Mattermost call.',
+            description: 'Accessible name and tooltip of the call button, in the channel header and profile popover, that starts a Bettermost call.',
         });
     }
 

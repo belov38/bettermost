@@ -682,9 +682,16 @@ export default class Plugin {
         this.unsubscribers.push(clearLegacyDesktopJoin);
 
         // A reply can arrive after its join timed out and another join began, so only a reply for the pending join's
-        // channel ends it.
-        const settleLegacyDesktopJoin = (channelID: string) => {
-            if (legacyDesktopJoin?.channelID !== channelID) {
+        // channel ends it. An unattributed legacy startup error (no callID) also clears a pending join.
+        const settleLegacyDesktopJoin = (channelID?: string, allowUnattributed = false) => {
+            if (!legacyDesktopJoin) {
+                return;
+            }
+            if (channelID) {
+                if (legacyDesktopJoin.channelID !== channelID) {
+                    return;
+                }
+            } else if (!allowUnattributed) {
                 return;
             }
             clearLegacyDesktopJoin();
@@ -886,7 +893,7 @@ export default class Plugin {
                 store.dispatch(showSwitchCallModal(ev.data.message.callID));
             } else if (ev.data?.type === 'calls-error' && ev.data.message.err === 'client-error' && !window.desktopAPI?.onCallsError) {
                 // DEPRECATED: legacy Desktop API logic (<= 5.6.0)
-                settleLegacyDesktopJoin(ev.data.message.callID);
+                settleLegacyDesktopJoin(ev.data.message.callID, true);
                 store.dispatch(displayCallErrorModal(new Error(ev.data.message.errMsg), ev.data.message.callID));
                 endPhoneCallAfterDesktopError(ev.data.message.callID);
             } else if (ev.data?.type === 'calls-run-slash-command') {

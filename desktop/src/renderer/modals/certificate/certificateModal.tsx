@@ -57,7 +57,15 @@ export default class SelectCertificateModal extends React.PureComponent<Props, S
         return (
             <tr
                 key={`cert-${index}`}
+                tabIndex={0}
+                aria-selected={this.state.selectedIndex === index}
                 onClick={this.selectfn(index)}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        this.setState({selectedIndex: index});
+                    }
+                }}
                 className={this.state.selectedIndex === index ? 'selected' : ''}
             >
                 <td

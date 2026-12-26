@@ -19,6 +19,7 @@ import type {PluginRow} from './call_menu_item_other_plugins';
 export type PluginCallRow = {
     plugin: CallButtonAction;
     row: PluginRow;
+    iconMarkup?: string;
 };
 
 type Hosts = {icon: HTMLElement; labels: HTMLElement};
@@ -60,7 +61,7 @@ export function usePluginCallRows(plugins: CallButtonAction[]): {portals: ReactN
                 const hosts = getHosts(plugin.id);
                 const row = getCallsMenuItemOtherPlugins(hosts.icon, hosts.labels);
                 if (row) {
-                    read.push({plugin, row});
+                    read.push({plugin, row, iconMarkup: row.icon?.outerHTML});
                 }
             }
 
@@ -98,6 +99,7 @@ function sameRows(a: PluginCallRow[], b: PluginCallRow[]) {
         const y = b[i];
         return x.plugin === y.plugin &&
             x.row.icon === y.row.icon &&
+            x.iconMarkup === y.iconMarkup &&
             x.row.label === y.row.label &&
             x.row.secondaryLabel === y.row.secondaryLabel &&
             x.row.disabled === y.row.disabled;
@@ -107,12 +109,13 @@ function sameRows(a: PluginCallRow[], b: PluginCallRow[]) {
 // getOtherPluginItems builds the rows under "Others": one for each calling plugin other than Mattermost Calls whose row
 // was read.
 export function getOtherPluginItems(menuId: string, rows: PluginCallRow[], onSelect: (button: CallButtonAction) => void) {
-    return rows.map(({plugin, row}) => (
+    return rows.map(({plugin, row, iconMarkup}) => (
         <PluginCallMenuItem
             key={plugin.id}
             id={`${menuId}-plugin-${plugin.id}`}
             plugin={plugin}
             row={row}
+            iconMarkup={iconMarkup}
             onSelect={onSelect}
         />
     ));
@@ -130,8 +133,13 @@ type Props = Omit<React.ComponentProps<typeof Menu.Item>, 'labels' | 'leadingEle
 export function PluginCallMenuItem(props: Props) {
     return (
         <Menu.Item
-            {...omit(props, ['plugin', 'row', 'onSelect'])}
-            leadingElement={props.row.icon ? <PluginIcon icon={props.row.icon}/> : (
+            {...omit(props, ['plugin', 'row', 'iconMarkup', 'onSelect'])}
+            leadingElement={props.row.icon ? (
+                <PluginIcon
+                    icon={props.row.icon}
+                    iconMarkup={props.iconMarkup}
+                />
+            ) : (
                 <PhoneIcon
                     size={18}
                     aria-hidden='true'
@@ -151,7 +159,7 @@ export function PluginCallMenuItem(props: Props) {
 
 // PluginIcon shows a copy of the plugin's icon, which stays in the plugin's markup. The copy is decorative, since the
 // row's label names it, so it loses anything that would make it a target: ids, tab stops and test ids.
-function PluginIcon(props: {icon: Element}) {
+function PluginIcon(props: {icon: Element; iconMarkup?: string}) {
     const ref = useRef<HTMLSpanElement>(null);
 
     useLayoutEffect(() => {
@@ -172,7 +180,7 @@ function PluginIcon(props: {icon: Element}) {
         copy.setAttribute('aria-hidden', 'true');
         copy.setAttribute('focusable', 'false');
         ref.current?.replaceChildren(copy);
-    }, [props.icon]);
+    }, [props.icon, props.iconMarkup]);
 
     return (
         <span
