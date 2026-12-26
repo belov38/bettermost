@@ -1,12 +1,15 @@
 // Copyright (c) 2020-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import HandRightIcon from '@mattermost/compass-icons/components/hand-right';
+import HandRightOutlineIcon from '@mattermost/compass-icons/components/hand-right-outline';
 import {AnimatePresence} from 'motion/react';
 import React from 'react';
 import {createIntl} from 'react-intl';
 import {CallStoreSyncOptions, syncCallClientToStore} from 'src/call_store_sync';
 import {CALL_EVENT} from 'src/clients/call/constants';
 import {CameraError, CameraState, type DeviceStatus} from 'src/clients/call/types';
+import {AudioInputPermissionsErr} from 'src/components/error_modal/error_messages';
 import ScreenSharePlayer from 'src/components/screen_share_player';
 import {CallAlertConfigs} from 'src/constants';
 import {userCameraChanged} from 'src/state/camera_on_ids/actions';
@@ -116,6 +119,97 @@ describe('ExpandedView call client events', () => {
         const {alerts} = update({alerts: {...CallAlertStatesDefault, cameraFailed: {active: true, show: true}}});
         const shown = Object.entries(alerts as Record<string, {show: boolean}>).filter(([, state]) => state.show).map(([id]) => id);
         expect(shown).toEqual([alertID]);
+        view.componentWillUnmount();
+    });
+
+    // React 18 batches updates from call client events: this.state keeps its old value until the queue is flushed.
+    const batchStateUpdates = (view: InstanceType<typeof ExpandedView>) => {
+        const queue: unknown[] = [];
+        view.setState = jest.fn((update: unknown) => {
+            queue.push(update);
+        });
+        return () => {
+            view.state = queue.splice(0).reduce((state: typeof view.state, update) => ({
+                ...state,
+                ...(typeof update === 'function' ? update(state, view.props) : update),
+            }), view.state);
+        };
+    };
+
+    const shownAlerts = (view: InstanceType<typeof ExpandedView>) => Object.entries(view.state.alerts as Record<string, {show: boolean}>)
+        .filter(([, state]) => state.show)
+        .map(([id]) => id);
+
+    test('keeps the fallback alerts when the device list arrives in the same update', () => {
+        const {view, callsClient} = mountView();
+        const flush = batchStateUpdates(view);
+
+        callsClient.emit(CALL_EVENT.DEVICE_FALLBACK, {kind: 'audioinput', label: 'Laptop mic'});
+        callsClient.emit(CALL_EVENT.DEVICE_FALLBACK, {kind: 'audiooutput', label: 'Laptop speakers'});
+        callsClient.setAudioDevices({
+            inputs: [{deviceId: 'mic', kind: 'audioinput', label: 'Laptop mic'} as MediaDeviceInfo],
+            outputs: [{deviceId: 'speakers', kind: 'audiooutput', label: 'Laptop speakers'} as MediaDeviceInfo],
+        });
+        flush();
+
+        expect(shownAlerts(view)).toEqual(['audioInputDeviceFallback', 'audioOutputDeviceFallback']);
+        view.componentWillUnmount();
+    });
+
+    test.each([
+        ['audioinput', 'audioInputDeviceFallback', 'The audio input device has changed to '],
+        ['audiooutput', 'audioOutputDeviceFallback', 'The audio output device has changed to '],
+    ] as const)('a %s fallback names the new device in italics', (kind, alertID, prefix) => {
+        const {view, callsClient} = mountView();
+        const flush = batchStateUpdates(view);
+
+        callsClient.emit(CALL_EVENT.DEVICE_FALLBACK, {kind, label: 'Laptop device'});
+        flush();
+
+        const message = createIntl({locale: 'en', messages: {}}).formatMessage(CallAlertConfigs[alertID].bannerText, view.state.alerts[alertID].args);
+        expect(message).toEqual([prefix, expect.objectContaining({type: 'i', props: {children: ['Laptop device']}}), '.']);
+        view.componentWillUnmount();
+    });
+
+    test('a denied microphone shows its alert until audio starts', () => {
+        const {view, callsClient} = mountView();
+        const flush = batchStateUpdates(view);
+
+        callsClient.emit(CALL_EVENT.ERROR, new Error(AudioInputPermissionsErr.message));
+        flush();
+        expect(shownAlerts(view)).toContain('missingAudioInputPermissions');
+
+        callsClient.emit(CALL_EVENT.INIT_AUDIO);
+        flush();
+        expect(shownAlerts(view)).not.toContain('missingAudioInputPermissions');
+        view.componentWillUnmount();
+    });
+
+    test('an unrelated client error shows no microphone alert', () => {
+        const {view, callsClient} = mountView();
+        const flush = batchStateUpdates(view);
+
+        callsClient.emit(CALL_EVENT.ERROR, new Error('something else'));
+        flush();
+
+        expect(shownAlerts(view)).not.toContain('missingAudioInputPermissions');
+        view.componentWillUnmount();
+    });
+
+    test('opening the window without a microphone shows the missing microphone alert', () => {
+        installFakeCallClient();
+        const view = new ExpandedView({
+            theme: {type: 'Denim', sidebarBg: '#1e325c'},
+            history: {},
+            fetchCallState: jest.fn().mockReturnValue(Promise.resolve()),
+            syncCallClientToStore: jest.fn(() => () => {}),
+        });
+        const flush = batchStateUpdates(view);
+
+        view.componentDidMount();
+        flush();
+
+        expect(shownAlerts(view)).toContain('missingAudioInput');
         view.componentWillUnmount();
     });
 
@@ -403,7 +497,7 @@ describe('ExpandedView in a direct message video call', () => {
         expect(findElement(tree, byID('calls-popout-mic'))?.props.toggleId).toBe('calls-popout-mute-button');
         expect(findElement(tree, byID('calls-popout-camera'))).not.toBeNull();
         expect(findElement(tree, byID('calls-popout-raise-hand-button'))).toBeNull();
-        expect(findElement(tree, (el) => el.type === ReactionButton)?.props.hideRaiseHand).toBe(true);
+        expect(findElement(tree, (el) => el.type === ReactionButton)).not.toBeNull();
         expect(findElement(tree, (el) => el.type === CallHeader)?.props.viewDisabled).toBe(!showsStage);
         expect(findElement(tree, (el) => el.type === CallNoticeStack)).not.toBeNull();
         if (!showsStage) {
@@ -501,16 +595,48 @@ describe('ExpandedView in a direct message video call', () => {
         expect(findElement(tree, (el) => el.type === ParticipantsGrid)?.props.morphAvatars).toBe(false);
     });
 
-    test('shows raise hand in non-DM calls and hides it in DM calls', () => {
+    test('shows a raise hand button in non-DM calls and hides it in DM calls', () => {
         const dmView = makeView();
-        expect(findElement(dmView.render(), (el) => el.type === ReactionButton)?.props.hideRaiseHand).toBe(true);
+        expect(findElement(dmView.render(), byID('calls-popout-raise-hand-button'))).toBeNull();
         dmView.handleKBShortcuts(new KeyboardEvent('keydown', {key: 'y', code: 'KeyY', ctrlKey: true, shiftKey: true}));
         expect(fakeClient().raiseHand).not.toHaveBeenCalled();
 
         const channelView = makeView({channel: {id: 'channel-id', type: 'O', name: 'town-square'}});
-        expect(findElement(channelView.render(), (el) => el.type === ReactionButton)?.props.hideRaiseHand).toBe(false);
+        expect(findElement(channelView.render(), byID('calls-popout-raise-hand-button'))).not.toBeNull();
         channelView.handleKBShortcuts(new KeyboardEvent('keydown', {key: 'y', code: 'KeyY', ctrlKey: true, shiftKey: true}));
         expect(fakeClient().raiseHand).toHaveBeenCalledTimes(1);
+    });
+
+    test('places the raise hand button right before the reactions button', () => {
+        const tree = makeView({channel: {id: 'channel-id', type: 'O', name: 'town-square'}}).render();
+        const controls = findElement(tree, (el) => React.Children.toArray(el.props.children as React.ReactNode).some((child) => React.isValidElement(child) && child.type === ReactionButton));
+        const children = React.Children.toArray(controls?.props.children as React.ReactNode) as Array<React.ReactElement<Record<string, unknown>>>;
+        const reactionIndex = children.findIndex((child) => child.type === ReactionButton);
+
+        expect(children[reactionIndex - 1]?.props.id).toBe('calls-popout-raise-hand-button');
+    });
+
+    test.each([
+        [false, 'raise-hand-button', 'Raise hand', '', HandRightOutlineIcon, 'raiseHand'],
+        [true, 'lower-hand-button', 'Lower hand', 'white', HandRightIcon, 'unraiseHand'],
+    ] as const)('with the hand raised: %s, the button is %s with tooltip %s and toggles the hand', (raised, testID, label, bgColor, icon, method) => {
+        const view = makeView({
+            channel: {id: 'channel-id', type: 'O', name: 'town-square'},
+            currentSession: {...session, raised_hand: raised ? 1 : 0},
+        });
+        const button = findElement(view.render(), byID('calls-popout-raise-hand-button'));
+
+        expect(button?.props).toMatchObject({
+            dataTestId: testID,
+            tooltipText: label,
+            ariaLabel: label,
+            ariaPressed: raised,
+            bgColor,
+        });
+        expect((button?.props.icon as React.ReactElement).type).toBe(icon);
+
+        (button?.props.onToggle as () => void)();
+        expect(fakeClient()[method]).toHaveBeenCalledTimes(1);
     });
 
     test('keeps the audio layout when the call can\'t publish a camera', () => {

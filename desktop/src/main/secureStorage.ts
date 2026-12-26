@@ -9,7 +9,7 @@ import {safeStorage, ipcMain} from 'electron';
 import {UPDATE_PATHS, SECURE_STORAGE_GET} from 'common/communication';
 import type {SecureStorageKey} from 'common/constants/secureStorage';
 import {Logger} from 'common/log';
-import {parseURL, getFormattedPathName} from 'common/utils/url';
+import {normalizeServerURL} from 'common/utils/url';
 
 import {secureStoragePath} from './constants';
 
@@ -30,6 +30,7 @@ export class SecureStorage {
     memoryCache?: Record<string, string>;
     private encryptionAvailable: boolean = false;
     private hasWarnedAboutPlaintext: boolean = false;
+    private writeQueue: Promise<void> = Promise.resolve();
 
     constructor() {
         this.userDataPath = secureStoragePath;
@@ -152,33 +153,40 @@ export class SecureStorage {
         return this.memoryCache!;
     }
 
+    private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.writeQueue.then(operation, operation);
+        this.writeQueue = result.then(
+            () => undefined,
+            () => undefined,
+        );
+        return result;
+    }
+
     async setSecret(serverUrl: string, keySuffix: SecureStorageKey, value: string): Promise<void> {
         if (!value || value.trim().length === 0) {
             await this.deleteSecret(serverUrl, keySuffix);
             return;
         }
 
-        const secrets = await this.getSecretsFromCache();
-        const normalizedUrl = this.normalizeUrl(serverUrl);
-        const secretKey = `${normalizedUrl}:${keySuffix}`;
-        secrets[secretKey] = value.trim();
-        await this.saveSecrets(secrets);
-        log.debug(`Set secret for ${secretKey} (${this.encryptionAvailable ? 'encrypted' : 'plaintext'})`);
+        await this.enqueueWrite(async () => {
+            const secrets = await this.getSecretsFromCache();
+            const normalizedUrl = this.normalizeUrl(serverUrl);
+            const secretKey = `${normalizedUrl}:${keySuffix}`;
+            secrets[secretKey] = value.trim();
+            await this.saveSecrets(secrets);
+            log.debug(`Set secret for ${secretKey} (${this.encryptionAvailable ? 'encrypted' : 'plaintext'})`);
+        });
     }
 
     private normalizeUrl(url: string): string {
         try {
-            const parsed = parseURL(url);
-            if (!parsed) {
+            const normalized = normalizeServerURL(url);
+            if (!normalized) {
                 log.warn('Failed to parse URL for secure storage');
                 return url;
             }
 
-            // Use protocol + hostname + port + path for server identity
-            // This preserves subpaths to support multiple Mattermost instances on the same domain
-            // e.g., https://company.com/mattermost-dev vs https://company.com/mattermost-prod
-            const normalizedPath = getFormattedPathName(parsed.pathname);
-            return `${parsed.origin}${normalizedPath}`;
+            return normalized;
         } catch (error) {
             log.warn('Failed to normalize URL for secure storage', {error});
 
@@ -197,12 +205,14 @@ export class SecureStorage {
     }
 
     async deleteSecret(serverUrl: string, keySuffix: SecureStorageKey): Promise<void> {
-        const secrets = await this.getSecretsFromCache();
-        const normalizedUrl = this.normalizeUrl(serverUrl);
-        const secretKey = `${normalizedUrl}:${keySuffix}`;
-        delete secrets[secretKey];
-        await this.saveSecrets(secrets);
-        log.debug(`Deleted secret for ${secretKey}`);
+        await this.enqueueWrite(async () => {
+            const secrets = await this.getSecretsFromCache();
+            const normalizedUrl = this.normalizeUrl(serverUrl);
+            const secretKey = `${normalizedUrl}:${keySuffix}`;
+            delete secrets[secretKey];
+            await this.saveSecrets(secrets);
+            log.debug(`Deleted secret for ${secretKey}`);
+        });
     }
 
     async hasSecret(serverUrl: string, keySuffix: SecureStorageKey): Promise<boolean> {
