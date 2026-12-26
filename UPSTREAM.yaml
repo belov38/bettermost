@@ -1451,6 +1451,94 @@ tracked_prs:
     title: "Fix broken iOS layout after changing the system text size"
     notes: "Original author preserved. resolved a conflict with skin-aware styles in the channel search field."
 
+  - repo: mattermost/mattermost
+    pr: 38746
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: a6fb800ae1705faa944e5b9fdc5e8d5afe3fc645
+    bettermost_commit: d57ce807
+    date: "2026-12-27"
+    title: "Use mmctl in bot account conversion instructions"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/desktop
+    pr: 4167
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    upstream_head_sha: 6c112c1e28636fd0085163f58614bf82e40e1a31
+    bettermost_commit: 0c14d675
+    date: "2026-12-27"
+    title: "MM-73108: Update client certificate selection handling"
+    notes: "Original author preserved. Adapted i18n/en.json entry to Bettermost's flat key-value format."
+
+  - repo: mattermost/mattermost
+    pr: 40269
+    status: adapted
+    category: feature
+    upstream_state_at_import: merged
+    upstream_head_sha: 534c7eb2f4f3c71889770d1224a979e7f8ae1623
+    bettermost_commit: f5296ed9
+    date: "2026-12-27"
+    title: "[MM-72191] New Start call menu to the channel header and profile popover"
+    notes: "Original author preserved. Rebranded user-visible Mattermost Calls heading to Bettermost Calls in call_menu_items.tsx, en.json, ru.json, and tests; added Russian translations for call_menu.* keys; adapted copyPendingTextToClipboard in utils.tsx to await navigator.clipboard.writeText directly; updated @mattermost/compass-ui from 0.1.0-alpha.28 to 0.1.0-alpha.39."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1456
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    upstream_head_sha: 4e3d5760a48a6b137e512073b43be82131728f2e
+    bettermost_commit: 367dd373
+    date: "2026-12-27"
+    title: "[MM-72192] Connect the Start call menu to the Calls plugin"
+    notes: "Original author preserved. server/session_test.go already imported server/db (from #1458); updated @mattermost/compass-ui to 0.1.0-alpha.38 in webapp and standalone package.json/package-lock.json."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1476
+    status: cherry-picked
+    category: observability
+    upstream_state_at_import: merged
+    upstream_head_sha: 156fe3704b4050f30dee614f52b2e0921677e508
+    bettermost_commit: e00dcfaa
+    date: "2026-12-27"
+    title: "[MM-73016] Log video stats (resolution, frame rate, quality limitation) at publish time, on change, and in the call-end stats"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1475
+    status: cherry-picked
+    category: ux
+    upstream_state_at_import: merged
+    upstream_head_sha: fcf3a90febb68a450c6a73d4433b07f057928fcd
+    bettermost_commit: 1f0ecc4f
+    date: "2026-12-27"
+    title: "[MM-73290] Move raise hand to its own button in the expanded call view"
+    notes: "Original author preserved. Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1474
+    status: cherry-picked
+    category: ux
+    upstream_state_at_import: merged
+    upstream_head_sha: 1cf48fbc086573d933054c88eb87e1c3f1ef8634
+    bettermost_commit: fd9e9e92
+    date: "2026-12-27"
+    title: "[MM-73189] Enable video calls in direct messages by default"
+    notes: "Original author preserved. Resolved context in server/configuration_test.go around Bettermost's license-free HostControlsAllowed assertion."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1477
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 9342cced4a370a7ea80301a31d6947bc91c370b4
+    bettermost_commit: a2d13550
+    date: "2026-12-27"
+    title: "[MM-72953] Device fallback banner is lost when a headset is unplugged"
+    notes: "Original author preserved. Updated two new test assertions in call_widget/component.test.tsx to expect Bettermost branding ('Allow microphone access to Bettermost.')."
+
 skipped_prs:
   - repo: mattermost/mattermost-mobile
     pr: 10399
