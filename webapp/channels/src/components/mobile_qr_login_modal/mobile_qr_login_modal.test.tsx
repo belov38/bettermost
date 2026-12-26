@@ -698,7 +698,10 @@ describe('MobileQRLoginModal', () => {
             expect(screen.getByText('This code has been cancelled.')).toBeVisible();
             expect(screen.queryByRole('button', {name: 'Cancel code'})).not.toBeInTheDocument();
             expect(screen.queryByRole('img')).not.toBeInTheDocument();
-            expect(screen.getByRole('button', {name: /Sign out that device/})).toBeDisabled();
+            // A loading Compass Button stays natively enabled to keep focus, using aria-disabled and aria-busy instead.
+            const signOutButton = screen.getByRole('button', {name: /Sign out that device/});
+            expect(signOutButton).toHaveAttribute('aria-disabled', 'true');
+            expect(signOutButton).toHaveAttribute('aria-busy', 'true');
 
             finishSignOut({status: 'OK'});
             await flush();
@@ -864,7 +867,10 @@ describe('MobileQRLoginModal', () => {
 
             expect(revoke).toHaveBeenCalledTimes(1);
             expect(revoke).toHaveBeenCalledWith('user1', 'new_session');
-            expect(screen.getByRole('button', {name: /Not you\? Sign out that device/})).toBeDisabled();
+            // A loading Compass Button stays natively enabled to keep focus, using aria-disabled and aria-busy instead.
+            const signOutButton = screen.getByRole('button', {name: /Not you\? Sign out that device/});
+            expect(signOutButton).toHaveAttribute('aria-disabled', 'true');
+            expect(signOutButton).toHaveAttribute('aria-busy', 'true');
 
             await act(async () => {
                 resolve({status: 'OK'});
