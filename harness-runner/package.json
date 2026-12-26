@@ -27,7 +27,7 @@
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
-    "@types/node": "^22.15.3",
+    "@types/node": "^26.6.12",
     "@types/ws": "^8.18.1",
     "@types/yauzl": "^3.4.0",
     "typescript": "^7.0.2",
