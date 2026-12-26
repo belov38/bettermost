@@ -172,6 +172,7 @@ const defaultTransformOrigin = {vertical: 'top', horizontal: 'left'} as PopoverO
 
 interface Props {
     menuButton: MenuButtonProps;
+    anchorEl?: HTMLElement | null;
     menuButtonTooltip?: MenuButtonTooltipProps;
     menuHeader?: ReactNode;
     menuFooter?: ReactNode;
@@ -485,6 +486,7 @@ export function Menu(props: Props) {
     const providerValue = useMenuContextValue(closeMenu, isMenuOpen);
     const pointerEventsPassThrough = Boolean(props.menu.hideBackdrop || props.menu.allowTriggerInteraction || openedByHover);
     const paperStyle = pointerEventsPassThrough ? {pointerEvents: 'auto' as const} : undefined;
+    const effectiveAnchor = props.anchorEl ?? menuButton;
 
     if (isMobileView) {
         // In mobile view, the menu is rendered as a modal
@@ -495,14 +497,14 @@ export function Menu(props: Props) {
         <CompassDesignProvider theme={theme}>
             {renderMenuButton()}
             <MenuContext.Provider value={providerValue}>
-                {/* Wait for the anchor; gate on menuButton only so MUI's
+                {/* Wait for the anchor; gate on effectiveAnchor only so MUI's
                     open/close transitions still run. */}
-                {menuButton && (
+                {effectiveAnchor && (
                     <MuiPopover
 
                         // A new popover when a click takes over a hover-opened menu (see hoverSession).
                         key={hoverSession ? 'hover' : 'click'}
-                        anchorEl={menuButton}
+                        anchorEl={effectiveAnchor}
                         container={hoverSession ? getHoverMenuContainer : props.menu.container}
                         open={isMenuOpen}
                         onClose={handleMenuClose}

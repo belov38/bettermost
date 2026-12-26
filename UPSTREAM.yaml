@@ -1482,7 +1482,7 @@ tracked_prs:
     bettermost_commit: f5296ed9
     date: "2026-12-27"
     title: "[MM-72191] New Start call menu to the channel header and profile popover"
-    notes: "Original author preserved. Rebranded user-visible Mattermost Calls heading to Bettermost Calls in call_menu_items.tsx, en.json, ru.json, and tests; added Russian translations for call_menu.* keys; adapted copyPendingTextToClipboard in utils.tsx to await navigator.clipboard.writeText directly; updated @mattermost/compass-ui from 0.1.0-alpha.28 to 0.1.0-alpha.39."
+    notes: "Original author preserved. Rebranded user-visible Mattermost Calls heading to Bettermost Calls in call_menu_items.tsx, en.json, ru.json, and tests; added Russian translations for call_menu.* keys; adapted copyPendingTextToClipboard in utils.tsx to await navigator.clipboard.writeText directly; backported anchorEl prop on Menu.Container in menu.tsx (originally from unported #40133); updated @mattermost/compass-ui from 0.1.0-alpha.28 to 0.1.0-alpha.39."
 
   - repo: mattermost/mattermost-plugin-calls
     pr: 1456
