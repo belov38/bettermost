@@ -70,6 +70,7 @@ import {
     isEnvironmentOfflineBlocking,
 } from 'components/agent_harness/provider_eligibility';
 import {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
+import {useServerConnectionStatus} from 'components/agent_harness/use_server_connection_status';
 
 import {SYSTEM_AGENT_BOT_USERNAME} from 'utils/bot_description';
 import {getHistory} from 'utils/browser_history';
@@ -152,6 +153,7 @@ const NewAgentThreadView: React.FC = () => {
     const {team = ''} = useParams<{team?: string}>();
 
     const harnessEnabled = useSelector(isAgentHarnessEnabled);
+    const {isOffline: serverOffline} = useServerConnectionStatus();
     const currentUserId = useSelector(getCurrentUserId);
     const botUserId = useSelector(getSystemAgentBotUserId);
     const sendOnCtrlEnter = useSelector((state: GlobalState) => getBool(state, Preferences.CATEGORY_ADVANCED_SETTINGS, 'send_on_ctrl_enter'));
@@ -357,7 +359,7 @@ const NewAgentThreadView: React.FC = () => {
     // A suspended managed workspace wakes transparently on submit, so only
     // offline states that need the user's attention block or show a banner.
     const workspaceOffline = isEnvironmentOfflineBlocking(environment);
-    const sendBlocked = workspaceOffline || !activeEligibleProvider || modeUnavailable || modelUnavailable;
+    const sendBlocked = serverOffline || workspaceOffline || !activeEligibleProvider || modeUnavailable || modelUnavailable;
 
     const handleSubmit = useCallback(async () => {
         if (submitting || sendBlocked || !activeEligibleProvider) {
@@ -461,6 +463,23 @@ const NewAgentThreadView: React.FC = () => {
     const singleConfigurableProvider = hasSingleConfigurableProvider(providers);
 
     const banner = (() => {
+        if (serverOffline) {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
+                    role='status'
+                    aria-live='polite'
+                    data-testid='new-agent-server-offline-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.center_view.server_disconnected'
+                            defaultMessage='Connection lost, reconnecting…'
+                        />
+                    </span>
+                </div>
+            );
+        }
         if (workspaceOffline) {
             return (
                 <div
@@ -649,6 +668,59 @@ const NewAgentThreadView: React.FC = () => {
         return null;
     })();
 
+    const sendBlockedReason = (() => {
+        if (serverOffline) {
+            return formatMessage({
+                id: 'agent_harness.center_view.server_disconnected',
+                defaultMessage: 'Connection lost, reconnecting…',
+            });
+        }
+        if (workspaceOffline) {
+            return formatMessage({
+                id: 'agent_harness.center_view.workspace_disconnected',
+                defaultMessage: 'Your workspace is disconnected.',
+            });
+        }
+        if (!providersLoaded && providersError) {
+            return formatMessage({
+                id: 'agent_harness.providers.load_failed',
+                defaultMessage: 'Couldn’t load workspace providers.',
+            });
+        }
+        if (!providersLoaded && !activeEligibleProvider) {
+            return formatMessage({
+                id: 'agent_harness.providers.checking_announcement',
+                defaultMessage: 'Checking providers…',
+            });
+        }
+        if (providersLoaded && eligibleProviders.length === 0) {
+            return formatMessage({
+                id: 'agent_harness.new_view.connect_provider_prompt',
+                defaultMessage: 'Connect an agent to send your first task. You can write a draft now.',
+            });
+        }
+        if (selectedProviderBecameIneligible) {
+            const lostName = selectedProviderRecord?.display_name || getAgentDriverDisplayName(currentDriverKind);
+            return formatMessage({
+                id: 'agent_harness.new_view.selected_provider_unavailable',
+                defaultMessage: '{provider} is no longer ready. Choose another provider or update settings.',
+            }, {provider: lostName});
+        }
+        if (modeUnavailable) {
+            return formatMessage({
+                id: 'agent_harness.new_view.policy_unavailable',
+                defaultMessage: 'This agent does not support the previous access setting. Review the new access before sending.',
+            });
+        }
+        if (modelUnavailable) {
+            return formatMessage({
+                id: 'agent_harness.new_view.model_unavailable',
+                defaultMessage: 'The model saved with this draft is unavailable. Choose another model to continue.',
+            });
+        }
+        return undefined;
+    })();
+
     return (
         <div
             className='AgentCenterView'
@@ -727,6 +799,7 @@ const NewAgentThreadView: React.FC = () => {
                         onReasoningEffortChange={setSelectedReasoningEffort}
                         onRuntimeModeChange={setSelectedRuntimeMode}
                         sendBlocked={sendBlocked}
+                        sendBlockedReason={sendBlockedReason}
                         isSubmitting={submitting}
                         onSubmit={handleSubmit}
                         attachments={attachments}
