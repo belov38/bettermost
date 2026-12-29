@@ -9,6 +9,7 @@ import {MemoryRouter, Route} from 'react-router-dom';
 
 import type {AgentEnvironment, AgentProviderInstance, AgentThread} from '@mattermost/types/agent_harness';
 
+import {GeneralTypes} from 'mattermost-redux/action_types';
 import {Client4} from 'mattermost-redux/client';
 
 import {
@@ -1165,5 +1166,258 @@ describe('components/agent_harness/center_view', () => {
             history.push('/bettermost/agents/th_1');
         });
         expect(await screen.findByTestId('agent-composer-input')).toHaveValue('Thread 1 edited draft');
+    });
+
+    describe('server connection status (offline/reconnecting indicator)', () => {
+        function renderThreadView(websocket: {connected: boolean; lastConnectAt: number; lastDisconnectAt: number}, extra?: {
+            running?: boolean;
+            providers?: AgentProviderInstance[];
+            environment?: AgentEnvironment;
+        }) {
+            const providers = extra?.providers ?? [mockProvider];
+            const environment = extra?.environment ?? mockEnvironment;
+            const runs = extra?.running ? [{
+                id: 'run_active',
+                agent_thread_id: baseThread.id,
+                trigger_post_id: 'rp_1',
+                response_post_id: 'answer_1',
+                driver_kind: 'claude' as const,
+                status: 'running' as const,
+                started_at: 2100,
+                completed_at: 0,
+                create_at: 2100,
+            }] : [];
+
+            jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(providers);
+            jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(environment);
+            jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+                thread: baseThread,
+                runs,
+                pending_requests: [],
+            });
+            jest.spyOn(Client4, 'getChannel').mockResolvedValue({id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0} as any);
+            jest.spyOn(Client4, 'getPostThread').mockResolvedValue({order: ['rp_1'], posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}} as any);
+
+            return renderWithContext(
+                <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
+                    <Route
+                        path='/:team/agents/:threadId'
+                        component={AgentThreadView}
+                    />
+                </MemoryRouter>,
+                {
+                    websocket: {
+                        ...websocket,
+                        connectionId: 'conn_1',
+                        serverHostname: 'localhost',
+                    },
+                    entities: {
+                        general: {config: {EnableAgentHarness: 'true'}},
+                        users: {currentUserId: 'user_1', profiles: {}},
+                        preferences: {myPreferences: {}},
+                        channels: {channels: {ch_dm_1: {id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0}}},
+                        posts: {posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}},
+                    },
+                    views: {
+                        rhs: {selectedPostId: ''},
+                        agentHarness: {
+                            environment,
+                            providers,
+                            providersLoaded: true,
+                            threadsById: {th_1: baseThread},
+                            threadDetailsById: {},
+                            runDetailsByRunId: {},
+                            runtimeRequestsById: {},
+                            streamsByPostId: {},
+                        },
+                    },
+                } as any,
+            );
+        }
+
+        function renderNewView(websocket: {connected: boolean; lastConnectAt: number; lastDisconnectAt: number}, extra?: {
+            environment?: AgentEnvironment;
+        }) {
+            const environment = extra?.environment ?? mockEnvironment;
+            jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
+            jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(environment);
+            return renderWithContext(
+                <MemoryRouter initialEntries={['/bettermost/agents/new']}>
+                    <Route
+                        path='/:team/agents/new'
+                        component={NewAgentThreadView}
+                    />
+                </MemoryRouter>,
+                {
+                    websocket: {
+                        ...websocket,
+                        connectionId: 'conn_1',
+                        serverHostname: 'localhost',
+                    },
+                    entities: {
+                        general: {config: {EnableAgentHarness: 'true'}},
+                        users: {currentUserId: 'user_1', profiles: {}},
+                        preferences: {myPreferences: {}},
+                    },
+                    views: {
+                        agentHarness: {
+                            environment,
+                            providers: [mockProvider],
+                            providersLoaded: true,
+                            threadsById: {},
+                            threadDetailsById: {},
+                            runDetailsByRunId: {},
+                            runtimeRequestsById: {},
+                            streamsByPostId: {},
+                        },
+                    },
+                } as any,
+            );
+        }
+
+        test('does not show offline banner on initial page load (connected: false, lastDisconnectAt: 0)', async () => {
+            const threadView = renderThreadView({connected: false, lastConnectAt: 0, lastDisconnectAt: 0});
+            const input = await screen.findByTestId('agent-composer-input');
+            expect(screen.queryByTestId('agent-center-server-offline-banner')).not.toBeInTheDocument();
+            fireEvent.change(input, {target: {value: 'Ready on initial load'}});
+            expect(screen.getByTestId('agent-composer-send-btn')).toBeEnabled();
+            threadView.unmount();
+
+            renderNewView({connected: false, lastConnectAt: 0, lastDisconnectAt: 0});
+            expect(screen.queryByTestId('new-agent-server-offline-banner')).not.toBeInTheDocument();
+            fireEvent.change(screen.getByTestId('new-agent-composer-input'), {target: {value: 'Initial new task'}});
+            expect(screen.getByTestId('new-agent-composer-send-btn')).toBeEnabled();
+        });
+
+        test('shows reconnecting banner, blocks send with tooltip on WS disconnect, and restores on WS reconnect in AgentThreadView', async () => {
+            const startTurnSpy = jest.spyOn(Client4, 'startHarnessTurn').mockResolvedValue({id: 'run_1'} as any);
+            const {store} = renderThreadView(
+                {connected: false, lastConnectAt: 1000, lastDisconnectAt: 2000},
+                {environment: {...mockEnvironment, status: 'error'}},
+            );
+
+            // Server offline banner takes precedence over workspace disconnected banner
+            const banner = await screen.findByTestId('agent-center-server-offline-banner');
+            expect(banner).toHaveAttribute('role', 'status');
+            expect(banner).toHaveTextContent('Connection lost, reconnecting…');
+            expect(screen.queryByTestId('agent-center-runner-banner')).not.toBeInTheDocument();
+
+            const input = screen.getByTestId('agent-composer-input');
+            fireEvent.change(input, {target: {value: 'Message while offline'}});
+
+            const sendBtn = screen.getByTestId('agent-composer-send-btn');
+            expect(sendBtn).toBeDisabled();
+            expect(sendBtn).toHaveAttribute('aria-label', 'Send message: Connection lost, reconnecting…');
+
+            // Focusing the disabled wrapper shows the tooltip explaining why Send is disabled
+            fireEvent.focus(screen.getByTestId('agent-composer-send-btn-tooltip-wrap'));
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Connection lost, reconnecting…');
+
+            fireEvent.keyDown(input, {key: 'Enter'});
+            expect(startTurnSpy).not.toHaveBeenCalled();
+
+            // Reconnecting clears the server offline banner and falls back to underlying workspace state
+            act(() => {
+                store.dispatch({type: GeneralTypes.WEBSOCKET_SUCCESS, timestamp: 3000} as any);
+            });
+            await waitFor(() => {
+                expect(screen.queryByTestId('agent-center-server-offline-banner')).not.toBeInTheDocument();
+            });
+            expect(screen.getByTestId('agent-center-runner-banner')).toBeInTheDocument();
+        });
+
+        test('restores enabled send immediately on WS reconnect in AgentThreadView when workspace is healthy', async () => {
+            const {store} = renderThreadView({connected: false, lastConnectAt: 1000, lastDisconnectAt: 2000});
+
+            expect(await screen.findByTestId('agent-center-server-offline-banner')).toBeInTheDocument();
+            fireEvent.change(screen.getByTestId('agent-composer-input'), {target: {value: 'Reconnect test'}});
+            expect(screen.getByTestId('agent-composer-send-btn')).toBeDisabled();
+
+            act(() => {
+                store.dispatch({type: GeneralTypes.WEBSOCKET_SUCCESS, timestamp: 3000} as any);
+            });
+
+            await waitFor(() => {
+                expect(screen.queryByTestId('agent-center-server-offline-banner')).not.toBeInTheDocument();
+                expect(screen.getByTestId('agent-composer-send-btn')).toBeEnabled();
+            });
+        });
+
+        test('blocks Queue and Guide with offline tooltip when WS drops mid-run in AgentThreadView', async () => {
+            const startTurnSpy = jest.spyOn(Client4, 'startHarnessTurn');
+            const steerSpy = jest.spyOn(Client4, 'steerHarnessThread');
+            renderThreadView({connected: false, lastConnectAt: 1000, lastDisconnectAt: 2000}, {running: true});
+
+            expect(await screen.findByTestId('agent-center-server-offline-banner')).toBeInTheDocument();
+            const queueBtn = await screen.findByTestId('agent-composer-queue-btn');
+            const steerBtn = screen.getByTestId('agent-composer-steer-btn');
+            const input = screen.getByTestId('agent-composer-input');
+
+            fireEvent.change(input, {target: {value: 'Follow-up while offline'}});
+            expect(queueBtn).toBeDisabled();
+            expect(steerBtn).toBeDisabled();
+
+            fireEvent.focus(screen.getByTestId('agent-composer-queue-btn-tooltip-wrap'));
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Connection lost, reconnecting…');
+
+            fireEvent.keyDown(input, {key: 'Enter'});
+            fireEvent.keyDown(input, {key: 'Enter', metaKey: true});
+            expect(startTurnSpy).not.toHaveBeenCalled();
+            expect(steerSpy).not.toHaveBeenCalled();
+        });
+
+        test('shows reconnecting banner and restores send on WS reconnect in NewAgentThreadView', async () => {
+            const createSpy = jest.spyOn(Client4, 'createHarnessThread').mockResolvedValue(baseThread);
+            const {store} = renderNewView({connected: false, lastConnectAt: 1000, lastDisconnectAt: 2000});
+
+            const banner = screen.getByTestId('new-agent-server-offline-banner');
+            expect(banner).toHaveAttribute('role', 'status');
+            expect(banner).toHaveTextContent('Connection lost, reconnecting…');
+
+            const input = screen.getByTestId('new-agent-composer-input');
+            fireEvent.change(input, {target: {value: 'New task offline'}});
+            expect(screen.getByTestId('new-agent-composer-send-btn')).toBeDisabled();
+
+            fireEvent.focus(screen.getByTestId('new-agent-composer-send-btn-tooltip-wrap'));
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Connection lost, reconnecting…');
+
+            fireEvent.keyDown(input, {key: 'Enter'});
+            expect(createSpy).not.toHaveBeenCalled();
+
+            act(() => {
+                store.dispatch({type: GeneralTypes.WEBSOCKET_SUCCESS, timestamp: 3000} as any);
+            });
+
+            await waitFor(() => {
+                expect(screen.queryByTestId('new-agent-server-offline-banner')).not.toBeInTheDocument();
+                expect(screen.getByTestId('new-agent-composer-send-btn')).toBeEnabled();
+            });
+        });
+
+        test('toggles offline banner and send state on browser offline/online events', async () => {
+            renderNewView({connected: true, lastConnectAt: 1000, lastDisconnectAt: 0});
+            const input = screen.getByTestId('new-agent-composer-input');
+            fireEvent.change(input, {target: {value: 'Browser network drop test'}});
+            expect(screen.queryByTestId('new-agent-server-offline-banner')).not.toBeInTheDocument();
+            expect(screen.getByTestId('new-agent-composer-send-btn')).toBeEnabled();
+
+            try {
+                act(() => {
+                    window.dispatchEvent(new Event('offline'));
+                });
+                expect(screen.getByTestId('new-agent-server-offline-banner')).toHaveTextContent('Connection lost, reconnecting…');
+                expect(screen.getByTestId('new-agent-composer-send-btn')).toBeDisabled();
+
+                act(() => {
+                    window.dispatchEvent(new Event('online'));
+                });
+                expect(screen.queryByTestId('new-agent-server-offline-banner')).not.toBeInTheDocument();
+                expect(screen.getByTestId('new-agent-composer-send-btn')).toBeEnabled();
+            } finally {
+                act(() => {
+                    window.dispatchEvent(new Event('online'));
+                });
+            }
+        });
     });
 });

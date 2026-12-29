@@ -90,6 +90,7 @@ import {
 } from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 import {SecretRequestCardList} from 'components/agent_harness/secrets/secret_request_card';
+import {useServerConnectionStatus} from 'components/agent_harness/use_server_connection_status';
 import LoadingScreen from 'components/loading_screen';
 import * as Menu from 'components/menu';
 import ThreadViewer from 'components/threading/thread_viewer';
@@ -114,6 +115,7 @@ const AgentThreadView: React.FC = () => {
     const {team = '', threadId = ''} = useParams<{team?: string; threadId?: string}>();
 
     const harnessEnabled = useSelector(isAgentHarnessEnabled);
+    const {isOffline: serverOffline} = useServerConnectionStatus();
     const currentUserId = useSelector(getCurrentUserId);
     const sendOnCtrlEnter = useSelector((state: GlobalState) => getBool(state, Preferences.CATEGORY_ADVANCED_SETTINGS, 'send_on_ctrl_enter'));
     const thread = useSelector((state: GlobalState) => getAgentThreadById(state, threadId));
@@ -467,7 +469,7 @@ const AgentThreadView: React.FC = () => {
     const sendRecoveryBlocked = recovery.blocked;
 
     const handleSend = useCallback(async () => {
-        if (!thread?.channel_id || !thread?.root_post_id || sendRecoveryBlocked) {
+        if (!thread?.channel_id || !thread?.root_post_id || serverOffline || sendRecoveryBlocked) {
             return;
         }
         const message = draft.trim();
@@ -556,10 +558,10 @@ const AgentThreadView: React.FC = () => {
             updateDraftAttachments(submitDraftKey, (prev) => prev.filter((item) => !item.fileId || !submittedFileIds.has(item.fileId)));
         }
         dispatch(getPostThread(thread.root_post_id));
-    }, [thread, matchedProvider, sendRecoveryBlocked, isRunning, draft, attachments, scopedDraftKey, dispatch, formatMessage]);
+    }, [thread, matchedProvider, serverOffline, sendRecoveryBlocked, isRunning, draft, attachments, scopedDraftKey, dispatch, formatMessage]);
 
     const handleSteer = useCallback(async () => {
-        if (!thread) {
+        if (!thread || serverOffline) {
             return;
         }
         const message = draft.trim();
@@ -592,7 +594,7 @@ const AgentThreadView: React.FC = () => {
             defaultMessage: 'Instruction sent to current run.',
         }));
         dispatch(getPostThread(thread.root_post_id));
-    }, [thread, draft, scopedDraftKey, dispatch, formatMessage]);
+    }, [thread, serverOffline, draft, scopedDraftKey, dispatch, formatMessage]);
 
     const handleStop = useCallback(async () => {
         if (!thread || stopping || !isRunning) {
@@ -935,6 +937,23 @@ const AgentThreadView: React.FC = () => {
     }
 
     const composerBanner = (() => {
+        if (serverOffline) {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
+                    role='status'
+                    aria-live='polite'
+                    data-testid='agent-center-server-offline-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.center_view.server_disconnected'
+                            defaultMessage='Connection lost, reconnecting…'
+                        />
+                    </span>
+                </div>
+            );
+        }
         if (!recovery.kind) {
             return null;
         }
@@ -1191,12 +1210,80 @@ const AgentThreadView: React.FC = () => {
         );
     })();
 
+    const sendBlocked = serverOffline || (!isRunning && sendRecoveryBlocked);
+    const sendBlockedReason = (() => {
+        if (serverOffline) {
+            return formatMessage({
+                id: 'agent_harness.center_view.server_disconnected',
+                defaultMessage: 'Connection lost, reconnecting…',
+            });
+        }
+        if (!isRunning && sendRecoveryBlocked) {
+            const providerName = matchedProvider?.display_name || getAgentDriverDisplayName(thread.driver_kind);
+            switch (recovery.kind) {
+            case 'workspace_offline':
+                return formatMessage({
+                    id: 'agent_harness.center_view.workspace_disconnected',
+                    defaultMessage: 'Your workspace is disconnected.',
+                });
+            case 'providers_loading':
+                return formatMessage({
+                    id: 'agent_harness.providers.checking_announcement',
+                    defaultMessage: 'Checking providers…',
+                });
+            case 'providers_error':
+                return formatMessage({
+                    id: 'agent_harness.providers.load_failed',
+                    defaultMessage: 'Couldn’t load workspace providers.',
+                });
+            case 'unauthenticated': {
+                const authMethods = recovery.provider?.capabilities?.auth_methods ?? [];
+                const isApiKeyOnly =
+                    authMethods.includes('api_key') &&
+                    !authMethods.includes('device_code') &&
+                    !authMethods.includes('browser_callback');
+                if (isApiKeyOnly) {
+                    return formatMessage({
+                        id: 'agent_harness.center_view.connect_api_key_to_continue',
+                        defaultMessage: 'Connect {provider} to continue this thread.',
+                    }, {provider: providerName});
+                }
+                return formatMessage({
+                    id: 'agent_harness.center_view.sign_in_to_continue',
+                    defaultMessage: 'Sign in to {provider} to continue this thread.',
+                }, {provider: providerName});
+            }
+            case 'no_models':
+                return formatMessage({
+                    id: 'agent_harness.center_view.opencode_no_models',
+                    defaultMessage: '{provider} has no connected models for this thread.',
+                }, {provider: providerName});
+            case 'installing':
+                return formatMessage({
+                    id: 'agent_harness.center_view.provider_installing',
+                    defaultMessage: '{provider} is installing in this workspace…',
+                }, {provider: providerName});
+            case 'unknown':
+                return formatMessage({
+                    id: 'agent_harness.center_view.verify_failed',
+                    defaultMessage: 'We couldn’t verify {provider} for this thread.',
+                }, {provider: providerName});
+            default:
+                return formatMessage({
+                    id: 'agent_harness.center_view.provider_unavailable',
+                    defaultMessage: '{provider} is unavailable in this workspace.',
+                }, {provider: providerName});
+            }
+        }
+        return undefined;
+    })();
+
     const pendingRequestDrawer = pendingRequest ? (
         <AgentPendingRequestDrawer
             key={pendingRequest.id}
             request={pendingRequest}
             pendingCount={pendingRequests.length}
-            disabled={stopping || isArchived || channelIsArchived}
+            disabled={stopping || isArchived || channelIsArchived || serverOffline}
             uploadChannelId={thread.channel_id}
             onRespond={handleRespondPendingRequest}
         />
@@ -1278,7 +1365,8 @@ const AgentThreadView: React.FC = () => {
                 onModelChange={handleModelChange}
                 onReasoningEffortChange={handleReasoningEffortChange}
                 onRuntimeModeChange={handleRuntimeModeChange}
-                sendBlocked={!isRunning && sendRecoveryBlocked}
+                sendBlocked={sendBlocked}
+                sendBlockedReason={sendBlockedReason}
                 settingsLocked={isRunning}
                 settingsBusy={savingSettings}
                 isRunning={isRunning}
@@ -1685,7 +1773,7 @@ const AgentThreadView: React.FC = () => {
                         channelId={thread.channel_id}
                         rootId={thread.root_post_id}
                         canReply={thread.owner_user_id === currentUserId && !isArchived && !channelIsArchived}
-                        canRun={thread.owner_user_id === currentUserId && !isArchived && !channelIsArchived && !isRunning && !savingSettings && !submitting && !sendRecoveryBlocked}
+                        canRun={thread.owner_user_id === currentUserId && !isArchived && !channelIsArchived && !isRunning && !savingSettings && !submitting && !serverOffline && !sendRecoveryBlocked}
                         team={team}
                     >
                         <ThreadViewer

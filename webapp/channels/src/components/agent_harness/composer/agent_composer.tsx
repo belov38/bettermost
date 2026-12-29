@@ -18,6 +18,7 @@ import {
 } from '@mattermost/compass-icons/components';
 import {Button} from '@mattermost/compass-ui/components/button';
 import {GenericModal} from '@mattermost/components';
+import {WithTooltip} from '@mattermost/shared/components/tooltip';
 import type {
     AgentDriverKind,
     AgentProviderInstance,
@@ -120,6 +121,7 @@ export type Props = {
     inputRef?: React.RefObject<HTMLTextAreaElement | null>;
     disabled?: boolean;
     sendBlocked?: boolean;
+    sendBlockedReason?: string;
     providers: AgentProviderInstance[];
     currentProvider?: AgentProviderInstance | null;
     driverKind: AgentDriverKind;
@@ -343,6 +345,27 @@ const RuntimeModeIcon: React.FC<{mode: AgentRuntimeMode; size?: number}> = ({mod
     }
 };
 
+const ComposerActionTooltip: React.FC<{
+    tooltip: string;
+    disabled: boolean;
+    testId?: string;
+    children: React.ReactElement;
+}> = ({tooltip, disabled: isDisabled, testId, children}) => (
+    <WithTooltip title={tooltip}>
+        <span
+            className={classNames('AgentComposer__tooltipWrap', {
+                'AgentComposer__tooltipWrap--disabled': isDisabled,
+            })}
+            data-testid={testId}
+
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WithTooltip's useFocus only fires on its cloned child; when the inner button is disabled it cannot receive focus, so this wrapper makes the disabled reason tooltip keyboard-accessible
+            tabIndex={isDisabled ? 0 : undefined}
+        >
+            {children}
+        </span>
+    </WithTooltip>
+);
+
 const AgentComposer: React.FC<Props> = ({
     value,
     onChange,
@@ -351,6 +374,7 @@ const AgentComposer: React.FC<Props> = ({
     inputRef,
     disabled = false,
     sendBlocked = false,
+    sendBlockedReason,
     providers,
     currentProvider,
     driverKind,
@@ -634,7 +658,89 @@ const AgentComposer: React.FC<Props> = ({
         trimmedValue.length > 0 || (allowEmptyWithAttachments && hasUploadedAttachments)
     );
     const canQueueNow = isRunning && !waitingForReply && Boolean(onQueue) && !isSteering && canSendIdle;
-    const canSteerNow = isRunning && !waitingForReply && !filesForNextMessage && filesReady && supportsSteer && Boolean(onSteer) && !disabled && !isSubmitting && !isSteering && trimmedValue.length > 0;
+    const canSteerNow = isRunning && !waitingForReply && !filesForNextMessage && filesReady && supportsSteer && Boolean(onSteer) && !disabled && !sendBlocked && !isSubmitting && !isSteering && trimmedValue.length > 0;
+
+    const getDisabledActionReason = (mode: 'send' | 'queue' | 'steer'): string | undefined => {
+        if ((mode === 'send' && canSendIdle) || (mode === 'queue' && canQueueNow) || (mode === 'steer' && canSteerNow)) {
+            return undefined;
+        }
+        if (sendBlocked || disabled) {
+            return sendBlockedReason || formatMessage({
+                id: 'agent_harness.composer.send_blocked',
+                defaultMessage: 'Cannot send right now',
+            });
+        }
+        if (isSubmitting || (mode !== 'send' && isSteering)) {
+            return formatMessage({
+                id: 'agent_harness.composer.sending',
+                defaultMessage: 'Sending…',
+            });
+        }
+        if (mode === 'steer' && filesForNextMessage) {
+            return formatMessage({
+                id: 'agent_harness.composer.steer_no_files',
+                defaultMessage: 'Attachments can only be sent with Queue',
+            });
+        }
+        if (isPreparingAttachments || hasUploadingAttachment) {
+            return formatMessage({
+                id: 'agent_harness.composer.waiting_for_uploads',
+                defaultMessage: 'Wait for attachments to finish uploading',
+            });
+        }
+        if (fileError) {
+            return formatMessage({
+                id: 'agent_harness.composer.fix_attachment_error',
+                defaultMessage: 'Remove the failed attachment before sending',
+            });
+        }
+        if (skippedFiles.length > 0) {
+            return formatMessage({
+                id: 'agent_harness.composer.resolve_skipped_files',
+                defaultMessage: 'Dismiss the attachment notice before sending',
+            });
+        }
+        return formatMessage({
+            id: 'agent_harness.composer.type_to_send',
+            defaultMessage: 'Type a message to send',
+        });
+    };
+
+    const sendDisabledReason = getDisabledActionReason('send');
+    const queueDisabledReason = getDisabledActionReason('queue');
+    const steerDisabledReason = getDisabledActionReason('steer');
+
+    const sendLabel = formatMessage({
+        id: 'agent_harness.composer.send',
+        defaultMessage: 'Send message',
+    });
+    const sendEnabledTooltip = sendOnCtrlEnter ?
+        formatMessage({id: 'agent_harness.composer.send_ctrl_enter', defaultMessage: 'Send (Cmd/Ctrl+Enter)'}) :
+        formatMessage({id: 'agent_harness.composer.send_enter', defaultMessage: 'Send (Enter)'});
+
+    const queueLabel = formatMessage({
+        id: 'agent_harness.composer.queue',
+        defaultMessage: 'Queue',
+        description: 'Button: send this message after the task the agent is working on now',
+    });
+    const queueEnabledTooltip = sendOnCtrlEnter ? formatMessage({
+        id: 'agent_harness.composer.queue_tooltip_no_key',
+        defaultMessage: 'Send after the current task',
+        description: 'Tooltip of the Queue button when Enter inserts a new line',
+    }) : formatMessage({
+        id: 'agent_harness.composer.queue_tooltip',
+        defaultMessage: 'Send after the current task (Enter)',
+        description: 'Tooltip of the Queue button: send this message after the task the agent is working on now',
+    });
+
+    const steerLabel = formatMessage({
+        id: 'agent_harness.composer.steer',
+        defaultMessage: 'Guide',
+    });
+    const steerEnabledTooltip = formatMessage({
+        id: 'agent_harness.composer.steer_tooltip',
+        defaultMessage: 'Send follow-up instruction to current run (Cmd/Ctrl+Enter)',
+    });
 
     // Parent owns clearing the durable draft only after onSubmit succeeds so failed sends keep the draft intact.
     const triggerSubmit = useCallback(() => {
@@ -1310,54 +1416,51 @@ const AgentComposer: React.FC<Props> = ({
                         {isRunning ? (
                             <>
                                 {!waitingForReply && supportsSteer && onSteer && (
-                                    <button
-                                        type='button'
-                                        className='AgentComposer__steerBtn'
+                                    <ComposerActionTooltip
+                                        tooltip={steerDisabledReason || steerEnabledTooltip}
                                         disabled={!canSteerNow}
-                                        onClick={onSteer}
-                                        aria-label={formatMessage({
-                                            id: 'agent_harness.composer.steer',
-                                            defaultMessage: 'Guide',
-                                        })}
-                                        title={formatMessage({
-                                            id: 'agent_harness.composer.steer_tooltip',
-                                            defaultMessage: 'Send follow-up instruction to current run (Cmd/Ctrl+Enter)',
-                                        })}
-                                        data-testid={`${testIdPrefix}-steer-btn`}
+                                        testId={`${testIdPrefix}-steer-btn-tooltip-wrap`}
                                     >
-                                        <SendIcon size={13}/>
-                                        <span className='AgentComposer__steerText'>
-                                            <FormattedMessage
-                                                id='agent_harness.composer.steer'
-                                                defaultMessage='Guide'
-                                            />
-                                        </span>
-                                    </button>
+                                        <button
+                                            type='button'
+                                            className='AgentComposer__steerBtn'
+                                            disabled={!canSteerNow}
+                                            onClick={onSteer}
+                                            aria-label={steerDisabledReason ? `${steerLabel}: ${steerDisabledReason}` : steerLabel}
+                                            data-testid={`${testIdPrefix}-steer-btn`}
+                                        >
+                                            <SendIcon size={13}/>
+                                            <span className='AgentComposer__steerText'>
+                                                <FormattedMessage
+                                                    id='agent_harness.composer.steer'
+                                                    defaultMessage='Guide'
+                                                />
+                                            </span>
+                                        </button>
+                                    </ComposerActionTooltip>
                                 )}
                                 {!waitingForReply && onQueue && (
-                                    <Button
-                                        type='button'
-                                        className='AgentComposer__queueBtn'
-                                        size='small'
+                                    <ComposerActionTooltip
+                                        tooltip={queueDisabledReason || queueEnabledTooltip}
                                         disabled={!canQueueNow}
-                                        onClick={onQueue}
-                                        title={sendOnCtrlEnter ? formatMessage({
-                                            id: 'agent_harness.composer.queue_tooltip_no_key',
-                                            defaultMessage: 'Send after the current task',
-                                            description: 'Tooltip of the Queue button when Enter inserts a new line',
-                                        }) : formatMessage({
-                                            id: 'agent_harness.composer.queue_tooltip',
-                                            defaultMessage: 'Send after the current task (Enter)',
-                                            description: 'Tooltip of the Queue button: send this message after the task the agent is working on now',
-                                        })}
-                                        data-testid={`${testIdPrefix}-queue-btn`}
+                                        testId={`${testIdPrefix}-queue-btn-tooltip-wrap`}
                                     >
-                                        <FormattedMessage
-                                            id='agent_harness.composer.queue'
-                                            defaultMessage='Queue'
-                                            description='Button: send this message after the task the agent is working on now'
-                                        />
-                                    </Button>
+                                        <Button
+                                            type='button'
+                                            className='AgentComposer__queueBtn'
+                                            size='small'
+                                            disabled={!canQueueNow}
+                                            onClick={onQueue}
+                                            aria-label={queueDisabledReason ? `${queueLabel}: ${queueDisabledReason}` : undefined}
+                                            data-testid={`${testIdPrefix}-queue-btn`}
+                                        >
+                                            <FormattedMessage
+                                                id='agent_harness.composer.queue'
+                                                defaultMessage='Queue'
+                                                description='Button: send this message after the task the agent is working on now'
+                                            />
+                                        </Button>
+                                    </ComposerActionTooltip>
                                 )}
                                 {onStop && (
                                     <button
@@ -1389,22 +1492,22 @@ const AgentComposer: React.FC<Props> = ({
                                 )}
                             </>
                         ) : (
-                            <button
-                                type='button'
-                                className='AgentComposer__sendBtn'
+                            <ComposerActionTooltip
+                                tooltip={sendDisabledReason || sendEnabledTooltip}
                                 disabled={!canSendIdle}
-                                onClick={triggerSubmit}
-                                aria-label={formatMessage({
-                                    id: 'agent_harness.composer.send',
-                                    defaultMessage: 'Send message',
-                                })}
-                                title={sendOnCtrlEnter ?
-                                    formatMessage({id: 'agent_harness.composer.send_ctrl_enter', defaultMessage: 'Send (Cmd/Ctrl+Enter)'}) :
-                                    formatMessage({id: 'agent_harness.composer.send_enter', defaultMessage: 'Send (Enter)'})}
-                                data-testid={`${testIdPrefix}-send-btn`}
+                                testId={`${testIdPrefix}-send-btn-tooltip-wrap`}
                             >
-                                <ArrowUpIcon size={17}/>
-                            </button>
+                                <button
+                                    type='button'
+                                    className='AgentComposer__sendBtn'
+                                    disabled={!canSendIdle}
+                                    onClick={triggerSubmit}
+                                    aria-label={sendDisabledReason ? `${sendLabel}: ${sendDisabledReason}` : sendLabel}
+                                    data-testid={`${testIdPrefix}-send-btn`}
+                                >
+                                    <ArrowUpIcon size={17}/>
+                                </button>
+                            </ComposerActionTooltip>
                         )}
                     </div>
                 </div>
