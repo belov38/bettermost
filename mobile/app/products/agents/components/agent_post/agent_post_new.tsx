@@ -689,6 +689,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                 <HarnessTurnItems
                     postId={post.id}
                     items={harnessStepItems}
+                    runStatus={isHarnessRunActive ? undefined : harnessEffectiveStatus}
                 />
             )}
             {isHarnessPost && harnessRuntimeRequests.map((req) => (

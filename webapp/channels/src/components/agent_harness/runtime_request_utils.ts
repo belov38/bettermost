@@ -29,6 +29,15 @@ export type ParsedQuestion = {
 
 export type WorkLogDisplayCategory = 'read' | 'edit' | 'command' | 'search' | 'web' | 'tool';
 
+export type WorkLogEntryDetails = {
+    command?: string;
+    cwd?: string;
+    exitCode?: number;
+    output?: string;
+    error?: string;
+    argumentsText?: string;
+};
+
 export type WorkLogDisplayEntry = {
     id: string;
     category: WorkLogDisplayCategory;
@@ -38,8 +47,10 @@ export type WorkLogDisplayEntry = {
     service?: string;
     action?: string;
     fileName?: string;
+    commandSummary?: string;
     query?: string;
     webHost?: string;
+    details?: WorkLogEntryDetails;
 };
 
 const HIDDEN_INTERNAL_TOOLS = new Set([
@@ -64,7 +75,66 @@ const HIDDEN_INTERNAL_TOOLS = new Set([
     'todo_read',
 ]);
 
-const GENERIC_SHELL_TITLES = new Set(['bash', 'shell', 'command', 'run_command', 'terminal', 'exec']);
+const GENERIC_SHELL_TITLES = new Set(['bash', 'shell', 'shell_command', 'command', 'run_command', 'terminal', 'exec']);
+
+const MAX_DETAIL_OUTPUT_CHARS = 16000;
+
+const SENSITIVE_FIELD_RE = /content[_-]?bytes|password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential/i;
+
+const SECRET_TEXT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+    [/(https?:\/\/)([^\s/@]+@)([^\s?#]+)/gi, '$1[REDACTED]@$3'],
+    [/([?&](?:code|token|access_token|api_key|apikey|secret|password|key)=)[^&\s"'#]+/gi, '$1[REDACTED]'],
+    [/\b(Bearer\s+)[^\s"',;]+/gi, '$1[REDACTED]'],
+    [/\b(sk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]'],
+    [/\b(AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]'],
+    [/(?<![A-Za-z0-9_-])(ya29\.[0-9A-Za-z._-]+)/g, '[REDACTED]'],
+    [/\b(ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g, '[REDACTED]'],
+    [/\b(bmrt_[A-Za-z0-9._-]{16,}|bmlm_[A-Za-z0-9._-]{16,}|bmr_[A-Za-z0-9]{16,})\b/g, '[REDACTED]'],
+    [/\b((?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY|password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential)(?:\s*[:=]\s*|\s+--?\S+\s+))(?!Bearer\b)("[^"]*"|'[^']*'|[^\s"',;]+)/gi, '$1[REDACTED]'],
+];
+
+const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'interrupted']);
+
+export function redactSensitiveText(text: string): string {
+    let out = text;
+    for (const [pattern, replacement] of SECRET_TEXT_PATTERNS) {
+        out = out.replace(pattern, replacement);
+    }
+    return out;
+}
+
+function redactSensitiveValue(value: unknown, seen = new WeakSet<object>()): unknown {
+    if (typeof value === 'string') {
+        return redactSensitiveText(value);
+    }
+    if (value === null || value === undefined || typeof value !== 'object') {
+        return value;
+    }
+    if (seen.has(value)) {
+        return '[Circular]';
+    }
+    seen.add(value);
+    if (Array.isArray(value)) {
+        return value.map((item) => redactSensitiveValue(item, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = SENSITIVE_FIELD_RE.test(key) ? '••••••' : redactSensitiveValue(val, seen);
+    }
+    return out;
+}
+
+function isSecretToolName(name: string | undefined): boolean {
+    if (!name) {
+        return false;
+    }
+    const key = normalizeToolKey(name);
+    const tail = key.split(/[./:]/).pop() || key;
+    return tail === 'request_secret' ||
+        tail === 'apply_secret_ref' ||
+        tail.endsWith('_request_secret') ||
+        tail.endsWith('_apply_secret_ref');
+}
 
 function asString(value: unknown): string {
     return typeof value === 'string' ? value : '';
@@ -301,15 +371,195 @@ function extractPathFromArgs(args: Record<string, unknown> | undefined, showAddi
     return '';
 }
 
+function extractRawCommand(
+    args: Record<string, unknown> | undefined,
+    payload?: Record<string, unknown>,
+    fallbackTitle?: string,
+    kind?: string,
+    toolName?: string,
+): string {
+    const sources = [payload?.command, args?.command, args?.cmd, args?.CommandLine];
+    for (const src of sources) {
+        if (Array.isArray(src)) {
+            const joined = src.map((p) => String(p)).join(' ').trim();
+            if (joined) {
+                return redactSensitiveText(joined);
+            }
+        } else if (typeof src === 'string' && src.trim()) {
+            return redactSensitiveText(src.trim());
+        }
+    }
+    if (kind === 'command' && fallbackTitle) {
+        const trimmed = fallbackTitle.trim();
+        if (trimmed && !isHiddenInternalToolName(trimmed) && !GENERIC_SHELL_TITLES.has(normalizeToolKey(trimmed))) {
+            return redactSensitiveText(trimmed);
+        }
+    }
+    if (toolName && looksLikeShellCommand(toolName)) {
+        return redactSensitiveText(toolName.trim());
+    }
+    return '';
+}
+
 function extractCommandFromArgs(args: Record<string, unknown> | undefined): string {
-    if (!args) {
-        return '';
-    }
-    if (Array.isArray(args.command)) {
-        return truncateText(args.command.map((p) => String(p)).join(' '), 52);
-    }
-    const raw = asString(args.command) || asString(args.cmd) || asString(args.CommandLine);
+    const raw = extractRawCommand(args);
     return raw ? truncateText(raw, 52) : '';
+}
+
+function truncateMultiline(text: string, maxChars = MAX_DETAIL_OUTPUT_CHARS): string {
+    if (text.length <= maxChars) {
+        return text;
+    }
+    return `${text.slice(0, maxChars)}\n…`;
+}
+
+function extractExitCode(payload?: Record<string, unknown>, args?: Record<string, unknown>): number | undefined {
+    const resultObj = asRecord(payload?.result);
+    const candidates = [
+        payload?.exit_code,
+        payload?.exitCode,
+        resultObj?.exit_code,
+        resultObj?.exitCode,
+        args?.exit_code,
+        args?.exitCode,
+    ];
+    for (const c of candidates) {
+        if (typeof c === 'number' && Number.isFinite(c)) {
+            return c;
+        }
+    }
+    return undefined;
+}
+
+function formatResultContent(raw: unknown): string {
+    if (typeof raw === 'string') {
+        return raw.trim();
+    }
+    if (Array.isArray(raw)) {
+        const parts: string[] = [];
+        for (const item of raw) {
+            if (typeof item === 'string' && item.trim()) {
+                parts.push(item.trim());
+            } else {
+                const rec = asRecord(item);
+                const t = asString(rec?.text).trim();
+                if (t) {
+                    parts.push(t);
+                }
+            }
+        }
+        if (parts.length > 0) {
+            return parts.join('\n');
+        }
+    }
+    const rec = asRecord(raw);
+    if (rec) {
+        const stdout = asString(rec.stdout);
+        const stderr = asString(rec.stderr);
+        if (stdout || stderr) {
+            return [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join('\n').trim();
+        }
+        const out = asString(rec.output);
+        if (out.trim()) {
+            return out.trim();
+        }
+    }
+    return '';
+}
+
+function extractStepDetails(
+    toolName: string,
+    kind: string,
+    payload: Record<string, unknown> | undefined,
+    args: Record<string, unknown> | undefined,
+    fallbackTitle?: string,
+    liveResult?: string,
+): WorkLogEntryDetails | undefined {
+    if (isSecretToolName(toolName) || isSecretToolName(fallbackTitle)) {
+        return undefined;
+    }
+
+    const command = extractRawCommand(args, payload, fallbackTitle, kind, toolName);
+    const rawCwd = asString(payload?.cwd).trim() || asString(args?.cwd).trim();
+    const cwd = rawCwd ? redactSensitiveText(rawCwd) : undefined;
+    const exitCode = extractExitCode(payload, args);
+
+    const resultObj = asRecord(payload?.result);
+    const errorObj = asRecord(payload?.error);
+    const resultErrorObj = asRecord(resultObj?.error);
+    const errorCandidates = [
+        payload?.error_message,
+        payload?.error,
+        errorObj?.message,
+        payload?.message,
+        resultObj?.error_message,
+        resultObj?.error,
+        resultErrorObj?.message,
+        resultObj?.message,
+    ];
+    let error: string | undefined;
+    for (const c of errorCandidates) {
+        const text = asString(c).trim();
+        if (text) {
+            error = truncateMultiline(redactSensitiveText(text));
+            break;
+        }
+    }
+
+    const rawOutput = asString(payload?.output).trim() ||
+        formatResultContent({stdout: payload?.stdout, stderr: payload?.stderr}) ||
+        formatResultContent(payload?.result) ||
+        (liveResult ? liveResult.trim() : '');
+    const output = rawOutput ? truncateMultiline(redactSensitiveText(rawOutput)) : undefined;
+
+    let argumentsText: string | undefined;
+    if (!command) {
+        const argSource = getToolArguments(payload) || (args && args !== payload ? args : undefined);
+        if (argSource && Object.keys(argSource).length > 0) {
+            try {
+                const formatted = JSON.stringify(redactSensitiveValue(argSource), null, 2);
+                if (formatted && formatted !== '{}') {
+                    argumentsText = truncateMultiline(formatted);
+                }
+            } catch {
+                // Ignore unserializable arguments
+            }
+        }
+    }
+
+    if (!command && !cwd && exitCode === undefined && !output && !error && !argumentsText) {
+        return undefined;
+    }
+
+    return {
+        ...(command ? {command: truncateMultiline(command, 4000)} : {}),
+        ...(cwd ? {cwd} : {}),
+        ...(typeof exitCode === 'number' ? {exitCode} : {}),
+        ...(output ? {output} : {}),
+        ...(error ? {error} : {}),
+        ...(argumentsText ? {argumentsText} : {}),
+    };
+}
+
+function reconcileEntryStatusForRun(
+    entryStatus: string,
+    runStatus: string | undefined,
+    details: WorkLogEntryDetails | undefined,
+    payload: Record<string, unknown> | undefined,
+): string {
+    if (!runStatus || !TERMINAL_RUN_STATUSES.has(runStatus)) {
+        return entryStatus;
+    }
+    if (entryStatus !== 'running' && entryStatus !== 'pending') {
+        return entryStatus;
+    }
+    if (runStatus === 'completed') {
+        if ((details?.exitCode !== undefined && details.exitCode !== 0) || payload?.is_error === true) {
+            return 'failed';
+        }
+        return 'completed';
+    }
+    return 'failed';
 }
 
 function extractQueryFromArgs(args: Record<string, unknown> | undefined): string {
@@ -433,28 +683,38 @@ function buildHumanToolLabel(
     return {category: 'tool', label: humanizeToolName(toolName)};
 }
 
-function extractSafeFailureDetail(payload: Record<string, unknown> | undefined): string | undefined {
-    if (!payload) {
-        return undefined;
-    }
-    const resultObj = asRecord(payload.result);
-    const errorObj = asRecord(payload.error);
-    const resultErrorObj = asRecord(resultObj?.error);
-    const candidates = [
-        payload.error_message,
-        payload.error,
-        errorObj?.message,
-        payload.message,
-        resultObj?.error_message,
-        resultObj?.error,
-        resultErrorObj?.message,
-        resultObj?.message,
-    ];
-    for (const c of candidates) {
-        const text = asString(c).trim();
-        if (text && !looksLikeSerializedJson(text)) {
-            return truncateText(text, 100);
+function extractSafeFailureDetail(
+    payload: Record<string, unknown> | undefined,
+    exitCode?: number,
+    formatMessage?: FormatMessage,
+): string | undefined {
+    if (payload) {
+        const resultObj = asRecord(payload.result);
+        const errorObj = asRecord(payload.error);
+        const resultErrorObj = asRecord(resultObj?.error);
+        const candidates = [
+            payload.error_message,
+            payload.error,
+            errorObj?.message,
+            payload.message,
+            resultObj?.error_message,
+            resultObj?.error,
+            resultErrorObj?.message,
+            resultObj?.message,
+        ];
+        for (const c of candidates) {
+            const text = asString(c).trim();
+            if (text && !looksLikeSerializedJson(text)) {
+                return truncateText(redactSensitiveText(text), 100);
+            }
         }
+    }
+    if (exitCode !== undefined && exitCode !== 0 && formatMessage) {
+        return formatMessage({
+            id: 'agent_harness.steps.exit_code_summary',
+            defaultMessage: 'Exit code {code}',
+            description: 'Short failure summary showing a shell command exit code',
+        }, {code: exitCode});
     }
     return undefined;
 }
@@ -488,11 +748,17 @@ function stepContext(toolName: string, args?: Record<string, unknown>, payload?:
     };
 }
 
+export type BuildWorkLogEntriesOptions = {
+    runStatus?: string;
+};
+
 export function buildWorkLogEntries(
     stepItems: AgentTurnItem[],
     toolCalls: AgentToolCall[],
     formatMessage: FormatMessage = getIntl().formatMessage,
+    options?: BuildWorkLogEntriesOptions,
 ): WorkLogDisplayEntry[] {
+    const runStatus = options?.runStatus;
     const liveById = new Map<string, AgentToolCall>();
     for (const tc of toolCalls) {
         if (!isHiddenToolCall(tc) && tc.id) {
@@ -522,13 +788,17 @@ export function buildWorkLogEntries(
         const mergedArgs = persistedArgs ? {...liveArgs, ...persistedArgs} : (liveArgs || payload);
         const toolName = asString(payload?.tool_name) || asString(payload?.toolName) || asString(payload?.name) || liveMatch?.name || item.title || item.kind;
         const display = buildHumanToolLabel(toolName, item.kind, formatMessage, mergedArgs, item.title);
-        const isError = item.status === 'failed' || item.status === 'rejected';
+        const details = extractStepDetails(toolName, item.kind, payload, mergedArgs, item.title, liveMatch?.result);
+        const status = reconcileEntryStatusForRun(item.status || 'completed', runStatus, details, payload);
+        const isError = status === 'failed' || status === 'rejected';
         entries.push({
             id: item.id,
             ...stepContext(toolName, mergedArgs, payload),
             ...display,
-            status: item.status || 'completed',
-            errorDetail: isError ? extractSafeFailureDetail(payload) : undefined,
+            ...(details?.command ? {commandSummary: truncateText(details.command, 56)} : {}),
+            ...(details ? {details} : {}),
+            status,
+            errorDetail: isError ? extractSafeFailureDetail(payload, details?.exitCode, formatMessage) : undefined,
         });
     }
 
@@ -538,14 +808,17 @@ export function buildWorkLogEntries(
         }
         const args = asRecord(tc.arguments);
         const display = buildHumanToolLabel(tc.name || 'tool', 'tool', formatMessage, args);
-        const status = mapToolCallStatusLabel(tc.status);
+        const details = extractStepDetails(tc.name || 'tool', display.category === 'command' ? 'command' : 'tool', undefined, args, undefined, tc.result);
+        const status = reconcileEntryStatusForRun(mapToolCallStatusLabel(tc.status), runStatus, details, args);
         const isError = status === 'failed' || status === 'rejected';
         entries.push({
             id: tc.id,
             ...stepContext(tc.name, args),
             ...display,
+            ...(details?.command ? {commandSummary: truncateText(details.command, 56)} : {}),
+            ...(details ? {details} : {}),
             status,
-            errorDetail: isError ? extractSafeFailureDetail(args) : undefined,
+            errorDetail: isError ? extractSafeFailureDetail(args, details?.exitCode, formatMessage) : undefined,
         });
     }
 

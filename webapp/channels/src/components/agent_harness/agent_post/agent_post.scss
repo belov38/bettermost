@@ -225,13 +225,103 @@
 
     &__workLogRow {
         display: flex;
-        align-items: flex-start;
+        flex-direction: column;
         color: rgba(var(--center-channel-color-rgb), 0.68);
         font-size: 12.5px;
-        gap: 7px;
+        gap: 4px;
         line-height: 1.4;
 
         &--error {
+            color: var(--error-text);
+        }
+    }
+
+    &__workLogRowMain,
+    &__workLogRowToggle {
+        display: flex;
+        width: 100%;
+        align-items: flex-start;
+        gap: 7px;
+    }
+
+    &__workLogRowToggle {
+        padding: 2px 6px 2px 2px;
+        border: none;
+        border-radius: 6px;
+        margin-left: -2px;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        font: inherit;
+        text-align: left;
+        transition: background-color 120ms ease;
+
+        &:hover {
+            background: rgba(var(--center-channel-color-rgb), 0.05);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--button-bg);
+            outline-offset: 1px;
+        }
+    }
+
+    &__workLogRowChevron {
+        display: inline-flex;
+        height: 18px;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        opacity: 0.6;
+    }
+
+    &__workLogRowDetails {
+        display: flex;
+        flex-direction: column;
+        padding: 6px 0 4px 18px;
+        gap: 6px;
+    }
+
+    &__workLogDetailBlock {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+    }
+
+    &__workLogDetailMeta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        font-size: 11.5px;
+        gap: 6px;
+    }
+
+    &__workLogDetailLabel {
+        color: rgba(var(--center-channel-color-rgb), 0.56);
+        font-size: 11px;
+        font-weight: 600;
+    }
+
+    &__workLogDetailInlineCode {
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(var(--center-channel-color-rgb), 0.05);
+        color: rgba(var(--center-channel-color-rgb), 0.8);
+        font-size: 11.5px;
+        word-break: break-all;
+    }
+
+    &__workLogExitCode {
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: rgba(var(--center-channel-color-rgb), 0.07);
+        color: rgba(var(--center-channel-color-rgb), 0.8);
+        font-family: var(--font-family-monospace, monospace);
+        font-size: 11px;
+        font-weight: 600;
+
+        &--error {
+            background: rgba(var(--error-text-color-rgb), 0.12);
             color: var(--error-text);
         }
     }
@@ -320,12 +410,20 @@
 
     &__codeBlock {
         overflow: auto;
-        max-height: 160px;
+        max-height: 220px;
         padding: 7px 9px;
         border-radius: 7px;
         margin: 0;
         background: rgba(var(--center-channel-color-rgb), 0.05);
+        color: var(--center-channel-color);
         font-size: 11.5px;
+        white-space: pre-wrap;
+        word-break: break-word;
+
+        &--error {
+            background: rgba(var(--error-text-color-rgb), 0.08);
+            color: var(--error-text);
+        }
     }
 
     &__requests {

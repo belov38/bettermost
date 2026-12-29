@@ -54,6 +54,11 @@ var terminalAgentRunStatuses = []string{
 	string(model.AgentRunStatusFailed),
 }
 
+var nonTerminalTurnItemStatuses = []string{
+	string(model.AgentTurnItemStatusPending),
+	string(model.AgentTurnItemStatusRunning),
+}
+
 var awakeAgentEnvStatuses = []string{
 	string(model.AgentEnvStatusReady),
 	string(model.AgentEnvStatusDegraded),
@@ -1777,7 +1782,7 @@ func (s *SqlAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteA
 		return err
 	}
 
-	interruptRunsQuery := s.getQueryBuilder().
+	interruptRunsSQL, interruptRunsArgs, buildErr := s.getQueryBuilder().
 		Update(agentRunsTable).
 		Set("status", string(model.AgentRunStatusInterrupted)).
 		Set("errorcode", "thread_deleted").
@@ -1786,9 +1791,19 @@ func (s *SqlAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteA
 		Where(sq.Eq{
 			"agentthreadid": id,
 			"status":        activeAgentRunStatuses,
-		})
-	if _, err = tx.ExecBuilder(interruptRunsQuery); err != nil {
+		}).
+		Suffix("RETURNING id").
+		ToSql()
+	if buildErr != nil {
+		err = errors.Wrapf(buildErr, "failed to build interrupt active AgentRuns sql on DeleteThread id=%s", id)
+		return err
+	}
+	var interruptedRunIDs []string
+	if err = tx.Select(&interruptedRunIDs, interruptRunsSQL, interruptRunsArgs...); err != nil {
 		return errors.Wrapf(err, "failed to interrupt active AgentRuns on DeleteThread id=%s", id)
+	}
+	if err = s.finalizeTurnItemsForRunsT(tx, interruptedRunIDs, model.AgentRunStatusInterrupted, deleteAt); err != nil {
+		return err
 	}
 
 	cancelReqsQuery := s.getQueryBuilder().
@@ -2107,7 +2122,7 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	errorMessage string,
 	usage *model.AgentTokenUsage,
 	completedAt int64,
-) error {
+) (err error) {
 	if !status.IsValid() {
 		return store.NewErrInvalidInput("AgentRun", "Status", string(status))
 	}
@@ -2131,9 +2146,9 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 		ub = ub.Set("startedat", sq.Expr("CASE WHEN startedat = 0 THEN ? ELSE startedat END", model.GetMillis()))
 	}
 	if usage != nil {
-		usageJSON, err := json.Marshal(usage)
-		if err != nil {
-			return errors.Wrap(err, "failed to marshal run usage")
+		usageJSON, marshalErr := json.Marshal(usage)
+		if marshalErr != nil {
+			return errors.Wrap(marshalErr, "failed to marshal run usage")
 		}
 		ub = ub.Set("usage", string(usageJSON))
 	}
@@ -2144,16 +2159,49 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	// Never allow a late event to reopen or mutate an already-terminal run.
 	ub = ub.Where(sq.Eq{"id": id}).Where(sq.NotEq{"status": terminalAgentRunStatuses})
 
-	res, err := s.GetMaster().ExecBuilder(ub)
-	if err != nil {
-		return errors.Wrapf(err, "failed to update AgentRun status id=%s", id)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return errors.Wrap(err, "failed to read RowsAffected on UpdateRunStatus")
-	}
-	if n > 0 {
-		return nil
+	var n int64
+	if status.IsTerminal() {
+		var tx *sqlxTxWrapper
+		tx, err = s.GetMaster().Begin()
+		if err != nil {
+			return errors.Wrap(err, "begin_transaction")
+		}
+		defer finalizeTransactionX(tx, &err)
+
+		var res sql.Result
+		res, err = tx.ExecBuilder(ub)
+		if err != nil {
+			return errors.Wrapf(err, "failed to update AgentRun status id=%s", id)
+		}
+		n, err = res.RowsAffected()
+		if err != nil {
+			return errors.Wrap(err, "failed to read RowsAffected on UpdateRunStatus")
+		}
+		if n > 0 {
+			if err = s.finalizeTurnItemsForRunsT(tx, []string{id}, status, completedAt); err != nil {
+				return err
+			}
+			if err = tx.Commit(); err != nil {
+				return errors.Wrap(err, "commit_transaction")
+			}
+			return nil
+		}
+		if err = tx.Commit(); err != nil {
+			return errors.Wrap(err, "commit_transaction")
+		}
+	} else {
+		var res sql.Result
+		res, err = s.GetMaster().ExecBuilder(ub)
+		if err != nil {
+			return errors.Wrapf(err, "failed to update AgentRun status id=%s", id)
+		}
+		n, err = res.RowsAffected()
+		if err != nil {
+			return errors.Wrap(err, "failed to read RowsAffected on UpdateRunStatus")
+		}
+		if n > 0 {
+			return nil
+		}
 	}
 
 	var existingStatus string
@@ -2161,7 +2209,7 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 		Select("status").
 		From(agentRunsTable).
 		Where(sq.Eq{"id": id})
-	if err := s.GetMaster().GetBuilder(&existingStatus, checkQuery); err != nil {
+	if err = s.GetMaster().GetBuilder(&existingStatus, checkQuery); err != nil {
 		if err == sql.ErrNoRows {
 			return store.NewErrNotFound("AgentRun", id)
 		}
@@ -2188,7 +2236,7 @@ func (s *SqlAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID stri
 	return count, nil
 }
 
-func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (_ int64, err error) {
 	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
 		return 0, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
 	}
@@ -2205,24 +2253,37 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID st
 		return 0, errors.Wrap(err, "failed to build thread subquery for InterruptAllActiveRuns")
 	}
 
-	query := s.getQueryBuilder().
+	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentRunsTable).
 		Set("status", string(model.AgentRunStatusInterrupted)).
 		Set("errorcode", errorCode).
 		Set("errormessage", errorMessage).
 		Set("completedat", completedAt).
 		Where(sq.Eq{"status": activeAgentRunStatuses}).
-		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
-
-	res, err := s.GetMaster().ExecBuilder(query)
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...)).
+		Suffix("RETURNING id").
+		ToSql()
 	if err != nil {
+		return 0, errors.Wrap(err, "failed to build sql for InterruptAllActiveRuns")
+	}
+
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return 0, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	var interruptedRunIDs []string
+	if err = tx.Select(&interruptedRunIDs, sqlStr, args...); err != nil {
 		return 0, errors.Wrapf(err, "failed to interrupt active AgentRuns for env=%s", envID)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, errors.Wrap(err, "failed to read RowsAffected on InterruptAllActiveRuns")
+	if err = s.finalizeTurnItemsForRunsT(tx, interruptedRunIDs, model.AgentRunStatusInterrupted, completedAt); err != nil {
+		return 0, err
 	}
-	return n, nil
+	if err = tx.Commit(); err != nil {
+		return 0, errors.Wrap(err, "commit_transaction")
+	}
+	return int64(len(interruptedRunIDs)), nil
 }
 
 func (s *SqlAgentHarnessStore) InterruptAllActiveRunsForNode(
@@ -2255,7 +2316,7 @@ func (s *SqlAgentHarnessStore) interruptRunsForNode(
 	errorCode string,
 	errorMessage string,
 	completedAt int64,
-) (int64, error) {
+) (_ int64, err error) {
 	if envID == "" || expectedNodeID == "" {
 		return 0, nil
 	}
@@ -2265,7 +2326,22 @@ func (s *SqlAgentHarnessStore) interruptRunsForNode(
 	if completedAt <= 0 {
 		completedAt = model.GetMillis()
 	}
-	return s.interruptRunsForNodeT(s.GetMaster(), envID, expectedNodeID, statuses, errorCode, errorMessage, completedAt)
+
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return 0, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	var n int64
+	n, err = s.interruptRunsForNodeT(tx, envID, expectedNodeID, statuses, errorCode, errorMessage, completedAt)
+	if err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, errors.Wrap(err, "commit_transaction")
+	}
+	return n, nil
 }
 
 // interruptRunsForNodeT holds the SQL of interruptRunsForNode so it can run on the master
@@ -2292,24 +2368,70 @@ func (s *SqlAgentHarnessStore) interruptRunsForNodeT(
 		return 0, errors.Wrap(err, "failed to build fenced thread subquery for interruptRunsForNode")
 	}
 
-	query := s.getQueryBuilder().
+	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentRunsTable).
 		Set("status", string(model.AgentRunStatusInterrupted)).
 		Set("errorcode", errorCode).
 		Set("errormessage", errorMessage).
 		Set("completedat", completedAt).
 		Where(sq.Eq{"status": statuses}).
-		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
-
-	res, err := db.ExecBuilder(query)
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...)).
+		Suffix("RETURNING id").
+		ToSql()
 	if err != nil {
+		return 0, errors.Wrap(err, "failed to build sql for interruptRunsForNode")
+	}
+
+	var interruptedRunIDs []string
+	if err := db.Select(&interruptedRunIDs, sqlStr, args...); err != nil {
 		return 0, errors.Wrapf(err, "failed to interrupt AgentRuns for env=%s node=%s", envID, expectedNodeID)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, errors.Wrap(err, "failed to read RowsAffected on interruptRunsForNode")
+	if err := s.finalizeTurnItemsForRunsT(db, interruptedRunIDs, model.AgentRunStatusInterrupted, completedAt); err != nil {
+		return 0, err
 	}
-	return n, nil
+	return int64(len(interruptedRunIDs)), nil
+}
+
+// finalizeTurnItemsForRunsT reconciles any remaining pending/running turn items when their parent
+// runs transition to a terminal state so finished runs never leave stale "running" steps behind.
+func (s *SqlAgentHarnessStore) finalizeTurnItemsForRunsT(
+	db sqlxExecutor,
+	runIDs []string,
+	runStatus model.AgentRunStatus,
+	nowMillis int64,
+) error {
+	if len(runIDs) == 0 || !runStatus.IsTerminal() {
+		return nil
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+
+	ub := s.getQueryBuilder().
+		Update(agentTurnItemsTable).
+		Set("updateat", sq.Expr("GREATEST(updateat, ?)", nowMillis)).
+		Where(sq.Eq{
+			"runid":  runIDs,
+			"status": nonTerminalTurnItemStatuses,
+		})
+
+	if runStatus == model.AgentRunStatusCompleted {
+		ub = ub.Set("status", sq.Expr(`CASE
+			WHEN jsonb_typeof(payload) = 'object' AND (
+				(jsonb_typeof(payload->'exit_code') = 'number' AND (payload->>'exit_code')::numeric <> 0)
+				OR (jsonb_typeof(payload->'exitCode') = 'number' AND (payload->>'exitCode')::numeric <> 0)
+				OR (jsonb_typeof(payload->'is_error') = 'boolean' AND (payload->>'is_error')::boolean = true)
+			) THEN ?
+			ELSE ?
+		END`, string(model.AgentTurnItemStatusFailed), string(model.AgentTurnItemStatusCompleted)))
+	} else {
+		ub = ub.Set("status", string(model.AgentTurnItemStatusFailed))
+	}
+
+	if _, err := db.ExecBuilder(ub); err != nil {
+		return errors.Wrap(err, "failed to finalize running AgentTurnItems for terminal runs")
+	}
+	return nil
 }
 
 // --- TurnItems ---

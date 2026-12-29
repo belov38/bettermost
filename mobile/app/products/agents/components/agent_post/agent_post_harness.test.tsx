@@ -667,4 +667,52 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
         fireEvent.press(getByTestId('agents.harness.empty_fallback_retry.post_empty_mobile'));
         expect(regenerateResponse).toHaveBeenCalledWith(SERVER_URL, 'post_empty_mobile');
     });
+
+    it('reconciles stale running steps on completed runs in HarnessTurnItems', () => {
+        harnessStore.setRunDetail(SERVER_URL, {
+            ...sampleRunDetail,
+            run: {...sampleRunDetail.run, status: 'completed', completed_at: 2000},
+            requests: [],
+            items: [
+                {
+                    id: 'item_stale_ok',
+                    run_id: 'run1',
+                    ordinal: 1,
+                    kind: 'command',
+                    status: 'running',
+                    title: 'git status',
+                    payload: {command: 'git status', exit_code: 0},
+                    create_at: 1100,
+                    update_at: 1200,
+                },
+                {
+                    id: 'item_stale_fail',
+                    run_id: 'run1',
+                    ordinal: 2,
+                    kind: 'command',
+                    status: 'running',
+                    title: 'pytest',
+                    payload: {command: 'pytest', exit_code: 1, output: 'failed'},
+                    create_at: 1300,
+                    update_at: 1400,
+                },
+            ],
+        });
+
+        const {getByTestId, getByText, queryByText} = renderWithIntlAndTheme(
+            <AgentPostNew
+                post={makeHarnessPost({props: {...makeHarnessPost().props, harness_status: 'completed'}})}
+                conversationId='th1'
+                currentUserId='userA'
+                location={Screens.CHANNEL}
+                isDM={true}
+                isHarnessEnabled={true}
+            />,
+        );
+
+        fireEvent.press(getByTestId('agents.harness.steps.post1.toggle'));
+        expect(queryByText('Running')).toBeNull();
+        expect(getByText('Completed')).toBeTruthy();
+        expect(getByText('Failed')).toBeTruthy();
+    });
 });

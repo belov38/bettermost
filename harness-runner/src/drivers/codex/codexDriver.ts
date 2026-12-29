@@ -3190,8 +3190,19 @@ export class CodexDriver implements HarnessDriver {
       }
 
       case "commandExecution": {
-        const command = asString(item.command) ?? "";
-        const status = mapCodexItemStatus(item.status ?? (isCompleted ? "completed" : "inProgress"));
+        const rawCommand = asString(item.command) ?? "";
+        const command = rawCommand ? redactSecrets(rawCommand) : "";
+        const rawStatus = mapCodexItemStatus(item.status ?? (isCompleted ? "completed" : "inProgress"));
+        const exitCode = typeof item.exitCode === "number" ? item.exitCode : undefined;
+        const status: AgentTurnItemStatus =
+          isCompleted && rawStatus === "running"
+            ? exitCode !== undefined && exitCode !== 0
+              ? "failed"
+              : "completed"
+            : rawStatus === "completed" && exitCode !== undefined && exitCode !== 0
+              ? "failed"
+              : rawStatus;
+        const rawCwd = asString(item.cwd);
         this.emit({
           ...base,
           kind: "item.upsert",
@@ -3202,11 +3213,11 @@ export class CodexDriver implements HarnessDriver {
             title: command.slice(0, 512) || "Command",
             payload: {
               command,
-              ...(typeof item.exitCode === "number" ? { exit_code: item.exitCode } : {}),
+              ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
               ...(typeof item.aggregatedOutput === "string"
-                ? { output: item.aggregatedOutput }
+                ? { output: redactSecrets(item.aggregatedOutput) }
                 : {}),
-              ...(asString(item.cwd) ? { cwd: asString(item.cwd) } : {}),
+              ...(rawCwd ? { cwd: redactSecrets(rawCwd) } : {}),
             },
           },
         });

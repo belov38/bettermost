@@ -18855,6 +18855,10 @@
     "defaultMessage": "Stop targets current run only",
     "description": "Main view of a private conversation with an agent. Running footnote."
   },
+  "agent_harness.center_view.server_disconnected": {
+    "defaultMessage": "Connection lost, reconnecting…",
+    "description": "Banner and tooltip shown in the agent workspace when the connection to the Bettermost server is lost"
+  },
   "agent_harness.center_view.sign_in_to_continue": {
     "defaultMessage": "Sign in to {provider} to continue this thread.",
     "description": "Main view of a private conversation with an agent. Sign in to continue."
@@ -18967,6 +18971,10 @@
     "defaultMessage": "Reasoning effort",
     "description": "Message editor for an agent conversation. Effort label."
   },
+  "agent_harness.composer.fix_attachment_error": {
+    "defaultMessage": "Remove the failed attachment before sending",
+    "description": "Tooltip on disabled send button when an attachment failed to upload"
+  },
   "agent_harness.composer.image_compressed": {
     "defaultMessage": "{count, plural, one {Compressed oversized image for upload.} other {Compressed {count} oversized images for upload.}}",
     "description": "Message editor for an agent conversation. Image compressed."
@@ -19019,6 +19027,10 @@
     "defaultMessage": "Remove {name}",
     "description": "Message editor for an agent conversation. Remove file."
   },
+  "agent_harness.composer.resolve_skipped_files": {
+    "defaultMessage": "Dismiss the attachment notice before sending",
+    "description": "Tooltip on disabled send button when skipped attachment warnings need acknowledgement"
+  },
   "agent_harness.composer.runtime_mode_label": {
     "defaultMessage": "Access mode",
     "description": "Message editor for an agent conversation. Runtime mode label."
@@ -19026,6 +19038,10 @@
   "agent_harness.composer.send": {
     "defaultMessage": "Send message",
     "description": "Message editor for an agent conversation. Send."
+  },
+  "agent_harness.composer.send_blocked": {
+    "defaultMessage": "Cannot send right now",
+    "description": "Fallback tooltip on disabled send button when sending is blocked"
   },
   "agent_harness.composer.send_ctrl_enter": {
     "defaultMessage": "Send (Cmd/Ctrl+Enter)",
@@ -19038,6 +19054,10 @@
   "agent_harness.composer.send_error": {
     "defaultMessage": "Failed to send message. Your draft has been preserved.",
     "description": "Message editor for an agent conversation. Send error."
+  },
+  "agent_harness.composer.sending": {
+    "defaultMessage": "Sending…",
+    "description": "Tooltip on disabled send button while a message submission is in progress"
   },
   "agent_harness.composer.skipped_heic": {
     "defaultMessage": "Could not attach {name}. Save the HEIC/HEIF image as JPG or PNG and add it again.",
@@ -19055,6 +19075,10 @@
     "defaultMessage": "Guide",
     "description": "Message editor for an agent conversation. Steer."
   },
+  "agent_harness.composer.steer_no_files": {
+    "defaultMessage": "Attachments can only be sent with Queue",
+    "description": "Tooltip on disabled Guide button when files are attached"
+  },
   "agent_harness.composer.steer_tooltip": {
     "defaultMessage": "Send follow-up instruction to current run (Cmd/Ctrl+Enter)",
     "description": "Message editor for an agent conversation. Steer tooltip."
@@ -19071,6 +19095,10 @@
     "defaultMessage": "Stopping...",
     "description": "Message editor for an agent conversation. Stopping."
   },
+  "agent_harness.composer.type_to_send": {
+    "defaultMessage": "Type a message to send",
+    "description": "Tooltip on disabled send button when the message draft is empty"
+  },
   "agent_harness.composer.upload_failed": {
     "defaultMessage": "Upload failed",
     "description": "Message editor for an agent conversation. Upload failed."
@@ -19078,6 +19106,10 @@
   "agent_harness.composer.uploading": {
     "defaultMessage": "Uploading...",
     "description": "Message editor for an agent conversation. Uploading."
+  },
+  "agent_harness.composer.waiting_for_uploads": {
+    "defaultMessage": "Wait for attachments to finish uploading",
+    "description": "Tooltip on disabled send button while attachments are preparing or uploading"
   },
   "agent_harness.composer.working_placeholder": {
     "defaultMessage": "{provider} is working... Draft your next message",
@@ -21618,6 +21650,34 @@
   "agent_harness.steps.action.write_file": {
     "defaultMessage": "Write file",
     "description": "Action reported by an agent or a connected service"
+  },
+  "agent_harness.steps.detail.command": {
+    "defaultMessage": "Command",
+    "description": "Shell command label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.cwd": {
+    "defaultMessage": "Directory",
+    "description": "Working directory label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.error": {
+    "defaultMessage": "Error",
+    "description": "Error message label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.exit_code": {
+    "defaultMessage": "Exit code",
+    "description": "Exit code label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.output": {
+    "defaultMessage": "Output",
+    "description": "Command output label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.parameters": {
+    "defaultMessage": "Parameters",
+    "description": "Tool parameters label inside expanded agent step details"
+  },
+  "agent_harness.steps.exit_code_summary": {
+    "defaultMessage": "Exit code {code}",
+    "description": "Short failure summary showing a shell command exit code"
   },
   "agent_harness.steps.incomplete": {
     "defaultMessage": "Some steps did not finish",

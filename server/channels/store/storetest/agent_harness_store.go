@@ -984,6 +984,125 @@ func testAgentHarnessTurnItems(t *testing.T, rctx request.CTX, ss store.Store) {
 	require.Len(t, itemsStillIntact, 2)
 	assert.Equal(t, "Thinking done", itemsStillIntact[0].Title)
 	assert.Equal(t, "call_abc", itemsStillIntact[1].NativeItemId)
+
+	// Finalizing a completed run reconciles remaining running/pending turn items (marking
+	// non-zero exit_code or is_error as failed, and the rest as completed), while preserving
+	// already-terminal items untouched.
+	th, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   model.NewId(),
+		EnvironmentId: model.NewId(),
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	completedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        completedRun.Id,
+		Ordinal:      1,
+		NativeItemId: "cmd_running_ok",
+		Kind:         model.AgentTurnItemKindCommand,
+		Status:       model.AgentTurnItemStatusRunning,
+		Title:        "ls -la",
+		Payload:      json.RawMessage(`{"command":"ls -la"}`),
+	})
+	require.NoError(t, err)
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        completedRun.Id,
+		Ordinal:      2,
+		NativeItemId: "cmd_running_nonzero",
+		Kind:         model.AgentTurnItemKindCommand,
+		Status:       model.AgentTurnItemStatusRunning,
+		Title:        "false",
+		Payload:      json.RawMessage(`{"command":"false","exit_code":1,"output":"boom"}`),
+	})
+	require.NoError(t, err)
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        completedRun.Id,
+		Ordinal:      3,
+		NativeItemId: "cmd_rejected",
+		Kind:         model.AgentTurnItemKindCommand,
+		Status:       model.AgentTurnItemStatusRejected,
+		Title:        "rm -rf /",
+		Payload:      json.RawMessage(`{"command":"rm -rf /"}`),
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, hs.UpdateRunStatus(rctx, completedRun.Id, model.AgentRunStatusCompleted, "", "", "", nil, model.GetMillis()))
+	completedItems, err := hs.ListTurnItemsByRun(rctx, completedRun.Id)
+	require.NoError(t, err)
+	require.Len(t, completedItems, 3)
+	assert.Equal(t, model.AgentTurnItemStatusCompleted, completedItems[0].Status)
+	assert.Equal(t, model.AgentTurnItemStatusFailed, completedItems[1].Status)
+	assert.Equal(t, model.AgentTurnItemStatusRejected, completedItems[2].Status)
+
+	// Finalizing a failed run marks lingering running/pending items failed without altering
+	// already-completed items.
+	failedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        failedRun.Id,
+		Ordinal:      1,
+		NativeItemId: "cmd_done",
+		Kind:         model.AgentTurnItemKindCommand,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "echo ok",
+		Payload:      json.RawMessage(`{"command":"echo ok","exit_code":0}`),
+	})
+	require.NoError(t, err)
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        failedRun.Id,
+		Ordinal:      2,
+		NativeItemId: "cmd_stuck",
+		Kind:         model.AgentTurnItemKindCommand,
+		Status:       model.AgentTurnItemStatusRunning,
+		Title:        "sleep 60",
+		Payload:      json.RawMessage(`{"command":"sleep 60"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, hs.UpdateRunStatus(rctx, failedRun.Id, model.AgentRunStatusFailed, "", "driver_error", "failed", nil, model.GetMillis()))
+	failedItems, err := hs.ListTurnItemsByRun(rctx, failedRun.Id)
+	require.NoError(t, err)
+	require.Len(t, failedItems, 2)
+	assert.Equal(t, model.AgentTurnItemStatusCompleted, failedItems[0].Status)
+	assert.Equal(t, model.AgentTurnItemStatusFailed, failedItems[1].Status)
+
+	// InterruptAllActiveRuns also finalizes lingering running items on interrupted runs.
+	interruptedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        interruptedRun.Id,
+		Ordinal:      1,
+		NativeItemId: "cmd_interrupted",
+		Kind:         model.AgentTurnItemKindCommand,
+		Status:       model.AgentTurnItemStatusRunning,
+		Title:        "long-task",
+		Payload:      json.RawMessage(`{"command":"long-task"}`),
+	})
+	require.NoError(t, err)
+	nInterrupted, err := hs.InterruptAllActiveRuns(rctx, th.EnvironmentId, "runner_disconnected", "disconnected", model.GetMillis())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), nInterrupted)
+	interruptedItems, err := hs.ListTurnItemsByRun(rctx, interruptedRun.Id)
+	require.NoError(t, err)
+	require.Len(t, interruptedItems, 1)
+	assert.Equal(t, model.AgentTurnItemStatusFailed, interruptedItems[0].Status)
 }
 
 func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.Store) {

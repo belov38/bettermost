@@ -3736,6 +3736,7 @@ func (o *Orchestrator) GetRunDetail(rctx request.CTX, runID string) (*RunDetail,
 	if err != nil {
 		return nil, err
 	}
+	items = reconcileTerminalTurnItems(run.Status, items)
 	reqs, err := o.store.ListRequestsByRun(rctx, runID)
 	if err != nil {
 		return nil, err

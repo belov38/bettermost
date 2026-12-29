@@ -1508,4 +1508,152 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(input).toHaveValue('Please revise this part:\n\n> Line one of quote\n> Line two of quote\n\n');
         expect(document.activeElement).toBe(input);
     });
+
+    describe('disabled action tooltips', () => {
+        const baseProps = {
+            value: 'Analyze the report',
+            onChange: jest.fn(),
+            providers: [claudeProvider],
+            driverKind: 'claude' as const,
+            providerInstanceId: 'prov_claude',
+            model: 'opus',
+            runtimeMode: 'full-access' as const,
+            onProviderChange: jest.fn(),
+            onModelChange: jest.fn(),
+            onRuntimeModeChange: jest.fn(),
+            onSubmit: jest.fn(),
+        };
+
+        test('shows blocking reason tooltip on disabled Send button for sendBlockedReason, empty draft, uploads, errors, and submitting', async () => {
+            const {rerender} = renderWithContext(
+                <AgentComposer
+                    {...baseProps}
+                    sendBlocked={true}
+                    sendBlockedReason='Connection lost, reconnecting…'
+                />,
+            );
+
+            const sendBtn = screen.getByTestId('agent-composer-send-btn');
+            const sendWrap = screen.getByTestId('agent-composer-send-btn-tooltip-wrap');
+            expect(sendBtn).toBeDisabled();
+            expect(sendBtn).toHaveAttribute('aria-label', 'Send message: Connection lost, reconnecting…');
+            expect(sendWrap).toHaveAttribute('tabindex', '0');
+
+            fireEvent.focus(sendWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Connection lost, reconnecting…');
+            fireEvent.blur(sendWrap);
+
+            // Empty draft
+            rerender(
+                <AgentComposer
+                    {...baseProps}
+                    value=''
+                />,
+            );
+            expect(sendBtn).toBeDisabled();
+            fireEvent.focus(sendWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Type a message to send');
+            fireEvent.blur(sendWrap);
+
+            // Uploading attachment
+            rerender(
+                <AgentComposer
+                    {...baseProps}
+                    attachments={[{id: 'a1', name: 'report.pdf', uploading: true}]}
+                />,
+            );
+            expect(sendBtn).toBeDisabled();
+            fireEvent.focus(sendWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Wait for attachments to finish uploading');
+            fireEvent.blur(sendWrap);
+
+            // Attachment error
+            rerender(
+                <AgentComposer
+                    {...baseProps}
+                    attachments={[{id: 'a1', name: 'report.pdf', error: 'Upload failed'}]}
+                />,
+            );
+            expect(sendBtn).toBeDisabled();
+            fireEvent.focus(sendWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Remove the failed attachment before sending');
+            fireEvent.blur(sendWrap);
+
+            // Submitting
+            rerender(
+                <AgentComposer
+                    {...baseProps}
+                    isSubmitting={true}
+                />,
+            );
+            expect(sendBtn).toBeDisabled();
+            fireEvent.focus(sendWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Sending…');
+            fireEvent.blur(sendWrap);
+
+            // Enabled state removes tabIndex from wrapper and shows normal shortcut tooltip
+            rerender(<AgentComposer {...baseProps}/>);
+            expect(sendBtn).toBeEnabled();
+            expect(sendWrap).not.toHaveAttribute('tabindex');
+            fireEvent.focus(sendBtn);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Send (Enter)');
+        });
+
+        test('exposes blocking reason tooltips on disabled Queue and Guide buttons while running', async () => {
+            const onQueue = jest.fn();
+            const onSteer = jest.fn();
+            const {rerender} = renderWithContext(
+                <AgentComposer
+                    {...baseProps}
+                    isRunning={true}
+                    supportsSteer={true}
+                    onQueue={onQueue}
+                    onSteer={onSteer}
+                    sendBlocked={true}
+                    sendBlockedReason='Connection lost, reconnecting…'
+                />,
+            );
+
+            const queueBtn = screen.getByTestId('agent-composer-queue-btn');
+            const steerBtn = screen.getByTestId('agent-composer-steer-btn');
+            const queueWrap = screen.getByTestId('agent-composer-queue-btn-tooltip-wrap');
+            const steerWrap = screen.getByTestId('agent-composer-steer-btn-tooltip-wrap');
+
+            expect(queueBtn).toBeDisabled();
+            expect(steerBtn).toBeDisabled();
+            expect(queueBtn).toHaveAttribute('aria-label', 'Queue: Connection lost, reconnecting…');
+            expect(steerBtn).toHaveAttribute('aria-label', 'Guide: Connection lost, reconnecting…');
+
+            fireEvent.focus(queueWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Connection lost, reconnecting…');
+            fireEvent.blur(queueWrap);
+
+            fireEvent.focus(steerWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Connection lost, reconnecting…');
+            fireEvent.blur(steerWrap);
+
+            // Keyboard shortcuts are also blocked while sendBlocked is true
+            const input = screen.getByTestId('agent-composer-input');
+            fireEvent.keyDown(input, {key: 'Enter'});
+            fireEvent.keyDown(input, {key: 'Enter', metaKey: true});
+            expect(onQueue).not.toHaveBeenCalled();
+            expect(onSteer).not.toHaveBeenCalled();
+
+            // When attachments are present while running, Guide explains files must use Queue
+            rerender(
+                <AgentComposer
+                    {...baseProps}
+                    isRunning={true}
+                    supportsSteer={true}
+                    onQueue={onQueue}
+                    onSteer={onSteer}
+                    attachments={[{id: 'f1', name: 'notes.pdf', fileId: 'file_1'}]}
+                />,
+            );
+            expect(queueBtn).toBeEnabled();
+            expect(steerBtn).toBeDisabled();
+            fireEvent.focus(steerWrap);
+            expect(await screen.findByRole('tooltip')).toHaveTextContent('Attachments can only be sent with Queue');
+        });
+    });
 });

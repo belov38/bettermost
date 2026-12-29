@@ -1269,7 +1269,84 @@ func TestTurnItemToToolCallPreservesStructuredMCPResult(t *testing.T) {
 		Id:      "i_str",
 		Kind:    model.AgentTurnItemKindToolCall,
 		Status:  model.AgentTurnItemStatusCompleted,
+		Title:   "Bash",
 		Payload: json.RawMessage(`{"tool_name":"Bash","result":"hello world"}`),
 	})
 	assert.Equal(t, "hello world", plainStr.Result)
+}
+
+func TestReconcileTerminalTurnItemsAndPersistRunTerminal(t *testing.T) {
+	items := []*model.AgentTurnItem{
+		{
+			Id:      "i_running_ok",
+			Kind:    model.AgentTurnItemKindCommand,
+			Status:  model.AgentTurnItemStatusRunning,
+			Title:   "echo ok",
+			Payload: json.RawMessage(`{"command":"echo ok"}`),
+		},
+		{
+			Id:      "i_running_err",
+			Kind:    model.AgentTurnItemKindCommand,
+			Status:  model.AgentTurnItemStatusRunning,
+			Title:   "false",
+			Payload: json.RawMessage(`{"command":"false","exit_code":2}`),
+		},
+		{
+			Id:      "i_rejected",
+			Kind:    model.AgentTurnItemKindCommand,
+			Status:  model.AgentTurnItemStatusRejected,
+			Title:   "rm -rf",
+			Payload: json.RawMessage(`{"command":"rm -rf"}`),
+		},
+	}
+
+	// Active run leaves statuses untouched.
+	active := reconcileTerminalTurnItems(model.AgentRunStatusRunning, items)
+	assert.Equal(t, model.AgentTurnItemStatusRunning, active[0].Status)
+	assert.Equal(t, model.AgentTurnItemStatusRunning, active[1].Status)
+
+	// Completed run finalizes running items without mutating the originals.
+	completed := reconcileTerminalTurnItems(model.AgentRunStatusCompleted, items)
+	assert.Equal(t, model.AgentTurnItemStatusCompleted, completed[0].Status)
+	assert.Equal(t, model.AgentTurnItemStatusFailed, completed[1].Status)
+	assert.Equal(t, model.AgentTurnItemStatusRejected, completed[2].Status)
+	assert.Equal(t, model.AgentTurnItemStatusRunning, items[0].Status)
+
+	// Failed/interrupted run marks lingering running items as failed.
+	failed := reconcileTerminalTurnItems(model.AgentRunStatusFailed, items)
+	assert.Equal(t, model.AgentTurnItemStatusFailed, failed[0].Status)
+	assert.Equal(t, model.AgentTurnItemStatusFailed, failed[1].Status)
+	assert.Equal(t, model.AgentTurnItemStatusRejected, failed[2].Status)
+
+	// PersistRunTerminal finalizes any still-in-progress projected tool calls in post.props.tool_calls.
+	pub := &fakeEventPublisher{}
+	posts := &fakePostUpdater{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+	proj := NewProjector(ProjectorConfig{Publisher: pub, PostUpdater: posts})
+	meta := RunProjectionMeta{
+		RunID:          "run_reconcile",
+		ThreadID:       "th_reconcile",
+		OwnerUserID:    "user_1",
+		ResponsePostID: "post_reconcile",
+	}
+	proj.HandleItemUpsert(meta, &model.AgentTurnItem{
+		Id:           "it_1",
+		NativeItemId: "cmd_1",
+		Kind:         model.AgentTurnItemKindCommand,
+		Status:       model.AgentTurnItemStatusRunning,
+		Title:        "npm test",
+		Payload:      json.RawMessage(`{"command":"npm test"}`),
+	})
+	_, err := proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "Done", "")
+	require.NoError(t, err)
+
+	updates := posts.Updates()
+	require.Len(t, updates, 1)
+	rawTC, ok := updates[0].Props["tool_calls"].(string)
+	require.True(t, ok)
+	var persistedTCs []AgentsToolCall
+	require.NoError(t, json.Unmarshal([]byte(rawTC), &persistedTCs))
+	require.Len(t, persistedTCs, 1)
+	assert.Equal(t, ToolCallStatusSuccess, persistedTCs[0].Status)
 }

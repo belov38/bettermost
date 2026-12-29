@@ -1879,4 +1879,62 @@ describe("Codex token usage & ANSI helpers", () => {
       await fs.rm(localTmp, { recursive: true, force: true });
     }
   });
+
+  it("redacts secrets in commandExecution items and marks non-zero completed commands as failed", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-cmd-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const d = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      codexHome: path.join(localTmp, "codex-home"),
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+      baseEnv: { ...process.env },
+    });
+    try {
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+      const handleItem = (
+        d as unknown as {
+          handleCodexItemEvent: (
+            ctx: { runId: string; threadId: string; nativeThreadId?: string },
+            item: Record<string, unknown>,
+            isCompleted: boolean,
+          ) => void;
+        }
+      ).handleCodexItemEvent.bind(d);
+
+      handleItem(
+        { runId: "run_cmd", threadId: "th_cmd", nativeThreadId: "native_1" },
+        {
+          id: "cmd_1",
+          type: "commandExecution",
+          command: "curl -H 'Authorization: Bearer super_secret_tok_12345' https://example.com",
+          status: "inProgress",
+          exitCode: 22,
+          aggregatedOutput: "API_KEY=sk-live-secret1234567890 failed",
+          cwd: "/workspace",
+        },
+        true,
+      );
+
+      expect(events).toHaveLength(1);
+      const evt = events[0];
+      expect(evt?.kind).toBe("item.upsert");
+      if (evt?.kind === "item.upsert") {
+        expect(evt.data.kind).toBe("command");
+        expect(evt.data.status).toBe("failed");
+        expect(evt.data.title).not.toContain("super_secret_tok_12345");
+        expect(evt.data.title).toContain("[REDACTED]");
+        const payload = evt.data.payload as Record<string, unknown>;
+        expect(payload.exit_code).toBe(22);
+        expect(String(payload.command)).not.toContain("super_secret_tok_12345");
+        expect(String(payload.output)).not.toContain("sk-live-secret1234567890");
+        expect(String(payload.output)).toContain("[REDACTED]");
+      }
+    } finally {
+      await d.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
+  });
 });

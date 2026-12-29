@@ -912,6 +912,25 @@ input.AgentComposer__fileInput {
 }
 
 
+.AgentComposer__tooltipWrap {
+    display: inline-flex;
+
+    &--disabled {
+        cursor: not-allowed;
+
+        // Lets hover reach the wrapper span that carries WithTooltip when the button is disabled
+        > button:disabled {
+            pointer-events: none;
+        }
+
+        &:focus-visible {
+            border-radius: 9999px;
+            outline: 2px solid var(--button-bg);
+            outline-offset: 2px;
+        }
+    }
+}
+
 .AgentComposer__sendBtn {
     display: inline-flex;
     width: 32px;
