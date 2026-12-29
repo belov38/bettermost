@@ -275,6 +275,7 @@ func (m *memHarnessStore) ExpireEnvironmentGraceIfOwnerMatches(_ request.CTX, en
 		run.ErrorCode = errorCode
 		run.ErrorMessage = errorMessage
 		run.CompletedAt = nowMillis
+		m.finalizeTurnItemsLocked(run.Id, model.AgentRunStatusInterrupted, nowMillis)
 	}
 	m.expirePendingRequestsLocked(envID, nowMillis)
 	m.invalidateProviderAuthAttemptsLocked(envID, expectedNodeID, 0, 0, nowMillis)
@@ -650,6 +651,7 @@ func (m *memHarnessStore) DeleteThread(_ request.CTX, id string, deleteAt int64)
 			run.ErrorCode = "thread_deleted"
 			run.ErrorMessage = "Thread was deleted"
 			run.CompletedAt = deleteAt
+			m.finalizeTurnItemsLocked(run.Id, model.AgentRunStatusInterrupted, deleteAt)
 		}
 	}
 	for _, req := range m.requests {
@@ -825,7 +827,28 @@ func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model
 	if completedAt > 0 {
 		run.CompletedAt = completedAt
 	}
+	if status.IsTerminal() {
+		m.finalizeTurnItemsLocked(run.Id, status, completedAt)
+	}
 	return nil
+}
+
+func (m *memHarnessStore) finalizeTurnItemsLocked(runID string, runStatus model.AgentRunStatus, nowMillis int64) {
+	if !runStatus.IsTerminal() {
+		return
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	for _, item := range m.items[runID] {
+		nextStatus := reconcileTerminalTurnItemStatus(runStatus, item)
+		if nextStatus != item.Status {
+			item.Status = nextStatus
+			if nowMillis > item.UpdateAt {
+				item.UpdateAt = nowMillis
+			}
+		}
+	}
 }
 
 func (m *memHarnessStore) CountActiveRunsByEnv(_ request.CTX, envID string) (int64, error) {
@@ -862,6 +885,7 @@ func (m *memHarnessStore) InterruptAllActiveRuns(_ request.CTX, envID string, er
 		run.ErrorCode = errorCode
 		run.ErrorMessage = errorMessage
 		run.CompletedAt = completedAt
+		m.finalizeTurnItemsLocked(run.Id, model.AgentRunStatusInterrupted, completedAt)
 		count++
 	}
 	return count, nil
@@ -893,6 +917,7 @@ func (m *memHarnessStore) InterruptAllActiveRunsForNode(_ request.CTX, envID str
 		run.ErrorCode = errorCode
 		run.ErrorMessage = errorMessage
 		run.CompletedAt = completedAt
+		m.finalizeTurnItemsLocked(run.Id, model.AgentRunStatusInterrupted, completedAt)
 		count++
 	}
 	return count, nil
@@ -930,6 +955,7 @@ func (m *memHarnessStore) interruptExecutingRunsLocked(envID string, errorCode s
 		run.ErrorCode = errorCode
 		run.ErrorMessage = errorMessage
 		run.CompletedAt = completedAt
+		m.finalizeTurnItemsLocked(run.Id, model.AgentRunStatusInterrupted, completedAt)
 		count++
 	}
 	return count

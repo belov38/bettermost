@@ -742,6 +742,7 @@ const AgentPost: React.FC<Props> = ({
 
     const [reasoningOpen, setReasoningOpen] = useState(false);
     const [stepsOpen, setStepsOpen] = useState(false);
+    const [expandedStepIds, setExpandedStepIds] = useState<Record<string, boolean>>({});
     const [errorTechOpen, setErrorTechOpen] = useState(false);
     const chatActions = useContext(AgentChatActionsContext);
     const [retryingRun, setRetryingRun] = useState(false);
@@ -818,12 +819,6 @@ const AgentPost: React.FC<Props> = ({
         return runDetail.items.filter((item) => item.kind !== 'text' && item.kind !== 'reasoning');
     }, [runDetail?.items]);
 
-    // Human-readable T3 Code WorkLog entries (internal interactive tools & raw JSON hidden).
-    const workLogEntries = useMemo(
-        () => buildWorkLogEntries(stepItems, toolCalls, formatMessage),
-        [stepItems, toolCalls, formatMessage],
-    );
-
     const mergedRequests = useMemo<AgentRuntimeRequest[]>(() => {
         const byId = new Map<string, AgentRuntimeRequest>();
         for (const req of runDetail?.requests ?? []) {
@@ -865,6 +860,21 @@ const AgentPost: React.FC<Props> = ({
     }, [stream?.cancelled, stream?.isStreaming, hasPendingRequest, pendingInput, runDetail?.run?.status, persistedStatus]);
 
     const isActive = Boolean(stream?.isStreaming) || ACTIVE_RUN_STATUSES.has(effectiveStatus);
+
+    // Human-readable T3 Code WorkLog entries (internal interactive tools & raw JSON hidden).
+    const workLogEntries = useMemo(
+        () => buildWorkLogEntries(stepItems, toolCalls, formatMessage, {
+            runStatus: isActive ? undefined : effectiveStatus,
+        }),
+        [stepItems, toolCalls, formatMessage, isActive, effectiveStatus],
+    );
+
+    const toggleStepExpanded = useCallback((entryId: string) => {
+        setExpandedStepIds((prev) => ({
+            ...prev,
+            [entryId]: !prev[entryId],
+        }));
+    }, []);
 
     // Every run starts as "queued"; it only waits when another run is ahead of it.
     const runAheadId = useSelector((state: GlobalState) => (effectiveStatus === 'queued' ? getAgentThreadActiveRun(state, threadId)?.id : undefined));
@@ -1453,31 +1463,167 @@ const AgentPost: React.FC<Props> = ({
                             className='AgentPost__workLogList'
                             data-testid={`agent-post-steps-list-${post.id}`}
                         >
-                            {workLogEntries.map((entry) => (
-                                <li
-                                    key={entry.id}
-                                    className={classNames('AgentPost__workLogRow', {
-                                        'AgentPost__workLogRow--error': entry.status === 'failed' || entry.status === 'rejected' || entry.status === 'declined',
-                                    })}
-                                >
-                                    <span className='AgentPost__workLogRowIcon'>
-                                        <WorkLogCategoryIcon category={entry.category}/>
-                                    </span>
-                                    <span className='AgentPost__workLogRowText'>
-                                        <span className='AgentPost__workLogRowLabel'>
-                                            {minimalPostChrome ? getStepLabel(entry, formatMessage) : entry.label}
-                                        </span>
-                                        {entry.errorDetail && (
-                                            <span className='AgentPost__workLogRowError'>{entry.errorDetail}</span>
+                            {workLogEntries.map((entry) => {
+                                const details = entry.details;
+                                const hasDetails = Boolean(
+                                    details && (
+                                        details.command ||
+                                        details.cwd ||
+                                        details.exitCode !== undefined ||
+                                        details.output ||
+                                        details.error ||
+                                        details.argumentsText
+                                    ),
+                                );
+                                const isStepExpanded = Boolean(hasDetails && expandedStepIds[entry.id]);
+                                const stepDetailsId = `agent-post-step-details-${post.id}-${entry.id}`;
+                                const rowContent = (
+                                    <>
+                                        {hasDetails && (
+                                            <span className='AgentPost__workLogRowChevron'>
+                                                {isStepExpanded ? <ChevronDownIcon size={12}/> : <ChevronRightIcon size={12}/>}
+                                            </span>
                                         )}
-                                    </span>
-                                    {(minimalPostChrome || entry.status === 'running' || entry.status === 'failed' || entry.status === 'rejected') && (
-                                        <span className={`AgentPost__workLogRowStatus AgentPost__workLogRowStatus--${entry.status}`}>
-                                            {getStatusLabel(entry.status, formatMessage)}
+                                        <span className='AgentPost__workLogRowIcon'>
+                                            <WorkLogCategoryIcon category={entry.category}/>
                                         </span>
-                                    )}
-                                </li>
-                            ))}
+                                        <span className='AgentPost__workLogRowText'>
+                                            <span className='AgentPost__workLogRowLabel'>
+                                                {minimalPostChrome ? getStepLabel(entry, formatMessage) : entry.label}
+                                            </span>
+                                            {entry.errorDetail && (
+                                                <span className='AgentPost__workLogRowError'>{entry.errorDetail}</span>
+                                            )}
+                                        </span>
+                                        {(minimalPostChrome || entry.status === 'running' || entry.status === 'failed' || entry.status === 'rejected') && (
+                                            <span className={`AgentPost__workLogRowStatus AgentPost__workLogRowStatus--${entry.status}`}>
+                                                {getStatusLabel(entry.status, formatMessage)}
+                                            </span>
+                                        )}
+                                    </>
+                                );
+
+                                return (
+                                    <li
+                                        key={entry.id}
+                                        className={classNames('AgentPost__workLogRow', {
+                                            'AgentPost__workLogRow--error': entry.status === 'failed' || entry.status === 'rejected' || entry.status === 'declined',
+                                            'AgentPost__workLogRow--expandable': hasDetails,
+                                        })}
+                                    >
+                                        {hasDetails ? (
+                                            <button
+                                                type='button'
+                                                className='AgentPost__workLogRowToggle'
+                                                aria-expanded={isStepExpanded}
+                                                aria-controls={stepDetailsId}
+                                                onClick={() => toggleStepExpanded(entry.id)}
+                                                data-testid={`agent-post-step-toggle-${entry.id}`}
+                                            >
+                                                {rowContent}
+                                            </button>
+                                        ) : (
+                                            <div className='AgentPost__workLogRowMain'>
+                                                {rowContent}
+                                            </div>
+                                        )}
+                                        {isStepExpanded && details && (
+                                            <div
+                                                id={stepDetailsId}
+                                                className='AgentPost__workLogRowDetails'
+                                                data-testid={`agent-post-step-details-${entry.id}`}
+                                            >
+                                                {details.cwd && (
+                                                    <div className='AgentPost__workLogDetailMeta'>
+                                                        <span className='AgentPost__workLogDetailLabel'>
+                                                            <FormattedMessage
+                                                                id='agent_harness.steps.detail.cwd'
+                                                                defaultMessage='Directory'
+                                                                description='Working directory label inside expanded agent step details'
+                                                            />
+                                                        </span>
+                                                        <code className='AgentPost__workLogDetailInlineCode'>{details.cwd}</code>
+                                                    </div>
+                                                )}
+                                                {details.command && (
+                                                    <div className='AgentPost__workLogDetailBlock'>
+                                                        <span className='AgentPost__workLogDetailLabel'>
+                                                            <FormattedMessage
+                                                                id='agent_harness.steps.detail.command'
+                                                                defaultMessage='Command'
+                                                                description='Shell command label inside expanded agent step details'
+                                                            />
+                                                        </span>
+                                                        <pre className='AgentPost__codeBlock'>
+                                                            <code>{details.command}</code>
+                                                        </pre>
+                                                    </div>
+                                                )}
+                                                {details.exitCode !== undefined && (
+                                                    <div className='AgentPost__workLogDetailMeta'>
+                                                        <span className='AgentPost__workLogDetailLabel'>
+                                                            <FormattedMessage
+                                                                id='agent_harness.steps.detail.exit_code'
+                                                                defaultMessage='Exit code'
+                                                                description='Exit code label inside expanded agent step details'
+                                                            />
+                                                        </span>
+                                                        <span
+                                                            className={classNames('AgentPost__workLogExitCode', {
+                                                                'AgentPost__workLogExitCode--error': details.exitCode !== 0,
+                                                            })}
+                                                        >
+                                                            {details.exitCode}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                                {details.error && (
+                                                    <div className='AgentPost__workLogDetailBlock'>
+                                                        <span className='AgentPost__workLogDetailLabel'>
+                                                            <FormattedMessage
+                                                                id='agent_harness.steps.detail.error'
+                                                                defaultMessage='Error'
+                                                                description='Error message label inside expanded agent step details'
+                                                            />
+                                                        </span>
+                                                        <pre className='AgentPost__codeBlock AgentPost__codeBlock--error'>
+                                                            <code>{details.error}</code>
+                                                        </pre>
+                                                    </div>
+                                                )}
+                                                {details.output && (
+                                                    <div className='AgentPost__workLogDetailBlock'>
+                                                        <span className='AgentPost__workLogDetailLabel'>
+                                                            <FormattedMessage
+                                                                id='agent_harness.steps.detail.output'
+                                                                defaultMessage='Output'
+                                                                description='Command output label inside expanded agent step details'
+                                                            />
+                                                        </span>
+                                                        <pre className='AgentPost__codeBlock'>
+                                                            <code>{details.output}</code>
+                                                        </pre>
+                                                    </div>
+                                                )}
+                                                {!details.command && details.argumentsText && (
+                                                    <div className='AgentPost__workLogDetailBlock'>
+                                                        <span className='AgentPost__workLogDetailLabel'>
+                                                            <FormattedMessage
+                                                                id='agent_harness.steps.detail.parameters'
+                                                                defaultMessage='Parameters'
+                                                                description='Tool parameters label inside expanded agent step details'
+                                                            />
+                                                        </span>
+                                                        <pre className='AgentPost__codeBlock'>
+                                                            <code>{details.argumentsText}</code>
+                                                        </pre>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                    </li>
+                                );
+                            })}
                         </ul>
                     )}
                 </div>

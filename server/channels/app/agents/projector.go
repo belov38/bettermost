@@ -1064,6 +1064,19 @@ func (p *Projector) PersistRunTerminal(
 		props["reasoning_summary"] = reasoning
 	}
 	if len(toolCalls) > 0 {
+		if status.IsTerminal() {
+			for i := range toolCalls {
+				if toolCalls[i].Status == ToolCallStatusPending ||
+					toolCalls[i].Status == ToolCallStatusAccepted ||
+					toolCalls[i].Status == ToolCallStatusAutoApproved {
+					if status == model.AgentRunStatusCompleted {
+						toolCalls[i].Status = ToolCallStatusSuccess
+					} else {
+						toolCalls[i].Status = ToolCallStatusError
+					}
+				}
+			}
+		}
 		if raw, err := marshalProjectedToolCalls(toolCalls, maxProjectedToolCallsBytes); err == nil {
 			props["tool_calls"] = string(raw)
 		}
@@ -1261,7 +1274,7 @@ func BuildConversationResponse(
 			})
 		}
 
-		items := itemsByRun[run.Id]
+		items := reconcileTerminalTurnItems(run.Status, itemsByRun[run.Id])
 		reqs := requestsByRun[run.Id]
 
 		blocks := make([]ConversationContentBlock, 0)
@@ -1807,6 +1820,75 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 		return AgentsToolCall{}
 	}
 	return tcs[0]
+}
+
+func turnItemPayloadIndicatesError(payload json.RawMessage) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil || len(m) == 0 {
+		return false
+	}
+	if exitCode, ok := m["exit_code"].(float64); ok && exitCode != 0 {
+		return true
+	}
+	if exitCode, ok := m["exitCode"].(float64); ok && exitCode != 0 {
+		return true
+	}
+	if isErr, ok := m["is_error"].(bool); ok && isErr {
+		return true
+	}
+	return false
+}
+
+// reconcileTerminalTurnItemStatus maps any leftover pending/running turn item belonging to a
+// terminal run to a final status so completed/failed/interrupted runs never expose stale
+// in-progress steps (including pre-fix historical rows read from Postgres).
+func reconcileTerminalTurnItemStatus(runStatus model.AgentRunStatus, item *model.AgentTurnItem) model.AgentTurnItemStatus {
+	if item == nil || !runStatus.IsTerminal() {
+		if item == nil {
+			return ""
+		}
+		return item.Status
+	}
+	if item.Status != model.AgentTurnItemStatusRunning && item.Status != model.AgentTurnItemStatusPending {
+		return item.Status
+	}
+	if runStatus == model.AgentRunStatusCompleted {
+		if turnItemPayloadIndicatesError(item.Payload) {
+			return model.AgentTurnItemStatusFailed
+		}
+		return model.AgentTurnItemStatusCompleted
+	}
+	return model.AgentTurnItemStatusFailed
+}
+
+func reconcileTerminalTurnItems(runStatus model.AgentRunStatus, items []*model.AgentTurnItem) []*model.AgentTurnItem {
+	if !runStatus.IsTerminal() || len(items) == 0 {
+		return items
+	}
+	var reconciled []*model.AgentTurnItem
+	for idx, item := range items {
+		nextStatus := reconcileTerminalTurnItemStatus(runStatus, item)
+		if item == nil || nextStatus == item.Status {
+			if reconciled != nil {
+				reconciled[idx] = item
+			}
+			continue
+		}
+		if reconciled == nil {
+			reconciled = make([]*model.AgentTurnItem, len(items))
+			copy(reconciled[:idx], items[:idx])
+		}
+		cp := item.Clone()
+		cp.Status = nextStatus
+		reconciled[idx] = cp
+	}
+	if reconciled == nil {
+		return items
+	}
+	return reconciled
 }
 
 func itemStatusToToolCallStatus(status model.AgentTurnItemStatus) AgentsToolCallStatus {
