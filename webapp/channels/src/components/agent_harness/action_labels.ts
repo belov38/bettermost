@@ -81,5 +81,6 @@ export function getStepLabel(entry: WorkLogDisplayEntry, formatMessage: FormatMe
         label = getActionLabel(action, formatMessage);
     }
 
-    return entry.fileName ? [label, entry.fileName].join(' · ') : label;
+    const detail = entry.fileName || (category === 'command' ? entry.commandSummary : undefined);
+    return detail ? [label, detail].join(' · ') : label;
 }

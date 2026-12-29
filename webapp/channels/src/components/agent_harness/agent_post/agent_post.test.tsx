@@ -1104,4 +1104,103 @@ describe('components/agent_harness/AgentPost', () => {
             expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Working...');
         });
     });
+
+    test('expands command step details with command, exit code, and redacted output and reconciles stale running steps on completed runs', async () => {
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'completed',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [
+                {
+                    id: 'item_cmd_fail',
+                    run_id: 'run_1',
+                    ordinal: 1,
+                    kind: 'command',
+                    status: 'failed',
+                    title: 'pytest tests/test_billing.py',
+                    payload: {
+                        command: 'pytest tests/test_billing.py --token=supersecret123',
+                        cwd: '/workspace/app',
+                        exit_code: 1,
+                        output: 'FAILED test_invoice\nBearer secret_bearer_token_456',
+                    },
+                    create_at: 101,
+                    update_at: 102,
+                },
+                {
+                    id: 'item_cmd_stale_running',
+                    run_id: 'run_1',
+                    ordinal: 2,
+                    kind: 'command',
+                    status: 'running',
+                    title: 'git status',
+                    payload: {
+                        command: 'git status',
+                        exit_code: 0,
+                        output: 'nothing to commit',
+                    },
+                    create_at: 103,
+                    update_at: 104,
+                },
+            ],
+            requests: [],
+        };
+        const post = {
+            ...basePost,
+            props: {
+                ...basePost.props,
+                harness_status: 'completed',
+            },
+        } as unknown as Post;
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+
+        renderWithContext(
+            <AgentThreadSurfaceContext.Provider value={{hideExecutionControls: true, dockPendingRequests: true, minimalPostChrome: true}}>
+                <AgentPost post={post}/>
+            </AgentThreadSurfaceContext.Provider>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        await userEvent.click(screen.getByTestId('agent-post-steps-toggle-post_ai_1'));
+        const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
+
+        // Compact command summary is visible in the row, and the stale running step is reconciled to Done.
+        expect(list).toHaveTextContent('Run a command · pytest tests/test_billing.py');
+        expect(list).toHaveTextContent('Exit code 1');
+        expect(list).toHaveTextContent('Run a command · git status');
+        expect(list).not.toHaveTextContent('In progress');
+
+        // Details start collapsed and expand on click with secrets redacted.
+        expect(screen.queryByTestId('agent-post-step-details-item_cmd_fail')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agent-post-step-toggle-item_cmd_fail'));
+
+        const details = screen.getByTestId('agent-post-step-details-item_cmd_fail');
+        expect(details).toHaveTextContent('/workspace/app');
+        expect(details).toHaveTextContent('pytest tests/test_billing.py --token=[REDACTED]');
+        expect(details).toHaveTextContent('FAILED test_invoice');
+        expect(details).toHaveTextContent('Bearer [REDACTED]');
+        expect(details).not.toHaveTextContent('supersecret123');
+        expect(details).not.toHaveTextContent('secret_bearer_token_456');
+    });
 });

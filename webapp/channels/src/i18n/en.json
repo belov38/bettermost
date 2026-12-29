@@ -21599,6 +21599,34 @@
     "defaultMessage": "Write file",
     "description": "Action reported by an agent or a connected service"
   },
+  "agent_harness.steps.detail.command": {
+    "defaultMessage": "Command",
+    "description": "Shell command label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.cwd": {
+    "defaultMessage": "Directory",
+    "description": "Working directory label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.error": {
+    "defaultMessage": "Error",
+    "description": "Error message label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.exit_code": {
+    "defaultMessage": "Exit code",
+    "description": "Exit code label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.output": {
+    "defaultMessage": "Output",
+    "description": "Command output label inside expanded agent step details"
+  },
+  "agent_harness.steps.detail.parameters": {
+    "defaultMessage": "Parameters",
+    "description": "Tool parameters label inside expanded agent step details"
+  },
+  "agent_harness.steps.exit_code_summary": {
+    "defaultMessage": "Exit code {code}",
+    "description": "Short failure summary showing a shell command exit code"
+  },
   "agent_harness.steps.incomplete": {
     "defaultMessage": "Some steps did not finish",
     "description": "The agent encountered an error or a user declined a step"

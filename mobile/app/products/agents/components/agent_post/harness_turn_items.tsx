@@ -19,6 +19,27 @@ import type {AgentTurnItem, AgentTurnItemKind, AgentTurnItemStatus} from '@agent
 export interface HarnessTurnItemsProps {
     postId: string;
     items: AgentTurnItem[];
+    runStatus?: string;
+}
+
+const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'interrupted']);
+
+function reconcileItemStatus(item: AgentTurnItem, runStatus?: string): AgentTurnItemStatus {
+    if (!runStatus || !TERMINAL_RUN_STATUSES.has(runStatus)) {
+        return item.status;
+    }
+    if (item.status !== 'running' && item.status !== 'pending') {
+        return item.status;
+    }
+    if (runStatus === 'completed') {
+        const payload = item.payload;
+        const exitCode = typeof payload?.exit_code === 'number' ? payload.exit_code : payload?.exitCode;
+        if ((typeof exitCode === 'number' && exitCode !== 0) || payload?.is_error === true) {
+            return 'failed';
+        }
+        return 'completed';
+    }
+    return 'failed';
 }
 
 const stepKinds: Partial<Record<AgentTurnItemKind, MessageDescriptor>> = defineMessages({
@@ -106,7 +127,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
 }));
 
-const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
+const HarnessTurnItems = ({postId, items, runStatus}: HarnessTurnItemsProps) => {
     const intl = useIntl();
     const theme = useTheme();
     const styles = getStyleSheet(theme);
@@ -156,7 +177,8 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                         const title = action ? [action.service, action.label].filter(Boolean).join(' · ') : item.title;
                         const kind = stepKinds[item.kind];
                         const kindLabel = kind ? intl.formatMessage(kind) : item.kind.replace(/_/g, ' ');
-                        const status = stepStatuses[item.status];
+                        const effectiveStatus = reconcileItemStatus(item, runStatus);
+                        const status = stepStatuses[effectiveStatus];
                         return (
                             <View
                                 key={item.id}
@@ -170,11 +192,11 @@ const HarnessTurnItems = ({postId, items}: HarnessTurnItemsProps) => {
                                     <View
                                         style={[
                                             styles.statusChip,
-                                            item.status === 'completed' && styles.statusCompleted,
-                                            (item.status === 'failed' || item.status === 'rejected') && styles.statusFailed,
+                                            effectiveStatus === 'completed' && styles.statusCompleted,
+                                            (effectiveStatus === 'failed' || effectiveStatus === 'rejected') && styles.statusFailed,
                                         ]}
                                     >
-                                        <Text style={styles.statusText}>{status ? intl.formatMessage(status) : item.status}</Text>
+                                        <Text style={styles.statusText}>{status ? intl.formatMessage(status) : effectiveStatus}</Text>
                                     </View>
                                 </View>
                                 {Boolean(title) && <Text style={styles.itemTitle}>{title}</Text>}
