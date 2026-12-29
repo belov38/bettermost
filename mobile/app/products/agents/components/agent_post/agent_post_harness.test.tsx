@@ -629,6 +629,45 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
         expect(getByTestId('mock-markdown').props.children).toBe('Summary:');
     });
 
+    it('renders empty completed fallback notice and Try again action for persisted empty harness posts', async () => {
+        const {regenerateResponse} = require('@agents/actions/remote/generation_controls');
+        harnessStore.setRunDetail(SERVER_URL, {
+            ...sampleRunDetail,
+            run: {...sampleRunDetail.run, id: 'run_empty', status: 'completed'},
+            items: [],
+            requests: [],
+        });
+
+        const {getByTestId, getByText} = renderWithIntlAndTheme(
+            <AgentPostNew
+                post={makeHarnessPost({
+                    id: 'post_empty_mobile',
+                    message: '',
+                    props: {
+                        llm_requester_user_id: 'userA',
+                        conversation_id: 'th1',
+                        harness_thread_id: 'th1',
+                        harness_run_id: 'run_empty',
+                        harness_driver: 'codex',
+                        harness_status: 'completed',
+                        reasoning_summary: 'Thinking...',
+                    },
+                })}
+                conversationId='th1'
+                currentUserId='userA'
+                location={Screens.THREAD}
+                isDM={true}
+                isHarnessEnabled={true}
+            />,
+            {locale: 'ru'},
+        );
+
+        expect(await waitFor(() => getByTestId('agents.harness.empty_fallback.post_empty_mobile'))).toBeVisible();
+        expect(getByText('Агент завершил работу без ответа.')).toBeVisible();
+        fireEvent.press(getByTestId('agents.harness.empty_fallback_retry.post_empty_mobile'));
+        expect(regenerateResponse).toHaveBeenCalledWith(SERVER_URL, 'post_empty_mobile');
+    });
+
     it('reconciles stale running steps on completed runs in HarnessTurnItems', () => {
         harnessStore.setRunDetail(SERVER_URL, {
             ...sampleRunDetail,

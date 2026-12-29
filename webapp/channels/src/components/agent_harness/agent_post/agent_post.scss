@@ -559,6 +559,25 @@
         font-style: italic;
     }
 
+    &__emptyFallback {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__emptyFallbackText {
+        color: rgba(var(--center-channel-color-rgb), 0.64);
+        font-style: italic;
+    }
+
+    &__emptyFallbackRetryBtn {
+        display: inline-flex;
+        align-items: center;
+        font-style: normal;
+        gap: 4px;
+    }
+
     &__cancelQueuedBtn {
         font-style: normal;
         margin-inline-start: 8px;

@@ -79,6 +79,7 @@ interface ActiveRunEntry {
   readonly pendingSteers: ServerSteerTurnPayload[];
   stopCount?: number;
   accumulatedText: string;
+  readonly completedTextItems: Map<string, string>;
   compactedFromNativeThreadId?: string;
   compactionAfterTokenCount?: number;
   releaseGatePermit?: () => void;
@@ -467,6 +468,7 @@ export class SessionManager {
           phase: "preparing",
           pendingSteers: [],
           accumulatedText: "",
+          completedTextItems: new Map(),
         };
         this.activeRuns.set(p.run_id, runEntry);
         this.notifyWorkState();
@@ -1348,16 +1350,21 @@ export class SessionManager {
     if (
       event.kind === "run.completed" &&
       active &&
-      active.accumulatedText.length > 0 &&
       (typeof event.data.final_text !== "string" || event.data.final_text.length === 0)
     ) {
-      outEvent = {
-        ...event,
-        data: {
-          ...event.data,
-          final_text: active.accumulatedText,
-        },
-      };
+      const fallbackText =
+        active.accumulatedText.length > 0
+          ? active.accumulatedText
+          : [...active.completedTextItems.values()].filter((text) => text.length > 0).join("\n\n");
+      if (fallbackText.length > 0) {
+        outEvent = {
+          ...event,
+          data: {
+            ...event.data,
+            final_text: fallbackText,
+          },
+        };
+      }
     }
     this.markRunSettled(runId);
     active?.answersAbort.abort(new Error("run ended"));
@@ -1506,6 +1513,27 @@ export class SessionManager {
 
     if (runId && BARRIER_EVENT_KINDS.has(event.kind)) {
       this.coalescer.flushRun(runId);
+    }
+
+    if (
+      event.kind === "item.upsert" &&
+      runId &&
+      event.data.kind === "text" &&
+      event.data.status === "completed"
+    ) {
+      const active = this.activeRuns.get(runId);
+      const payload = event.data.payload;
+      const text =
+        typeof payload === "object" && payload !== null && !Array.isArray(payload) && typeof (payload as Record<string, unknown>).text === "string"
+          ? ((payload as Record<string, unknown>).text as string)
+          : "";
+      if (active && text.length > 0) {
+        const key =
+          typeof event.data.native_item_id === "string" && event.data.native_item_id.length > 0
+            ? event.data.native_item_id
+            : `text_item_${active.completedTextItems.size}`;
+        active.completedTextItems.set(key, text);
+      }
     }
 
     if (event.native_thread_id && event.thread_id) {

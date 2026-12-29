@@ -1017,6 +1017,12 @@ func TestClassifyAgentFailureAndPersistStructuredProps(t *testing.T) {
 			wantRetryAfter: true,
 		},
 		{
+			name:       "empty response",
+			errMsg:     "empty_response",
+			wantCode:   AgentErrorCodeEmptyResponse,
+			wantAction: AgentRecoveryRetry,
+		},
+		{
 			name:       "generic provider error",
 			errMsg:     "upstream model returned malformed stream frame",
 			wantCode:   AgentErrorCodeProviderError,
@@ -1084,6 +1090,7 @@ func TestClassifyAgentFailureAndPersistStructuredProps(t *testing.T) {
 		{rawCode: "rate_limited", wantCode: AgentErrorCodeRateLimited, wantAction: AgentRecoveryRetry},
 		{rawCode: "quota_exceeded", wantCode: AgentErrorCodeQuotaExceeded, wantAction: AgentRecoveryWaitQuota},
 		{rawCode: "auth_expired", wantCode: AgentErrorCodeAuthExpired, wantAction: AgentRecoveryReconnectProvider},
+		{rawCode: "empty_response", wantCode: AgentErrorCodeEmptyResponse, wantAction: AgentRecoveryRetry},
 	}
 	for _, cc := range codeCases {
 		t.Run("machine_code_"+cc.rawCode, func(t *testing.T) {

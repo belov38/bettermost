@@ -3,7 +3,7 @@
 
 import React, {useCallback, useEffect, useMemo, useRef} from 'react';
 import {useIntl} from 'react-intl';
-import {Text, View} from 'react-native';
+import {Pressable, Text, View} from 'react-native';
 
 import {refetchConversation} from '@agents/actions/remote/conversation';
 import {regenerateResponse, stopGeneration} from '@agents/actions/remote/generation_controls';
@@ -40,6 +40,7 @@ import Markdown from '@components/markdown';
 import {SNACK_BAR_TYPE} from '@constants/snack_bar';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
+import {usePreventDoubleTap} from '@hooks/utils';
 import {safeParseJSON} from '@utils/helpers';
 import {showSnackBar} from '@utils/snack_bar';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
@@ -146,6 +147,26 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             color: theme.centerChannelColor,
             textTransform: 'capitalize',
             ...typography('Body', 25, 'SemiBold'),
+        },
+        emptyFallbackContainer: {
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            paddingVertical: 4,
+        },
+        emptyFallbackRetryButton: {
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+            borderRadius: 4,
+            backgroundColor: changeOpacity(theme.buttonBg, 0.12),
+        },
+        emptyFallbackRetryButtonPressed: {
+            opacity: 0.7,
+        },
+        emptyFallbackRetryText: {
+            color: theme.buttonBg,
+            ...typography('Body', 75, 'SemiBold'),
         },
     };
 });
@@ -543,7 +564,22 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
 
     const noRegenProp = postProps.no_regen;
     const noRegen = noRegenProp === true || noRegenProp === 'true';
+    const hasPostFiles = Boolean(post.metadata?.files && post.metadata.files.length > 0);
     const hasContent = renderedRounds.length > 0;
+    const showEmptyCompletedFallback =
+        isHarnessPost &&
+        !isGenerationInProgress &&
+        !isHarnessRunActive &&
+        !isPrecontent &&
+        harnessEffectiveStatus === 'completed' &&
+        !renderedRounds.some((round) => round.text.trim() !== '' || round.toolCalls.length > 0 || round.reasoning.summary !== '') &&
+        !post.message.trim() &&
+        htmlArtifacts.length === 0 &&
+        !hasPostFiles &&
+        harnessStepItems.length === 0 &&
+        harnessRuntimeRequests.length === 0 &&
+        annotations.length === 0 &&
+        !(conversationLoading && !conversation);
     const showStopButton = (isGenerationInProgress || isHarnessRunActive) && isRequester;
     const showRegenerateButton = !isGenerationInProgress && !isHarnessRunActive && isRequester && hasContent && isDM && !noRegen;
     const showCursorOnLive = isGenerating && !isPrecontent;
@@ -573,7 +609,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         return null;
     }, [serverUrl, intl]);
 
-    const handleRegenerate = useCallback(async () => {
+    const handleRegenerate = usePreventDoubleTap(useCallback(async () => {
         // Clear the streaming store so the new stream starts from a clean slate
         // instead of showing the previous round's data.
         streamingStore.removePost(serverUrl, post.id);
@@ -581,7 +617,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         if (error) {
             showSnackBar({barType: SNACK_BAR_TYPE.AGENT_REGENERATE_ERROR});
         }
-    }, [serverUrl, post.id]);
+    }, [serverUrl, post.id]));
 
     const stripInlineCitations = annotations.length > 0;
 
@@ -705,6 +741,35 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                     />
                 );
             })}
+            {showEmptyCompletedFallback && (
+                <View
+                    style={styles.emptyFallbackContainer}
+                    testID={`agents.harness.empty_fallback.${post.id}`}
+                >
+                    <FormattedText
+                        id='agents.harness.post.empty_completed'
+                        defaultMessage='The agent finished without returning a response.'
+                        style={styles.precontentText}
+                    />
+                    {isRequester && !noRegen && (
+                        <Pressable
+                            accessibilityRole='button'
+                            onPress={handleRegenerate}
+                            style={({pressed}) => [
+                                styles.emptyFallbackRetryButton,
+                                pressed && styles.emptyFallbackRetryButtonPressed,
+                            ]}
+                            testID={`agents.harness.empty_fallback_retry.${post.id}`}
+                        >
+                            <FormattedText
+                                id='agents.harness.post.try_again'
+                                defaultMessage='Try again'
+                                style={styles.emptyFallbackRetryText}
+                            />
+                        </Pressable>
+                    )}
+                </View>
+            )}
             {isPrecontent && (
                 <View style={styles.precontentContainer}>
                     <FormattedText

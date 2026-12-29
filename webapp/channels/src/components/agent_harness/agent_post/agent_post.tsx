@@ -168,6 +168,7 @@ type StructuredErrorCode =
     'runner_offline' |
     'timeout' |
     'rate_limited' |
+    'empty_response' |
     'provider_error';
 
 type StructuredErrorRecoveryAction =
@@ -188,6 +189,7 @@ const VALID_ERROR_CODES = new Set<StructuredErrorCode>([
     'runner_offline',
     'timeout',
     'rate_limited',
+    'empty_response',
     'provider_error',
 ]);
 
@@ -271,6 +273,12 @@ function classifyClientError(errorCode: string, errorMessage: string): Structure
             recovery_action: 'retry',
         };
     }
+    if (hasAny(['empty_response', 'empty response'])) {
+        return {
+            code: 'empty_response',
+            recovery_action: 'retry',
+        };
+    }
     return {
         code: 'provider_error',
         recovery_action: 'retry',
@@ -303,6 +311,11 @@ function getDetailedErrorCopy(code: StructuredErrorCode, formatMessage: IntlShap
         return {
             title: formatMessage({id: 'agent_harness.error.timeout.details_title', defaultMessage: 'Request timed out', description: 'Detailed agent error card heading'}),
             description: formatMessage({id: 'agent_harness.error.timeout.details_description', defaultMessage: 'The assistant took too long to finish before the connection timed out. You can try running your request again.', description: 'Explanation and recovery steps in a detailed agent error card'}),
+        };
+    case 'empty_response':
+        return {
+            title: formatMessage({id: 'agent_harness.error.empty_response.details_title', defaultMessage: 'No response returned', description: 'Detailed agent error card heading'}),
+            description: formatMessage({id: 'agent_harness.error.empty_response.details_description', defaultMessage: 'The agent finished without returning a response. You can try running your request again.', description: 'Explanation and recovery steps in a detailed agent error card'}),
         };
     default:
         return {
@@ -340,6 +353,11 @@ function getChatErrorCopy(code: StructuredErrorCode, formatMessage: IntlShape['f
         return {
             title: formatMessage({id: 'agent_harness.error.rate_limited.title', defaultMessage: 'Too many requests'}),
             description: formatMessage({id: 'agent_harness.error.rate_limited.description', defaultMessage: 'Wait a little before trying again.'}),
+        };
+    case 'empty_response':
+        return {
+            title: formatMessage({id: 'agent_harness.error.empty_response.title', defaultMessage: 'The agent finished without returning a response.'}),
+            description: formatMessage({id: 'agent_harness.error.empty_response.description', defaultMessage: 'Try again to rerun this request.'}),
         };
     default:
         return {
@@ -1054,6 +1072,21 @@ const AgentPost: React.FC<Props> = ({
         () => mergeHTMLArtifacts(extractHTMLArtifactsFromToolCalls(toolCalls), textHtmlArtifacts),
         [toolCalls, textHtmlArtifacts],
     );
+    const hasDisplayMessage = displayMessage.trim().length > 0;
+    const hasFileAttachments = Boolean(
+        (post.file_ids && post.file_ids.length > 0) ||
+        (post.metadata?.files && post.metadata.files.length > 0),
+    );
+    const showEmptyCompletedFallback =
+        !isActive &&
+        effectiveStatus === 'completed' &&
+        !showStructuredErrorCard &&
+        !hasDisplayMessage &&
+        htmlArtifacts.length === 0 &&
+        !hasFileAttachments &&
+        workLogEntries.length === 0 &&
+        visibleRequests.length === 0 &&
+        !annotations.some((ann) => isSafeHttpUrl(ann.url));
 
     return (
         <div
@@ -1247,7 +1280,7 @@ const AgentPost: React.FC<Props> = ({
                             {structuredError.code === 'auth_expired' && <KeyVariantIcon size={16}/>}
                             {(structuredError.code === 'quota_exceeded' || structuredError.code === 'rate_limited' || structuredError.code === 'timeout') && <ClockOutlineIcon size={16}/>}
                             {structuredError.code === 'runner_offline' && <ServerOutlineIcon size={16}/>}
-                            {structuredError.code === 'provider_error' && <AlertCircleOutlineIcon size={16}/>}
+                            {(structuredError.code === 'provider_error' || structuredError.code === 'empty_response') && <AlertCircleOutlineIcon size={16}/>}
                         </span>
                         <div className='AgentPost__errorCardCopy'>
                             <div className='AgentPost__errorCardTitle'>{errorCopy.title}</div>
@@ -1663,7 +1696,7 @@ const AgentPost: React.FC<Props> = ({
                             ))}
                         </div>
                     )}
-                    {displayMessage ? (
+                    {hasDisplayMessage && (
                         <HighlightCite
                             postId={post.id}
                             disabled={disableInteractions}
@@ -1679,61 +1712,93 @@ const AgentPost: React.FC<Props> = ({
                                 disableInteractions={disableInteractions}
                             />
                         </HighlightCite>
-                    ) : (
-                        htmlArtifacts.length === 0 && isActive && !hasPendingRequest && !activeStep && (
-                            <span
-                                className='AgentPost__placeholder'
-                                data-testid={`agent-post-placeholder-${post.id}`}
-                            >
-                                {isWaitingInQueue && (
-                                    <FormattedMessage
-                                        id='agent_harness.post.queued'
-                                        defaultMessage='Queued. Starts after the current task.'
-                                        description='Agent reply placeholder: the message waits until the agent finishes an earlier one'
-                                    />
-                                )}
-                                {!isWaitingInQueue && (showWakingStatus ? (
-                                    <FormattedMessage
-                                        id='agent_harness.post.waking_workspace'
-                                        defaultMessage='Waking up workspace...'
-                                    />
-                                ) : (
-                                    <FormattedMessage
-                                        id='agent_harness.post.working'
-                                        defaultMessage='Working...'
-                                    />
-                                ))}
-                                {isWaitingInQueue && !disableInteractions && (
-                                    <Button
-                                        type='button'
-                                        className='AgentPost__cancelQueuedBtn'
-                                        emphasis='tertiary'
-                                        size='x-small'
-                                        disabled={cancelling}
-                                        onClick={handleCancel}
-                                        data-testid={`agent-post-cancel-queued-${post.id}`}
-                                    >
-                                        <FormattedMessage
-                                            id='agent_harness.post.cancel_queued'
-                                            defaultMessage='Cancel'
-                                            description='Button: remove a message from the queue before the agent starts it'
-                                        />
-                                    </Button>
-                                )}
-                                {isWaitingInQueue && cancelError && (
-                                    <span
-                                        className='AgentPost__errorText'
-                                        role='alert'
-                                    >
-                                        <FormattedMessage
-                                            id='agent_harness.post.cancel_queued_error'
-                                            defaultMessage='Could not cancel this message. Please try again.'
-                                            description='Error after pressing Cancel on a queued message'
-                                        />
-                                    </span>
-                                )}
+                    )}
+                    {!hasDisplayMessage && showEmptyCompletedFallback && (
+                        <div
+                            className='AgentPost__emptyFallback'
+                            role='status'
+                            data-testid={`agent-post-empty-fallback-${post.id}`}
+                        >
+                            <span className='AgentPost__emptyFallbackText'>
+                                <FormattedMessage
+                                    id='agent_harness.post.empty_completed'
+                                    defaultMessage='The agent finished without returning a response.'
+                                    description='Fallback notice shown when a completed agent post has no message, steps, files, or artifacts'
+                                />
                             </span>
-                        )
+                            {!disableInteractions && (
+                                <button
+                                    type='button'
+                                    className='btn btn-tertiary btn-xs AgentPost__emptyFallbackRetryBtn'
+                                    disabled={retryingRun || Boolean(chatActions && !chatActions.canRepeat(post))}
+                                    onClick={chatActions ? () => chatActions.repeat(post) : handleRetryRun}
+                                    data-testid={`agent-post-empty-fallback-retry-${post.id}`}
+                                >
+                                    <RefreshIcon size={13}/>
+                                    <FormattedMessage
+                                        id='agent_harness.error.retry'
+                                        defaultMessage='Try again'
+                                    />
+                                </button>
+                            )}
+                            {retryError && (
+                                <div className='AgentPost__errorText'>{retryError}</div>
+                            )}
+                        </div>
+                    )}
+                    {!hasDisplayMessage && !showEmptyCompletedFallback && htmlArtifacts.length === 0 && isActive && !hasPendingRequest && !activeStep && (
+                        <span
+                            className='AgentPost__placeholder'
+                            data-testid={`agent-post-placeholder-${post.id}`}
+                        >
+                            {isWaitingInQueue && (
+                                <FormattedMessage
+                                    id='agent_harness.post.queued'
+                                    defaultMessage='Queued. Starts after the current task.'
+                                    description='Agent reply placeholder: the message waits until the agent finishes an earlier one'
+                                />
+                            )}
+                            {!isWaitingInQueue && (showWakingStatus ? (
+                                <FormattedMessage
+                                    id='agent_harness.post.waking_workspace'
+                                    defaultMessage='Waking up workspace...'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.post.working'
+                                    defaultMessage='Working...'
+                                />
+                            ))}
+                            {isWaitingInQueue && !disableInteractions && (
+                                <Button
+                                    type='button'
+                                    className='AgentPost__cancelQueuedBtn'
+                                    emphasis='tertiary'
+                                    size='x-small'
+                                    disabled={cancelling}
+                                    onClick={handleCancel}
+                                    data-testid={`agent-post-cancel-queued-${post.id}`}
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.post.cancel_queued'
+                                        defaultMessage='Cancel'
+                                        description='Button: remove a message from the queue before the agent starts it'
+                                    />
+                                </Button>
+                            )}
+                            {isWaitingInQueue && cancelError && (
+                                <span
+                                    className='AgentPost__errorText'
+                                    role='alert'
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.post.cancel_queued_error'
+                                        defaultMessage='Could not cancel this message. Please try again.'
+                                        description='Error after pressing Cancel on a queued message'
+                                    />
+                                </span>
+                            )}
+                        </span>
                     )}
                     {stream?.isStreaming && !hasPendingRequest && (
                         <span
