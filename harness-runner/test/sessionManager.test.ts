@@ -1860,4 +1860,59 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("falls back to completed text item.upsert payload in run.completed final_text when no text.delta was streamed", async () => {
+    const driver = new FakeDriver("codex");
+    const sentEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_item_fallback",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 10,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => sentEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "start_1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_item_fallback",
+        thread_id: "th_item_fallback",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Answer without deltas",
+      },
+    });
+
+    driver.emit({
+      kind: "item.upsert",
+      thread_id: "th_item_fallback",
+      run_id: "run_item_fallback",
+      data: {
+        native_item_id: "msg_1",
+        kind: "text",
+        status: "completed",
+        title: "Assistant response",
+        payload: { text: "Recovered via item.upsert" },
+      },
+    });
+    driver.emit({
+      kind: "run.completed",
+      thread_id: "th_item_fallback",
+      run_id: "run_item_fallback",
+      data: {},
+    });
+
+    const completed = sentEvents.find(
+      (ev) => ev.run_id === "run_item_fallback" && ev.kind === "run.completed",
+    );
+    expect(completed?.data.final_text).toBe("Recovered via item.upsert");
+
+    await sm.shutdown();
+  });
 });

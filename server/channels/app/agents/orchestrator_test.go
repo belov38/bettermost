@@ -5285,3 +5285,129 @@ func TestOrchestrator_InvalidUsageLimitsDroppedWithoutBlockingHelloOrProbed(t *t
 	}
 	assert.True(t, sawProbedStatus, "providers.probed must still broadcast environment status update")
 }
+
+func TestOrchestratorEmptyCompletedRunHandling(t *testing.T) {
+	setup := func(t *testing.T) (*Orchestrator, *memHarnessStore, *fakeAppHost, request.CTX, *model.AgentEnvironment, *model.AgentThread, *model.AgentRun) {
+		t.Helper()
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store:       st,
+			Host:        host,
+			Provisioner: NewBYOProvisioner(),
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Analyze this issue",
+		})
+		require.NoError(t, err)
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 1))
+		return orch, st, host, rctx, env, th, run
+	}
+
+	t.Run("fails run with retryable empty_response when completed with reasoning only and zero output", func(t *testing.T) {
+		orch, st, host, rctx, env, th, run := setup(t)
+
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventReasoningDelta, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"delta":"Investigating logs..."}`),
+		}, 2))
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 3))
+
+		gotRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusFailed, gotRun.Status)
+		assert.Equal(t, string(AgentErrorCodeEmptyResponse), gotRun.ErrorCode)
+		assert.Equal(t, sanitizeRunErrorMessage(string(AgentErrorCodeEmptyResponse)), gotRun.ErrorMessage)
+
+		respPost, err := host.GetPost(rctx, run.ResponsePostId)
+		require.NoError(t, err)
+		assert.Equal(t, string(model.AgentRunStatusFailed), respPost.GetProp("harness_status"))
+		assert.Equal(t, string(AgentErrorCodeEmptyResponse), respPost.GetProp("agent_error_code"))
+		assert.Equal(t, "Investigating logs...", respPost.GetProp("reasoning_summary"))
+		structured, ok := respPost.GetProp("agent_error_structured").(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, string(AgentRecoveryRetry), structured["recovery_action"])
+
+		items, err := st.ListTurnItemsByRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Empty(t, items, "must not synthesize a fake text turn item for an empty_response failure")
+	})
+
+	t.Run("fails run with empty_response when text is whitespace only and zero items", func(t *testing.T) {
+		orch, st, _, rctx, env, th, run := setup(t)
+
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventTextDelta, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"delta":"   \n\t  "}`),
+		}, 2))
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 3))
+
+		gotRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusFailed, gotRun.Status)
+		assert.Equal(t, string(AgentErrorCodeEmptyResponse), gotRun.ErrorCode)
+	})
+
+	t.Run("preserves completed status when empty text has non-reasoning turn item", func(t *testing.T) {
+		orch, st, _, rctx, env, th, run := setup(t)
+
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventItemUpsert, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_item_id":"cmd_1","ordinal":1,"kind":"command","status":"completed","title":"ls","payload":{"command":"ls","exit_code":0}}`),
+		}, 2))
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 3))
+
+		gotRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusCompleted, gotRun.Status)
+		assert.Empty(t, gotRun.ErrorCode)
+	})
+
+	t.Run("preserves completed status when empty text post has file attachments", func(t *testing.T) {
+		orch, st, host, rctx, env, th, run := setup(t)
+
+		host.mu.Lock()
+		host.posts[run.ResponsePostId].FileIds = model.StringArray{"file_report_1"}
+		host.mu.Unlock()
+
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 2))
+
+		gotRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusCompleted, gotRun.Status)
+		assert.Empty(t, gotRun.ErrorCode)
+	})
+
+	t.Run("preserves completed status when final_text is present", func(t *testing.T) {
+		orch, st, host, rctx, env, th, run := setup(t)
+
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"final_text":"All set."}`),
+		}, 2))
+
+		gotRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusCompleted, gotRun.Status)
+		respPost, err := host.GetPost(rctx, run.ResponsePostId)
+		require.NoError(t, err)
+		assert.Equal(t, "All set.", respPost.Message)
+	})
+}

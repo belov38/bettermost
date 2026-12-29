@@ -19155,6 +19155,22 @@
     "defaultMessage": "Workspace status",
     "description": "Recovery from a failed task in an agent conversation. Check workspace."
   },
+  "agent_harness.error.empty_response.description": {
+    "defaultMessage": "Try again to rerun this request.",
+    "description": "Recovery from an empty agent response in an agent conversation."
+  },
+  "agent_harness.error.empty_response.details_description": {
+    "defaultMessage": "The agent finished without returning a response. You can try running your request again.",
+    "description": "Explanation and recovery steps in a detailed agent error card"
+  },
+  "agent_harness.error.empty_response.details_title": {
+    "defaultMessage": "No response returned",
+    "description": "Detailed agent error card heading"
+  },
+  "agent_harness.error.empty_response.title": {
+    "defaultMessage": "The agent finished without returning a response.",
+    "description": "Recovery from an empty agent response in an agent conversation."
+  },
   "agent_harness.error.provider_error.description": {
     "defaultMessage": "Check any actions already taken. You can then try again or choose another agent.",
     "description": "Recovery from a failed task in an agent conversation. Provider error description."
@@ -19674,6 +19690,10 @@
   "agent_harness.post.cancel_queued_error": {
     "defaultMessage": "Could not cancel this message. Please try again.",
     "description": "Error after pressing Cancel on a queued message"
+  },
+  "agent_harness.post.empty_completed": {
+    "defaultMessage": "The agent finished without returning a response.",
+    "description": "Fallback notice shown when a completed agent post has no message, steps, files, or artifacts"
   },
   "agent_harness.post.queued": {
     "defaultMessage": "Queued. Starts after the current task.",

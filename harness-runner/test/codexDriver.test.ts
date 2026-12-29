@@ -1679,4 +1679,204 @@ describe("Codex token usage & ANSI helpers", () => {
       await fs.rm(localTmp, { recursive: true, force: true });
     }
   });
+
+  it("keeps pending turn bindable when turn/start omits turn.id and delivers all items and text", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-missing-tid-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const d = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+    });
+    try {
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+      await d.startTurn({
+        runId: "run_missing_tid",
+        threadId: "th_missing_tid",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "[SCENARIO:TURN_START_MISSING_TURN_ID]",
+      });
+      await waitForEvent(events, (e) => e.run_id === "run_missing_tid" && e.kind === "run.completed");
+
+      const text = events
+        .filter((e) => e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join("");
+      expect(text).toBe("Answer after missing turn.id");
+      expect(
+        events.some((e) => e.kind === "item.upsert" && e.data.native_item_id === "cmd_missing"),
+      ).toBe(true);
+      expect(
+        events.some((e) => e.kind === "item.upsert" && e.data.native_item_id === "msg_missing"),
+      ).toBe(true);
+    } finally {
+      await d.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rebinds to authoritative turnId returned by turn/start and drops stray foreign notifications with warning", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-rebind-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const logs: Array<{ level: string; message: string; meta?: Record<string, unknown> }> = [];
+    const d = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+      log: (level, message, meta) => logs.push({ level, message, ...(meta ? { meta } : {}) }),
+    });
+    try {
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+      const started = await d.startTurn({
+        runId: "run_rebind",
+        threadId: "th_rebind",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "[SCENARIO:MISMATCHED_TURN_ID_REBIND]",
+      });
+      await waitForEvent(events, (e) => e.run_id === "run_rebind" && e.kind === "run.completed");
+
+      const text = events
+        .filter((e) => e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join("");
+      expect(text).toBe("Rebound answer");
+      expect(text).not.toContain("STRAY_SHOULD_DROP");
+      expect(
+        events.some((e) => e.kind === "item.upsert" && e.data.native_item_id === "cmd_rebound"),
+      ).toBe(true);
+      expect(started.nativeTurnId).toBeTruthy();
+      expect(
+        logs.some(
+          (l) =>
+            l.level === "warn" &&
+            l.message.includes("rebinding to authoritative turnId") &&
+            l.meta?.previousTurnId === "foreign_turn_999" &&
+            l.meta?.authoritativeTurnId === started.nativeTurnId,
+        ),
+      ).toBe(true);
+      expect(
+        logs.some(
+          (l) =>
+            l.level === "warn" &&
+            l.meta?.method === "item/agentMessage/delta" &&
+            l.meta?.receivedTurnId === "foreign_turn_999" &&
+            l.meta?.activeTurnId === started.nativeTurnId,
+        ),
+      ).toBe(true);
+    } finally {
+      await d.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("prevents stale notifications from a settled turn from hijacking or completing the next turn", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-settled-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const logs: Array<{ level: string; message: string; meta?: Record<string, unknown> }> = [];
+    const d = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+      log: (level, message, meta) => logs.push({ level, message, ...(meta ? { meta } : {}) }),
+    });
+    try {
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+      const first = await d.startTurn({
+        runId: "run_first",
+        threadId: "th_settled",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "first turn",
+      });
+      await waitForEvent(events, (e) => e.run_id === "run_first" && e.kind === "run.completed");
+      expect(first.nativeThreadId).toBeTruthy();
+      expect(first.nativeTurnId).toBeTruthy();
+
+      await d.startTurn({
+        runId: "run_second",
+        threadId: "th_settled",
+        nativeThreadId: first.nativeThreadId,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: `[SCENARIO:SETTLED_TURN_STALE_EVENT:${first.nativeTurnId}]`,
+      });
+      await waitForEvent(events, (e) => e.run_id === "run_second" && e.kind === "run.completed");
+
+      const secondText = events
+        .filter((e) => e.run_id === "run_second" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join("");
+      expect(secondText).toBe("Fresh turn answer");
+      expect(secondText).not.toContain("STALE_LEAK");
+      expect(
+        logs.some(
+          (l) =>
+            l.level === "warn" &&
+            l.meta?.receivedTurnId === first.nativeTurnId &&
+            l.meta?.runId === "run_second",
+        ),
+      ).toBe(true);
+    } finally {
+      await d.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates final_text on run.completed from turn.items or completed agentMessage when text.delta was not streamed", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-finaltext-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const d = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+    });
+    try {
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+
+      await d.startTurn({
+        runId: "run_turn_items",
+        threadId: "th_ft_1",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "[SCENARIO:FINAL_TEXT_FROM_TURN_COMPLETED_ITEMS]",
+      });
+      const completedFromItems = await waitForEvent(
+        events,
+        (e) => e.run_id === "run_turn_items" && e.kind === "run.completed",
+      );
+      expect(completedFromItems.data.final_text).toBe("Recovered from turn.items");
+
+      await d.startTurn({
+        runId: "run_item_completed",
+        threadId: "th_ft_2",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "[SCENARIO:FINAL_TEXT_FROM_COMPLETED_AGENT_MESSAGE]",
+      });
+      const completedFromAgentMsg = await waitForEvent(
+        events,
+        (e) => e.run_id === "run_item_completed" && e.kind === "run.completed",
+      );
+      expect(completedFromAgentMsg.data.final_text).toBe("Only in item/completed");
+    } finally {
+      await d.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
+  });
 });

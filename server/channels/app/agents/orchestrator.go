@@ -5253,6 +5253,66 @@ func (o *Orchestrator) finalizeRun(
 		}
 	}
 
+	// Never silently persist a completely empty completed response when there is no text,
+	// no non-reasoning turn items/tool calls/annotations, and no attached files on the post.
+	if status == model.AgentRunStatusCompleted {
+		streamText, streamHasReasoning, streamHasOutput := o.projector.InspectStreamSummary(run.Id)
+		hasText := strings.TrimSpace(streamText) != "" || strings.TrimSpace(finalTextFallback) != ""
+		hasReasoning := streamHasReasoning
+		hasNonReasoningOutput := streamHasOutput
+		for _, it := range existingItems {
+			if it == nil {
+				continue
+			}
+			switch it.Kind {
+			case model.AgentTurnItemKindReasoning:
+				hasReasoning = true
+			case model.AgentTurnItemKindText:
+				var tp struct {
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(it.Payload, &tp) == nil && strings.TrimSpace(tp.Text) != "" {
+					hasText = true
+				}
+			default:
+				hasNonReasoningOutput = true
+			}
+		}
+		hasPostFiles := false
+		if !hasText && !hasNonReasoningOutput && meta.ResponsePostID != "" && o.host != nil {
+			if respPost, postErr := o.host.GetPost(masterCtx, meta.ResponsePostID); postErr == nil && respPost != nil {
+				if len(respPost.FileIds) > 0 {
+					hasPostFiles = true
+				}
+				if strings.TrimSpace(respPost.Message) != "" {
+					hasText = true
+				}
+				if rawTools, ok := respPost.GetProp("tool_calls").(string); ok && strings.TrimSpace(rawTools) != "" && strings.TrimSpace(rawTools) != "[]" {
+					hasNonReasoningOutput = true
+				}
+				if rawAnn, ok := respPost.GetProp("annotations").(string); ok && strings.TrimSpace(rawAnn) != "" && strings.TrimSpace(rawAnn) != "[]" {
+					hasNonReasoningOutput = true
+				}
+				if rawReasoning, ok := respPost.GetProp("reasoning_summary").(string); ok && strings.TrimSpace(rawReasoning) != "" {
+					hasReasoning = true
+				}
+			}
+		}
+		if !hasText && !hasNonReasoningOutput && !hasPostFiles {
+			o.host.Logger().Warn("Agent run completed with empty response and no turn output; marking run failed",
+				mlog.String("run_id", run.Id),
+				mlog.String("thread_id", thread.Id),
+				mlog.String("driver_kind", string(freshRun.DriverKind)),
+				mlog.Int("turn_item_count", len(existingItems)),
+				mlog.Bool("has_reasoning", hasReasoning),
+			)
+			status = model.AgentRunStatusFailed
+			errorCode = string(AgentErrorCodeEmptyResponse)
+			safeErrorMessage = sanitizeRunErrorMessage(errorCode)
+			finalTextFallback = ""
+		}
+	}
+
 	// Step 1: Persist final assistant post BEFORE UpdateRunStatus (atomic commit point).
 	// If post persistence fails, run stays active in Postgres, stream stays intact, and ACK is withheld.
 	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, status, finalTextFallback, safeErrorMessage, errorCode)
@@ -5263,7 +5323,7 @@ func (o *Orchestrator) finalizeRun(
 	}
 
 	// Step 2: Persist fallback final_text turn item if no completed text item was emitted by runner.
-	if finalText != "" && !hasCompletedText {
+	if finalText != "" && !hasCompletedText && !(status == model.AgentRunStatusFailed && errorCode == string(AgentErrorCodeEmptyResponse)) {
 		textPayload, _ := json.Marshal(map[string]string{"text": finalText})
 		if _, upErr := o.store.UpsertTurnItem(masterCtx, &model.AgentTurnItem{
 			RunId:        run.Id,
@@ -6036,6 +6096,8 @@ func sanitizeRunErrorMessage(errorCode string) string {
 		return "AI Agents access was disabled by an administrator."
 	case "user_stopped", "user_interrupted", "turn_interrupted", "interrupted":
 		return "The agent turn was interrupted."
+	case "empty_response":
+		return "The agent finished without returning a response."
 	default:
 		return "The agent turn failed. Check server logs for details."
 	}

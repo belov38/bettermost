@@ -395,6 +395,174 @@ rl.on("line", (line) => {
         return;
       }
 
+      if (promptText.includes("[SCENARIO:TURN_START_MISSING_TURN_ID]")) {
+        // Return turn/start result without turn.id; real turnId arrives only on notifications.
+        send({ id, result: {} });
+        setTimeout(() => {
+          send({
+            method: "item/reasoning/summaryTextDelta",
+            params: { threadId, turnId, itemId: "rs_missing", delta: "Inspecting..." },
+          });
+          send({
+            method: "item/started",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "cmd_missing", type: "commandExecution", command: "ls", status: "inProgress" },
+            },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "cmd_missing", type: "commandExecution", command: "ls", status: "completed", exitCode: 0 },
+            },
+          });
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_missing", delta: "Answer after missing turn.id" },
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "msg_missing", type: "agentMessage", phase: "final_answer", text: "Answer after missing turn.id" },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+        }, 20);
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:MISMATCHED_TURN_ID_REBIND]")) {
+        // A stray notification binds a wrong turnId before turn/start resolves with the authoritative turnId.
+        const wrongTurnId = "foreign_turn_999";
+        send({
+          method: "item/reasoning/summaryTextDelta",
+          params: { threadId, turnId: wrongTurnId, itemId: "rs_wrong", delta: "stray" },
+        });
+        setTimeout(() => {
+          send({ id, result: { turn: { id: turnId } } });
+          setTimeout(() => {
+            // Stray notification with old wrongTurnId must now be ignored.
+            send({
+              method: "item/agentMessage/delta",
+              params: { threadId, turnId: wrongTurnId, itemId: "msg_wrong", delta: "STRAY_SHOULD_DROP" },
+            });
+            // Authoritative turnId events must all be delivered!
+            send({
+              method: "item/completed",
+              params: {
+                threadId,
+                turnId,
+                item: { id: "cmd_rebound", type: "commandExecution", command: "pwd", status: "completed", exitCode: 0 },
+              },
+            });
+            send({
+              method: "item/agentMessage/delta",
+              params: { threadId, turnId, itemId: "msg_rebound", delta: "Rebound answer" },
+            });
+            send({
+              method: "item/completed",
+              params: {
+                threadId,
+                turnId,
+                item: { id: "msg_rebound", type: "agentMessage", phase: "final_answer", text: "Rebound answer" },
+              },
+            });
+            send({
+              method: "turn/completed",
+              params: { threadId, turn: { id: turnId, status: "completed" } },
+            });
+          }, 15);
+        }, 15);
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:SETTLED_TURN_STALE_EVENT:")) {
+        const match = /\[SCENARIO:SETTLED_TURN_STALE_EVENT:([^\]]+)\]/.exec(promptText);
+        const staleTurnId = match?.[1] || "codex_turn_1";
+        // Emit delayed item/completed and turn/completed from the already-settled previous turn
+        // BEFORE returning turn/start for the new turn!
+        send({
+          method: "item/agentMessage/delta",
+          params: { threadId, turnId: staleTurnId, itemId: "msg_stale", delta: "STALE_LEAK" },
+        });
+        send({
+          method: "turn/completed",
+          params: { threadId, turn: { id: staleTurnId, status: "completed" } },
+        });
+        setTimeout(() => {
+          send({ id, result: { turn: { id: turnId } } });
+          setTimeout(() => {
+            send({
+              method: "item/agentMessage/delta",
+              params: { threadId, turnId, itemId: "msg_fresh", delta: "Fresh turn answer" },
+            });
+            send({
+              method: "item/completed",
+              params: {
+                threadId,
+                turnId,
+                item: { id: "msg_fresh", type: "agentMessage", phase: "final_answer", text: "Fresh turn answer" },
+              },
+            });
+            send({
+              method: "turn/completed",
+              params: { threadId, turn: { id: turnId, status: "completed" } },
+            });
+          }, 15);
+        }, 15);
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:FINAL_TEXT_FROM_TURN_COMPLETED_ITEMS]")) {
+        send({ id, result: { turn: { id: turnId } } });
+        setImmediate(() => {
+          send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+          send({
+            method: "turn/completed",
+            params: {
+              threadId,
+              turn: {
+                id: turnId,
+                status: "completed",
+                items: [
+                  { id: "m_commentary", type: "agentMessage", phase: "commentary", text: "Working..." },
+                  { id: "m_final", type: "agentMessage", phase: "final_answer", text: "Recovered from turn.items" },
+                ],
+              },
+            },
+          });
+        });
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:FINAL_TEXT_FROM_COMPLETED_AGENT_MESSAGE]")) {
+        send({ id, result: { turn: { id: turnId } } });
+        setImmediate(() => {
+          send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+          send({
+            method: "item/completed",
+            params: {
+              threadId,
+              turnId,
+              item: { id: "m_only_item", type: "agentMessage", phase: "final_answer", text: "Only in item/completed" },
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+        });
+        return;
+      }
+
       if (promptText.includes("[SCENARIO:SLOW_TURN_START_DEFERRED_INT_FAIL]")) {
         state.failInterruptRpc = true;
         activeTurns.set(turnId, state);

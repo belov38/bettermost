@@ -1104,4 +1104,178 @@ describe('components/agent_harness/AgentPost', () => {
             expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Working...');
         });
     });
+
+    test('renders empty completed fallback notice with working Try again button for already-persisted empty posts', async () => {
+        const emptyCompletedPost = {
+            id: 'post_empty_1',
+            channel_id: 'ch_dm_1',
+            type: 'custom_llmbot',
+            message: '',
+            props: {
+                harness_run_id: 'run_empty_1',
+                harness_thread_id: 'th_1',
+                harness_driver: 'codex',
+                harness_status: 'completed',
+                reasoning_summary: 'Analyzed the request',
+            },
+        } as unknown as Post;
+        const emptyRunDetail: AgentRunDetail = {
+            run: {
+                id: 'run_empty_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'completed',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(emptyRunDetail);
+        const regenSpy = jest.spyOn(Client4, 'regenerateAgentPost').mockResolvedValue({post_id: 'post_empty_1'} as any);
+
+        renderWithContext(
+            <AgentPost post={emptyCompletedPost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_empty_1: emptyRunDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        expect(screen.getByTestId('agent-post-empty-fallback-post_empty_1')).toHaveTextContent(
+            'The agent finished without returning a response.',
+        );
+        await userEvent.click(screen.getByTestId('agent-post-empty-fallback-retry-post_empty_1'));
+        expect(regenSpy).toHaveBeenCalledWith('post_empty_1');
+    });
+
+    test('does not render empty completed fallback when the post has attached files', () => {
+        const fileOnlyPost = {
+            id: 'post_file_only',
+            channel_id: 'ch_dm_1',
+            type: 'custom_llmbot',
+            message: '',
+            file_ids: ['file_1'],
+            props: {
+                harness_run_id: 'run_file_only',
+                harness_thread_id: 'th_1',
+                harness_driver: 'codex',
+                harness_status: 'completed',
+            },
+        } as unknown as Post;
+        const fileRunDetail: AgentRunDetail = {
+            run: {
+                id: 'run_file_only',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'completed',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(fileRunDetail);
+
+        renderWithContext(
+            <AgentPost post={fileOnlyPost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_file_only: fileRunDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        expect(screen.queryByTestId('agent-post-empty-fallback-post_file_only')).not.toBeInTheDocument();
+    });
+
+    test('renders empty_response structured error card with retry action', async () => {
+        const failedEmptyPost = {
+            id: 'post_failed_empty',
+            channel_id: 'ch_dm_1',
+            type: 'custom_llmbot',
+            message: 'The agent finished without returning a response.',
+            props: {
+                harness_run_id: 'run_failed_empty',
+                harness_thread_id: 'th_1',
+                harness_driver: 'codex',
+                harness_status: 'failed',
+                agent_error: 'The agent finished without returning a response.',
+                agent_error_code: 'empty_response',
+                agent_error_structured: {
+                    code: 'empty_response',
+                    title: 'No response returned',
+                    description: 'The agent finished without returning a response. You can try running your request again.',
+                    recovery_action: 'retry',
+                },
+            },
+        } as unknown as Post;
+        const failedRunDetail: AgentRunDetail = {
+            run: {
+                id: 'run_failed_empty',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'failed',
+                error_code: 'empty_response',
+                error_message: 'The agent finished without returning a response.',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(failedRunDetail);
+        const regenSpy = jest.spyOn(Client4, 'regenerateAgentPost').mockResolvedValue({post_id: 'post_failed_empty'} as any);
+
+        renderWithContext(
+            <AgentPost post={failedEmptyPost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_failed_empty: failedRunDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        const card = screen.getByTestId('agent-post-error-card-post_failed_empty');
+        expect(card).toHaveTextContent('No response returned');
+        await userEvent.click(screen.getByTestId('agent-post-error-action-retry-post_failed_empty'));
+        expect(regenSpy).toHaveBeenCalledWith('post_failed_empty');
+    });
 });

@@ -209,6 +209,7 @@ const (
 	AgentErrorCodeRunnerOffline StructuredAgentErrorCode = "runner_offline"
 	AgentErrorCodeTimeout       StructuredAgentErrorCode = "timeout"
 	AgentErrorCodeRateLimited   StructuredAgentErrorCode = "rate_limited"
+	AgentErrorCodeEmptyResponse StructuredAgentErrorCode = "empty_response"
 	AgentErrorCodeProviderError StructuredAgentErrorCode = "provider_error"
 )
 
@@ -422,6 +423,17 @@ func ClassifyAgentFailureWithCode(errorCode string, errorMessage string, now tim
 			RecoveryAction: AgentRecoveryRetry,
 		}
 
+	case containsAny(combined,
+		"empty_response",
+		"empty response",
+	):
+		return &StructuredAgentError{
+			Code:           AgentErrorCodeEmptyResponse,
+			Title:          "No response returned",
+			Description:    "The agent finished without returning a response. You can try running your request again.",
+			RecoveryAction: AgentRecoveryRetry,
+		}
+
 	default:
 		return &StructuredAgentError{
 			Code:           AgentErrorCodeProviderError,
@@ -554,6 +566,18 @@ func (p *Projector) AccumulatedText(runID string) string {
 		return st.text.String()
 	}
 	return ""
+}
+
+// InspectStreamSummary returns the current accumulated streaming text along with whether
+// reasoning or non-reasoning output (tool calls or annotations) has been observed in-memory.
+func (p *Projector) InspectStreamSummary(runID string) (text string, hasReasoning bool, hasOutputItems bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.streams[runID]
+	if !ok || st == nil {
+		return "", false, false
+	}
+	return st.text.String(), st.reasoning.Len() > 0, len(st.toolCalls) > 0 || len(st.annotations) > 0
 }
 
 func (p *Projector) HandleRunStarted(meta RunProjectionMeta) {
@@ -1039,7 +1063,7 @@ func (p *Projector) PersistRunTerminal(
 	if finalTextFallback != "" && (fullText == "" || (resumedFromFailover && status == model.AgentRunStatusCompleted)) {
 		fullText = finalTextFallback
 	}
-	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {
+	if strings.TrimSpace(fullText) == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {
 		fullText = safeErrorMessage
 	}
 
