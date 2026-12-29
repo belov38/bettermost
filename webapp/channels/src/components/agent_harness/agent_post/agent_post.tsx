@@ -1086,7 +1086,7 @@ const AgentPost: React.FC<Props> = ({
         !hasFileAttachments &&
         workLogEntries.length === 0 &&
         visibleRequests.length === 0 &&
-        annotations.length === 0;
+        !annotations.some((ann) => isSafeHttpUrl(ann.url));
 
     return (
         <div

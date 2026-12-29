@@ -439,6 +439,54 @@ rl.on("line", (line) => {
         return;
       }
 
+      if (promptText.includes("[SCENARIO:MISMATCHED_TURN_ID_COMPLETED_BEFORE_RESPONSE]")) {
+        // Stray foreign notification binds pending turn BEFORE turn/start resolves, then the real
+        // turn/completed arrives BEFORE the turn/start RPC response!
+        const wrongTurnId = "foreign_turn_999";
+        send({
+          method: "item/reasoning/summaryTextDelta",
+          params: { threadId, turnId: wrongTurnId, itemId: "rs_wrong", delta: "stray" },
+        });
+        setTimeout(() => {
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_early", delta: "Completed before turn/start response" },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          setTimeout(() => {
+            send({ id, result: { turn: { id: turnId } } });
+          }, 15);
+        }, 15);
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:PHASELESS_IDENTICAL_MESSAGES]")) {
+        send({ id, result: { turn: { id: turnId } } });
+        setImmediate(() => {
+          send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+          send({
+            method: "item/completed",
+            params: { threadId, turnId, item: { id: "m_p1", type: "agentMessage", text: "A" } },
+          });
+          send({
+            method: "item/completed",
+            params: { threadId, turnId, item: { id: "m_p2", type: "agentMessage", text: "B" } },
+          });
+          send({
+            method: "item/completed",
+            params: { threadId, turnId, item: { id: "m_p3", type: "agentMessage", text: "A" } },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+        });
+        return;
+      }
+
       if (promptText.includes("[SCENARIO:MISMATCHED_TURN_ID_REBIND]")) {
         // A stray notification binds a wrong turnId before turn/start resolves with the authoritative turnId.
         const wrongTurnId = "foreign_turn_999";

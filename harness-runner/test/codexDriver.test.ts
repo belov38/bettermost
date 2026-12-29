@@ -1874,6 +1874,55 @@ describe("Codex token usage & ANSI helpers", () => {
         (e) => e.run_id === "run_item_completed" && e.kind === "run.completed",
       );
       expect(completedFromAgentMsg.data.final_text).toBe("Only in item/completed");
+
+      await d.startTurn({
+        runId: "run_phaseless_dup",
+        threadId: "th_ft_3",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "[SCENARIO:PHASELESS_IDENTICAL_MESSAGES]",
+      });
+      const completedPhaseless = await waitForEvent(
+        events,
+        (e) => e.run_id === "run_phaseless_dup" && e.kind === "run.completed",
+      );
+      expect(completedPhaseless.data.final_text).toBe("A\n\nB\n\nA");
+    } finally {
+      await d.shutdown();
+      await fs.rm(localTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("replays buffered real turn/completed when a stray turnId arrived before turn/start resolved", async () => {
+    const localTmp = await fs.mkdtemp(path.join(os.tmpdir(), "bm-codex-early-complete-"));
+    const localLedger = await ProcessLedger.create({ stateDir: path.join(localTmp, "state") });
+    const d = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: localTmp,
+      processLedger: localLedger,
+    });
+    try {
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+      await d.startTurn({
+        runId: "run_early_complete",
+        threadId: "th_early_complete",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: localTmp,
+        prompt: "[SCENARIO:MISMATCHED_TURN_ID_COMPLETED_BEFORE_RESPONSE]",
+      });
+      await waitForEvent(
+        events,
+        (e) => e.run_id === "run_early_complete" && e.kind === "run.completed",
+      );
+      const text = events
+        .filter((e) => e.run_id === "run_early_complete" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join("");
+      expect(text).toBe("Completed before turn/start response");
     } finally {
       await d.shutdown();
       await fs.rm(localTmp, { recursive: true, force: true });

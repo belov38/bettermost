@@ -5395,6 +5395,30 @@ func TestOrchestratorEmptyCompletedRunHandling(t *testing.T) {
 		assert.Empty(t, gotRun.ErrorCode)
 	})
 
+	t.Run("replayed empty run.completed after post write failure still commits as empty_response failure", func(t *testing.T) {
+		orch, st, host, rctx, env, th, run := setup(t)
+
+		// Simulate a prior finalizeRun attempt that wrote the empty_response error message to the
+		// response post, failed before UpdateRunStatus committed, and evicted in-memory stream state.
+		errMsg := sanitizeRunErrorMessage(string(AgentErrorCodeEmptyResponse))
+		require.NoError(t, host.UpdateResponsePost(rctx, run.ResponsePostId, errMsg, model.StringInterface{
+			"harness_status":   string(model.AgentRunStatusFailed),
+			"agent_error":      errMsg,
+			"agent_error_code": string(AgentErrorCodeEmptyResponse),
+		}, true))
+		orch.projector.EvictRuns([]string{run.Id})
+
+		// Replaying run.completed with empty output must NOT treat the persisted error text as assistant output.
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 2))
+
+		gotRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusFailed, gotRun.Status)
+		assert.Equal(t, string(AgentErrorCodeEmptyResponse), gotRun.ErrorCode)
+	})
+
 	t.Run("preserves completed status when final_text is present", func(t *testing.T) {
 		orch, st, host, rctx, env, th, run := setup(t)
 

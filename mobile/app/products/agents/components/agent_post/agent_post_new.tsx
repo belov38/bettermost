@@ -40,6 +40,7 @@ import Markdown from '@components/markdown';
 import {SNACK_BAR_TYPE} from '@constants/snack_bar';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
+import {usePreventDoubleTap} from '@hooks/utils';
 import {safeParseJSON} from '@utils/helpers';
 import {showSnackBar} from '@utils/snack_bar';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
@@ -159,6 +160,9 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             paddingVertical: 4,
             borderRadius: 4,
             backgroundColor: changeOpacity(theme.buttonBg, 0.12),
+        },
+        emptyFallbackRetryButtonPressed: {
+            opacity: 0.7,
         },
         emptyFallbackRetryText: {
             color: theme.buttonBg,
@@ -568,7 +572,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         !isHarnessRunActive &&
         !isPrecontent &&
         harnessEffectiveStatus === 'completed' &&
-        renderedRounds.length === 0 &&
+        !renderedRounds.some((round) => round.text.trim() !== '' || round.toolCalls.length > 0 || round.reasoning.summary !== '') &&
         !post.message.trim() &&
         htmlArtifacts.length === 0 &&
         !hasPostFiles &&
@@ -605,7 +609,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         return null;
     }, [serverUrl, intl]);
 
-    const handleRegenerate = useCallback(async () => {
+    const handleRegenerate = usePreventDoubleTap(useCallback(async () => {
         // Clear the streaming store so the new stream starts from a clean slate
         // instead of showing the previous round's data.
         streamingStore.removePost(serverUrl, post.id);
@@ -613,7 +617,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         if (error) {
             showSnackBar({barType: SNACK_BAR_TYPE.AGENT_REGENERATE_ERROR});
         }
-    }, [serverUrl, post.id]);
+    }, [serverUrl, post.id]));
 
     const stripInlineCitations = annotations.length > 0;
 
@@ -751,7 +755,10 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                         <Pressable
                             accessibilityRole='button'
                             onPress={handleRegenerate}
-                            style={styles.emptyFallbackRetryButton}
+                            style={({pressed}) => [
+                                styles.emptyFallbackRetryButton,
+                                pressed && styles.emptyFallbackRetryButtonPressed,
+                            ]}
                             testID={`agents.harness.empty_fallback_retry.${post.id}`}
                         >
                             <FormattedText

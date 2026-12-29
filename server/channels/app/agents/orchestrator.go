@@ -5285,7 +5285,7 @@ func (o *Orchestrator) finalizeRun(
 				if len(respPost.FileIds) > 0 {
 					hasPostFiles = true
 				}
-				if strings.TrimSpace(respPost.Message) != "" {
+				if strings.TrimSpace(respPost.Message) != "" && !isPersistedTerminalErrorPost(respPost) {
 					hasText = true
 				}
 				if rawTools, ok := respPost.GetProp("tool_calls").(string); ok && strings.TrimSpace(rawTools) != "" && strings.TrimSpace(rawTools) != "[]" {

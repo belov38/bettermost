@@ -100,6 +100,8 @@ const DEFAULT_PROVIDER_RETRY_TIMEOUT_MS = 6 * 60 * 1000;
 const TITLE_EXEC_TIMEOUT_MS = 10_000;
 const MAX_TITLE_STDOUT_BYTES = 64 * 1024;
 const MAX_SETTLED_NATIVE_TURN_IDS = 512;
+const MAX_PRE_START_BUFFERED_TURN_IDS = 8;
+const MAX_PRE_START_BUFFERED_EVENTS_PER_TURN = 256;
 
 export const CODEX_BACKGROUND_COMPACTION_THRESHOLD_PERCENT = 85;
 
@@ -167,6 +169,11 @@ interface ActiveTurnContext {
   resolvedModel?: string;
   startedEmitted: boolean;
   settled: boolean;
+  awaitingTurnStart: boolean;
+  readonly bufferedPreStartNotifications: Map<
+    string,
+    Array<{ readonly method: string; readonly params: Record<string, unknown> }>
+  >;
   pendingInterrupt: boolean;
   interruptSent: boolean;
   interruptConfirmed: boolean;
@@ -179,6 +186,7 @@ interface ActiveTurnContext {
   readonly messagePhases: Map<string, string>;
   readonly activeTaggedFinalAnswerItemIds: Set<string>;
   readonly completedFinalAnswerTexts: Set<string>;
+  readonly completedFinalAnswerItems: Map<string, string>;
   readonly deferredFinalAnswerDeltas: Map<string, string[]>;
   hasStreamedTextDelta: boolean;
   hookItemSeq: number;
@@ -277,12 +285,12 @@ function extractCompletedFinalTextFromTurnItems(rawItems: unknown): string[] {
   if (!Array.isArray(rawItems)) {
     return [];
   }
-  const finalAnswers: string[] = [];
-  const allAgentTexts: string[] = [];
-  const seenFinal = new Set<string>();
-  const seenAll = new Set<string>();
+  const finalAnswers = new Map<string, string>();
+  const allAgentTexts = new Map<string, string>();
+  const seenTaggedFinalTexts = new Set<string>();
 
-  for (const item of rawItems) {
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const item = rawItems[i];
     if (!isRecord(item) || asString(item.type) !== "agentMessage") {
       continue;
     }
@@ -290,18 +298,24 @@ function extractCompletedFinalTextFromTurnItems(rawItems: unknown): string[] {
     if (text.trim().length === 0) {
       continue;
     }
-    if (!seenAll.has(text)) {
-      seenAll.add(text);
-      allAgentTexts.push(text);
-    }
     const phase = asString(item.phase);
-    if (phase !== "commentary" && phase !== "partial_answer" && !seenFinal.has(text)) {
-      seenFinal.add(text);
-      finalAnswers.push(text);
+    const isFinalAnswer = phase !== "commentary" && phase !== "partial_answer";
+    const taggedFinalAnswer = phase === "final_answer";
+    const itemKey = asString(item.id) ?? `turn_item_${i}`;
+
+    allAgentTexts.set(itemKey, text);
+    if (isFinalAnswer) {
+      if (taggedFinalAnswer && seenTaggedFinalTexts.has(text)) {
+        continue;
+      }
+      if (taggedFinalAnswer) {
+        seenTaggedFinalTexts.add(text);
+      }
+      finalAnswers.set(itemKey, text);
     }
   }
 
-  return finalAnswers.length > 0 ? finalAnswers : allAgentTexts;
+  return finalAnswers.size > 0 ? [...finalAnswers.values()] : [...allAgentTexts.values()];
 }
 
 function parseSemver(version: string):
@@ -979,6 +993,8 @@ export class CodexDriver implements HarnessDriver {
       nativeThreadId: "",
       startedEmitted: false,
       settled: false,
+      awaitingTurnStart: false,
+      bufferedPreStartNotifications: new Map(),
       pendingInterrupt: false,
       interruptSent: false,
       interruptConfirmed: false,
@@ -991,6 +1007,7 @@ export class CodexDriver implements HarnessDriver {
       messagePhases: new Map(),
       activeTaggedFinalAnswerItemIds: new Set(),
       completedFinalAnswerTexts: new Set(),
+      completedFinalAnswerItems: new Map(),
       deferredFinalAnswerDeltas: new Map(),
       hasStreamedTextDelta: false,
       hookItemSeq: 0,
@@ -1211,29 +1228,34 @@ export class CodexDriver implements HarnessDriver {
         return { nativeThreadId };
       }
 
+      turnCtx.awaitingTurnStart = true;
       this.pendingTurnByNativeThread.set(nativeThreadId, turnCtx);
 
       let turnRes: { turn?: { id?: string; model?: string } } | undefined;
-      if (!createdFreshThread && effectivePrompt.trim() === "/compact") {
-        try {
-          turnRes = (await rpc.request(
-            "thread/compact/start",
-            { threadId: nativeThreadId },
-            this.rpcTimeoutMs,
-          )) as { turn?: { id?: string; model?: string } } | undefined;
-        } catch (err) {
-          if (err instanceof JsonRpcError && err.code === -32601) {
-            turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
-              turn?: { id?: string; model?: string };
-            };
-          } else {
-            throw err;
+      try {
+        if (!createdFreshThread && effectivePrompt.trim() === "/compact") {
+          try {
+            turnRes = (await rpc.request(
+              "thread/compact/start",
+              { threadId: nativeThreadId },
+              this.rpcTimeoutMs,
+            )) as { turn?: { id?: string; model?: string } } | undefined;
+          } catch (err) {
+            if (err instanceof JsonRpcError && err.code === -32601) {
+              turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
+                turn?: { id?: string; model?: string };
+              };
+            } else {
+              throw err;
+            }
           }
+        } else {
+          turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
+            turn?: { id?: string; model?: string };
+          };
         }
-      } else {
-        turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
-          turn?: { id?: string; model?: string };
-        };
+      } finally {
+        turnCtx.awaitingTurnStart = false;
       }
       const nativeTurnId = asString(turnRes?.turn?.id);
       const turnModel = asString(turnRes?.turn?.model);
@@ -1250,6 +1272,7 @@ export class CodexDriver implements HarnessDriver {
 
       // Guard against resurrecting a turn that already completed before turn/start resolved
       if (turnCtx.settled) {
+        turnCtx.bufferedPreStartNotifications.clear();
         if (this.pendingTurnByNativeThread.get(nativeThreadId) === turnCtx) {
           this.pendingTurnByNativeThread.delete(nativeThreadId);
         }
@@ -1265,12 +1288,31 @@ export class CodexDriver implements HarnessDriver {
       }
 
       if (nativeTurnId) {
+        const bufferedForAuthoritative = turnCtx.bufferedPreStartNotifications.get(nativeTurnId);
+        turnCtx.bufferedPreStartNotifications.clear();
         // turn/start's returned turn.id is authoritative: rebind even if an earlier notification
         // prematurely bound a different turnId while turn/start was in-flight.
         this.bindTurnId(turnCtx, nativeTurnId, { authoritative: true });
-      } else if (turnCtx.nativeTurnId) {
-        if (this.pendingTurnByNativeThread.get(nativeThreadId) === turnCtx) {
-          this.pendingTurnByNativeThread.delete(nativeThreadId);
+        if (bufferedForAuthoritative && bufferedForAuthoritative.length > 0) {
+          for (const queued of bufferedForAuthoritative) {
+            if (turnCtx.settled) {
+              break;
+            }
+            this.handleNotification(queued.method, queued.params);
+          }
+          if (turnCtx.settled) {
+            return {
+              nativeThreadId,
+              nativeTurnId,
+            };
+          }
+        }
+      } else {
+        turnCtx.bufferedPreStartNotifications.clear();
+        if (turnCtx.nativeTurnId) {
+          if (this.pendingTurnByNativeThread.get(nativeThreadId) === turnCtx) {
+            this.pendingTurnByNativeThread.delete(nativeThreadId);
+          }
         }
       }
       // If turn/start returned no turn.id and no notification has bound turnCtx yet, keep
@@ -1932,7 +1974,6 @@ export class CodexDriver implements HarnessDriver {
     this.resolveAllThreadClosings();
     this.tokenUsageByThread.clear();
     this.threadModelByNativeThreadId.clear();
-    this.settledNativeTurnIds.clear();
     void this.trackHandleStop(exitedHandle, 500);
 
     const orphanedTurns = [...this.activeTurnsByRunId.values()];
@@ -1950,6 +1991,9 @@ export class CodexDriver implements HarnessDriver {
         },
       });
     }
+    // Clear settled turn IDs AFTER finalizing orphaned turns so a restarted app-server
+    // that reuses sequential turn IDs (e.g. codex_turn_1) is never rejected as settled.
+    this.settledNativeTurnIds.clear();
 
     for (const pending of this.pendingRequests.values()) {
       pending.reject(error);
@@ -2392,6 +2436,8 @@ export class CodexDriver implements HarnessDriver {
     if (ctx.settled || !nativeTurnId) {
       return;
     }
+    // Never leave an active turn ID marked settled (e.g. if a restarted process reuses IDs).
+    this.settledNativeTurnIds.delete(nativeTurnId);
     if (ctx.nativeTurnId === nativeTurnId) {
       this.activeTurnsByNativeTurnId.set(nativeTurnId, ctx);
       if (ctx.nativeThreadId) {
@@ -2440,12 +2486,12 @@ export class CodexDriver implements HarnessDriver {
     nativeTurnId?: string,
     nativeThreadId?: string,
   ): ActiveTurnContext | undefined {
-    if (nativeTurnId && this.settledNativeTurnIds.has(nativeTurnId)) {
-      return undefined;
-    }
     if (nativeTurnId) {
       const direct = this.activeTurnsByNativeTurnId.get(nativeTurnId);
       if (direct && !direct.settled) return direct;
+      if (this.settledNativeTurnIds.has(nativeTurnId)) {
+        return undefined;
+      }
     }
     if (nativeThreadId) {
       const pending = this.pendingTurnByNativeThread.get(nativeThreadId);
@@ -2475,9 +2521,14 @@ export class CodexDriver implements HarnessDriver {
     nativeTurnId?: string,
     nativeThreadId?: string,
     method?: string,
+    params?: Record<string, unknown>,
   ): ActiveTurnContext | undefined {
     if (!nativeTurnId) {
       return this.resolveTurnContext(undefined, nativeThreadId);
+    }
+    const direct = this.activeTurnsByNativeTurnId.get(nativeTurnId);
+    if (direct && !direct.settled) {
+      return direct;
     }
     if (this.settledNativeTurnIds.has(nativeTurnId)) {
       if (nativeThreadId) {
@@ -2494,10 +2545,6 @@ export class CodexDriver implements HarnessDriver {
       }
       return undefined;
     }
-    const direct = this.activeTurnsByNativeTurnId.get(nativeTurnId);
-    if (direct && !direct.settled) {
-      return direct;
-    }
     if (nativeThreadId) {
       const pending = this.pendingTurnByNativeThread.get(nativeThreadId);
       if (pending && !pending.settled && (!pending.nativeTurnId || pending.nativeTurnId === nativeTurnId)) {
@@ -2509,6 +2556,21 @@ export class CodexDriver implements HarnessDriver {
         if (!activeOnThread.nativeTurnId) {
           this.bindTurnId(activeOnThread, nativeTurnId);
           return activeOnThread;
+        }
+        // While turn/start is still in-flight, a stray foreign notification may have bound
+        // activeOnThread.nativeTurnId prematurely. Buffer other non-settled turn IDs until
+        // turn/start resolves with the authoritative turnId so real events (including turn/completed)
+        // are replayed instead of lost.
+        if (activeOnThread.awaitingTurnStart && method && params) {
+          let queue = activeOnThread.bufferedPreStartNotifications.get(nativeTurnId);
+          if (!queue && activeOnThread.bufferedPreStartNotifications.size < MAX_PRE_START_BUFFERED_TURN_IDS) {
+            queue = [];
+            activeOnThread.bufferedPreStartNotifications.set(nativeTurnId, queue);
+          }
+          if (queue && queue.length < MAX_PRE_START_BUFFERED_EVENTS_PER_TURN) {
+            queue.push({ method, params });
+          }
+          return undefined;
         }
         this.log?.("warn", "Dropping Codex notification with mismatched turnId for active thread", {
           ...(method ? { method } : {}),
@@ -2584,7 +2646,7 @@ export class CodexDriver implements HarnessDriver {
         const turnObj = isRecord(params.turn) ? params.turn : {};
         const nativeTurnId = asString(turnObj.id) ?? asString(params.turnId);
         const nativeThreadId = asString(params.threadId);
-        const ctx = this.resolveStrictTurnContext(nativeTurnId, nativeThreadId, method);
+        const ctx = this.resolveStrictTurnContext(nativeTurnId, nativeThreadId, method, params);
         if (!ctx || ctx.settled) return;
         if (nativeTurnId && !ctx.nativeTurnId) {
           this.bindTurnId(ctx, nativeTurnId);
@@ -2623,6 +2685,7 @@ export class CodexDriver implements HarnessDriver {
           asString(params.turnId),
           asString(params.threadId),
           method,
+          params,
         );
         const delta = typeof params.delta === "string" ? params.delta : "";
         if (!ctx || ctx.settled || delta.length === 0) return;
@@ -2670,6 +2733,7 @@ export class CodexDriver implements HarnessDriver {
           asString(params.turnId),
           asString(params.threadId),
           method,
+          params,
         );
         const delta = typeof params.delta === "string" ? params.delta : "";
         if (!ctx || ctx.settled || delta.length === 0) return;
@@ -2692,6 +2756,7 @@ export class CodexDriver implements HarnessDriver {
           asString(params.turnId),
           asString(params.threadId),
           method,
+          params,
         );
         const itemId = asString(params.itemId);
         const delta = typeof params.delta === "string" ? params.delta : "";
@@ -2720,6 +2785,7 @@ export class CodexDriver implements HarnessDriver {
           asString(params.turnId),
           asString(params.threadId),
           method,
+          params,
         );
         if (!ctx || ctx.settled) return;
         const stepsRaw = Array.isArray(params.plan) ? params.plan : [];
@@ -2759,6 +2825,7 @@ export class CodexDriver implements HarnessDriver {
           asString(params.turnId),
           asString(params.threadId),
           method,
+          params,
         );
         const item = isRecord(params.item) ? params.item : undefined;
         if (!ctx || ctx.settled || !item) return;
@@ -2772,6 +2839,7 @@ export class CodexDriver implements HarnessDriver {
           asString(params.turnId),
           asString(params.threadId),
           method,
+          params,
         );
         const run = isRecord(params.run) ? params.run : undefined;
         if (!ctx || ctx.settled || !run) return;
@@ -2847,6 +2915,7 @@ export class CodexDriver implements HarnessDriver {
           asString(params.turnId),
           asString(params.threadId),
           method,
+          params,
         );
         const errObj = isRecord(params.error) ? params.error : undefined;
         if (!ctx || ctx.settled || !errObj) return;
@@ -2897,7 +2966,7 @@ export class CodexDriver implements HarnessDriver {
         const tokenUsage = isRecord(params.tokenUsage) ? params.tokenUsage : undefined;
         if (!tokenUsage) return;
 
-        const matchedCtx = this.resolveStrictTurnContext(notificationTurnId, rawThreadId, method);
+        const matchedCtx = this.resolveStrictTurnContext(notificationTurnId, rawThreadId, method, params);
         const effectiveThreadId = rawThreadId ?? matchedCtx?.nativeThreadId;
         if (!effectiveThreadId) return;
 
@@ -2916,7 +2985,7 @@ export class CodexDriver implements HarnessDriver {
       case "thread/compacted": {
         const nativeThreadId = asString(params.threadId);
         const nativeTurnId = asString(params.turnId);
-        const ctx = this.resolveStrictTurnContext(nativeTurnId, nativeThreadId, method);
+        const ctx = this.resolveStrictTurnContext(nativeTurnId, nativeThreadId, method, params);
         if (ctx && !ctx.settled) {
           this.compactionObserver?.onNativeCompaction({
             threadId: ctx.threadId,
@@ -2946,7 +3015,7 @@ export class CodexDriver implements HarnessDriver {
         const turnObj = isRecord(params.turn) ? params.turn : {};
         const nativeTurnId = asString(turnObj.id) ?? asString(params.turnId);
         const nativeThreadId = asString(params.threadId);
-        const ctx = this.resolveStrictTurnContext(nativeTurnId, nativeThreadId, method);
+        const ctx = this.resolveStrictTurnContext(nativeTurnId, nativeThreadId, method, params);
         if (!ctx || ctx.settled) return;
         if (nativeTurnId && !ctx.nativeTurnId) {
           this.bindTurnId(ctx, nativeTurnId);
@@ -3040,8 +3109,8 @@ export class CodexDriver implements HarnessDriver {
 
         const turnItemTexts = extractCompletedFinalTextFromTurnItems(turnObj.items);
         const fallbackFinalTexts =
-          ctx.completedFinalAnswerTexts.size > 0
-            ? [...ctx.completedFinalAnswerTexts]
+          ctx.completedFinalAnswerItems.size > 0
+            ? [...ctx.completedFinalAnswerItems.values()]
             : turnItemTexts;
         const fallbackFinalText = !ctx.hasStreamedTextDelta
           ? fallbackFinalTexts.filter((t) => t.trim().length > 0).join("\n\n")
@@ -3172,6 +3241,7 @@ export class CodexDriver implements HarnessDriver {
         }
 
         if (isFinalAnswer && text.length > 0) {
+          ctx.completedFinalAnswerItems.set(itemId, text);
           ctx.completedFinalAnswerTexts.add(text);
         }
 

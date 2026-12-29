@@ -892,6 +892,25 @@ func (p *Projector) HasRunStream(runID string) bool {
 	return ok
 }
 
+// isPersistedTerminalErrorPost reports whether a response post already holds a persisted
+// terminal failure message (e.g. from a prior empty_response finalization attempt whose
+// UpdateRunStatus failed before commit) so replays/failovers do not mistake the error text
+// for assistant output.
+func isPersistedTerminalErrorPost(post *model.Post) bool {
+	if post == nil {
+		return false
+	}
+	if code, ok := post.GetProp("agent_error_code").(string); ok && code == string(AgentErrorCodeEmptyResponse) {
+		return true
+	}
+	if status, ok := post.GetProp("harness_status").(string); ok && status == string(model.AgentRunStatusFailed) {
+		if errText, ok := post.GetProp("agent_error").(string); ok && strings.TrimSpace(errText) != "" && strings.TrimSpace(post.Message) == strings.TrimSpace(errText) {
+			return true
+		}
+	}
+	return false
+}
+
 // RestoreRunBaseline seeds a fresh run stream state on a failover pod from the previously
 // persisted response post plus persisted turn items and runtime requests so continuation deltas
 // append to checkpointed text instead of overwriting it, pre-failover reasoning/tool calls/
@@ -917,7 +936,7 @@ func (p *Projector) RestoreRunBaseline(
 	if baseSeq > st.seq {
 		st.seq = baseSeq
 	}
-	if post != nil && post.Message != "" {
+	if post != nil && post.Message != "" && !isPersistedTerminalErrorPost(post) {
 		st.text.WriteString(post.Message)
 	}
 
